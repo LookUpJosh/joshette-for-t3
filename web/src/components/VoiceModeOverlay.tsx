@@ -3,6 +3,7 @@ import {
   Captions,
   CaptionsOff,
   Check,
+  Keyboard,
   Loader2,
   Mic,
   MicOff,
@@ -10,7 +11,6 @@ import {
   Radio,
   Send,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Volume2,
   X,
@@ -28,7 +28,14 @@ interface VoiceOption {
   gender: "female" | "male";
 }
 
-type VoicePhase = "listening" | "recording" | "transcribing" | "thinking" | "speaking" | "paused";
+type VoicePhase =
+  | "listening"
+  | "recording"
+  | "transcribing"
+  | "thinking"
+  | "speaking"
+  | "tap_to_play"
+  | "paused";
 
 interface Props {
   open: boolean;
@@ -78,10 +85,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const [error, setError] = useState<string | null>(null);
   const [showCaptions, setShowCaptions] = useState(true);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const [textInputOpen, setTextInputOpen] = useState(false);
+  const [typedDraft, setTypedDraft] = useState("");
   const [voices, setVoices] = useState<VoiceOption[]>(FALLBACK_VOICES);
   const [whisperAvailable, setWhisperAvailable] = useState(false);
   const [useWhisperMode, setUseWhisperMode] = useState(false);
-  const [micLevel, setMicLevel] = useState(0);
+  const [audioLevel, setAudioLevel] = useState(0);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
 
   const selectedVoiceId = settings.voiceId || "en-US-AvaMultilingualNeural";
@@ -93,7 +102,9 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     [voices, selectedVoiceId],
   );
 
-  // Refs for stable async callbacks
+  // Live refs prevent stale React closures inside SpeechRecognition / audio callbacks
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const phaseRef = useRef<VoicePhase>(phase);
   phaseRef.current = phase;
   const openRef = useRef(open);
@@ -104,19 +115,24 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   voiceIdRef.current = selectedVoiceId;
   const voiceRateRef = useRef(selectedRate);
   voiceRateRef.current = selectedRate;
+  const voiceNameRef = useRef(selectedVoice?.name || "Ava");
+  voiceNameRef.current = selectedVoice?.name || "Ava";
 
   const recognitionRef = useRef<any>(null);
   const transcriptRef = useRef("");
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
+  const emptyRestartsRef = useRef(0);
+  const submittingRef = useRef(false);
   const waitingForReplyRef = useRef(false);
-  const baselineAssistantIdRef = useRef<string | null>(null);
+  const baselineVoiceAssistantIdRef = useRef<string | null>(null);
   const spokenMessageIdsRef = useRef<Set<string>>(new Set());
+  const blockedReplyTextRef = useRef<string | null>(null);
 
-  // Desktop audio level meter & optional Whisper MediaRecorder refs
+  // Desktop mic level meter & optional Whisper MediaRecorder refs
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const meterAudioCtxRef = useRef<AudioContext | null>(null);
+  const meterRafRef = useRef<number | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
 
@@ -125,7 +141,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
-  // Load server voice catalog once when opened
   useEffect(() => {
     if (!open) return;
     api
@@ -135,7 +150,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         setWhisperAvailable(Boolean(cfg.whisperEnabled));
       })
       .catch(() => {
-        // fallback catalog already populated
+        // fallback catalog already loaded
       });
   }, [open]);
 
@@ -151,19 +166,19 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   }, []);
 
   const stopAudioMeter = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+    if (meterRafRef.current !== null) {
+      cancelAnimationFrame(meterRafRef.current);
+      meterRafRef.current = null;
     }
-    if (audioCtxRef.current) {
-      void audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
+    if (meterAudioCtxRef.current) {
+      void meterAudioCtxRef.current.close().catch(() => {});
+      meterAudioCtxRef.current = null;
     }
     if (mediaStreamRef.current) {
       for (const track of mediaStreamRef.current.getTracks()) track.stop();
       mediaStreamRef.current = null;
     }
-    setMicLevel(0);
+    setAudioLevel(0);
   }, []);
 
   const stopSpeechRecognition = useCallback(() => {
@@ -190,6 +205,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     stopSpeechRecognition();
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       try {
+        mediaRecorderRef.current.onstop = null;
         mediaRecorderRef.current.stop();
       } catch {
         // ignore
@@ -199,24 +215,75 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     stopAudioMeter();
   }, [stopSpeechRecognition, stopAudioMeter]);
 
-  // Submit recognized text to Joshette
+  // Speak a reply through Web Audio API with full real-time orb reactivity and iOS recovery
+  const speakReply = useCallback(
+    (replyText: string, onDone: () => void) => {
+      blockedReplyTextRef.current = null;
+      setError(null);
+      setPhase("speaking");
+      setStatusDetail(`${voiceNameRef.current} is speaking · tap orb to interrupt`);
+      setSpokenCaption(replyText);
+
+      void sharedVoicePlayer.speak(replyText, {
+        voiceId: voiceIdRef.current,
+        rate: voiceRateRef.current,
+        onStart: () => {
+          if (!openRef.current) return;
+          setPhase("speaking");
+        },
+        onLevel: (lvl) => {
+          if (!openRef.current) return;
+          setAudioLevel(lvl);
+        },
+        onChunk: (chunk) => {
+          if (!openRef.current) return;
+          setSpokenCaption(chunk);
+        },
+        onBlocked: () => {
+          if (!openRef.current) return;
+          blockedReplyTextRef.current = replyText;
+          setPhase("tap_to_play");
+          setStatusDetail("Tap the orb to hear Joshette's reply");
+        },
+        onError: (msg) => {
+          if (!openRef.current) return;
+          setError(msg);
+        },
+        onEnd: () => {
+          if (!openRef.current) return;
+          if (phaseRef.current === "tap_to_play") return;
+          setAudioLevel(0);
+          onDone();
+        },
+      });
+    },
+    [],
+  );
+
+  // Submit recognized or typed text to Joshette (mutex-guarded against double submits)
   const submitSpokenText = useCallback(
     async (rawText: string) => {
       const cleaned = rawText.trim();
-      if (!cleaned || !openRef.current) return;
+      if (!cleaned || !openRef.current || submittingRef.current) return;
+      submittingRef.current = true;
       stopAllCapture();
       transcriptRef.current = "";
+      emptyRestartsRef.current = 0;
       setLiveTranscript("");
       setLastUserSaid(cleaned);
       setSpokenCaption("");
       setError(null);
 
-      // Snapshot the latest assistant message ID before sending so we speak only the brand-new reply
-      const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
-      baselineAssistantIdRef.current = lastAssistant?.id ?? null;
+      sharedVoicePlayer.playEarcon("send");
+
+      // Snapshot the latest voice assistant message ID using fresh messagesRef
+      const lastVoiceAssistant = [...messagesRef.current]
+        .reverse()
+        .find((m) => m.role === "assistant" && m.source === "voice");
+      baselineVoiceAssistantIdRef.current = lastVoiceAssistant?.id ?? null;
       waitingForReplyRef.current = true;
       setPhase("thinking");
-      setStatusDetail("Sending to Joshette…");
+      setStatusDetail("Joshette is thinking…");
 
       try {
         await onSendVoice(cleaned);
@@ -224,12 +291,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         waitingForReplyRef.current = false;
         setError(err instanceof Error ? err.message : String(err));
         setPhase("paused");
+        setStatusDetail("Tap the orb to try again");
+      } finally {
+        submittingRef.current = false;
       }
     },
-    [messages, onSendVoice, stopAllCapture],
+    [onSendVoice, stopAllCapture],
   );
 
-  // Start optional desktop mic level meter (never opened simultaneously with Web Speech on iOS Safari)
   const startDesktopMicMeter = useCallback(async () => {
     if (isIOS || !navigator.mediaDevices?.getUserMedia) return;
     try {
@@ -242,7 +311,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
-      audioCtxRef.current = ctx;
+      meterAudioCtxRef.current = ctx;
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -250,27 +319,27 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       const data = new Uint8Array(analyser.frequencyBinCount);
 
       const pump = () => {
-        if (!openRef.current || !audioCtxRef.current) return;
+        if (!openRef.current || !meterAudioCtxRef.current) return;
         analyser.getByteFrequencyData(data);
         let sum = 0;
         for (let i = 0; i < data.length; i++) sum += data[i];
-        const avg = sum / data.length / 128;
-        setMicLevel(Math.min(1, avg));
-        rafRef.current = requestAnimationFrame(pump);
+        const avg = sum / data.length / 110;
+        setAudioLevel(Math.min(1, avg));
+        meterRafRef.current = requestAnimationFrame(pump);
       };
-      rafRef.current = requestAnimationFrame(pump);
+      meterRafRef.current = requestAnimationFrame(pump);
     } catch {
-      // gracefully ignore if mic visualizer denied
+      // ignore if visualizer unavailable
     }
   }, []);
 
-  // Start Whisper MediaRecorder clip (tap-to-send when user enables Whisper HD mode)
   const startWhisperRecording = useCallback(async () => {
     stopAllCapture();
     sharedVoicePlayer.stop();
     setError(null);
     setLiveTranscript("");
-    setStatusDetail("Recording HD audio — tap orb when done");
+    setStatusDetail("Recording HD audio · tap orb when done");
+    sharedVoicePlayer.playEarcon("listen");
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -291,6 +360,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         stopAudioMeter();
         if (!openRef.current || blob.size < 400) {
           setPhase("paused");
+          setStatusDetail("Tap the orb to speak");
           return;
         }
         setPhase("transcribing");
@@ -317,128 +387,148 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
   }, [stopAllCapture, stopAudioMeter, submitSpokenText]);
 
-  // Start live SpeechRecognition listening (default zero-key instant voice conversation)
-  const startListening = useCallback(() => {
-    if (!openRef.current) return;
-    if (!connected) {
-      setError("Connect Joshette to T3 Code first to talk.");
-      setPhase("paused");
-      return;
-    }
-
-    if (useWhisperMode && whisperAvailable) {
-      void startWhisperRecording();
-      return;
-    }
-
-    if (!SpeechRecognitionCtor) {
-      if (whisperAvailable) {
-        void startWhisperRecording();
-        return;
-      }
-      setError("Live speech recognition isn't supported in this browser. Try Safari on iOS over HTTPS or Chrome.");
-      setPhase("paused");
-      return;
-    }
-
-    stopAllCapture();
-    sharedVoicePlayer.stop();
-    transcriptRef.current = "";
-    setLiveTranscript("");
-    setError(null);
-    setPhase("listening");
-    setStatusDetail("Listening… just speak naturally");
-
-    const rec = new SpeechRecognitionCtor();
-    rec.lang = "en-US";
-    rec.interimResults = true;
-    rec.continuous = !isIOS;
-    rec.maxAlternatives = 1;
-
-    let hadSpeech = false;
-
-    rec.onresult = (ev: any) => {
-      if (!openRef.current || phaseRef.current !== "listening") return;
-      let full = "";
-      for (let i = 0; i < ev.results.length; i++) {
-        full += ev.results[i][0].transcript;
-      }
-      const cleaned = full.replace(/\s+/g, " ").trim();
-      if (!cleaned) return;
-      hadSpeech = true;
-      transcriptRef.current = cleaned;
-      setLiveTranscript(cleaned);
-      setStatusDetail("Listening… pause briefly to send");
-
-      // Pulse orb subtly on iOS where AnalyserNode isn't opened alongside SpeechRecognition
-      if (isIOS) {
-        setMicLevel(0.65);
-        window.setTimeout(() => {
-          if (phaseRef.current === "listening") setMicLevel(0.22);
-        }, 220);
-      }
-
-      // Reset silence auto-send timer (1.5s after user stops speaking)
-      if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = window.setTimeout(() => {
-        const pending = transcriptRef.current.trim();
-        if (pending && openRef.current && phaseRef.current === "listening") {
-          void submitSpokenText(pending);
-        }
-      }, 1550);
-    };
-
-    rec.onerror = (ev: any) => {
-      const code = String(ev?.error || "");
-      if (code === "not-allowed" || code === "service-not-allowed") {
-        setError("Microphone access was blocked. Allow microphone permission in Safari settings.");
-        stopAllCapture();
+  const startListening = useCallback(
+    (playChime = true) => {
+      if (!openRef.current) return;
+      if (!connected) {
+        setError("Connect Joshette to T3 Code first to talk.");
         setPhase("paused");
         return;
       }
-      if (code === "no-speech" || code === "aborted") {
-        // Handled cleanly in onend
-        return;
-      }
-      setError(`Speech recognition issue (${code || "unknown"}). Tap the orb to retry.`);
-      setPhase("paused");
-    };
 
-    rec.onend = () => {
-      if (!openRef.current || phaseRef.current !== "listening") return;
-      const pending = transcriptRef.current.trim();
-      if (pending && hadSpeech) {
-        // iOS Safari often fires onend right when the user pauses at the end of a sentence!
-        if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-        void submitSpokenText(pending);
+      if (useWhisperMode && whisperAvailable) {
+        void startWhisperRecording();
         return;
       }
-      // Nothing heard yet — restart smoothly after a tiny breather if still listening
-      restartTimerRef.current = window.setTimeout(() => {
-        if (openRef.current && phaseRef.current === "listening") {
-          startListening();
+
+      if (!SpeechRecognitionCtor) {
+        if (whisperAvailable) {
+          void startWhisperRecording();
+          return;
         }
-      }, 350);
-    };
+        setError("Live speech recognition isn't supported in this browser. Use the keyboard button below to still hear Joshette speak.");
+        setPhase("paused");
+        return;
+      }
 
-    recognitionRef.current = rec;
-    try {
-      rec.start();
-      void startDesktopMicMeter();
-    } catch {
-      setError("Could not start microphone. Tap the orb to try again.");
-      setPhase("paused");
-    }
-  }, [
-    SpeechRecognitionCtor,
-    connected,
-    startDesktopMicMeter,
-    startWhisperRecording,
-    stopAllCapture,
-    submitSpokenText,
-    useWhisperMode,
-    whisperAvailable,
-  ]);
+      stopAllCapture();
+      sharedVoicePlayer.stop();
+      transcriptRef.current = "";
+      setLiveTranscript("");
+      setError(null);
+      setPhase("listening");
+      setStatusDetail(
+        autoListenRef.current
+          ? "Listening · speak naturally, pause to send"
+          : "Listening · tap orb when finished speaking",
+      );
+      if (playChime) sharedVoicePlayer.playEarcon("listen");
+
+      const rec = new SpeechRecognitionCtor();
+      rec.lang = "en-US";
+      rec.interimResults = true;
+      rec.continuous = !isIOS;
+      rec.maxAlternatives = 1;
+
+      let hadSpeech = false;
+
+      rec.onresult = (ev: any) => {
+        if (!openRef.current || phaseRef.current !== "listening") return;
+        let full = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          full += ev.results[i][0].transcript;
+        }
+        const cleaned = full.replace(/\s+/g, " ").trim();
+        if (!cleaned) return;
+        hadSpeech = true;
+        emptyRestartsRef.current = 0;
+        transcriptRef.current = cleaned;
+        setLiveTranscript(cleaned);
+        setStatusDetail(
+          autoListenRef.current
+            ? "Listening · pause briefly or tap orb to send"
+            : "Tap orb to send",
+        );
+
+        if (isIOS) {
+          setAudioLevel(0.6);
+          window.setTimeout(() => {
+            if (phaseRef.current === "listening") setAudioLevel(0.18);
+          }, 220);
+        }
+
+        // Only auto-send on silence when Hands-Free mode is enabled
+        if (autoListenRef.current) {
+          if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
+          silenceTimerRef.current = window.setTimeout(() => {
+            const pending = transcriptRef.current.trim();
+            if (pending && openRef.current && phaseRef.current === "listening") {
+              void submitSpokenText(pending);
+            }
+          }, 1600);
+        }
+      };
+
+      rec.onerror = (ev: any) => {
+        const code = String(ev?.error || "");
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          setError("Microphone access was blocked. Allow microphone permission in Safari settings.");
+          stopAllCapture();
+          setPhase("paused");
+          setStatusDetail("Tap the orb after enabling mic");
+          return;
+        }
+        if (code === "no-speech" || code === "aborted") {
+          return;
+        }
+        setError(`Speech recognition error (${code || "unknown"}). Tap the orb to retry.`);
+        setPhase("paused");
+      };
+
+      rec.onend = () => {
+        if (!openRef.current || phaseRef.current !== "listening") return;
+        const pending = transcriptRef.current.trim();
+        if (pending && hadSpeech) {
+          // On iOS Safari, onend fires cleanly when the user finishes speaking
+          if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
+          void submitSpokenText(pending);
+          return;
+        }
+        // Avoid infinite iOS mic restart beeping if the user isn't speaking
+        emptyRestartsRef.current += 1;
+        if (emptyRestartsRef.current > (isIOS ? 1 : 2)) {
+          setPhase("paused");
+          setAudioLevel(0);
+          setStatusDetail("Tap the orb when you're ready to talk");
+          return;
+        }
+        restartTimerRef.current = window.setTimeout(() => {
+          if (openRef.current && phaseRef.current === "listening") {
+            startListening(false);
+          }
+        }, 450);
+      };
+
+      recognitionRef.current = rec;
+      try {
+        rec.start();
+        void startDesktopMicMeter();
+      } catch {
+        setError("Tap the orb to start listening.");
+        setPhase("paused");
+      }
+    },
+    [
+      SpeechRecognitionCtor,
+      connected,
+      startDesktopMicMeter,
+      startWhisperRecording,
+      stopAllCapture,
+      submitSpokenText,
+      useWhisperMode,
+      whisperAvailable,
+    ],
+  );
 
   // Open / close lifecycle
   useEffect(() => {
@@ -446,14 +536,20 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       setError(null);
       setSpokenCaption("");
       setLastUserSaid("");
+      setTypedDraft("");
+      setTextInputOpen(false);
+      blockedReplyTextRef.current = null;
       waitingForReplyRef.current = false;
-      // Record all existing assistant messages so we never replay old ones
+      submittingRef.current = false;
+      emptyRestartsRef.current = 0;
       spokenMessageIdsRef.current = new Set(
-        messages.filter((m) => m.role === "assistant").map((m) => m.id),
+        messagesRef.current.filter((m) => m.role === "assistant").map((m) => m.id),
       );
-      startListening();
+      startListening(true);
     } else {
       waitingForReplyRef.current = false;
+      submittingRef.current = false;
+      blockedReplyTextRef.current = null;
       stopAllCapture();
       sharedVoicePlayer.stop();
       setPhase("paused");
@@ -462,7 +558,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       stopAllCapture();
@@ -470,82 +565,89 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     };
   }, [stopAllCapture]);
 
-  // Watch for Joshette's new assistant reply & speak it aloud automatically!
+  // Watch strictly for Joshette's new VOICE assistant reply (ignores proactive/checkin messages!)
   useEffect(() => {
     if (!open || !waitingForReplyRef.current) return;
 
-    const latestAssistant = [...messages].reverse().find((m) => m.role === "assistant");
-    if (!latestAssistant) return;
-    if (latestAssistant.id === baselineAssistantIdRef.current) return;
-    if (spokenMessageIdsRef.current.has(latestAssistant.id)) return;
+    const latestVoiceAssistant = [...messages]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.source === "voice");
+    if (!latestVoiceAssistant) return;
+    if (latestVoiceAssistant.id === baselineVoiceAssistantIdRef.current) return;
+    if (spokenMessageIdsRef.current.has(latestVoiceAssistant.id)) return;
 
-    if (latestAssistant.streaming) {
-      const runningAct = latestAssistant.activities?.find((a) => a.status === "running");
-      if (runningAct?.label) {
-        setStatusDetail(runningAct.label);
-      } else {
-        setStatusDetail("Joshette is thinking…");
-      }
+    if (latestVoiceAssistant.streaming) {
+      const runningAct = latestVoiceAssistant.activities?.find((a) => a.status === "running");
+      setStatusDetail(runningAct?.label || "Joshette is thinking…");
       return;
     }
 
-    // Finished streaming — speak her reply!
+    // Completed streaming! Speak reply aloud
     waitingForReplyRef.current = false;
-    spokenMessageIdsRef.current.add(latestAssistant.id);
-    const replyText = (latestAssistant.content || "").trim();
+    spokenMessageIdsRef.current.add(latestVoiceAssistant.id);
+    const replyText = (latestVoiceAssistant.content || "").trim();
 
     if (!replyText) {
-      setStatusDetail("Done");
       if (autoListenRef.current) {
-        startListening();
+        startListening(true);
       } else {
         setPhase("paused");
+        setStatusDetail("Tap the orb to speak");
       }
       return;
     }
 
-    setPhase("speaking");
-    setStatusDetail(`${selectedVoice?.name || "Joshette"} is speaking… tap orb to interrupt`);
-    setSpokenCaption(replyText);
+    speakReply(replyText, () => {
+      if (!openRef.current) return;
+      if (autoListenRef.current && !isIOS) {
+        restartTimerRef.current = window.setTimeout(() => {
+          if (openRef.current && phaseRef.current === "speaking") {
+            startListening(true);
+          }
+        }, 380);
+      } else if (autoListenRef.current && isIOS) {
+        // On iOS Safari, wait slightly longer so Web Audio fully releases audio session before mic opens
+        restartTimerRef.current = window.setTimeout(() => {
+          if (openRef.current && phaseRef.current === "speaking") {
+            startListening(false);
+          }
+        }, 650);
+      } else {
+        setPhase("paused");
+        setStatusDetail("Tap the orb to reply");
+      }
+    });
+  }, [messages, open, speakReply, startListening]);
 
-    void sharedVoicePlayer.speak(replyText, {
-      voiceId: voiceIdRef.current,
-      rate: voiceRateRef.current,
-      onStart: () => {
+  // Center orb tap handler — safe & predictable in every state
+  const handleOrbTap = () => {
+    sharedVoicePlayer.unlock();
+
+    if (phase === "tap_to_play" && blockedReplyTextRef.current) {
+      const text = blockedReplyTextRef.current;
+      speakReply(text, () => {
         if (!openRef.current) return;
-        setPhase("speaking");
-      },
-      onChunk: (chunk) => {
-        if (!openRef.current) return;
-        setSpokenCaption(chunk);
-      },
-      onEnd: () => {
-        if (!openRef.current || phaseRef.current !== "speaking") return;
         if (autoListenRef.current) {
           restartTimerRef.current = window.setTimeout(() => {
-            if (openRef.current) startListening();
-          }, 320);
+            if (openRef.current) startListening(false);
+          }, 550);
         } else {
           setPhase("paused");
           setStatusDetail("Tap the orb to reply");
         }
-      },
-    });
-  }, [messages, open, selectedVoice?.name, startListening]);
-
-  // Center orb tap handler — intuitive single-tap control in every state!
-  const handleOrbTap = () => {
-    sharedVoicePlayer.unlock();
+      });
+      return;
+    }
 
     if (phase === "speaking") {
-      // Barge-in: immediately interrupt Joshette and start listening!
+      // Barge-in: interrupt Joshette and start listening immediately
       sharedVoicePlayer.stop();
-      startListening();
+      emptyRestartsRef.current = 0;
+      startListening(true);
       return;
     }
 
     if (phase === "recording") {
-      // Finish Whisper clip and transcribe
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         mediaRecorderRef.current.stop();
       }
@@ -559,23 +661,32 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       } else {
         stopAllCapture();
         setPhase("paused");
-        setStatusDetail("Paused — tap orb to speak");
+        setStatusDetail("Paused · tap orb to speak");
       }
       return;
     }
 
     if (phase === "thinking") {
-      // Interrupt coordinator turn & go back to listening
-      waitingForReplyRef.current = false;
-      void onInterrupt().finally(() => {
-        if (openRef.current) startListening();
-      });
+      // Do NOT accidentally cancel the turn when user taps the orb while waiting!
+      setStatusDetail("Still thinking… tap Cancel below if you want to stop");
       return;
     }
 
     if (phase === "paused") {
-      startListening();
+      emptyRestartsRef.current = 0;
+      startListening(true);
     }
+  };
+
+  const handleExplicitCancelTurn = () => {
+    sharedVoicePlayer.unlock();
+    waitingForReplyRef.current = false;
+    void onInterrupt().finally(() => {
+      if (openRef.current) {
+        setPhase("paused");
+        setStatusDetail("Cancelled · tap orb to speak");
+      }
+    });
   };
 
   const handlePreviewVoice = async (voice: VoiceOption) => {
@@ -587,23 +698,35 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       setPhase("paused");
     }
     await sharedVoicePlayer.speak(
-      `Hey! I'm ${voice.name}. Ready to help whenever you want to talk.`,
+      `Hey! I'm ${voice.name}. Ready whenever you want to talk.`,
       {
         voiceId: voice.id,
         rate: selectedRate,
-        onEnd: () => setPreviewingVoiceId(null),
+        onLevel: (lvl) => setAudioLevel(lvl),
+        onEnd: () => {
+          setPreviewingVoiceId(null);
+          setAudioLevel(0);
+        },
       },
     );
+  };
+
+  const handleTypedSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = typedDraft.trim();
+    if (!cleaned) return;
+    sharedVoicePlayer.unlock();
+    setTypedDraft("");
+    setTextInputOpen(false);
+    void submitSpokenText(cleaned);
   };
 
   if (!open) return null;
 
   const orbScale =
-    phase === "listening" || phase === "recording"
-      ? 1 + Math.min(0.24, micLevel * 0.28)
-      : phase === "speaking"
-        ? 1.06
-        : 1;
+    phase === "listening" || phase === "recording" || phase === "speaking"
+      ? 1 + Math.min(0.24, audioLevel * 0.28)
+      : 1;
 
   const phaseLabel =
     phase === "listening"
@@ -615,8 +738,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           : phase === "thinking"
             ? "Thinking"
             : phase === "speaking"
-              ? "Speaking"
-              : "Paused";
+              ? `${selectedVoice?.name || "Joshette"} is speaking`
+              : phase === "tap_to_play"
+                ? "Reply ready"
+                : "Ready";
 
   return (
     <div
@@ -802,21 +927,19 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           className="group relative flex h-48 w-48 items-center justify-center rounded-full focus:outline-none"
           aria-label="Voice conversation orb"
         >
-          {/* Outer Reactive Halo Rings */}
+          {/* Outer Audio-Reactive Halo */}
           <span
-            className={`pointer-events-none absolute inset-0 rounded-full transition-transform duration-150 ${
-              phase === "speaking" ? "duet-voice-wave-outer" : ""
-            }`}
+            className="pointer-events-none absolute inset-0 rounded-full transition-transform duration-100"
             style={{
               background:
                 phase === "recording"
                   ? "radial-gradient(circle, rgba(220,38,38,0.22) 0%, rgba(220,38,38,0) 72%)"
-                  : "radial-gradient(circle, rgba(166,101,226,0.32) 0%, rgba(107,44,166,0.08) 52%, transparent 74%)",
-              transform: `scale(${(orbScale * 1.18).toFixed(3)})`,
+                  : "radial-gradient(circle, rgba(166,101,226,0.34) 0%, rgba(107,44,166,0.08) 52%, transparent 74%)",
+              transform: `scale(${(orbScale * 1.16).toFixed(3)})`,
             }}
           />
           <span
-            className={`pointer-events-none absolute inset-5 rounded-full border transition-all duration-200 ${
+            className={`pointer-events-none absolute inset-5 rounded-full border transition-all duration-150 ${
               phase === "thinking" ? "animate-spin" : ""
             }`}
             style={{
@@ -825,7 +948,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                   ? "var(--border-subtle)"
                   : phase === "recording"
                     ? "rgba(220,38,38,0.45)"
-                    : "rgba(139,71,209,0.38)",
+                    : "rgba(139,71,209,0.42)",
               borderStyle: phase === "thinking" ? "dashed" : "solid",
               transform: `scale(${orbScale.toFixed(3)})`,
             }}
@@ -833,27 +956,29 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
           {/* Main Plum Crazy / Vanilla Glass Orb */}
           <div
-            className="relative flex h-32 w-32 items-center justify-center rounded-full border shadow-2xl transition-transform duration-150 group-active:scale-95"
+            className="relative flex h-32 w-32 items-center justify-center rounded-full border shadow-2xl transition-transform duration-100 group-active:scale-95"
             style={{
               background:
-                phase === "speaking"
+                phase === "speaking" || phase === "tap_to_play"
                   ? "linear-gradient(145deg, #8B47D1 0%, #592091 100%)"
                   : phase === "thinking"
                     ? "linear-gradient(145deg, #6B2CA6 0%, #3E1866 100%)"
                     : "var(--bg-surface)",
               borderColor:
-                phase === "speaking" || phase === "thinking"
-                  ? "rgba(250, 243, 230, 0.35)"
+                phase === "speaking" || phase === "thinking" || phase === "tap_to_play"
+                  ? "rgba(250, 243, 230, 0.38)"
                   : "var(--border-strong)",
               boxShadow:
                 phase === "paused"
                   ? "0 16px 40px rgba(30, 20, 38, 0.08)"
-                  : "0 20px 55px rgba(107, 44, 166, 0.28)",
+                  : "0 20px 55px rgba(107, 44, 166, 0.3)",
               transform: `scale(${orbScale.toFixed(3)})`,
             }}
           >
             {phase === "transcribing" ? (
               <Loader2 className="h-10 w-10 animate-spin" style={{ color: "var(--accent)" }} />
+            ) : phase === "tap_to_play" ? (
+              <Volume2 className="h-11 w-11 animate-pulse text-[#FAF3E6]" />
             ) : (
               <DuetEmblem
                 size={68}
@@ -874,7 +999,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         <div className="mt-6 space-y-1">
           <div className="font-serif-duet text-2xl font-medium tracking-tight">{phaseLabel}</div>
           <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-            {statusDetail || (coordinatorBusy ? "Joshette is working…" : "Tap the orb anytime")}
+            {statusDetail || (coordinatorBusy ? "Joshette is working…" : "Tap the orb to talk")}
           </div>
         </div>
 
@@ -894,7 +1019,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
               </div>
             )}
 
-            {!liveTranscript && phase === "speaking" && spokenCaption && (
+            {!liveTranscript && (phase === "speaking" || phase === "tap_to_play") && spokenCaption && (
               <div
                 className="rounded-2xl border px-4 py-3 text-sm leading-relaxed"
                 style={{
@@ -929,24 +1054,73 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         )}
       </div>
 
+      {/* Optional Quick Keyboard Input (for noisy rooms while still hearing Joshette's voice) */}
+      {textInputOpen && (
+        <form
+          onSubmit={handleTypedSubmit}
+          className="mx-auto mb-3 flex w-full max-w-md items-center gap-2 px-5"
+        >
+          <input
+            type="text"
+            value={typedDraft}
+            onChange={(e) => setTypedDraft(e.target.value)}
+            autoFocus
+            placeholder="Type to Joshette (she'll reply aloud)…"
+            className="duet-composer-input flex-1 rounded-full border px-4 py-2.5 text-sm"
+            style={{
+              background: "var(--bg-surface)",
+              borderColor: "var(--border-strong)",
+              color: "var(--text-primary)",
+            }}
+          />
+          <button
+            type="submit"
+            disabled={!typedDraft.trim()}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
+            style={{ background: "var(--accent)" }}
+            aria-label="Send message"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </form>
+      )}
+
       {/* Bottom Controls */}
-      <div className="mx-auto flex w-full max-w-md items-center justify-center gap-4 px-6 pb-2">
-        {/* Hands-Free Auto-Listen Toggle */}
+      <div className="mx-auto flex w-full max-w-md items-center justify-center gap-3 px-5 pb-2">
+        {/* Hands-Free vs Tap-to-Talk Mode Toggle */}
         <button
           type="button"
           onClick={() => void onUpdateSettings({ voiceAutoListen: !autoListen })}
-          className="duet-glass flex h-12 items-center gap-1.5 rounded-full px-4 text-xs font-medium transition active:scale-95"
+          className="duet-glass flex h-12 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition active:scale-95"
           style={{
             color: autoListen ? "var(--accent)" : "var(--text-muted)",
             borderColor: autoListen ? "var(--accent)" : undefined,
           }}
-          title="Automatically listen again after Joshette finishes speaking"
+          title="Hands-free auto-sends on pause and auto-listens after Joshette replies"
         >
           <Radio className="h-4 w-4" />
-          <span>{autoListen ? "Hands-free" : "Manual"}</span>
+          <span>{autoListen ? "Hands-free" : "Tap-to-talk"}</span>
         </button>
 
-        {/* Primary Action Button (Send Now / Interrupt / Talk) */}
+        {/* Quick Keyboard Toggle */}
+        <button
+          type="button"
+          onClick={() => {
+            if (!textInputOpen && phase === "listening") {
+              stopAllCapture();
+              setPhase("paused");
+            }
+            setTextInputOpen((v) => !v);
+          }}
+          className="duet-glass flex h-12 w-12 items-center justify-center rounded-full transition active:scale-95"
+          style={{ color: textInputOpen ? "var(--accent)" : "var(--text-secondary)" }}
+          title="Type while keeping Joshette's voice reply"
+          aria-label="Type message"
+        >
+          <Keyboard className="h-4 w-4" />
+        </button>
+
+        {/* Primary Action Button */}
         {phase === "listening" && liveTranscript.trim() ? (
           <button
             type="button"
@@ -958,7 +1132,18 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           >
             <Send className="h-5 w-5" />
           </button>
-        ) : phase === "speaking" || phase === "thinking" ? (
+        ) : phase === "thinking" ? (
+          <button
+            type="button"
+            onClick={handleExplicitCancelTurn}
+            className="flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg transition active:scale-95"
+            style={{ background: "var(--accent)" }}
+            title="Cancel thinking turn"
+            aria-label="Cancel turn"
+          >
+            <Square className="h-4 w-4 fill-current" />
+          </button>
+        ) : phase === "speaking" ? (
           <button
             type="button"
             onClick={handleOrbTap}
@@ -967,7 +1152,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             title="Interrupt and speak"
             aria-label="Interrupt"
           >
-            <Square className="h-4 w-4 fill-current" />
+            <Mic className="h-5 w-5" />
           </button>
         ) : (
           <button
@@ -994,7 +1179,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         <button
           type="button"
           onClick={onClose}
-          className="flex h-12 items-center gap-1.5 rounded-full px-4 text-xs font-medium text-white shadow-md transition active:scale-95"
+          className="flex h-12 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-white shadow-md transition active:scale-95"
           style={{ background: "#C43B5A" }}
           title="End voice conversation"
           aria-label="End voice conversation"

@@ -289,7 +289,7 @@ export const api = {
   voiceSpeak: async (
     text: string,
     opts?: { voiceId?: string; rate?: number; signal?: AbortSignal },
-  ): Promise<Blob> => {
+  ): Promise<ArrayBuffer> => {
     const res = await fetch("/api/voice/speak", {
       method: "POST",
       credentials: "same-origin",
@@ -308,7 +308,7 @@ export const api = {
       const data = await res.json().catch(() => ({}));
       throw new Error((data as { error?: string }).error || `Voice synthesis failed (${res.status})`);
     }
-    return await res.blob();
+    return await res.arrayBuffer();
   },
 
   voiceTranscribe: async (blob: Blob): Promise<string> => {

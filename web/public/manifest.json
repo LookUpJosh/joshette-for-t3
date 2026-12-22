@@ -1,0 +1,9 @@
+{
+  "name": "Duet for T3",
+  "short_name": "Duet T3",
+  "description": "Proactive Claude Duet workspace for T3 Code",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f3ec",
+  "theme_color": "#c96442"
+}

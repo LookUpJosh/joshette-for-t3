@@ -1,0 +1,226 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #faf8f4;
+  --bg-sidebar: #f2eee7;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f5f1ea;
+  --bg-hover: #eae4da;
+  --border-subtle: #e6dfd4;
+  --border-strong: #d5cbbd;
+  --text-primary: #1c1917;
+  --text-secondary: #57514b;
+  --text-muted: #8a8279;
+  --accent: #c86442;
+  --accent-hover: #b25232;
+  --accent-soft: #f8e8e0;
+  --ok: #2e7d5b;
+  --ok-soft: #e6f4ed;
+  --warn: #b7791f;
+  --warn-soft: #fdf3df;
+  --err: #b83b3b;
+  --err-soft: #fbe8e8;
+  --font-serif: "Newsreader", Georgia, Cambria, serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dark {
+  --bg-canvas: #191816;
+  --bg-sidebar: #131210;
+  --bg-surface: #22201d;
+  --bg-subtle: #282521;
+  --bg-hover: #302c27;
+  --border-subtle: #332f2a;
+  --border-strong: #46403a;
+  --text-primary: #f3efe8;
+  --text-secondary: #beb6ac;
+  --text-muted: #8b8378;
+  --accent: #d97757;
+  --accent-hover: #e58869;
+  --accent-soft: rgba(217, 119, 87, 0.16);
+  --ok: #48a87e;
+  --ok-soft: rgba(72, 168, 126, 0.15);
+  --warn: #e0a33c;
+  --warn-soft: rgba(224, 163, 60, 0.15);
+  --err: #e05d5d;
+  --err-soft: rgba(224, 93, 93, 0.15);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-serif-duet {
+  font-family: var(--font-serif);
+}
+
+.font-mono-duet {
+  font-family: var(--font-mono);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Editorial Markdown Prose */
+.duet-prose {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.duet-prose h1,
+.duet-prose h2,
+.duet-prose h3 {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.15em;
+  margin-bottom: 0.4em;
+  color: var(--text-primary);
+}
+
+.duet-prose h1 {
+  font-size: 1.55rem;
+}
+
+.duet-prose h2 {
+  font-size: 1.25rem;
+}
+
+.duet-prose h3 {
+  font-size: 1.05rem;
+}
+
+.duet-prose p {
+  margin-top: 0.45em;
+  margin-bottom: 0.65em;
+}
+
+.duet-prose p:first-child {
+  margin-top: 0;
+}
+
+.duet-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.duet-prose ul,
+.duet-prose ol {
+  padding-left: 1.35rem;
+  margin: 0.5em 0 0.75em;
+}
+
+.duet-prose ul {
+  list-style-type: disc;
+}
+
+.duet-prose ol {
+  list-style-type: decimal;
+}
+
+.duet-prose li {
+  margin: 0.25em 0;
+}
+
+.duet-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.duet-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 0.1em 0.35em;
+}
+
+.duet-prose pre {
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  margin: 0.75em 0;
+}
+
+.duet-prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 0.82rem;
+}
+
+.duet-prose blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.85rem;
+  margin: 0.75em 0;
+  color: var(--text-secondary);
+}
+
+.duet-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 0.875rem;
+}
+
+.duet-prose th,
+.duet-prose td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.duet-prose th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+}
+
+@keyframes pulseSoft {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+
+.animate-pulse-soft {
+  animation: pulseSoft 1.8s ease-in-out infinite;
+}

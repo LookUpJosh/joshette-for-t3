@@ -1,0 +1,734 @@
+import type {
+  T3LinkedEnvironment,
+  T3PendingQuestion,
+  T3PendingRequest,
+  T3Project,
+  T3ProviderCapability,
+  T3ScheduledTask,
+  T3Thread,
+  T3TimelineItem,
+} from "../types.js";
+
+const MCP_PROTOCOL_VERSION = "2025-06-18";
+
+interface JsonRpcEnvelope {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+interface CallToolResult {
+  isError?: boolean;
+  structuredContent?: unknown;
+  content?: Array<{ type: string; text?: string }>;
+}
+
+export class T3McpError extends Error {
+  constructor(
+    message: string,
+    public readonly status?: number,
+    public readonly rpcCode?: number,
+  ) {
+    super(message);
+    this.name = "T3McpError";
+  }
+}
+
+export class T3McpClient {
+  private readonly endpoint: string;
+  private readonly authorization: string;
+  private sessionId: string | null = null;
+  private protocolVersion: string | null = null;
+  private initialized = false;
+  private initializingPromise: Promise<void> | null = null;
+  private nextId = 1;
+
+  constructor(origin: string, accessToken: string) {
+    const clean = origin.replace(/\/+$/, "").replace(/\/mcp$/i, "");
+    this.endpoint = `${clean}/mcp`;
+    this.authorization = `Bearer ${accessToken}`;
+  }
+
+  private buildHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      authorization: this.authorization,
+    };
+    if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
+    if (this.protocolVersion) headers["mcp-protocol-version"] = this.protocolVersion;
+    return headers;
+  }
+
+  private async parseResponsePayloads(res: Response): Promise<JsonRpcEnvelope[]> {
+    const contentType = res.headers.get("content-type") || "";
+    const text = await res.text();
+    if (!text.trim()) return [];
+
+    if (contentType.includes("text/event-stream")) {
+      const envelopes: JsonRpcEnvelope[] = [];
+      const events = text.split(/\r?\n\r?\n/);
+      for (const block of events) {
+        const dataLines = block
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart());
+        if (dataLines.length === 0) continue;
+        const payload = dataLines.join("\n").trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          envelopes.push(JSON.parse(payload) as JsonRpcEnvelope);
+        } catch {
+          // ignore non-JSON SSE keepalives
+        }
+      }
+      return envelopes;
+    }
+
+    try {
+      const parsed = JSON.parse(text) as JsonRpcEnvelope | JsonRpcEnvelope[];
+      return Array.isArray(parsed) ? parsed : [parsed];
+    } catch {
+      return [];
+    }
+  }
+
+  private async postRaw(body: unknown, timeoutMs = 30_000): Promise<JsonRpcEnvelope[]> {
+    const res = await fetch(this.endpoint, {
+      method: "POST",
+      headers: this.buildHeaders(),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const sid = res.headers.get("mcp-session-id");
+    if (sid) this.sessionId = sid;
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new T3McpError(
+        `T3 MCP HTTP ${res.status}: ${errBody.slice(0, 300) || res.statusText}`,
+        res.status,
+      );
+    }
+
+    const envelopes = await this.parseResponsePayloads(res);
+    for (const env of envelopes) {
+      if (env.result && typeof env.result === "object" && "protocolVersion" in env.result) {
+        const pv = (env.result as { protocolVersion?: unknown }).protocolVersion;
+        if (typeof pv === "string" && pv.length > 0) this.protocolVersion = pv;
+      }
+      // Respond to server ping if received inline
+      if (env.id !== undefined && typeof env.method === "string") {
+        const reply =
+          env.method === "ping"
+            ? { jsonrpc: "2.0", id: env.id, result: {} }
+            : { jsonrpc: "2.0", id: env.id, error: { code: -32601, message: "Method not found" } };
+        void this.postRaw(reply, 5000).catch(() => {});
+      }
+    }
+    return envelopes;
+  }
+
+  private async ensureInitialized(): Promise<void> {
+    if (this.initialized) return;
+    if (this.initializingPromise) return this.initializingPromise;
+
+    this.initializingPromise = (async () => {
+      this.sessionId = null;
+      this.protocolVersion = null;
+      const initId = `duet-init-${this.nextId++}`;
+      const responses = await this.postRaw({
+        jsonrpc: "2.0",
+        id: initId,
+        method: "initialize",
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: "duet-for-t3", version: "0.1.0" },
+        },
+      });
+      const env = responses.find((r) => r.id === initId) ?? responses[0];
+      if (!env || env.error) {
+        throw new T3McpError(
+          `T3 MCP initialize failed: ${env?.error?.message ?? "No initialize response"}`,
+          undefined,
+          env?.error?.code,
+        );
+      }
+      await this.postRaw({ jsonrpc: "2.0", method: "notifications/initialized" });
+      this.initialized = true;
+    })().finally(() => {
+      this.initializingPromise = null;
+    });
+
+    return this.initializingPromise;
+  }
+
+  async callTool<T = unknown>(
+    name: string,
+    args: Record<string, unknown> = {},
+    timeoutMs = 30_000,
+    retryOnSessionError = true,
+  ): Promise<T> {
+    await this.ensureInitialized();
+    const id = `duet-${this.nextId++}`;
+
+    try {
+      const responses = await this.postRaw(
+        {
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name, arguments: args },
+        },
+        timeoutMs,
+      );
+      const env = responses.find((r) => r.id === id) ?? responses[responses.length - 1];
+      if (!env) {
+        throw new T3McpError(`T3 MCP tool ${name} returned empty response`);
+      }
+      if (env.error) {
+        throw new T3McpError(
+          `T3 MCP tool ${name} RPC error: ${env.error.message}`,
+          undefined,
+          env.error.code,
+        );
+      }
+
+      const callResult = (env.result ?? {}) as CallToolResult;
+      if (callResult.isError) {
+        const text = callResult.content?.find((c) => typeof c.text === "string")?.text ?? "Unknown MCP tool error";
+        let detail = text;
+        try {
+          const parsedErr = JSON.parse(text) as { message?: string };
+          if (parsedErr.message) detail = parsedErr.message;
+        } catch {
+          // keep raw text
+        }
+        throw new T3McpError(detail);
+      }
+
+      if (callResult.structuredContent !== undefined) {
+        return callResult.structuredContent as T;
+      }
+
+      const textPart = callResult.content?.find((c) => typeof c.text === "string")?.text;
+      if (textPart) {
+        try {
+          return JSON.parse(textPart) as T;
+        } catch {
+          return textPart as unknown as T;
+        }
+      }
+      return callResult as unknown as T;
+    } catch (err) {
+      if (
+        retryOnSessionError &&
+        err instanceof T3McpError &&
+        (err.status === 404 || err.status === 400 || err.message.toLowerCase().includes("session"))
+      ) {
+        this.initialized = false;
+        this.sessionId = null;
+        return this.callTool<T>(name, args, timeoutMs, false);
+      }
+      throw err;
+    }
+  }
+
+  async close(): Promise<void> {
+    if (!this.sessionId) return;
+    try {
+      await fetch(this.endpoint, {
+        method: "DELETE",
+        headers: this.buildHeaders(),
+        signal: AbortSignal.timeout(3000),
+      });
+    } catch {
+      // ignore
+    } finally {
+      this.sessionId = null;
+      this.initialized = false;
+    }
+  }
+
+  // ============================================================
+  // Typed High-Level T3 Code Orchestration Operations
+  // ============================================================
+
+  async readEnvironment(): Promise<Record<string, unknown>> {
+    return this.callTool<Record<string, unknown>>("t3_environment_read", {});
+  }
+
+  async listEnvironmentLinks(): Promise<T3LinkedEnvironment[]> {
+    try {
+      const raw = await this.callTool<Record<string, unknown>>("t3_environment_links", {});
+      const list = (raw.links ?? raw.environments ?? []) as Array<Record<string, unknown>>;
+      return list.map((item) => ({
+        environmentId: String(item.environmentId ?? item.id ?? ""),
+        label: String(item.label ?? item.name ?? "Linked Machine"),
+        reachable: Boolean(item.reachable ?? item.online ?? true),
+        lastError: typeof item.lastError === "string" ? item.lastError : null,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async listProjects(environmentId?: string): Promise<T3Project[]> {
+    const projects: T3Project[] = [];
+    let cursor: number | null = 0;
+    let guard = 0;
+    while (cursor !== null && guard < 10) {
+      guard++;
+      const res: {
+        projects?: Array<Record<string, unknown>>;
+        nextCursor?: number | null;
+      } = await this.callTool("t3_project_list", {
+        cursor,
+        limit: 100,
+        ...(environmentId ? { environmentId } : {}),
+      });
+      for (const p of res.projects ?? []) {
+        projects.push({
+          id: String(p.id ?? p.projectId ?? ""),
+          title: String(p.title ?? p.name ?? "Untitled Project"),
+          workspaceRoot: String(p.workspaceRoot ?? ""),
+          defaultModelSelection: p.defaultModelSelection as T3Project["defaultModelSelection"],
+        });
+      }
+      cursor = res.nextCursor ?? null;
+    }
+    return projects;
+  }
+
+  async listThreads(opts: {
+    projectId?: string;
+    allProjects?: boolean;
+    limit?: number;
+    environmentId?: string;
+  } = {}): Promise<T3Thread[]> {
+    const args: Record<string, unknown> = {
+      limit: opts.limit ?? 80,
+    };
+    if (opts.projectId) {
+      args.projectId = opts.projectId;
+    } else {
+      args.allProjects = opts.allProjects ?? true;
+    }
+    if (opts.environmentId) args.environmentId = opts.environmentId;
+
+    const res = await this.callTool<{
+      threads?: Array<Record<string, unknown>>;
+    }>("t3_thread_list", args);
+
+    return (res.threads ?? []).map((t) => normalizeThread(t));
+  }
+
+  async readThread(
+    threadId: string,
+    opts: {
+      view?: "messages" | "activity";
+      limit?: number;
+      afterPosition?: number;
+      maxCharsPerItem?: number;
+      environmentId?: string;
+    } = {},
+  ): Promise<{
+    thread: T3Thread;
+    items: T3TimelineItem[];
+    nextPosition: number | null;
+    runs: Array<Record<string, unknown>>;
+    raw: Record<string, unknown>;
+  }> {
+    const args: Record<string, unknown> = {
+      threadId,
+      view: opts.view ?? "messages",
+      limit: opts.limit ?? 50,
+      maxCharsPerItem: opts.maxCharsPerItem ?? 20_000,
+    };
+    if (opts.afterPosition !== undefined) args.afterPosition = opts.afterPosition;
+    if (opts.environmentId) args.environmentId = opts.environmentId;
+
+    const raw = await this.callTool<Record<string, unknown>>("t3_thread_read", args);
+    const threadObj = (raw.thread ?? raw) as Record<string, unknown>;
+    const rawItems = (raw.items ?? raw.timeline ?? []) as Array<Record<string, unknown>>;
+    const items = rawItems.map((it) => normalizeTimelineItem(it));
+    const runs = (raw.recentRuns ?? raw.runs ?? []) as Array<Record<string, unknown>>;
+
+    return {
+      thread: normalizeThread({ ...threadObj, threadId: threadObj.threadId ?? threadId }),
+      items,
+      nextPosition: typeof raw.nextPosition === "number" ? raw.nextPosition : null,
+      runs,
+      raw,
+    };
+  }
+
+  async launchThread(params: {
+    title: string;
+    projectId?: string;
+    scratch?: boolean;
+    message?: string;
+    modelSelection?: {
+      provider?: string;
+      instanceId?: string;
+      model: string;
+      options?: Record<string, unknown>;
+    };
+    runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+    interactionMode?: "default" | "plan";
+    workspaceStrategy?: {
+      type: "root" | "existing_worktree" | "worktree";
+      baseRef?: string;
+      branch?: string;
+      startFromOrigin?: boolean;
+      worktreePath?: string;
+    };
+    clientRequestId?: string;
+    environmentId?: string;
+  }): Promise<{ threadId: string; projectId: string | null; runId: string | null; link?: string }> {
+    const args: Record<string, unknown> = {
+      title: params.title,
+    };
+    if (params.projectId) args.projectId = params.projectId;
+    if (params.scratch) args.scratch = true;
+    if (params.message) args.message = params.message;
+    if (params.modelSelection) args.modelSelection = params.modelSelection;
+    if (params.runtimeMode) args.runtimeMode = params.runtimeMode;
+    if (params.interactionMode) args.interactionMode = params.interactionMode;
+    if (params.workspaceStrategy) args.workspaceStrategy = params.workspaceStrategy;
+    if (params.clientRequestId) args.clientRequestId = params.clientRequestId;
+    if (params.environmentId) args.environmentId = params.environmentId;
+
+    const res = await this.callTool<Record<string, unknown>>("t3_thread_launch", args, 45_000);
+    return {
+      threadId: String(res.threadId ?? ""),
+      projectId: typeof res.projectId === "string" ? res.projectId : null,
+      runId: typeof res.runId === "string" ? res.runId : null,
+      link: typeof res.link === "string" ? res.link : undefined,
+    };
+  }
+
+  async sendMessage(
+    threadId: string,
+    message: string,
+    opts: { freshSession?: boolean; environmentId?: string; clientRequestId?: string } = {},
+  ): Promise<Record<string, unknown>> {
+    const args: Record<string, unknown> = {
+      threadId,
+      message,
+    };
+    if (opts.freshSession) args.freshSession = true;
+    if (opts.environmentId) args.environmentId = opts.environmentId;
+    if (opts.clientRequestId) args.clientRequestId = opts.clientRequestId;
+    return this.callTool<Record<string, unknown>>("t3_thread_send", args, 30_000);
+  }
+
+  async interruptThread(threadId: string, reason?: string, environmentId?: string): Promise<unknown> {
+    return this.callTool("t3_thread_interrupt", {
+      threadId,
+      stop: true,
+      ...(reason ? { reason } : {}),
+      ...(environmentId ? { environmentId } : {}),
+    });
+  }
+
+  async configureThread(
+    threadId: string,
+    modelSelection?: {
+      provider?: string;
+      instanceId?: string;
+      model: string;
+      options?: Record<string, unknown>;
+    },
+    environmentId?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.callTool<Record<string, unknown>>("t3_thread_configure", {
+      threadId,
+      ...(modelSelection ? { modelSelection } : {}),
+      ...(environmentId ? { environmentId } : {}),
+    });
+  }
+
+  async renameThread(threadId: string, title: string, environmentId?: string): Promise<unknown> {
+    return this.callTool("t3_thread_update", {
+      threadId,
+      action: "rename",
+      title,
+      ...(environmentId ? { environmentId } : {}),
+    });
+  }
+
+  async listPendingRequests(threadId: string, environmentId?: string): Promise<T3PendingRequest[]> {
+    try {
+      const res = await this.callTool<Record<string, unknown>>("t3_pending_request", {
+        action: "list",
+        threadId,
+        ...(environmentId ? { environmentId } : {}),
+      });
+      const list = (res.requests ?? res.pendingRequests ?? res.items ?? []) as Array<Record<string, unknown>>;
+      const detailed: T3PendingRequest[] = [];
+      for (const entry of list) {
+        const requestId = String(entry.requestId ?? entry.id ?? "");
+        if (!requestId) continue;
+        try {
+          const full = await this.callTool<Record<string, unknown>>("t3_pending_request", {
+            action: "read",
+            threadId,
+            requestId,
+            ...(environmentId ? { environmentId } : {}),
+          });
+          detailed.push(normalizePendingRequest(threadId, requestId, full));
+        } catch {
+          detailed.push(normalizePendingRequest(threadId, requestId, entry));
+        }
+      }
+      return detailed;
+    } catch {
+      return [];
+    }
+  }
+
+  async respondPendingRequest(
+    threadId: string,
+    requestId: string,
+    answers: Record<string, unknown>,
+    environmentId?: string,
+  ): Promise<unknown> {
+    return this.callTool("t3_pending_request", {
+      action: "respond",
+      threadId,
+      requestId,
+      answers,
+      ...(environmentId ? { environmentId } : {}),
+    });
+  }
+
+  async getCapabilities(search?: string, environmentId?: string): Promise<T3ProviderCapability[]> {
+    const res = await this.callTool<Record<string, unknown>>("orchestrator_capabilities", {
+      ...(search ? { search } : {}),
+      ...(environmentId ? { environmentId } : {}),
+    });
+    const rawProviders = (res.providers ?? res.instances ?? []) as Array<Record<string, unknown>>;
+    return rawProviders.map((p) => {
+      const rawModels = (p.models ?? []) as Array<Record<string, unknown> | string>;
+      return {
+        provider: String(p.driverKind ?? p.provider ?? p.kind ?? "unknown"),
+        instanceId: String(p.providerInstanceId ?? p.instanceId ?? p.id ?? p.driverKind ?? "unknown"),
+        label:
+          typeof p.displayName === "string"
+            ? p.displayName
+            : typeof p.label === "string"
+              ? p.label
+              : typeof p.name === "string"
+                ? p.name
+                : String(p.providerInstanceId ?? p.driverKind ?? "Provider"),
+        status: typeof p.status === "string" ? p.status : undefined,
+        models: rawModels.map((m) =>
+          typeof m === "string"
+            ? { slug: m, name: m }
+            : {
+                slug: String(m.id ?? m.slug ?? m.model ?? ""),
+                name: typeof m.label === "string" ? m.label : typeof m.name === "string" ? m.name : String(m.id ?? m.slug ?? ""),
+                supportsThinking: Array.isArray(m.options) && m.options.some((o: any) => /effort|think|reason/i.test(String(o?.id ?? ""))),
+              },
+        ),
+      };
+    });
+  }
+
+  async listScheduledTasks(projectId?: string, environmentId?: string): Promise<T3ScheduledTask[]> {
+    try {
+      const res = await this.callTool<Record<string, unknown>>("list_scheduled_tasks", {
+        ...(projectId ? { projectId } : {}),
+        ...(environmentId ? { environmentId } : {}),
+      });
+      const list = (res.tasks ?? res.scheduledTasks ?? []) as Array<Record<string, unknown>>;
+      return list.map((t) => ({
+        id: String(t.id ?? t.scheduledTaskId ?? ""),
+        title: typeof t.title === "string" ? t.title : undefined,
+        prompt: String(t.prompt ?? ""),
+        projectId: typeof t.projectId === "string" ? t.projectId : undefined,
+        enabled: t.enabled !== false,
+        schedule: t.schedule as T3ScheduledTask["schedule"],
+        nextRunAt: typeof t.nextRunAt === "string" ? t.nextRunAt : null,
+        lastRunAt: typeof t.lastRunAt === "string" ? t.lastRunAt : null,
+        webhookUrl: typeof t.webhookUrl === "string" ? t.webhookUrl : null,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async scheduleTask(params: {
+    title?: string;
+    prompt: string;
+    projectId?: string;
+    schedule: Record<string, unknown>;
+    enabled?: boolean;
+    scheduledTaskId?: string;
+    freshSession?: boolean;
+    bindToCurrentThread?: boolean;
+    environmentId?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.callTool<Record<string, unknown>>("schedule_task", params);
+  }
+
+  async deleteScheduledTask(scheduledTaskId: string, environmentId?: string): Promise<unknown> {
+    return this.callTool("delete_scheduled_task", {
+      scheduledTaskId,
+      ...(environmentId ? { environmentId } : {}),
+    });
+  }
+
+  async runScheduledTaskNow(taskId: string, environmentId?: string): Promise<unknown> {
+    return this.callTool("run_scheduled_task_now", {
+      taskId,
+      ...(environmentId ? { environmentId } : {}),
+    });
+  }
+
+  async listWorktrees(threadId: string, environmentId?: string): Promise<Record<string, unknown>> {
+    return this.callTool<Record<string, unknown>>("t3_worktree_list", {
+      threadId,
+      ...(environmentId ? { environmentId } : {}),
+    });
+  }
+}
+
+// ============================================================
+// Normalization Helpers (resilient across T3 Code versions)
+// ============================================================
+
+function normalizeThread(t: Record<string, unknown>): T3Thread {
+  const prs = Array.isArray(t.pullRequests)
+    ? (t.pullRequests as Array<Record<string, unknown>>).map((pr) => ({
+        host: typeof pr.host === "string" ? pr.host : undefined,
+        repository: typeof pr.repository === "string" ? pr.repository : undefined,
+        number: Number(pr.number ?? 0),
+        title: typeof pr.title === "string" ? pr.title : undefined,
+        url: typeof pr.url === "string" ? pr.url : undefined,
+        state: typeof pr.state === "string" ? pr.state : undefined,
+        checksState: typeof pr.checksState === "string" ? pr.checksState : undefined,
+      }))
+    : [];
+
+  return {
+    threadId: String(t.threadId ?? t.id ?? ""),
+    projectId: typeof t.projectId === "string" ? t.projectId : null,
+    title: String(t.title ?? "Untitled Session"),
+    link: typeof t.link === "string" ? t.link : undefined,
+    status: String(t.status ?? "idle"),
+    latestRunId: typeof t.latestRunId === "string" ? t.latestRunId : null,
+    providerInstanceId:
+      typeof t.providerInstanceId === "string"
+        ? t.providerInstanceId
+        : typeof (t.modelSelection as Record<string, unknown> | undefined)?.instanceId === "string"
+          ? String((t.modelSelection as Record<string, unknown>).instanceId)
+          : null,
+    model:
+      typeof t.model === "string"
+        ? t.model
+        : typeof (t.modelSelection as Record<string, unknown> | undefined)?.model === "string"
+          ? String((t.modelSelection as Record<string, unknown>).model)
+          : null,
+    runtimeMode: typeof t.runtimeMode === "string" ? t.runtimeMode : null,
+    interactionMode: typeof t.interactionMode === "string" ? t.interactionMode : null,
+    branch: typeof t.branch === "string" ? t.branch : null,
+    worktreePath: typeof t.worktreePath === "string" ? t.worktreePath : null,
+    settled: Boolean(t.settled),
+    snoozed: Boolean(t.snoozed),
+    parentThreadId: typeof t.parentThreadId === "string" ? t.parentThreadId : null,
+    itemCount: typeof t.itemCount === "number" ? t.itemCount : undefined,
+    pullRequests: prs,
+    createdAt: typeof t.createdAt === "string" ? t.createdAt : undefined,
+    updatedAt: typeof t.updatedAt === "string" ? t.updatedAt : undefined,
+  };
+}
+
+function normalizeTimelineItem(it: Record<string, unknown>): T3TimelineItem {
+  const kind = String(it.type ?? it.kind ?? "");
+  let role = typeof it.role === "string" ? it.role : undefined;
+  if (!role) {
+    if (kind === "user_message" || kind.includes("user")) role = "user";
+    else if (kind === "assistant_message" || kind.includes("assistant") || kind.includes("plan")) role = "assistant";
+    else role = "activity";
+  }
+
+  let text = "";
+  if (typeof it.text === "string") text = it.text;
+  else if (typeof it.content === "string") text = it.content;
+  else if (typeof it.markdown === "string") text = it.markdown;
+  else if (typeof it.summary === "string") text = it.summary;
+  else if (typeof it.detail === "string") text = it.detail;
+
+  return {
+    itemId: typeof it.itemId === "string" ? it.itemId : typeof it.id === "string" ? it.id : undefined,
+    position: typeof it.position === "number" ? it.position : undefined,
+    kind,
+    type: typeof it.type === "string" ? it.type : undefined,
+    role,
+    text,
+    title: typeof it.title === "string" ? it.title : undefined,
+    toolName:
+      typeof it.toolName === "string"
+        ? it.toolName
+        : typeof it.tool === "string"
+          ? it.tool
+          : undefined,
+    status: typeof it.status === "string" ? it.status : undefined,
+    createdAt:
+      typeof it.createdAt === "string"
+        ? it.createdAt
+        : typeof it.updatedAt === "string"
+          ? it.updatedAt
+          : undefined,
+    raw: it,
+  };
+}
+
+function normalizePendingRequest(
+  threadId: string,
+  requestId: string,
+  raw: Record<string, unknown>,
+): T3PendingRequest {
+  const requestObj = (raw.request ?? raw) as Record<string, unknown>;
+  const rawQuestions = (requestObj.questions ?? raw.questions ?? []) as Array<Record<string, unknown>>;
+  const questions: T3PendingQuestion[] = rawQuestions.map((q, idx) => ({
+    id: String(q.id ?? q.header ?? `q-${idx}`),
+    header: typeof q.header === "string" ? q.header : undefined,
+    question: String(q.question ?? q.prompt ?? q.text ?? "Question"),
+    multiSelect: Boolean(q.multiSelect ?? q.multi_select),
+    options: Array.isArray(q.options)
+      ? (q.options as Array<Record<string, unknown> | string>).map((opt) =>
+          typeof opt === "string"
+            ? { label: opt }
+            : {
+                label: String(opt.label ?? opt.value ?? ""),
+                description: typeof opt.description === "string" ? opt.description : undefined,
+              },
+        )
+      : undefined,
+  }));
+
+  return {
+    requestId,
+    threadId,
+    kind: typeof requestObj.kind === "string" ? requestObj.kind : "question",
+    title:
+      typeof requestObj.title === "string"
+        ? requestObj.title
+        : questions[0]?.header || "Session needs your input",
+    message:
+      typeof requestObj.message === "string"
+        ? requestObj.message
+        : questions[0]?.question || "A T3 Code session paused to ask you a question.",
+    questions: questions.length > 0 ? questions : undefined,
+    raw,
+    createdAt: typeof requestObj.createdAt === "string" ? requestObj.createdAt : new Date().toISOString(),
+  };
+}

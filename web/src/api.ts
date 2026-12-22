@@ -1,0 +1,213 @@
+import type {
+  DuetSettings,
+  DuetWorkspaceSnapshot,
+  MakeArtifact,
+  MakeArtifactType,
+  StandingRule,
+  T3PendingRequest,
+  T3Thread,
+  T3TimelineItem,
+} from "../../server/src/types";
+
+export interface ToastNotice {
+  id: string;
+  title: string;
+  body?: string;
+  tone: "info" | "success" | "warning" | "error";
+}
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),
+  connectLocal: () => req<DuetWorkspaceSnapshot>("/api/connection/local", { method: "POST" }),
+  connectRemote: (origin: string, pairingCode: string, access = "full-access") =>
+    req<DuetWorkspaceSnapshot>("/api/connection/remote", {
+      method: "POST",
+      body: JSON.stringify({ origin, pairingCode, access }),
+    }),
+  disconnect: () => req<DuetWorkspaceSnapshot>("/api/connection/disconnect", { method: "POST" }),
+  syncNow: () => req<DuetWorkspaceSnapshot>("/api/sync", { method: "POST" }),
+
+  updateSettings: (patch: Partial<DuetSettings>) =>
+    req<DuetWorkspaceSnapshot>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
+
+  setCoordinatorModel: (providerInstanceId: string, model: string) =>
+    req<DuetWorkspaceSnapshot>("/api/coordinator/model", {
+      method: "POST",
+      body: JSON.stringify({ providerInstanceId, model }),
+    }),
+
+  bindCoordinatorThread: (threadId: string | null) =>
+    req<DuetWorkspaceSnapshot>("/api/coordinator/bind", {
+      method: "POST",
+      body: JSON.stringify({ threadId }),
+    }),
+
+  interruptCoordinator: () => req<{ ok: boolean }>("/api/coordinator/interrupt", { method: "POST" }),
+
+  sendChat: (channelId: string, content: string, source: "chat" | "voice" = "chat") =>
+    req<{ accepted: boolean }>("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({ channelId, content, source }),
+    }),
+
+  runMorningBrief: () => req<{ accepted: boolean }>("/api/proactive/morning-brief", { method: "POST" }),
+  runCheckIn: () => req<{ accepted: boolean }>("/api/proactive/checkin", { method: "POST" }),
+
+  resolveCard: (
+    cardId: string,
+    decision: "allow_once" | "always_allow" | "deny" | "respond",
+    answers?: Record<string, unknown>,
+    ruleName?: string,
+  ) =>
+    req<{ card: unknown }>(`/api/cards/${encodeURIComponent(cardId)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ decision, answers, ruleName }),
+    }),
+
+  createGroup: (name: string) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/groups", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  toggleGroup: (groupId: string) =>
+    req<DuetWorkspaceSnapshot>(`/api/groups/${encodeURIComponent(groupId)}/toggle`, { method: "POST" }),
+
+  createChannel: (payload: {
+    name: string;
+    icon?: string;
+    description?: string;
+    groupId?: string | null;
+    linkedProjectId?: string | null;
+    systemInstructions?: string;
+  }) =>
+    req<{ channel: { id: string }; snapshot: DuetWorkspaceSnapshot }>("/api/channels", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  markChannelRead: (channelId: string) =>
+    req<DuetWorkspaceSnapshot>(`/api/channels/${encodeURIComponent(channelId)}/read`, { method: "POST" }),
+  deleteChannel: (channelId: string) =>
+    req<DuetWorkspaceSnapshot>(`/api/channels/${encodeURIComponent(channelId)}`, { method: "DELETE" }),
+
+  createArtifact: (payload: {
+    title: string;
+    type: MakeArtifactType;
+    content?: string;
+    summary?: string;
+    pinnedToSidebar?: boolean;
+    generatePrompt?: string;
+  }) =>
+    req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>("/api/artifacts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateArtifact: (id: string, patch: Partial<MakeArtifact>) =>
+    req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>(
+      `/api/artifacts/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+  deleteArtifact: (id: string) =>
+    req<DuetWorkspaceSnapshot>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  addRule: (rule: Omit<StandingRule, "id" | "createdAt">) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/rules", { method: "POST", body: JSON.stringify(rule) }),
+  updateRule: (id: string, patch: Partial<StandingRule>) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/rules/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteRule: (id: string) =>
+    req<DuetWorkspaceSnapshot>(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  addMemory: (category: "preference" | "project" | "workflow" | "fact", content: string) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/memories", {
+      method: "POST",
+      body: JSON.stringify({ category, content }),
+    }),
+  deleteMemory: (id: string) =>
+    req<DuetWorkspaceSnapshot>(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  getThreadDetail: (threadId: string, view: "messages" | "activity" = "messages") =>
+    req<{
+      thread: T3Thread;
+      items: T3TimelineItem[];
+      runs: Array<Record<string, unknown>>;
+      pendingRequests: T3PendingRequest[];
+    }>(`/api/t3/threads/${encodeURIComponent(threadId)}?view=${view}`),
+
+  launchThread: (payload: {
+    title: string;
+    projectId?: string;
+    scratch?: boolean;
+    message?: string;
+    modelSelection?: { instanceId?: string; provider?: string; model: string };
+    runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+    interactionMode?: "default" | "plan";
+    workspaceStrategy?: {
+      type: "root" | "worktree";
+      baseRef?: string;
+      branch?: string;
+      startFromOrigin?: boolean;
+    };
+  }) =>
+    req<{ launched: { threadId: string }; snapshot: DuetWorkspaceSnapshot }>("/api/t3/threads/launch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  sendToThread: (threadId: string, message: string, freshSession = false) =>
+    req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/send`, {
+      method: "POST",
+      body: JSON.stringify({ message, freshSession }),
+    }),
+
+  interruptThread: (threadId: string, reason?: string) =>
+    req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/interrupt`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+
+  configureThread: (threadId: string, modelSelection: { instanceId?: string; provider?: string; model: string }) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/t3/threads/${encodeURIComponent(threadId)}/configure`, {
+      method: "POST",
+      body: JSON.stringify(modelSelection),
+    }),
+
+  respondPendingRequest: (threadId: string, requestId: string, answers: Record<string, unknown>) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>(
+      `/api/t3/threads/${encodeURIComponent(threadId)}/requests/${encodeURIComponent(requestId)}/respond`,
+      { method: "POST", body: JSON.stringify({ answers }) },
+    ),
+
+  createScheduledTask: (payload: {
+    title?: string;
+    prompt: string;
+    projectId?: string;
+    schedule: Record<string, unknown>;
+    enabled?: boolean;
+  }) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/t3/scheduled-tasks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteScheduledTask: (id: string) =>
+    req<DuetWorkspaceSnapshot>(`/api/t3/scheduled-tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  runScheduledTaskNow: (id: string) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/t3/scheduled-tasks/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+    }),
+};

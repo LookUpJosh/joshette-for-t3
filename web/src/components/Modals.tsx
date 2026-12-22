@@ -1,0 +1,1889 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bell,
+  Brain,
+  Check,
+  CheckSquare,
+  Cpu,
+  FileText,
+  FolderGit2,
+  GitBranch,
+  Globe,
+  Hash,
+  Layers,
+  Link2,
+  Loader2,
+  Moon,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Terminal,
+  Trash2,
+  Unplug,
+  Wifi,
+  X,
+} from "lucide-react";
+import type {
+  DuetApprovalAction,
+  DuetSettings,
+  DuetWorkspaceSnapshot,
+  StandingRule,
+} from "../../../server/src/types";
+import type { ActiveNav } from "./Sidebar";
+
+export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memory";
+
+/* ============================================================================
+ * Shared Modal Shell
+ * ========================================================================== */
+
+const ModalShell: React.FC<{
+  title: string;
+  subtitle?: string;
+  maxWidthClass?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}> = ({ title, subtitle, maxWidthClass = "max-w-xl", onClose, children }) => {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: "rgba(18, 16, 14, 0.55)", backdropFilter: "blur(3px)" }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className={`flex max-h-[88vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl border shadow-2xl`}
+        style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
+      >
+        <div
+          className="flex items-start justify-between gap-3 border-b px-5 py-4"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <div>
+            <h2 className="font-serif-duet text-xl font-medium tracking-tight">{title}</h2>
+            {subtitle && (
+              <p className="mt-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                {subtitle}
+              </p>
+            )}
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1.5 transition hover:opacity-75"
+            style={{ color: "var(--text-muted)" }}
+            aria-label="Close"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto">{children}</div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * 1. New T3 Session Modal
+ * ========================================================================== */
+
+interface NewSessionModalProps {
+  snapshot: DuetWorkspaceSnapshot;
+  defaultProjectId?: string | null;
+  onClose: () => void;
+  onLaunch: (payload: {
+    title: string;
+    projectId?: string;
+    scratch?: boolean;
+    message?: string;
+    modelSelection?: { instanceId?: string; provider?: string; model: string };
+    runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+    interactionMode?: "default" | "plan";
+    workspaceStrategy?: {
+      type: "root" | "worktree";
+      baseRef?: string;
+      branch?: string;
+      startFromOrigin?: boolean;
+    };
+  }) => Promise<void>;
+}
+
+export const NewSessionModal: React.FC<NewSessionModalProps> = ({
+  snapshot,
+  defaultProjectId,
+  onClose,
+  onLaunch,
+}) => {
+  const [projectId, setProjectId] = useState<string>(
+    defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__",
+  );
+  const [title, setTitle] = useState("");
+  const [message, setMessage] = useState("");
+  const [providerKey, setProviderKey] = useState<string>(
+    snapshot.t3.capabilities[0]?.instanceId ?? "",
+  );
+  const [modelSlug, setModelSlug] = useState<string>(
+    snapshot.t3.capabilities[0]?.models[0]?.slug ?? "",
+  );
+  const [workspaceType, setWorkspaceType] = useState<"root" | "worktree">("root");
+  const [baseRef, setBaseRef] = useState("origin/main");
+  const [branch, setBranch] = useState("");
+  const [runtimeMode, setRuntimeMode] = useState<
+    "approval-required" | "auto-accept-edits" | "auto" | "full-access"
+  >("auto");
+  const [interactionMode, setInteractionMode] = useState<"default" | "plan">("default");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const selectedProvider = snapshot.t3.capabilities.find((c) => c.instanceId === providerKey);
+
+  useEffect(() => {
+    if (selectedProvider && !selectedProvider.models.some((m) => m.slug === modelSlug)) {
+      setModelSlug(selectedProvider.models[0]?.slug ?? "");
+    }
+  }, [providerKey, selectedProvider, modelSlug]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      setError("Please enter a session title.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const isScratch = projectId === "__scratch__" || !projectId;
+      await onLaunch({
+        title: title.trim(),
+        projectId: isScratch ? undefined : projectId,
+        scratch: isScratch,
+        message: message.trim() || undefined,
+        modelSelection:
+          modelSlug && selectedProvider
+            ? {
+                instanceId: selectedProvider.instanceId,
+                provider: selectedProvider.provider,
+                model: modelSlug,
+              }
+            : undefined,
+        runtimeMode,
+        interactionMode,
+        workspaceStrategy:
+          !isScratch && workspaceType === "worktree"
+            ? {
+                type: "worktree",
+                baseRef: baseRef.trim() || undefined,
+                branch: branch.trim() || undefined,
+                startFromOrigin: true,
+              }
+            : { type: "root" },
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title="Launch T3 Code Session"
+      subtitle="Spin up an agent session across any provider & model configured in T3 Code."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4 p-5 text-sm">
+        {error && (
+          <div
+            className="rounded-xl border px-3 py-2 text-xs"
+            style={{
+              background: "var(--err-soft)",
+              borderColor: "var(--err)",
+              color: "var(--err)",
+            }}
+          >
+            {error}
+          </div>
+        )}
+
+        <div>
+          <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+            Project
+          </label>
+          <select
+            value={projectId}
+            onChange={(e) => setProjectId(e.target.value)}
+            className="w-full rounded-xl border px-3 py-2 text-sm outline-none"
+            style={{
+              background: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            {snapshot.t3.projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title} — {p.workspaceRoot}
+              </option>
+            ))}
+            <option value="__scratch__">Scratchpad (No project directory)</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+            Session Title
+          </label>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g. Fix flaky auth refresh tests"
+            className="w-full rounded-xl border px-3 py-2 text-sm outline-none"
+            style={{
+              background: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+            autoFocus
+          />
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+            Initial Prompt (optional)
+          </label>
+          <textarea
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            rows={4}
+            placeholder="Describe the goal, constraints, or tests to run..."
+            className="w-full resize-none rounded-xl border px-3 py-2 text-sm outline-none"
+            style={{
+              background: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+              Provider
+            </label>
+            <select
+              value={providerKey}
+              onChange={(e) => setProviderKey(e.target.value)}
+              className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+              style={{
+                background: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              {snapshot.t3.capabilities.length === 0 && <option value="">Default T3 provider</option>}
+              {snapshot.t3.capabilities.map((cap) => (
+                <option key={cap.instanceId} value={cap.instanceId}>
+                  {cap.label || cap.provider} ({cap.provider})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+              Model
+            </label>
+            <select
+              value={modelSlug}
+              onChange={(e) => setModelSlug(e.target.value)}
+              className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+              style={{
+                background: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              {!selectedProvider?.models.length && <option value="">Default model</option>}
+              {selectedProvider?.models.map((m) => (
+                <option key={m.slug} value={m.slug}>
+                  {m.name || m.slug}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+              Runtime Autonomy
+            </label>
+            <select
+              value={runtimeMode}
+              onChange={(e) =>
+                setRuntimeMode(
+                  e.target.value as "approval-required" | "auto-accept-edits" | "auto" | "full-access",
+                )
+              }
+              className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+              style={{
+                background: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <option value="auto">Auto (Standard T3 autonomy)</option>
+              <option value="full-access">Full Access (Unrestricted tools)</option>
+              <option value="auto-accept-edits">Auto-Accept Edits</option>
+              <option value="approval-required">Approval Required</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+              Interaction Mode
+            </label>
+            <select
+              value={interactionMode}
+              onChange={(e) => setInteractionMode(e.target.value as "default" | "plan")}
+              className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+              style={{
+                background: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <option value="default">Default (Execute directly)</option>
+              <option value="plan">Plan First</option>
+            </select>
+          </div>
+        </div>
+
+        {projectId !== "__scratch__" && (
+          <div
+            className="rounded-xl border p-3"
+            style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium">
+                <GitBranch className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                Workspace Strategy
+              </div>
+              <div className="flex items-center gap-1 rounded-lg border p-0.5 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceType("root")}
+                  className="rounded-md px-2.5 py-1 transition"
+                  style={{
+                    background: workspaceType === "root" ? "var(--bg-surface)" : "transparent",
+                    color: workspaceType === "root" ? "var(--text-primary)" : "var(--text-muted)",
+                  }}
+                >
+                  Project Root
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceType("worktree")}
+                  className="rounded-md px-2.5 py-1 transition"
+                  style={{
+                    background: workspaceType === "worktree" ? "var(--bg-surface)" : "transparent",
+                    color: workspaceType === "worktree" ? "var(--text-primary)" : "var(--text-muted)",
+                  }}
+                >
+                  Git Worktree
+                </button>
+              </div>
+            </div>
+            {workspaceType === "worktree" && (
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={baseRef}
+                  onChange={(e) => setBaseRef(e.target.value)}
+                  placeholder="Base ref (e.g. origin/main)"
+                  className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                  style={{
+                    background: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <input
+                  type="text"
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  placeholder="New branch name (optional)"
+                  className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                  style={{
+                    background: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl border px-4 py-2 text-xs font-medium transition hover:opacity-80"
+            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={busy || !snapshot.connected}
+            className="flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Terminal className="h-3.5 w-3.5" />}
+            Launch Session
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+};
+
+/* ============================================================================
+ * 2. New Channel Modal
+ * ========================================================================== */
+
+interface NewChannelModalProps {
+  snapshot: DuetWorkspaceSnapshot;
+  onClose: () => void;
+  onCreateGroup: (name: string) => Promise<void>;
+  onCreateChannel: (payload: {
+    name: string;
+    icon?: string;
+    description?: string;
+    groupId?: string | null;
+    linkedProjectId?: string | null;
+    systemInstructions?: string;
+  }) => Promise<void>;
+}
+
+const CHANNEL_ICONS = [
+  { key: "hash", label: "General", icon: Hash },
+  { key: "git-branch", label: "Repo", icon: GitBranch },
+  { key: "sparkles", label: "Focus", icon: Sparkles },
+  { key: "sun", label: "Brief", icon: Sun },
+];
+
+export const NewChannelModal: React.FC<NewChannelModalProps> = ({
+  snapshot,
+  onClose,
+  onCreateGroup,
+  onCreateChannel,
+}) => {
+  const [name, setName] = useState("");
+  const [icon, setIcon] = useState("hash");
+  const [groupId, setGroupId] = useState<string>(snapshot.groups[0]?.id ?? "");
+  const [linkedProjectId, setLinkedProjectId] = useState<string>("");
+  const [description, setDescription] = useState("");
+  const [systemInstructions, setSystemInstructions] = useState("");
+  const [newGroupName, setNewGroupName] = useState("");
+  const [addingGroup, setAddingGroup] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const handleAddGroup = async () => {
+    if (!newGroupName.trim()) return;
+    await onCreateGroup(newGroupName.trim());
+    setNewGroupName("");
+    setAddingGroup(false);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      await onCreateChannel({
+        name: name.trim(),
+        icon,
+        description: description.trim() || undefined,
+        groupId: groupId || null,
+        linkedProjectId: linkedProjectId || null,
+        systemInstructions: systemInstructions.trim() || undefined,
+      });
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title="New Duet Channel"
+      subtitle="Create a focused project or topic channel backed by your Chief of Staff."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4 p-5 text-sm">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+              Channel Name
+            </label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. mobile-launch, backend-perf"
+              className="w-full rounded-xl border px-3 py-2 text-sm outline-none"
+              style={{
+                background: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+              autoFocus
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+              Icon
+            </label>
+            <div className="flex items-center gap-1.5">
+              {CHANNEL_ICONS.map((opt) => {
+                const Icon = opt.icon;
+                const active = icon === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setIcon(opt.key)}
+                    title={opt.label}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border transition"
+                    style={{
+                      background: active ? "var(--accent-soft)" : "var(--bg-elevated)",
+                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                      color: active ? "var(--accent)" : "var(--text-muted)",
+                    }}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                Sidebar Group
+              </label>
+              <button
+                type="button"
+                onClick={() => setAddingGroup((v) => !v)}
+                className="text-[11px] font-medium hover:underline"
+                style={{ color: "var(--accent)" }}
+              >
+                + New group
+              </button>
+            </div>
+            <select
+              value={groupId}
+              onChange={(e) => setGroupId(e.target.value)}
+              className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+              style={{
+                background: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <option value="">Ungrouped</option>
+              {snapshot.groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            {addingGroup && (
+              <div className="mt-2 flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  placeholder="Group name"
+                  className="flex-1 rounded-lg border px-2.5 py-1 text-xs outline-none"
+                  style={{
+                    background: "var(--bg-elevated)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddGroup}
+                  className="rounded-lg px-2.5 py-1 text-xs font-medium text-white"
+                  style={{ background: "var(--accent)" }}
+                >
+                  Add
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+              Linked T3 Project (optional)
+            </label>
+            <select
+              value={linkedProjectId}
+              onChange={(e) => setLinkedProjectId(e.target.value)}
+              className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+              style={{
+                background: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <option value="">None (Cross-project)</option>
+              {snapshot.t3.projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+            Description
+          </label>
+          <input
+            type="text"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="What lives in this channel?"
+            className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+            style={{
+              background: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          />
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+            Channel Instructions for Duet (optional)
+          </label>
+          <textarea
+            value={systemInstructions}
+            onChange={(e) => setSystemInstructions(e.target.value)}
+            rows={3}
+            placeholder="e.g. Always launch sessions in isolated worktrees and summarize PR checks first."
+            className="w-full resize-none rounded-xl border px-3 py-2 text-xs outline-none"
+            style={{
+              background: "var(--bg-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl border px-4 py-2 text-xs font-medium"
+            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={busy || !name.trim()}
+            className="flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+            Create Channel
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+};
+
+/* ============================================================================
+ * 3. Settings & Rules Modal
+ * ========================================================================== */
+
+interface SettingsModalProps {
+  snapshot: DuetWorkspaceSnapshot;
+  initialTab: SettingsTab;
+  onClose: () => void;
+  onConnectLocal: () => Promise<void>;
+  onConnectRemote: (origin: string, pairingCode: string) => Promise<void>;
+  onDisconnect: () => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onUpdateSettings: (patch: Partial<DuetSettings>) => Promise<void>;
+  onSetCoordinatorModel: (providerInstanceId: string, model: string) => Promise<void>;
+  onBindCoordinatorThread: (threadId: string | null) => Promise<void>;
+  onAddRule: (rule: Omit<StandingRule, "id" | "createdAt">) => Promise<void>;
+  onUpdateRule: (id: string, patch: Partial<StandingRule>) => Promise<void>;
+  onDeleteRule: (id: string) => Promise<void>;
+  onAddMemory: (category: "preference" | "project" | "workflow" | "fact", content: string) => Promise<void>;
+  onDeleteMemory: (id: string) => Promise<void>;
+  onRunMorningBrief: () => Promise<void>;
+  onRunCheckIn: () => Promise<void>;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  snapshot,
+  initialTab,
+  onClose,
+  onConnectLocal,
+  onConnectRemote,
+  onDisconnect,
+  onSyncNow,
+  onUpdateSettings,
+  onSetCoordinatorModel,
+  onBindCoordinatorThread,
+  onAddRule,
+  onUpdateRule,
+  onDeleteRule,
+  onAddMemory,
+  onDeleteMemory,
+  onRunMorningBrief,
+  onRunCheckIn,
+}) => {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  // Remote connection form
+  const [remoteOrigin, setRemoteOrigin] = useState("");
+  const [pairingCode, setPairingCode] = useState("");
+
+  // Coordinator model selection
+  const [brainProvider, setBrainProvider] = useState(
+    snapshot.coordinator.providerInstanceId || snapshot.t3.capabilities[0]?.instanceId || "",
+  );
+  const [brainModel, setBrainModel] = useState(
+    snapshot.coordinator.model || snapshot.t3.capabilities[0]?.models[0]?.slug || "",
+  );
+  const [bindThreadId, setBindThreadId] = useState(snapshot.coordinator.threadId || "");
+
+  // New rule form
+  const [ruleName, setRuleName] = useState("");
+  const [ruleDesc, setRuleDesc] = useState("");
+  const [ruleActionType, setRuleActionType] = useState<StandingRule["actionType"]>("launch_session");
+  const [rulePattern, setRulePattern] = useState("");
+  const [ruleMode, setRuleMode] = useState<"auto_allow" | "always_ask">("auto_allow");
+
+  // New memory form
+  const [memCategory, setMemCategory] = useState<"preference" | "project" | "workflow" | "fact">("preference");
+  const [memContent, setMemContent] = useState("");
+
+  const selectedBrainCap = snapshot.t3.capabilities.find((c) => c.instanceId === brainProvider);
+
+  useEffect(() => {
+    if (selectedBrainCap && !selectedBrainCap.models.some((m) => m.slug === brainModel)) {
+      setBrainModel(selectedBrainCap.models[0]?.slug ?? "");
+    }
+  }, [brainProvider, selectedBrainCap, brainModel]);
+
+  const runAction = async (key: string, fn: () => Promise<void>) => {
+    setBusy(key);
+    setErr(null);
+    try {
+      await fn();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const navItems: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
+    { id: "connection", label: "T3 Connection", icon: Wifi },
+    { id: "brain", label: "Duet Brain", icon: Cpu },
+    { id: "rules", label: "Standing Rules", icon: ShieldCheck },
+    { id: "proactive", label: "Proactive & Brief", icon: Bell },
+    { id: "memory", label: "Shared Memory", icon: Brain },
+  ];
+
+  return (
+    <ModalShell
+      title="Duet Workspace Settings"
+      subtitle="Attach to T3 Code, configure your Chief of Staff brain, standing rules, and proactive cadence."
+      maxWidthClass="max-w-3xl"
+      onClose={onClose}
+    >
+      <div className="flex min-h-[460px] flex-col sm:flex-row">
+        {/* Left Tabs */}
+        <div
+          className="flex shrink-0 gap-1 overflow-x-auto border-b p-3 sm:w-48 sm:flex-col sm:border-b-0 sm:border-r"
+          style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className="flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs font-medium transition"
+                style={{
+                  background: active ? "var(--bg-surface)" : "transparent",
+                  color: active ? "var(--text-primary)" : "var(--text-muted)",
+                  boxShadow: active ? "0 1px 2px rgba(0,0,0,0.05)" : "none",
+                }}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Right Panel */}
+        <div className="flex-1 space-y-5 p-5 text-sm">
+          {err && (
+            <div
+              className="rounded-xl border px-3 py-2 text-xs"
+              style={{
+                background: "var(--err-soft)",
+                borderColor: "var(--err)",
+                color: "var(--err)",
+              }}
+            >
+              {err}
+            </div>
+          )}
+
+          {/* TAB 1: T3 CONNECTION */}
+          {tab === "connection" && (
+            <div className="space-y-5">
+              <div
+                className="rounded-xl border p-4"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-semibold">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full"
+                        style={{ background: snapshot.connected ? "var(--ok)" : "var(--err)" }}
+                      />
+                      {snapshot.connected
+                        ? `Attached to ${snapshot.connection?.environmentName || "T3 Code"}`
+                        : "Not connected to T3 Code"}
+                    </div>
+                    {snapshot.connection && (
+                      <div className="mt-1 space-y-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                        <div>
+                          Origin: <code>{snapshot.connection.origin}</code> ({snapshot.connection.mode})
+                        </div>
+                        {snapshot.connection.serverVersion && (
+                          <div>Server version: {snapshot.connection.serverVersion}</div>
+                        )}
+                      </div>
+                    )}
+                    {snapshot.connectionError && (
+                      <div className="mt-1 text-xs" style={{ color: "var(--err)" }}>
+                        {snapshot.connectionError}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => runAction("local", onConnectLocal)}
+                      disabled={busy !== null}
+                      className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+                      style={{ background: "var(--accent)" }}
+                    >
+                      {busy === "local" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Wifi className="h-3.5 w-3.5" />
+                      )}
+                      Auto-Attach Local T3
+                    </button>
+                    {snapshot.connected && (
+                      <>
+                        <button
+                          onClick={() => runAction("sync", onSyncNow)}
+                          disabled={busy !== null}
+                          className="flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-medium"
+                          style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${busy === "sync" ? "animate-spin" : ""}`} />
+                          Sync
+                        </button>
+                        <button
+                          onClick={() => runAction("disconnect", onDisconnect)}
+                          disabled={busy !== null}
+                          className="flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-medium"
+                          style={{ borderColor: "var(--border-subtle)", color: "var(--err)" }}
+                        >
+                          <Unplug className="h-3.5 w-3.5" />
+                          Disconnect
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Remote Connect */}
+              <div
+                className="rounded-xl border p-4"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Globe className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                  Attach to Remote T3 Code Server (Tailscale / Relay)
+                </div>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                  Run <code>t3 auth pairing create --ttl 5m</code> on the remote machine and paste its origin URL and pairing code below.
+                </p>
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={remoteOrigin}
+                    onChange={(e) => setRemoteOrigin(e.target.value)}
+                    placeholder="https://my-host.t3coderelay.com"
+                    className="rounded-xl border px-3 py-2 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                  <input
+                    type="text"
+                    value={pairingCode}
+                    onChange={(e) => setPairingCode(e.target.value)}
+                    placeholder="Pairing code"
+                    className="rounded-xl border px-3 py-2 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                </div>
+                <button
+                  onClick={() =>
+                    runAction("remote", async () => {
+                      await onConnectRemote(remoteOrigin.trim(), pairingCode.trim());
+                      setPairingCode("");
+                    })
+                  }
+                  disabled={busy !== null || !remoteOrigin.trim() || !pairingCode.trim()}
+                  className="mt-3 flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                  style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
+                >
+                  {busy === "remote" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
+                  Pair Remote Server
+                </button>
+              </div>
+
+              {/* Linked Environments */}
+              {snapshot.t3.linkedEnvironments.length > 0 && (
+                <div>
+                  <div className="mb-2 text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>
+                    Linked T3 Environments ({snapshot.t3.linkedEnvironments.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {snapshot.t3.linkedEnvironments.map((env) => (
+                      <div
+                        key={env.environmentId}
+                        className="flex items-center justify-between rounded-xl border px-3 py-2 text-xs"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="font-medium">{env.label}</div>
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[11px]"
+                          style={{
+                            background: env.reachable ? "var(--ok-soft)" : "var(--err-soft)",
+                            color: env.reachable ? "var(--ok)" : "var(--err)",
+                          }}
+                        >
+                          {env.reachable ? "Reachable" : env.lastError || "Offline"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 2: DUET BRAIN */}
+          {tab === "brain" && (
+            <div className="space-y-5">
+              <div
+                className="rounded-xl border p-4"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+              >
+                <div className="text-xs font-semibold">Dedicated T3 Coordinator Thread</div>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                  Duet runs its Chief of Staff brain inside a live T3 Code thread, inheriting all of T3 Code&apos;s native MCP orchestration tools across Claude, Codex, Antigravity, Gemini, and ACP providers.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                  <span
+                    className="rounded-lg border px-2.5 py-1 font-medium"
+                    style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                  >
+                    Thread: {snapshot.coordinator.title || "Auto-created on first message"}
+                  </span>
+                  {snapshot.coordinator.model && (
+                    <span
+                      className="rounded-lg px-2.5 py-1 font-medium"
+                      style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                    >
+                      {snapshot.coordinator.model}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Switch Model */}
+              <div className="space-y-3 rounded-xl border p-4" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="text-xs font-semibold">Chief of Staff Provider & Model</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value={brainProvider}
+                    onChange={(e) => setBrainProvider(e.target.value)}
+                    className="rounded-xl border px-3 py-2 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {snapshot.t3.capabilities.map((cap) => (
+                      <option key={cap.instanceId} value={cap.instanceId}>
+                        {cap.label || cap.provider} ({cap.provider})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={brainModel}
+                    onChange={(e) => setBrainModel(e.target.value)}
+                    className="rounded-xl border px-3 py-2 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {selectedBrainCap?.models.map((m) => (
+                      <option key={m.slug} value={m.slug}>
+                        {m.name || m.slug}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  onClick={() =>
+                    runAction("brain-model", () => onSetCoordinatorModel(brainProvider, brainModel))
+                  }
+                  disabled={busy !== null || !brainProvider || !brainModel}
+                  className="flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
+                  style={{ background: "var(--accent)" }}
+                >
+                  {busy === "brain-model" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                  Apply Model to Coordinator
+                </button>
+              </div>
+
+              {/* Bind existing thread */}
+              <div className="space-y-3 rounded-xl border p-4" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="text-xs font-semibold">Bind to Specific T3 Thread</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={bindThreadId}
+                    onChange={(e) => setBindThreadId(e.target.value)}
+                    className="min-w-0 flex-1 rounded-xl border px-3 py-2 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <option value="">Auto-create fresh &ldquo;Duet Chief of Staff&rdquo; thread</option>
+                    {snapshot.t3.threads.map((t) => (
+                      <option key={t.threadId} value={t.threadId}>
+                        {t.title} {t.projectTitle ? `(${t.projectTitle})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={() =>
+                      runAction("bind-thread", () => onBindCoordinatorThread(bindThreadId || null))
+                    }
+                    disabled={busy !== null}
+                    className="rounded-xl border px-3 py-2 text-xs font-medium"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
+                  >
+                    Bind
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: STANDING RULES */}
+          {tab === "rules" && (
+            <div className="space-y-4">
+              <label
+                className="flex cursor-pointer items-center justify-between rounded-xl border p-3.5"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+              >
+                <div>
+                  <div className="text-xs font-semibold">Auto-approve read-only inspection</div>
+                  <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    Let Duet inspect T3 projects, threads, PRs, and git status without asking first.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={snapshot.settings.autoApproveReadOnly}
+                  onChange={(e) =>
+                    runAction("auto-ro", () =>
+                      onUpdateSettings({ autoApproveReadOnly: e.target.checked }),
+                    )
+                  }
+                  className="h-4 w-4 accent-[var(--accent)]"
+                />
+              </label>
+
+              {/* Existing rules */}
+              <div className="space-y-2">
+                {snapshot.rules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="flex items-start justify-between gap-3 rounded-xl border p-3"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold">{rule.name}</span>
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style={{
+                            background: rule.mode === "auto_allow" ? "var(--ok-soft)" : "var(--warn-soft)",
+                            color: rule.mode === "auto_allow" ? "var(--ok)" : "var(--warn)",
+                          }}
+                        >
+                          {rule.mode === "auto_allow" ? "Auto-allow" : "Always ask"}
+                        </span>
+                        <span
+                          className="rounded-md px-1.5 py-0.5 text-[10px]"
+                          style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}
+                        >
+                          {rule.actionType}
+                        </span>
+                        {rule.matchPattern && (
+                          <code className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                            *{rule.matchPattern}*
+                          </code>
+                        )}
+                      </div>
+                      {rule.description && (
+                        <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                          {rule.description}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={(e) =>
+                          runAction(`rule-${rule.id}`, () =>
+                            onUpdateRule(rule.id, { enabled: e.target.checked }),
+                          )
+                        }
+                        className="h-4 w-4 accent-[var(--accent)]"
+                      />
+                      <button
+                        onClick={() => runAction(`del-${rule.id}`, () => onDeleteRule(rule.id))}
+                        className="rounded p-1 transition hover:opacity-75"
+                        style={{ color: "var(--text-muted)" }}
+                        title="Delete rule"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Add Rule */}
+              <div
+                className="space-y-2.5 rounded-xl border p-3.5"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+              >
+                <div className="text-xs font-semibold">Add Standing Rule</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={ruleName}
+                    onChange={(e) => setRuleName(e.target.value)}
+                    placeholder="Rule name (e.g. Auto-launch worktree tests)"
+                    className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                  <input
+                    type="text"
+                    value={rulePattern}
+                    onChange={(e) => setRulePattern(e.target.value)}
+                    placeholder="Match substring (optional, e.g. staging)"
+                    className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value={ruleActionType}
+                    onChange={(e) =>
+                      setRuleActionType(e.target.value as DuetApprovalAction["type"] | "any")
+                    }
+                    className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <option value="launch_session">Launch Session</option>
+                    <option value="send_message">Send Message to Session</option>
+                    <option value="interrupt_session">Interrupt Session</option>
+                    <option value="schedule_task">Schedule Task</option>
+                    <option value="any">Any Action</option>
+                  </select>
+                  <select
+                    value={ruleMode}
+                    onChange={(e) => setRuleMode(e.target.value as "auto_allow" | "always_ask")}
+                    className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <option value="auto_allow">Auto-Allow</option>
+                    <option value="always_ask">Always Ask First</option>
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  value={ruleDesc}
+                  onChange={(e) => setRuleDesc(e.target.value)}
+                  placeholder="Short rationale or note (optional)"
+                  className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                  style={{
+                    background: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <button
+                  onClick={() =>
+                    runAction("add-rule", async () => {
+                      if (!ruleName.trim()) return;
+                      await onAddRule({
+                        name: ruleName.trim(),
+                        description: ruleDesc.trim() || `${ruleMode} for ${ruleActionType}`,
+                        actionType: ruleActionType,
+                        matchPattern: rulePattern.trim() || undefined,
+                        mode: ruleMode,
+                        enabled: true,
+                      });
+                      setRuleName("");
+                      setRuleDesc("");
+                      setRulePattern("");
+                    })
+                  }
+                  disabled={busy !== null || !ruleName.trim()}
+                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                  style={{ background: "var(--accent)" }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Save Rule
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: PROACTIVE & MORNING BRIEF */}
+          {tab === "proactive" && (
+            <div className="space-y-4">
+              <div
+                className="space-y-3 rounded-xl border p-4"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-semibold">Daily Morning Brief</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      Summarizes active T3 sessions, overnight completions, pending questions, and Make updates.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={snapshot.settings.morningBriefEnabled}
+                    onChange={(e) =>
+                      runAction("mb-en", () =>
+                        onUpdateSettings({ morningBriefEnabled: e.target.checked }),
+                      )
+                    }
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span style={{ color: "var(--text-muted)" }}>Time:</span>
+                    <input
+                      type="time"
+                      value={snapshot.settings.morningBriefTime}
+                      onChange={(e) =>
+                        runAction("mb-time", () =>
+                          onUpdateSettings({ morningBriefTime: e.target.value }),
+                        )
+                      }
+                      className="rounded-lg border px-2 py-1 text-xs outline-none"
+                      style={{
+                        background: "var(--bg-elevated)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    />
+                  </div>
+                  <button
+                    onClick={() => runAction("mb-now", onRunMorningBrief)}
+                    disabled={busy !== null || !snapshot.connected}
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                    style={{ background: "var(--accent)" }}
+                  >
+                    <Sun className="h-3.5 w-3.5" />
+                    Run Morning Brief Now
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="space-y-3 rounded-xl border p-4"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-semibold">Proactive Chief-of-Staff Check-In</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      Periodically scans live T3 Code sessions and surfaces recommendations if anything needs attention.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={snapshot.settings.proactiveCheckInEnabled}
+                    onChange={(e) =>
+                      runAction("ci-en", () =>
+                        onUpdateSettings({ proactiveCheckInEnabled: e.target.checked }),
+                      )
+                    }
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span style={{ color: "var(--text-muted)" }}>Every (minutes):</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={240}
+                      value={snapshot.settings.proactiveCheckInIntervalMin}
+                      onChange={(e) =>
+                        runAction("ci-int", () =>
+                          onUpdateSettings({
+                            proactiveCheckInIntervalMin: Math.max(5, Number(e.target.value) || 15),
+                          }),
+                        )
+                      }
+                      className="w-20 rounded-lg border px-2 py-1 text-xs outline-none"
+                      style={{
+                        background: "var(--bg-elevated)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    />
+                  </div>
+                  <button
+                    onClick={() => runAction("ci-now", onRunCheckIn)}
+                    disabled={busy !== null || !snapshot.connected}
+                    className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Run Check-In Now
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="space-y-2.5 rounded-xl border p-4"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="text-xs font-semibold">Session Event Alerts</div>
+                {[
+                  {
+                    key: "notifyOnSessionComplete" as const,
+                    label: "Notify when a T3 session finishes a run",
+                  },
+                  {
+                    key: "notifyOnSessionError" as const,
+                    label: "Notify when a T3 session fails or errors",
+                  },
+                  {
+                    key: "notifyOnNeedsInput" as const,
+                    label: "Surface interactive cards when a T3 session asks a question",
+                  },
+                ].map((opt) => (
+                  <label key={opt.key} className="flex cursor-pointer items-center justify-between text-xs">
+                    <span style={{ color: "var(--text-secondary)" }}>{opt.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={snapshot.settings[opt.key]}
+                      onChange={(e) =>
+                        runAction(opt.key, () => onUpdateSettings({ [opt.key]: e.target.checked }))
+                      }
+                      className="h-4 w-4 accent-[var(--accent)]"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: SHARED MEMORY */}
+          {tab === "memory" && (
+            <div className="space-y-4">
+              <div
+                className="space-y-2.5 rounded-xl border p-3.5"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+              >
+                <div className="text-xs font-semibold">Add Shared Memory</div>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={memCategory}
+                    onChange={(e) =>
+                      setMemCategory(e.target.value as "preference" | "project" | "workflow" | "fact")
+                    }
+                    className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <option value="preference">Preference</option>
+                    <option value="project">Project</option>
+                    <option value="workflow">Workflow</option>
+                    <option value="fact">Fact</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={memContent}
+                    onChange={(e) => setMemContent(e.target.value)}
+                    placeholder="e.g. Prefer Vitest over Jest and run typecheck before opening PRs"
+                    className="min-w-0 flex-1 rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                  <button
+                    onClick={() =>
+                      runAction("add-mem", async () => {
+                        if (!memContent.trim()) return;
+                        await onAddMemory(memCategory, memContent.trim());
+                        setMemContent("");
+                      })
+                    }
+                    disabled={busy !== null || !memContent.trim()}
+                    className="rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                    style={{ background: "var(--accent)" }}
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {snapshot.memories.length === 0 ? (
+                  <p className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+                    No shared memories yet. Duet automatically learns preferences or you can add them above.
+                  </p>
+                ) : (
+                  snapshot.memories.map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div>
+                        <span
+                          className="mr-2 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
+                          style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                        >
+                          {m.category}
+                        </span>
+                        <span style={{ color: "var(--text-primary)" }}>{m.content}</span>
+                      </div>
+                      <button
+                        onClick={() => runAction(`del-mem-${m.id}`, () => onDeleteMemory(m.id))}
+                        className="rounded p-1 transition hover:opacity-75"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </ModalShell>
+  );
+};
+
+/* ============================================================================
+ * 4. Command Palette (Ctrl/Cmd + K)
+ * ========================================================================== */
+
+interface CommandPaletteModalProps {
+  snapshot: DuetWorkspaceSnapshot;
+  onClose: () => void;
+  onSelectNav: (nav: ActiveNav) => void;
+  onOpenNewSession: () => void;
+  onOpenNewChannel: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
+  onRunMorningBrief: () => Promise<void>;
+  onRunCheckIn: () => Promise<void>;
+  onToggleTheme: () => void;
+}
+
+interface PaletteItem {
+  id: string;
+  section: string;
+  label: string;
+  meta?: string;
+  icon: React.ReactNode;
+  run: () => void;
+}
+
+export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
+  snapshot,
+  onClose,
+  onSelectNav,
+  onOpenNewSession,
+  onOpenNewChannel,
+  onOpenSettings,
+  onRunMorningBrief,
+  onRunCheckIn,
+  onToggleTheme,
+}) => {
+  const [query, setQuery] = useState("");
+  const [idx, setIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const list: PaletteItem[] = [
+      {
+        id: "act-new-session",
+        section: "Actions",
+        label: "Launch New T3 Code Session",
+        meta: "Pick project, provider, model, or worktree",
+        icon: <Terminal className="h-4 w-4" />,
+        run: () => {
+          onClose();
+          onOpenNewSession();
+        },
+      },
+      {
+        id: "act-brief",
+        section: "Actions",
+        label: "Generate Morning Brief Now",
+        meta: "Summarize all T3 sessions & pending items",
+        icon: <Sun className="h-4 w-4" />,
+        run: () => {
+          onClose();
+          void onRunMorningBrief();
+        },
+      },
+      {
+        id: "act-checkin",
+        section: "Actions",
+        label: "Run Proactive Check-In",
+        meta: "Scan active sessions for blockers",
+        icon: <Sparkles className="h-4 w-4" />,
+        run: () => {
+          onClose();
+          void onRunCheckIn();
+        },
+      },
+      {
+        id: "act-new-channel",
+        section: "Actions",
+        label: "Create New Channel",
+        icon: <Plus className="h-4 w-4" />,
+        run: () => {
+          onClose();
+          onOpenNewChannel();
+        },
+      },
+      {
+        id: "act-settings",
+        section: "Actions",
+        label: "Open Settings & Standing Rules",
+        icon: <ShieldCheck className="h-4 w-4" />,
+        run: () => {
+          onClose();
+          onOpenSettings("rules");
+        },
+      },
+      {
+        id: "act-theme",
+        section: "Actions",
+        label: `Switch to ${snapshot.settings.theme === "dark" ? "Warm Parchment Light" : "Warm Charcoal Dark"} Theme`,
+        icon: snapshot.settings.theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />,
+        run: () => {
+          onClose();
+          onToggleTheme();
+        },
+      },
+      {
+        id: "nav-everything",
+        section: "Workspace",
+        label: "Everything Feed",
+        meta: "Primary continuous Chief-of-Staff stream",
+        icon: <Layers className="h-4 w-4" />,
+        run: () => {
+          onSelectNav({ kind: "channel", channelId: "everything" });
+          onClose();
+        },
+      },
+      {
+        id: "nav-tasks",
+        section: "Workspace",
+        label: "Tasks & T3 Queue",
+        meta: `${snapshot.pendingCards.length} pending approvals · ${snapshot.t3.threads.length} sessions`,
+        icon: <CheckSquare className="h-4 w-4" />,
+        run: () => {
+          onSelectNav({ kind: "tasks" });
+          onClose();
+        },
+      },
+      {
+        id: "nav-make",
+        section: "Workspace",
+        label: "Make Studio",
+        meta: `${snapshot.artifacts.length} living artifacts`,
+        icon: <FileText className="h-4 w-4" />,
+        run: () => {
+          onSelectNav({ kind: "make" });
+          onClose();
+        },
+      },
+    ];
+
+    for (const ch of snapshot.channels) {
+      if (ch.id === "everything") continue;
+      list.push({
+        id: `ch-${ch.id}`,
+        section: "Channels",
+        label: `#${ch.name}`,
+        meta: ch.description,
+        icon: <Hash className="h-4 w-4" />,
+        run: () => {
+          onSelectNav({ kind: "channel", channelId: ch.id });
+          onClose();
+        },
+      });
+    }
+
+    for (const th of snapshot.t3.threads.slice(0, 25)) {
+      list.push({
+        id: `th-${th.threadId}`,
+        section: "T3 Code Sessions",
+        label: th.title,
+        meta: [th.projectTitle, th.model, th.status].filter(Boolean).join(" · "),
+        icon: <FolderGit2 className="h-4 w-4" />,
+        run: () => {
+          onSelectNav({ kind: "session", threadId: th.threadId });
+          onClose();
+        },
+      });
+    }
+
+    for (const art of snapshot.artifacts) {
+      list.push({
+        id: `art-${art.id}`,
+        section: "Make Artifacts",
+        label: art.title,
+        meta: art.type,
+        icon: <FileText className="h-4 w-4" />,
+        run: () => {
+          onSelectNav({ kind: "make", artifactId: art.id });
+          onClose();
+        },
+      });
+    }
+
+    const q = query.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (i) =>
+        i.label.toLowerCase().includes(q) ||
+        (i.meta || "").toLowerCase().includes(q) ||
+        i.section.toLowerCase().includes(q),
+    );
+  }, [
+    snapshot,
+    query,
+    onClose,
+    onOpenNewSession,
+    onRunMorningBrief,
+    onRunCheckIn,
+    onOpenNewChannel,
+    onOpenSettings,
+    onToggleTheme,
+    onSelectNav,
+  ]);
+
+  useEffect(() => {
+    setIdx(0);
+  }, [query]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      onClose();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setIdx((v) => Math.min(items.length - 1, v + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setIdx((v) => Math.max(0, v - 1));
+    } else if (e.key === "Enter" && items[idx]) {
+      e.preventDefault();
+      items[idx].run();
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh]"
+      style={{ background: "rgba(18, 16, 14, 0.5)", backdropFilter: "blur(3px)" }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="w-full max-w-xl overflow-hidden rounded-2xl border shadow-2xl"
+        style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
+        onKeyDown={handleKeyDown}
+      >
+        <div
+          className="flex items-center gap-2.5 border-b px-4 py-3"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <Search className="h-4 w-4 shrink-0" style={{ color: "var(--text-muted)" }} />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Jump to channels, T3 sessions, Make artifacts, or run an action..."
+            className="flex-1 bg-transparent text-sm outline-none"
+            style={{ color: "var(--text-primary)" }}
+          />
+          <kbd
+            className="rounded border px-1.5 py-0.5 text-[10px]"
+            style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+          >
+            ESC
+          </kbd>
+        </div>
+
+        <div className="max-h-[55vh] overflow-y-auto p-2">
+          {items.length === 0 ? (
+            <div className="py-10 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+              No matching channels, sessions, or commands.
+            </div>
+          ) : (
+            items.map((item, i) => {
+              const selected = i === idx;
+              return (
+                <button
+                  key={item.id}
+                  onMouseEnter={() => setIdx(i)}
+                  onClick={item.run}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition"
+                  style={{
+                    background: selected ? "var(--bg-subtle)" : "transparent",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <span style={{ color: selected ? "var(--accent)" : "var(--text-muted)" }}>
+                    {item.icon}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-medium">{item.label}</div>
+                    {item.meta && (
+                      <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {item.meta}
+                      </div>
+                    )}
+                  </div>
+                  <span
+                    className="shrink-0 rounded px-1.5 py-0.5 text-[10px]"
+                    style={{ background: "var(--bg-elevated)", color: "var(--text-muted)" }}
+                  >
+                    {item.section}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

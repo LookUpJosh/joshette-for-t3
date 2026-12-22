@@ -1,0 +1,503 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type {
+  DuetCard,
+  DuetChannel,
+  DuetChannelGroup,
+  DuetMemoryItem,
+  DuetMessage,
+  DuetSettings,
+  MakeArtifact,
+  StandingRule,
+  T3ConnectionConfig,
+} from "../types.js";
+
+export interface PersistedDuetState {
+  version: 1;
+  connection: T3ConnectionConfig | null;
+  settings: DuetSettings;
+  groups: DuetChannelGroup[];
+  channels: DuetChannel[];
+  messagesByChannel: Record<string, DuetMessage[]>;
+  artifacts: MakeArtifact[];
+  rules: StandingRule[];
+  memories: DuetMemoryItem[];
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export function uid(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
+}
+
+function createDefaultState(): PersistedDuetState {
+  const now = nowIso();
+  return {
+    version: 1,
+    connection: null,
+    settings: {
+      theme: "light",
+      coordinatorThreadId: null,
+      coordinatorProjectId: null,
+      coordinatorProviderInstanceId: null,
+      coordinatorModel: null,
+      morningBriefEnabled: true,
+      morningBriefTime: "08:30",
+      lastMorningBriefDate: null,
+      proactiveCheckInEnabled: true,
+      proactiveCheckInIntervalMin: 15,
+      sessionWatchIntervalSec: 4,
+      notifyOnSessionComplete: true,
+      notifyOnSessionError: true,
+      notifyOnNeedsInput: true,
+      autoApproveReadOnly: true,
+    },
+    groups: [
+      { id: "grp_workflows", name: "Workflows", collapsed: false, order: 0 },
+      { id: "grp_projects", name: "Projects", collapsed: false, order: 1 },
+    ],
+    channels: [
+      {
+        id: "everything",
+        name: "Everything",
+        icon: "sparkles",
+        description: "Your continuous chief-of-staff feed across all T3 Code projects, sessions, briefs, and approvals.",
+        groupId: null,
+        isSystem: true,
+        unreadCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "ch_morning_brief",
+        name: "morning-brief",
+        icon: "sun",
+        description: "Daily executive briefings synthesizing active T3 Code threads, PR checks, and priorities.",
+        groupId: "grp_workflows",
+        systemInstructions:
+          "Focus on concise daily briefings, priorities, stalled threads, and decisions waiting on the user.",
+        unreadCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "ch_session_triage",
+        name: "session-triage",
+        icon: "git-branch",
+        description: "Coordinate parallel coding sessions, worktrees, and cross-provider handoffs in T3 Code.",
+        groupId: "grp_workflows",
+        systemInstructions:
+          "Help launch, monitor, steer, and synthesize outputs across parallel T3 Code coding sessions.",
+        unreadCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "ch_pr_watch",
+        name: "pr-watch",
+        icon: "git-pull-request",
+        description: "Track open pull requests, CI checks, review comments, and follow-up fixes.",
+        groupId: "grp_workflows",
+        systemInstructions:
+          "Monitor pull requests linked to T3 Code threads, highlight failing checks, and propose targeted fix sessions.",
+        unreadCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    messagesByChannel: {
+      everything: [
+        {
+          id: uid("msg"),
+          channelId: "everything",
+          role: "assistant",
+          source: "proactive",
+          content:
+            "Welcome to **Duet for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on chief of staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), summarize what's running across your projects, run a **Morning Brief**, or draft a living brief in **Make**.",
+          createdAt: now,
+        },
+      ],
+      ch_morning_brief: [],
+      ch_session_triage: [],
+      ch_pr_watch: [],
+    },
+    artifacts: [
+      {
+        id: "art_welcome_playbook",
+        title: "Duet for T3 — Orchestration Playbook",
+        type: "doc",
+        summary: "Quick reference for orchestrating T3 Code sessions, standing rules, and morning briefs.",
+        pinnedToSidebar: true,
+        createdAt: now,
+        updatedAt: now,
+        content: `# Duet for T3 — Orchestration Playbook
+
+Welcome to your **Make** workspace. Living artifacts created during conversations (Morning Briefs, architecture docs, session digests, interactive HTML dashboards) live here and can be pinned to your sidebar.
+
+## What Duet Can Orchestrate in T3 Code
+
+- **Launch Parallel Sessions:** Spin up new top-level T3 Code threads in any project or isolated git worktree, choosing the best provider & model per job.
+- **Steer Active Sessions:** Send follow-up prompts, switch models mid-thread, or interrupt stalled runs.
+- **Proactive Session Radar:** Duet watches all T3 Code threads in the background and posts updates in **Everything** when runs finish, fail, or pause for input.
+- **Approval Cards & Standing Rules:** High-impact actions surface interactive cards (*Allow once*, *Always allow*, *Deny*) governed by **Settings → Rules**.
+- **Morning Brief & Scheduled Routines:** Trigger a Morning Brief anytime or schedule recurring T3 Code tasks from the **Tasks** tab.
+`,
+      },
+    ],
+    rules: [
+      {
+        id: "rule_read_only",
+        name: "Auto-allow read-only inspections",
+        description: "Reading projects, thread history, worktrees, and PR status runs automatically without prompting.",
+        actionType: "any",
+        matchPattern: "read",
+        mode: "auto_allow",
+        enabled: true,
+        createdAt: now,
+      },
+      {
+        id: "rule_launch_ask",
+        name: "Confirm before launching full-access sessions",
+        description: "Ask with a Recommendation Card before Duet launches a new T3 Code session unless explicitly requested.",
+        actionType: "launch_session",
+        mode: "always_ask",
+        enabled: false,
+        createdAt: now,
+      },
+      {
+        id: "rule_interrupt_ask",
+        name: "Ask before stopping running sessions",
+        description: "Always confirm before Duet interrupts an active coding agent turn.",
+        actionType: "interrupt_session",
+        mode: "always_ask",
+        enabled: true,
+        createdAt: now,
+      },
+    ],
+    memories: [
+      {
+        id: "mem_default_1",
+        category: "workflow",
+        content: "Prefer concise, action-oriented updates with direct links to T3 Code threads whenever reporting session progress.",
+        pinned: true,
+        createdAt: now,
+      },
+    ],
+  };
+}
+
+export class DuetStore {
+  private readonly dataDir: string;
+  private readonly statePath: string;
+  private state: PersistedDuetState;
+  private saveTimer: NodeJS.Timeout | null = null;
+
+  constructor(dataDir?: string) {
+    this.dataDir = dataDir || path.resolve(process.cwd(), ".duet-data");
+    this.statePath = path.join(this.dataDir, "state.json");
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    this.state = this.load();
+  }
+
+  private load(): PersistedDuetState {
+    try {
+      if (fs.existsSync(this.statePath)) {
+        const raw = fs.readFileSync(this.statePath, "utf8");
+        const parsed = JSON.parse(raw) as Partial<PersistedDuetState>;
+        const defaults = createDefaultState();
+        return {
+          ...defaults,
+          ...parsed,
+          settings: { ...defaults.settings, ...(parsed.settings ?? {}) },
+          groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
+          channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
+          messagesByChannel: parsed.messagesByChannel ?? defaults.messagesByChannel,
+          artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
+          rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
+          memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
+        };
+      }
+    } catch (err) {
+      console.warn("[DuetStore] Failed to load state.json, starting fresh:", err);
+    }
+    const fresh = createDefaultState();
+    this.writeNow(fresh);
+    return fresh;
+  }
+
+  private writeNow(state: PersistedDuetState): void {
+    const tmp = `${this.statePath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
+    fs.renameSync(tmp, this.statePath);
+  }
+
+  private scheduleSave(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      try {
+        this.writeNow(this.state);
+      } catch (err) {
+        console.error("[DuetStore] Failed to persist state:", err);
+      }
+    }, 100);
+  }
+
+  flush(): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.writeNow(this.state);
+  }
+
+  getState(): PersistedDuetState {
+    return this.state;
+  }
+
+  setConnection(conn: T3ConnectionConfig | null): void {
+    this.state.connection = conn;
+    this.scheduleSave();
+  }
+
+  updateSettings(patch: Partial<DuetSettings>): DuetSettings {
+    this.state.settings = { ...this.state.settings, ...patch };
+    this.scheduleSave();
+    return this.state.settings;
+  }
+
+  // Channels & Groups
+  createGroup(name: string): DuetChannelGroup {
+    const group: DuetChannelGroup = {
+      id: uid("grp"),
+      name: name.trim(),
+      collapsed: false,
+      order: this.state.groups.length,
+    };
+    this.state.groups.push(group);
+    this.scheduleSave();
+    return group;
+  }
+
+  toggleGroupCollapsed(groupId: string): void {
+    const g = this.state.groups.find((x) => x.id === groupId);
+    if (g) {
+      g.collapsed = !g.collapsed;
+      this.scheduleSave();
+    }
+  }
+
+  createChannel(input: {
+    name: string;
+    icon?: string;
+    description?: string;
+    groupId?: string | null;
+    linkedProjectId?: string | null;
+    systemInstructions?: string;
+  }): DuetChannel {
+    const now = nowIso();
+    const channel: DuetChannel = {
+      id: uid("ch"),
+      name: input.name.trim().toLowerCase().replace(/\s+/g, "-"),
+      icon: input.icon || "hash",
+      description: input.description?.trim() || "",
+      groupId: input.groupId ?? this.state.groups[0]?.id ?? null,
+      linkedProjectId: input.linkedProjectId ?? null,
+      linkedThreadIds: [],
+      systemInstructions: input.systemInstructions?.trim() || "",
+      unreadCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.state.channels.push(channel);
+    this.state.messagesByChannel[channel.id] = [];
+    this.scheduleSave();
+    return channel;
+  }
+
+  updateChannel(channelId: string, patch: Partial<DuetChannel>): DuetChannel | null {
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    if (!ch) return null;
+    Object.assign(ch, patch, { updatedAt: nowIso() });
+    this.scheduleSave();
+    return ch;
+  }
+
+  deleteChannel(channelId: string): boolean {
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    if (!ch || ch.isSystem) return false;
+    this.state.channels = this.state.channels.filter((c) => c.id !== channelId);
+    delete this.state.messagesByChannel[channelId];
+    this.scheduleSave();
+    return true;
+  }
+
+  markChannelRead(channelId: string): void {
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    if (ch && ch.unreadCount > 0) {
+      ch.unreadCount = 0;
+      this.scheduleSave();
+    }
+  }
+
+  // Messages & Cards
+  addMessage(msg: Omit<DuetMessage, "id" | "createdAt"> & { id?: string; createdAt?: string }, incrementUnread = false): DuetMessage {
+    const full: DuetMessage = {
+      ...msg,
+      id: msg.id ?? uid("msg"),
+      createdAt: msg.createdAt ?? nowIso(),
+    };
+    if (!this.state.messagesByChannel[full.channelId]) {
+      this.state.messagesByChannel[full.channelId] = [];
+    }
+    this.state.messagesByChannel[full.channelId].push(full);
+    // Keep last 250 messages per channel
+    if (this.state.messagesByChannel[full.channelId].length > 250) {
+      this.state.messagesByChannel[full.channelId] = this.state.messagesByChannel[full.channelId].slice(-250);
+    }
+    const ch = this.state.channels.find((c) => c.id === full.channelId);
+    if (ch) {
+      ch.updatedAt = full.createdAt;
+      if (incrementUnread) ch.unreadCount += 1;
+    }
+    this.scheduleSave();
+    return full;
+  }
+
+  updateMessage(channelId: string, messageId: string, patch: Partial<DuetMessage>): DuetMessage | null {
+    const list = this.state.messagesByChannel[channelId];
+    if (!list) return null;
+    const msg = list.find((m) => m.id === messageId);
+    if (!msg) return null;
+    Object.assign(msg, patch, { updatedAt: nowIso() });
+    this.scheduleSave();
+    return msg;
+  }
+
+  findCard(cardId: string): { channelId: string; message: DuetMessage; card: DuetCard } | null {
+    for (const [channelId, messages] of Object.entries(this.state.messagesByChannel)) {
+      for (const message of messages) {
+        const card = message.cards?.find((c) => c.id === cardId);
+        if (card) return { channelId, message, card };
+      }
+    }
+    return null;
+  }
+
+  findCardByRequestId(requestId: string): DuetCard | null {
+    for (const messages of Object.values(this.state.messagesByChannel)) {
+      for (const message of messages) {
+        const card = message.cards?.find((c) => c.requestId === requestId);
+        if (card) return card;
+      }
+    }
+    return null;
+  }
+
+  updateCard(cardId: string, patch: Partial<DuetCard>): DuetCard | null {
+    const found = this.findCard(cardId);
+    if (!found) return null;
+    Object.assign(found.card, patch);
+    this.scheduleSave();
+    return found.card;
+  }
+
+  getAllPendingCards(): DuetCard[] {
+    const out: DuetCard[] = [];
+    for (const messages of Object.values(this.state.messagesByChannel)) {
+      for (const message of messages) {
+        for (const card of message.cards ?? []) {
+          if (card.status === "pending") out.push(card);
+        }
+      }
+    }
+    return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  // Make Artifacts
+  createArtifact(input: Omit<MakeArtifact, "id" | "createdAt" | "updatedAt">): MakeArtifact {
+    const now = nowIso();
+    const artifact: MakeArtifact = {
+      ...input,
+      id: uid("art"),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.state.artifacts.unshift(artifact);
+    this.scheduleSave();
+    return artifact;
+  }
+
+  updateArtifact(id: string, patch: Partial<MakeArtifact>): MakeArtifact | null {
+    const art = this.state.artifacts.find((a) => a.id === id);
+    if (!art) return null;
+    Object.assign(art, patch, { updatedAt: nowIso() });
+    this.scheduleSave();
+    return art;
+  }
+
+  deleteArtifact(id: string): boolean {
+    const before = this.state.artifacts.length;
+    this.state.artifacts = this.state.artifacts.filter((a) => a.id !== id);
+    if (this.state.artifacts.length !== before) {
+      this.scheduleSave();
+      return true;
+    }
+    return false;
+  }
+
+  // Standing Rules
+  addRule(input: Omit<StandingRule, "id" | "createdAt">): StandingRule {
+    const rule: StandingRule = {
+      ...input,
+      id: uid("rule"),
+      createdAt: nowIso(),
+    };
+    this.state.rules.unshift(rule);
+    this.scheduleSave();
+    return rule;
+  }
+
+  updateRule(id: string, patch: Partial<StandingRule>): StandingRule | null {
+    const rule = this.state.rules.find((r) => r.id === id);
+    if (!rule) return null;
+    Object.assign(rule, patch);
+    this.scheduleSave();
+    return rule;
+  }
+
+  deleteRule(id: string): boolean {
+    const before = this.state.rules.length;
+    this.state.rules = this.state.rules.filter((r) => r.id !== id);
+    if (this.state.rules.length !== before) {
+      this.scheduleSave();
+      return true;
+    }
+    return false;
+  }
+
+  // Unified Shared Memory
+  addMemory(input: Omit<DuetMemoryItem, "id" | "createdAt">): DuetMemoryItem {
+    const item: DuetMemoryItem = {
+      ...input,
+      id: uid("mem"),
+      createdAt: nowIso(),
+    };
+    this.state.memories.unshift(item);
+    this.scheduleSave();
+    return item;
+  }
+
+  deleteMemory(id: string): boolean {
+    const before = this.state.memories.length;
+    this.state.memories = this.state.memories.filter((m) => m.id !== id);
+    if (this.state.memories.length !== before) {
+      this.scheduleSave();
+      return true;
+    }
+    return false;
+  }
+}

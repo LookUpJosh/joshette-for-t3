@@ -1,0 +1,306 @@
+export type T3ConnectionMode = "local" | "remote";
+
+export interface T3ConnectionConfig {
+  mode: T3ConnectionMode;
+  origin: string; // e.g. http://127.0.0.1:3773 or https://xxx.t3coderelay.com
+  accessToken: string;
+  expiresAt?: string;
+  environmentId?: string;
+  environmentName?: string;
+  serverVersion?: string;
+  connectedAt: string;
+}
+
+export interface T3Project {
+  id: string;
+  title: string;
+  workspaceRoot: string;
+  defaultModelSelection?: {
+    provider?: string;
+    instanceId?: string;
+    model?: string;
+  };
+}
+
+export interface T3PullRequestRef {
+  host?: string;
+  repository?: string;
+  number: number;
+  title?: string;
+  url?: string;
+  state?: string;
+  checksState?: string;
+}
+
+export interface T3Thread {
+  threadId: string;
+  projectId: string | null;
+  projectTitle?: string;
+  title: string;
+  link?: string;
+  status: string; // running | idle | completed | failed | waiting | needs_input | etc.
+  latestRunId?: string | null;
+  providerInstanceId?: string | null;
+  model?: string | null;
+  runtimeMode?: string | null;
+  interactionMode?: string | null;
+  branch?: string | null;
+  worktreePath?: string | null;
+  settled?: boolean;
+  snoozed?: boolean;
+  parentThreadId?: string | null;
+  itemCount?: number;
+  pullRequests?: T3PullRequestRef[];
+  hasPendingRequest?: boolean;
+  pendingRequestCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface T3TimelineItem {
+  itemId?: string;
+  position?: number;
+  kind?: string;
+  type?: string;
+  role?: string;
+  text?: string;
+  content?: string;
+  title?: string;
+  toolName?: string;
+  status?: string;
+  createdAt?: string;
+  raw?: unknown;
+}
+
+export interface T3PendingQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface T3PendingQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  options?: T3PendingQuestionOption[];
+}
+
+export interface T3PendingRequest {
+  requestId: string;
+  threadId: string;
+  threadTitle?: string;
+  projectTitle?: string;
+  kind?: string;
+  title?: string;
+  message?: string;
+  questions?: T3PendingQuestion[];
+  raw?: unknown;
+  createdAt?: string;
+}
+
+export interface T3ProviderCapability {
+  provider: string;
+  instanceId: string;
+  label?: string;
+  status?: string;
+  models: Array<{
+    slug: string;
+    name?: string;
+    supportsThinking?: boolean;
+  }>;
+}
+
+export interface T3ScheduledTask {
+  id: string;
+  title?: string;
+  prompt: string;
+  projectId?: string;
+  enabled?: boolean;
+  schedule?: {
+    type: string;
+    everyMs?: number;
+    timeOfDay?: string;
+    weekdays?: number[];
+    runAt?: string;
+  };
+  nextRunAt?: string | null;
+  lastRunAt?: string | null;
+  webhookUrl?: string | null;
+}
+
+export interface T3LinkedEnvironment {
+  environmentId: string;
+  label: string;
+  reachable?: boolean;
+  lastError?: string | null;
+}
+
+// ============================================================
+// Duet Domain Models (Channels, Cards, Artifacts, Rules, Memory)
+// ============================================================
+
+export interface DuetChannelGroup {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+  order: number;
+}
+
+export interface DuetChannel {
+  id: string; // "everything" is the built-in primary feed
+  name: string;
+  icon: string; // lucide icon key or emoji
+  description: string;
+  groupId: string | null;
+  isSystem?: boolean;
+  linkedProjectId?: string | null;
+  linkedThreadIds?: string[];
+  systemInstructions?: string;
+  unreadCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DuetCardKind =
+  | "approval"
+  | "session_event"
+  | "morning_brief"
+  | "artifact_created"
+  | "t3_question";
+
+export interface DuetApprovalAction {
+  type:
+    | "launch_session"
+    | "send_message"
+    | "interrupt_session"
+    | "schedule_task"
+    | "respond_t3_question"
+    | "custom";
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface DuetCard {
+  id: string;
+  kind: DuetCardKind;
+  title: string;
+  subtitle?: string;
+  body?: string;
+  status: "pending" | "approved" | "denied" | "resolved" | "info" | "running" | "completed" | "failed";
+  recommendation?: string;
+  threadId?: string;
+  threadLink?: string;
+  projectId?: string;
+  projectTitle?: string;
+  artifactId?: string;
+  requestId?: string;
+  questions?: T3PendingQuestion[];
+  action?: DuetApprovalAction;
+  rulePattern?: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface DuetToolActivity {
+  id: string;
+  label: string;
+  status: "running" | "done" | "error";
+  detail?: string;
+}
+
+export interface DuetMessage {
+  id: string;
+  channelId: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  streaming?: boolean;
+  source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
+  activities?: DuetToolActivity[];
+  cards?: DuetCard[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type MakeArtifactType = "brief" | "doc" | "dashboard" | "plan" | "digest" | "html";
+
+export interface MakeArtifact {
+  id: string;
+  title: string;
+  type: MakeArtifactType;
+  content: string; // Markdown or HTML (when type === "html")
+  summary?: string;
+  channelId?: string;
+  pinnedToSidebar: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StandingRule {
+  id: string;
+  name: string;
+  description: string;
+  actionType: DuetApprovalAction["type"] | "any";
+  matchPattern?: string; // optional substring/project filter
+  mode: "auto_allow" | "always_ask";
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface DuetMemoryItem {
+  id: string;
+  category: "preference" | "project" | "workflow" | "fact";
+  content: string;
+  pinned?: boolean;
+  createdAt: string;
+}
+
+export interface DuetSettings {
+  theme: "light" | "dark";
+  coordinatorThreadId: string | null;
+  coordinatorProjectId: string | null;
+  coordinatorProviderInstanceId: string | null;
+  coordinatorModel: string | null;
+  morningBriefEnabled: boolean;
+  morningBriefTime: string; // "08:30" (24h HH:MM)
+  lastMorningBriefDate: string | null; // YYYY-MM-DD
+  proactiveCheckInEnabled: boolean;
+  proactiveCheckInIntervalMin: number; // e.g., 15
+  sessionWatchIntervalSec: number; // e.g., 4
+  notifyOnSessionComplete: boolean;
+  notifyOnSessionError: boolean;
+  notifyOnNeedsInput: boolean;
+  autoApproveReadOnly: boolean;
+}
+
+export interface DuetWorkspaceSnapshot {
+  connected: boolean;
+  connection: Omit<T3ConnectionConfig, "accessToken"> | null;
+  connectionError: string | null;
+  coordinator: {
+    threadId: string | null;
+    title: string | null;
+    status: string;
+    providerInstanceId: string | null;
+    model: string | null;
+    link: string | null;
+    busy: boolean;
+  };
+  settings: DuetSettings;
+  groups: DuetChannelGroup[];
+  channels: DuetChannel[];
+  messagesByChannel: Record<string, DuetMessage[]>;
+  artifacts: MakeArtifact[];
+  rules: StandingRule[];
+  memories: DuetMemoryItem[];
+  pendingCards: DuetCard[];
+  t3: {
+    projects: T3Project[];
+    threads: T3Thread[];
+    pendingRequests: T3PendingRequest[];
+    capabilities: T3ProviderCapability[];
+    scheduledTasks: T3ScheduledTask[];
+    linkedEnvironments: T3LinkedEnvironment[];
+    lastSyncedAt: string | null;
+  };
+}

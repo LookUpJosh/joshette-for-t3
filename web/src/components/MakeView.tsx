@@ -1,0 +1,330 @@
+import React, { useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  Code2,
+  Copy,
+  Download,
+  Eye,
+  FileText,
+  Layers,
+  Pin,
+  PinOff,
+  Plus,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import type { MakeArtifact, MakeArtifactType } from "../../../server/src/types";
+
+interface Props {
+  artifacts: MakeArtifact[];
+  selectedId?: string;
+  onSelect: (id: string) => void;
+  onCreate: (payload: {
+    title: string;
+    type: MakeArtifactType;
+    content?: string;
+    generatePrompt?: string;
+  }) => Promise<MakeArtifact>;
+  onUpdate: (id: string, patch: Partial<MakeArtifact>) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+}
+
+export const MakeView: React.FC<Props> = ({
+  artifacts,
+  selectedId,
+  onSelect,
+  onCreate,
+  onUpdate,
+  onDelete,
+}) => {
+  const active = artifacts.find((a) => a.id === selectedId) ?? artifacts[0] ?? null;
+  const [mode, setMode] = useState<"preview" | "edit">("preview");
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftContent, setDraftContent] = useState("");
+  const [creatingOpen, setCreatingOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newType, setNewType] = useState<MakeArtifactType>("doc");
+  const [newPrompt, setNewPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (active) {
+      setDraftTitle(active.title);
+      setDraftContent(active.content);
+    }
+  }, [active?.id]);
+
+  const handleSave = async () => {
+    if (!active) return;
+    await onUpdate(active.id, { title: draftTitle, content: draftContent });
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim()) return;
+    setBusy(true);
+    try {
+      const created = await onCreate({
+        title: newTitle.trim(),
+        type: newType,
+        generatePrompt: newPrompt.trim() || undefined,
+      });
+      onSelect(created.id);
+      setNewTitle("");
+      setNewPrompt("");
+      setCreatingOpen(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExport = () => {
+    if (!active) return;
+    const ext = active.type === "html" ? "html" : "md";
+    const blob = new Blob([draftContent], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${active.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.${ext}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 overflow-hidden" style={{ background: "var(--bg-canvas)" }}>
+      {/* Artifact List Column */}
+      <div
+        className="flex w-72 shrink-0 flex-col border-r"
+        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+      >
+        <div
+          className="flex items-center justify-between border-b px-4 py-3.5"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
+            <h1 className="font-serif-duet text-lg font-semibold">Make</h1>
+          </div>
+          <button
+            onClick={() => setCreatingOpen((v) => !v)}
+            className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-white"
+            style={{ background: "var(--accent)" }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New
+          </button>
+        </div>
+
+        {creatingOpen && (
+          <form
+            onSubmit={handleCreate}
+            className="space-y-2.5 border-b p-3"
+            style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+          >
+            <input
+              required
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="Artifact title…"
+              className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+              style={{ background: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+            />
+            <select
+              value={newType}
+              onChange={(e) => setNewType(e.target.value as MakeArtifactType)}
+              className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+              style={{ background: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+            >
+              <option value="doc">Living Doc (Markdown)</option>
+              <option value="brief">Executive Brief</option>
+              <option value="plan">Architecture Plan</option>
+              <option value="digest">Session Digest</option>
+              <option value="html">Interactive HTML Dashboard</option>
+            </select>
+            <textarea
+              rows={2}
+              value={newPrompt}
+              onChange={(e) => setNewPrompt(e.target.value)}
+              placeholder="Optional: ask Duet to generate this from your T3 sessions…"
+              className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+              style={{ background: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+            />
+            <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCreatingOpen(false)}
+                className="rounded px-2 py-1 text-xs"
+                style={{ color: "var(--text-muted)" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
+                style={{ background: "var(--accent)" }}
+              >
+                {newPrompt.trim() && <Sparkles className="h-3 w-3" />}
+                {busy ? "Building…" : newPrompt.trim() ? "Generate" : "Create"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+          {artifacts.map((art) => {
+            const isSel = active?.id === art.id;
+            return (
+              <button
+                key={art.id}
+                onClick={() => onSelect(art.id)}
+                className="w-full rounded-xl border p-3 text-left transition"
+                style={{
+                  background: isSel ? "var(--bg-surface)" : "transparent",
+                  borderColor: isSel ? "var(--border-strong)" : "transparent",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-semibold">{art.title}</span>
+                  {art.pinnedToSidebar && (
+                    <Pin className="h-3 w-3 shrink-0" style={{ color: "var(--accent)" }} />
+                  )}
+                </div>
+                <div className="mt-1 flex items-center gap-1.5 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  <span className="uppercase">{art.type}</span>
+                  <span>·</span>
+                  <span>{new Date(art.updatedAt).toLocaleDateString()}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Editor / Preview */}
+      {active ? (
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-6 py-3"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <input
+              value={draftTitle}
+              onChange={(e) => setDraftTitle(e.target.value)}
+              onBlur={() => void handleSave()}
+              className="font-serif-duet min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none"
+            />
+            <div className="flex items-center gap-1.5">
+              <div
+                className="flex rounded-lg border p-0.5"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+              >
+                <button
+                  onClick={() => setMode("preview")}
+                  className="flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium"
+                  style={{
+                    background: mode === "preview" ? "var(--bg-surface)" : "transparent",
+                    color: mode === "preview" ? "var(--text-primary)" : "var(--text-muted)",
+                  }}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  Preview
+                </button>
+                <button
+                  onClick={() => setMode("edit")}
+                  className="flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium"
+                  style={{
+                    background: mode === "edit" ? "var(--bg-surface)" : "transparent",
+                    color: mode === "edit" ? "var(--text-primary)" : "var(--text-muted)",
+                  }}
+                >
+                  <Code2 className="h-3.5 w-3.5" />
+                  Edit
+                </button>
+              </div>
+
+              <button
+                onClick={() => void onUpdate(active.id, { pinnedToSidebar: !active.pinnedToSidebar })}
+                className="flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-80"
+                style={{
+                  borderColor: active.pinnedToSidebar ? "var(--accent)" : "var(--border-subtle)",
+                  background: active.pinnedToSidebar ? "var(--accent-soft)" : "var(--bg-surface)",
+                  color: active.pinnedToSidebar ? "var(--accent)" : "var(--text-secondary)",
+                }}
+              >
+                {active.pinnedToSidebar ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                {active.pinnedToSidebar ? "Pinned" : "Pin"}
+              </button>
+
+              <button
+                onClick={() => void navigator.clipboard.writeText(draftContent)}
+                className="rounded-lg border p-1.5 transition hover:opacity-80"
+                style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                title="Copy contents"
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={handleExport}
+                className="rounded-lg border p-1.5 transition hover:opacity-80"
+                style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                title="Download file"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => void onDelete(active.id)}
+                className="rounded-lg border p-1.5 transition hover:opacity-80"
+                style={{ borderColor: "var(--border-subtle)", color: "var(--err)" }}
+                title="Delete artifact"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </header>
+
+          {mode === "edit" ? (
+            <div className="flex flex-1 flex-col p-6">
+              <textarea
+                value={draftContent}
+                onChange={(e) => setDraftContent(e.target.value)}
+                onBlur={() => void handleSave()}
+                className="font-mono-duet h-full w-full flex-1 resize-none rounded-xl border p-4 text-xs leading-relaxed outline-none"
+                style={{
+                  background: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-primary)",
+                }}
+              />
+            </div>
+          ) : active.type === "html" ? (
+            <iframe
+              title={active.title}
+              srcDoc={draftContent}
+              sandbox="allow-scripts"
+              className="h-full w-full flex-1 border-0 bg-white"
+            />
+          ) : (
+            <div className="flex-1 overflow-y-auto px-8 py-8">
+              <article
+                className="duet-prose mx-auto max-w-3xl rounded-2xl border p-8 shadow-xs"
+                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+              >
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{draftContent}</ReactMarkdown>
+              </article>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+          <FileText className="mb-3 h-8 w-8" style={{ color: "var(--text-muted)" }} />
+          <div className="font-serif-duet text-lg font-semibold">No artifacts yet</div>
+          <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+            Create a living brief, plan, or HTML dashboard—or ask Duet to build one for you.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+};

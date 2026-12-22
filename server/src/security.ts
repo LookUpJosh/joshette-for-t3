@@ -80,11 +80,13 @@ interface StoredPairingGrant {
   normalizedCode: string;
   qrToken: string;
   expiresAt: number;
+  remainingUses: number;
 }
 
 const PAIRING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // 32 unambiguous chars -> 40 bits across 8 chars
 const MAX_ACTIVE_PAIRING_GRANTS = 5;
 const DEFAULT_PAIRING_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const DEFAULT_PAIRING_USES = 5; // Allows Safari + iOS Home Screen PWA (separate cookie jars) within the short TTL
 
 function generatePairingCode(): string {
   const bytes = crypto.randomBytes(8);
@@ -96,7 +98,7 @@ function generatePairingCode(): string {
 }
 
 function normalizePairingCode(raw: string): string {
-  return raw.toUpperCase().replace(/[\s-]+/g, "");
+  return raw.toUpperCase().replace(/[^A-Z0-9]+/g, "");
 }
 
 export class AuthManager {
@@ -166,7 +168,7 @@ export class AuthManager {
 
   private pruneExpiredPairingGrants(): void {
     const now = Date.now();
-    this.pairingGrants = this.pairingGrants.filter((g) => g.expiresAt > now);
+    this.pairingGrants = this.pairingGrants.filter((g) => g.expiresAt > now && g.remainingUses > 0);
   }
 
   createPairingGrant(ttlMs = DEFAULT_PAIRING_TTL_MS): PairingGrant {
@@ -180,6 +182,7 @@ export class AuthManager {
       normalizedCode: normalizePairingCode(code),
       qrToken,
       expiresAt,
+      remainingUses: DEFAULT_PAIRING_USES,
     });
     if (this.pairingGrants.length > MAX_ACTIVE_PAIRING_GRANTS) {
       this.pairingGrants = this.pairingGrants.slice(-MAX_ACTIVE_PAIRING_GRANTS);
@@ -211,8 +214,11 @@ export class AuthManager {
     }
 
     if (matchedIndex < 0) return false;
-    // Single-use: burn immediately on first successful redemption
-    this.pairingGrants.splice(matchedIndex, 1);
+    const matched = this.pairingGrants[matchedIndex];
+    matched.remainingUses -= 1;
+    if (matched.remainingUses <= 0) {
+      this.pairingGrants.splice(matchedIndex, 1);
+    }
     return true;
   }
 
@@ -253,7 +259,7 @@ export class AuthManager {
       `${SESSION_COOKIE_NAME}=${cookieVal}`,
       "Path=/",
       "HttpOnly",
-      "SameSite=Strict",
+      "SameSite=Lax",
       `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
     ];
     if (isHttpsRequest(req)) {
@@ -267,7 +273,7 @@ export class AuthManager {
       `${SESSION_COOKIE_NAME}=`,
       "Path=/",
       "HttpOnly",
-      "SameSite=Strict",
+      "SameSite=Lax",
       "Max-Age=0",
     ];
     if (isHttpsRequest(req)) {

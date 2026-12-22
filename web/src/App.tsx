@@ -51,46 +51,68 @@ export const App: React.FC = () => {
     }, 5200);
   }, []);
 
-  // Verify authentication status on mount (supports one-tap #pair=... / #token=... fragment, scrubbed immediately)
+  // Verify authentication status on mount & hashchange (supports #pair= / #token= / ?pair=, scrubbed immediately)
   useEffect(() => {
     let cancelled = false;
+
+    const extractPairingParam = (): string | null => {
+      const hash = window.location.hash || "";
+      const hashMatch = hash.match(/(?:pair|token)=([^&]+)/);
+      if (hashMatch) return decodeURIComponent(hashMatch[1]);
+      const params = new URLSearchParams(window.location.search);
+      return params.get("pair") || params.get("token");
+    };
+
+    const scrubUrl = () => {
+      window.history.replaceState(null, "", window.location.pathname);
+    };
+
+    const tryPairFromUrl = async (): Promise<boolean> => {
+      const candidate = extractPairingParam();
+      if (!candidate) return false;
+      scrubUrl();
+      try {
+        await api.authLogin(candidate);
+        if (!cancelled) {
+          setAuthError(null);
+          setLoadError(null);
+          setAuthState("authenticated");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAuthError(err instanceof Error ? err.message : "Pairing link expired");
+          setAuthState("locked");
+        }
+      }
+      return true;
+    };
+
     const bootstrapAuth = async () => {
       try {
-        const hash = window.location.hash || "";
-        const hashMatch = hash.match(/(?:pair|token)=([^&]+)/);
-        if (hashMatch) {
-          const candidate = decodeURIComponent(hashMatch[1]);
-          window.history.replaceState(null, "", window.location.pathname + window.location.search);
-          try {
-            await api.authLogin(candidate);
-            if (!cancelled) {
-              setAuthError(null);
-              setAuthState("authenticated");
-            }
-            return;
-          } catch (err) {
-            if (!cancelled) {
-              setAuthError(err instanceof Error ? err.message : "Pairing link expired or already used");
-              setAuthState("locked");
-            }
-            return;
-          }
-        }
-
+        if (await tryPairFromUrl()) return;
         const status = await api.authStatus();
         if (!cancelled) {
           setAuthState(status.authenticated ? "authenticated" : "locked");
         }
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : String(err));
+          const msg = err instanceof Error ? err.message : String(err);
+          setLoadError(msg);
+          setAuthError(msg);
           setAuthState("locked");
         }
       }
     };
+
+    const onHashChange = () => {
+      void tryPairFromUrl();
+    };
+
+    window.addEventListener("hashchange", onHashChange);
     void bootstrapAuth();
     return () => {
       cancelled = true;
+      window.removeEventListener("hashchange", onHashChange);
     };
   }, []);
 

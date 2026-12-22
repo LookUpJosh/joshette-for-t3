@@ -200,7 +200,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       const ttlMs =
         typeof ttlSec === "number" && Number.isFinite(ttlSec) ? Math.round(ttlSec * 1000) : undefined;
       const grant = auth.createPairingGrant(ttlMs);
-      const pairUrl = `${origin}/#pair=${encodeURIComponent(grant.qrToken)}`;
+      const pairUrl = `${origin}/#token=${encodeURIComponent(grant.qrToken)}`;
       const qrDataUrl = await QRCode.toDataURL(pairUrl, {
         errorCorrectionLevel: "M",
         margin: 2,

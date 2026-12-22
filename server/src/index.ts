@@ -65,8 +65,14 @@ async function main() {
   ];
   const webDist = webDistCandidates.find((dir) => fs.existsSync(path.join(dir, "index.html")));
   if (webDist) {
-    app.use(express.static(webDist, { dotfiles: "ignore" }));
+    app.use(
+      express.static(webDist, {
+        dotfiles: "ignore",
+        index: false,
+      }),
+    );
     app.get(/^(?!\/api\/).*/, (_req, res) => {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.sendFile(path.join(webDist, "index.html"));
     });
   }

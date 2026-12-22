@@ -9,9 +9,13 @@ interface Props {
 
 export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
   const [token, setToken] = useState("");
-  const [show, setShow] = useState(false);
+  const [show, setShow] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
+
+  React.useEffect(() => {
+    if (initialError) setError(initialError);
+  }, [initialError]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,8 +59,8 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
             Unlock Joshette for T3
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
-            Scan a one-time QR code, enter an 8-character pairing code, or paste your workspace access token.
-            Your session stays unlocked via an <code className="font-mono-duet">HttpOnly</code> cookie.
+            Scan a QR code, enter an 8-character pairing code (dash optional), or paste your workspace
+            access token.
           </p>
         </div>
 
@@ -83,11 +87,11 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 autoComplete="off"
-                autoCapitalize="off"
+                autoCapitalize="characters"
                 autoCorrect="off"
                 spellCheck={false}
                 autoFocus
-                placeholder="e.g. K7M4-P9Q2 or workspace token"
+                placeholder="e.g. K7M4-P9Q2 (or K7M4P9Q2)"
                 className="duet-composer-input font-mono-duet w-full bg-transparent py-2 text-sm"
                 style={{ color: "var(--text-primary)" }}
               />

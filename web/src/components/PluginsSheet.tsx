@@ -385,7 +385,7 @@ export const PluginsSheet: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* 2-Row Horizontal Showcase Chips (Screenshot 2) */}
+          {/* 2-Row Horizontal Showcase Chips */}
           <div className="space-y-2.5 overflow-hidden py-1">
             {[
               { items: row1, cls: "animate-marquee-slow" },
@@ -421,7 +421,7 @@ export const PluginsSheet: React.FC<Props> = ({
             ))}
           </div>
 
-          {/* Filter Pill Tabs (Screenshot 2) */}
+          {/* Filter Pill Tabs */}
           <div className="no-scrollbar mt-5 flex items-center gap-2 overflow-x-auto px-5 pb-2">
             {tabs.map((t) => {
               const active = filter === t;

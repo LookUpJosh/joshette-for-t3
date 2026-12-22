@@ -133,21 +133,26 @@ export const Sidebar: React.FC<Props> = ({
         color: "var(--text-primary)",
       }}
     >
-      {/* Header: Resistor Emblem + Duet for T3 */}
+      {/* Header: Resistor Emblem + Joshette */}
       <div className="px-5 pt-5 pb-4">
         <button
           onClick={() => onSelectNav({ kind: "channel", channelId: "everything" })}
           className="flex items-center gap-3 text-left transition hover:opacity-85"
         >
           <DuetEmblem size={36} />
-          <span className="text-[20px] font-semibold tracking-tight">Duet for T3</span>
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-[20px] font-semibold tracking-tight">Joshette</span>
+            <span className="text-[12px] font-medium" style={{ color: "var(--text-muted)" }}>
+              for T3
+            </span>
+          </div>
         </button>
         <div className="mt-4 h-px w-full" style={{ background: "var(--border-subtle)" }} />
       </div>
 
       {/* Scrollable Navigation Tree */}
       <div className="flex-1 overflow-y-auto px-3.5 pb-4">
-        {/* Highlighted "Everything" Main Channel Pill (Screenshot 3) */}
+        {/* Highlighted "Everything" Main Channel Pill */}
         <button
           onClick={() => onSelectNav({ kind: "channel", channelId: "everything" })}
           className="flex w-full items-center gap-3 rounded-2xl px-3.5 py-3 text-left transition"
@@ -178,7 +183,7 @@ export const Sidebar: React.FC<Props> = ({
           )}
         </button>
 
-        {/* Sub-channels under Everything with curved L-shaped tree connectors (Screenshot 3) */}
+        {/* Sub-channels under Everything with curved L-shaped tree connectors */}
         {subChannels.length > 0 && (
           <div className="mt-2 space-y-1 pl-2">
             {subChannels.map((ch, idx) => {
@@ -222,7 +227,7 @@ export const Sidebar: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Collapsible "T3 projects ⌄" Section (matches "Claude projects ⌄ +" in Screenshot 3) */}
+        {/* Collapsible T3 Projects Section */}
         <div className="mt-5">
           <div className="flex items-center justify-between px-2.5 py-1.5">
             <button
@@ -407,7 +412,7 @@ export const Sidebar: React.FC<Props> = ({
           </div>
         )}
 
-        {/* "+ New channel" CTA (Screenshot 3) */}
+        {/* "+ New channel" CTA */}
         <button
           onClick={onOpenNewChannel}
           className="mt-5 flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-[15.5px] font-semibold transition hover:opacity-80"
@@ -418,7 +423,7 @@ export const Sidebar: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* Bottom Dock: Circular Hub Button (Screenshot 3) + Tasks / Make / Theme / Settings */}
+      {/* Bottom Dock: Tasks / Make / Theme / Settings */}
       <div
         className="flex shrink-0 items-center justify-between gap-2 px-4 pt-2"
         style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}

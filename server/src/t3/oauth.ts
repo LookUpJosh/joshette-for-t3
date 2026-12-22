@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { assertSafeHttpOrigin } from "../security.js";
 import type { T3ConnectionConfig } from "../types.js";
 
 const execFileAsync = promisify(execFile);
@@ -70,11 +71,14 @@ async function resolveT3CliPath(): Promise<string> {
 export async function createLocalPairingCode(): Promise<string> {
   const cli = await resolveT3CliPath();
   const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(cli);
+  if (isWinCmd && /[&|<>^%\r\n]/.test(cli)) {
+    throw new Error("Refusing to execute T3 CLI path containing unsafe shell metacharacters.");
+  }
   const { stdout } = isWinCmd
-    ? await execFileAsync("cmd.exe", ["/c", cli, "auth", "pairing", "create", "--ttl", "5m", "--label", "Duet for T3", "--json"], {
+    ? await execFileAsync("cmd.exe", ["/d", "/s", "/c", cli, "auth", "pairing", "create", "--ttl", "5m", "--label", "Joshette for T3", "--json"], {
         timeout: 15_000,
       })
-    : await execFileAsync(cli, ["auth", "pairing", "create", "--ttl", "5m", "--label", "Duet for T3", "--json"], {
+    : await execFileAsync(cli, ["auth", "pairing", "create", "--ttl", "5m", "--label", "Joshette for T3", "--json"], {
         timeout: 15_000,
       });
 
@@ -116,10 +120,10 @@ export async function exchangePairingCodeForMcpToken(params: {
   access?: T3McpAccessLevel;
   clientName?: string;
 }): Promise<{ accessToken: string; expiresAt: string; scope: string }> {
-  const origin = params.origin.replace(/\/+$/, "");
+  const origin = assertSafeHttpOrigin(params.origin);
   const resource = `${origin}/mcp`;
   const access = params.access ?? "full-access";
-  const clientName = params.clientName ?? "Duet for T3";
+  const clientName = params.clientName ?? "Joshette for T3";
 
   // 1. Dynamic client registration (stateless signed client_id on T3 Code)
   const regRes = await fetch(`${origin}/oauth/mcp/register`, {
@@ -176,6 +180,9 @@ export async function exchangePairingCodeForMcpToken(params: {
   }
 
   const redirectUrl = new URL(decisionJson.redirectTo);
+  if (!redirectUrl.href.startsWith(REDIRECT_URI)) {
+    throw new Error("T3 OAuth redirect URI mismatch");
+  }
   const authError = redirectUrl.searchParams.get("error");
   if (authError) {
     throw new Error(`T3 OAuth denied: ${authError} ${redirectUrl.searchParams.get("error_description") ?? ""}`.trim());
@@ -252,7 +259,7 @@ export async function connectRemoteT3(params: {
   pairingCode: string;
   access?: T3McpAccessLevel;
 }): Promise<T3ConnectionConfig> {
-  const cleanOrigin = params.origin.trim().replace(/\/+$/, "").replace(/\/mcp$/i, "");
+  const cleanOrigin = assertSafeHttpOrigin(params.origin);
   const token = await exchangePairingCodeForMcpToken({
     origin: cleanOrigin,
     pairingCode: params.pairingCode,

@@ -26,12 +26,23 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+export class ApiAuthError extends Error {
+  constructor(message = "Authentication required") {
+    super(message);
+    this.name = "ApiAuthError";
+  }
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
+    credentials: "same-origin",
     headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
     ...init,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    throw new ApiAuthError((data as { error?: string }).error || "Authentication required");
+  }
   if (!res.ok) {
     throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
   }
@@ -39,6 +50,15 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  authStatus: () => req<{ authenticated: boolean; envManaged: boolean }>("/api/auth/status"),
+  authLogin: (token: string) =>
+    req<{ authenticated: boolean }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  authLogout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  authRotate: () => req<{ token: string }>("/api/auth/rotate", { method: "POST" }),
+
   getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),
   connectLocal: () => req<DuetWorkspaceSnapshot>("/api/connection/local", { method: "POST" }),
   connectRemote: (origin: string, pairingCode: string, access = "full-access") =>

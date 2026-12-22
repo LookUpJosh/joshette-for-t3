@@ -303,6 +303,7 @@ export const MakeView: React.FC<Props> = ({
               title={active.title}
               srcDoc={draftContent}
               sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
               className="h-full w-full flex-1 border-0 bg-white"
             />
           ) : (
@@ -321,7 +322,7 @@ export const MakeView: React.FC<Props> = ({
           <FileText className="mb-3 h-8 w-8" style={{ color: "var(--text-muted)" }} />
           <div className="font-serif-duet text-lg font-semibold">No artifacts yet</div>
           <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
-            Create a living brief, plan, or HTML dashboard—or ask Duet to build one for you.
+            Create a living brief, plan, or HTML dashboard—or ask Joshette to build one for you.
           </p>
         </div>
       )}

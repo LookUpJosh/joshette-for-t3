@@ -1,25 +1,202 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import type { DuetService, SseEvent } from "../duet/service.js";
+import {
+  type AuthManager,
+  getClientIp,
+  SAFE_INLINE_IMAGE_MIMES,
+  sanitizeErrorMessage,
+  sanitizeHeaderFilename,
+  SlidingWindowRateLimiter,
+  stripDangerousKeys,
+} from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
-import type { DuetSettings, MakeArtifactType, StandingRule } from "../types.js";
+import type { DuetAttachment, DuetSettings, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
 
-export function createApiRouter(duet: DuetService): Router {
+const MAX_SSE_CLIENTS = 32;
+const VALID_ARTIFACT_TYPES = new Set<MakeArtifactType>(["doc", "brief", "plan", "digest", "html"]);
+const VALID_RULE_MODES = new Set<StandingRule["mode"]>(["auto_allow", "always_ask"]);
+const VALID_RULE_ACTIONS = new Set<StandingRule["actionType"]>([
+  "launch_session",
+  "send_message",
+  "interrupt_session",
+  "schedule_task",
+  "respond_t3_question",
+  "custom",
+  "any",
+]);
+const VALID_MEMORY_CATEGORIES = new Set(["preference", "project", "workflow", "fact"]);
+const VALID_ACCESS_LEVELS = new Set<T3McpAccessLevel>([
+  "read-only",
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+]);
+
+function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
+  const clean = stripDangerousKeys<DuetSettings>(raw);
+  const out: Partial<DuetSettings> = {};
+  if (clean.theme === "light" || clean.theme === "dark") out.theme = clean.theme;
+  if (typeof clean.userInitials === "string") out.userInitials = clean.userInitials.trim().slice(0, 4);
+  if (typeof clean.coordinatorThreadId === "string" || clean.coordinatorThreadId === null) {
+    out.coordinatorThreadId = clean.coordinatorThreadId;
+  }
+  if (typeof clean.coordinatorProjectId === "string" || clean.coordinatorProjectId === null) {
+    out.coordinatorProjectId = clean.coordinatorProjectId;
+  }
+  if (typeof clean.coordinatorProviderInstanceId === "string" || clean.coordinatorProviderInstanceId === null) {
+    out.coordinatorProviderInstanceId = clean.coordinatorProviderInstanceId;
+  }
+  if (typeof clean.coordinatorModel === "string" || clean.coordinatorModel === null) {
+    out.coordinatorModel = clean.coordinatorModel;
+  }
+  if (typeof clean.morningBriefEnabled === "boolean") out.morningBriefEnabled = clean.morningBriefEnabled;
+  if (typeof clean.morningBriefTime === "string" && /^\d{2}:\d{2}$/.test(clean.morningBriefTime)) {
+    out.morningBriefTime = clean.morningBriefTime;
+  }
+  if (typeof clean.proactiveCheckInEnabled === "boolean") {
+    out.proactiveCheckInEnabled = clean.proactiveCheckInEnabled;
+  }
+  if (typeof clean.proactiveCheckInIntervalMin === "number" && Number.isFinite(clean.proactiveCheckInIntervalMin)) {
+    out.proactiveCheckInIntervalMin = Math.min(240, Math.max(1, Math.round(clean.proactiveCheckInIntervalMin)));
+  }
+  if (typeof clean.sessionWatchIntervalSec === "number" && Number.isFinite(clean.sessionWatchIntervalSec)) {
+    out.sessionWatchIntervalSec = Math.min(60, Math.max(2, Math.round(clean.sessionWatchIntervalSec)));
+  }
+  if (typeof clean.notifyOnSessionComplete === "boolean") out.notifyOnSessionComplete = clean.notifyOnSessionComplete;
+  if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
+  if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
+  if (typeof clean.autoApproveReadOnly === "boolean") out.autoApproveReadOnly = clean.autoApproveReadOnly;
+  return out;
+}
+
+function pickArtifactPatch(raw: unknown): Partial<MakeArtifact> {
+  const clean = stripDangerousKeys<MakeArtifact>(raw);
+  const out: Partial<MakeArtifact> = {};
+  if (typeof clean.title === "string" && clean.title.trim()) out.title = clean.title.trim().slice(0, 200);
+  if (typeof clean.summary === "string") out.summary = clean.summary.slice(0, 1000);
+  if (typeof clean.content === "string") out.content = clean.content.slice(0, 500_000);
+  if (typeof clean.pinnedToSidebar === "boolean") out.pinnedToSidebar = clean.pinnedToSidebar;
+  if (clean.type && VALID_ARTIFACT_TYPES.has(clean.type)) out.type = clean.type;
+  return out;
+}
+
+function pickRulePatch(raw: unknown): Partial<StandingRule> {
+  const clean = stripDangerousKeys<StandingRule>(raw);
+  const out: Partial<StandingRule> = {};
+  if (typeof clean.name === "string" && clean.name.trim()) out.name = clean.name.trim().slice(0, 120);
+  if (typeof clean.description === "string") out.description = clean.description.slice(0, 500);
+  if (clean.actionType && VALID_RULE_ACTIONS.has(clean.actionType)) out.actionType = clean.actionType;
+  if (typeof clean.matchPattern === "string") out.matchPattern = clean.matchPattern.trim().slice(0, 120) || undefined;
+  if (clean.mode && VALID_RULE_MODES.has(clean.mode)) out.mode = clean.mode;
+  if (typeof clean.enabled === "boolean") out.enabled = clean.enabled;
+  return out;
+}
+
+export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   const router = Router();
+  const loginFailLimiter = new SlidingWindowRateLimiter(8, 15 * 60 * 1000);
+  const generalApiLimiter = new SlidingWindowRateLimiter(300, 60 * 1000);
+  const uploadLimiter = new SlidingWindowRateLimiter(30, 60 * 1000);
+  let activeSseClients = 0;
 
   const wrap =
-    (fn: (req: any, res: any) => Promise<void>) =>
-    (req: any, res: any): void => {
+    (fn: (req: Request, res: Response) => Promise<void>) =>
+    (req: Request, res: Response): void => {
       fn(req, res).catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        res.status(400).json({ error: message });
+        res.status(400).json({ error: sanitizeErrorMessage(err) });
       });
     };
 
+  // Global lightweight API rate limiter
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    const ip = getClientIp(req);
+    const { allowed, retryAfterSec } = generalApiLimiter.check(ip);
+    if (!allowed) {
+      res.setHeader("Retry-After", String(retryAfterSec));
+      res.status(429).json({ error: "Too many requests. Please slow down." });
+      return;
+    }
+    next();
+  });
+
+  // ============================================================
+  // Authentication Endpoints (public, strictly rate-limited)
+  // ============================================================
+
+  router.get("/auth/status", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      authenticated: auth.isAuthenticated(req),
+      envManaged: auth.isEnvManaged(),
+    });
+  });
+
+  router.post("/auth/login", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const ip = getClientIp(req);
+    const { token } = (req.body ?? {}) as { token?: unknown };
+
+    if (typeof token !== "string" || !auth.verifyToken(token)) {
+      const limit = loginFailLimiter.check(ip);
+      if (!limit.allowed) {
+        res.setHeader("Retry-After", String(limit.retryAfterSec));
+        res.status(429).json({
+          error: `Too many failed unlock attempts. Try again in ${limit.retryAfterSec}s.`,
+        });
+        return;
+      }
+      res.status(401).json({ error: "Invalid workspace access token." });
+      return;
+    }
+
+    loginFailLimiter.reset(ip);
+    auth.issueSessionCookie(req, res);
+    res.json({ authenticated: true });
+  });
+
+  router.post("/auth/logout", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    auth.clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // ============================================================
+  // Authentication Gate — All Routes Below Require Valid Session
+  // ============================================================
+
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    if (!auth.isAuthenticated(req)) {
+      res.setHeader("Cache-Control", "no-store");
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    next();
+  });
+
+  // Rotate workspace access token (revokes all other sessions immediately)
+  router.post(
+    "/auth/rotate",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const newToken = auth.rotateToken();
+      auth.issueSessionCookie(req, res);
+      res.json({ token: newToken });
+    }),
+  );
+
   // Live SSE stream for real-time updates
   router.get("/events", (req, res) => {
+    if (activeSseClients >= MAX_SSE_CLIENTS) {
+      res.status(429).json({ error: "Too many concurrent event streams" });
+      return;
+    }
+    activeSseClients += 1;
+
     res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Cache-Control", "no-store");
     res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
 
     const writeEvent = (event: SseEvent) => {
@@ -36,6 +213,7 @@ export function createApiRouter(duet: DuetService): Router {
     }, 20_000);
 
     req.on("close", () => {
+      activeSseClients = Math.max(0, activeSseClients - 1);
       clearInterval(heartbeat);
       duet.events.off("event", onEvent);
     });
@@ -43,6 +221,7 @@ export function createApiRouter(duet: DuetService): Router {
 
   // Full snapshot
   router.get("/snapshot", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     res.json(duet.getSnapshot());
   });
 
@@ -62,13 +241,17 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/connection/remote",
     wrap(async (req, res) => {
-      const { origin, pairingCode, access } = req.body as {
-        origin: string;
-        pairingCode: string;
+      const { origin, pairingCode, access } = (req.body ?? {}) as {
+        origin?: string;
+        pairingCode?: string;
         access?: T3McpAccessLevel;
       };
-      if (!origin || !pairingCode) throw new Error("origin and pairingCode are required");
-      await duet.connectRemote(origin, pairingCode, access);
+      if (typeof origin !== "string" || !origin.trim() || typeof pairingCode !== "string" || !pairingCode.trim()) {
+        throw new Error("origin and pairingCode are required");
+      }
+      const safeAccess: T3McpAccessLevel | undefined =
+        access && VALID_ACCESS_LEVELS.has(access) ? access : undefined;
+      await duet.connectRemote(origin, pairingCode, safeAccess);
       res.json(duet.getSnapshot());
     }),
   );
@@ -93,7 +276,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.patch(
     "/settings",
     wrap(async (req, res) => {
-      const patch = req.body as Partial<DuetSettings>;
+      const patch = pickSettingsPatch(req.body);
       duet.store.updateSettings(patch);
       res.json(duet.getSnapshot());
     }),
@@ -102,8 +285,10 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/coordinator/model",
     wrap(async (req, res) => {
-      const { providerInstanceId, model } = req.body as { providerInstanceId: string; model: string };
-      if (!providerInstanceId || !model) throw new Error("providerInstanceId and model are required");
+      const { providerInstanceId, model } = (req.body ?? {}) as { providerInstanceId?: string; model?: string };
+      if (typeof providerInstanceId !== "string" || !providerInstanceId || typeof model !== "string" || !model) {
+        throw new Error("providerInstanceId and model are required");
+      }
       await duet.configureCoordinatorModel(providerInstanceId, model);
       res.json(duet.getSnapshot());
     }),
@@ -112,7 +297,10 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/coordinator/bind",
     wrap(async (req, res) => {
-      const { threadId } = req.body as { threadId: string | null };
+      const { threadId } = (req.body ?? {}) as { threadId?: string | null };
+      if (threadId !== null && threadId !== undefined && typeof threadId !== "string") {
+        throw new Error("threadId must be a string or null");
+      }
       await duet.bindCoordinatorThread(threadId ?? null);
       res.json(duet.getSnapshot());
     }),
@@ -130,7 +318,15 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/uploads",
     wrap(async (req, res) => {
-      const { name, mimeType, dataBase64 } = req.body as {
+      const ip = getClientIp(req);
+      const limit = uploadLimiter.check(ip);
+      if (!limit.allowed) {
+        res.setHeader("Retry-After", String(limit.retryAfterSec));
+        res.status(429).json({ error: "Upload rate limit exceeded. Please try again shortly." });
+        return;
+      }
+
+      const { name, mimeType, dataBase64 } = (req.body ?? {}) as {
         name?: string;
         mimeType?: string;
         dataBase64?: string;
@@ -143,8 +339,8 @@ export function createApiRouter(duet: DuetService): Router {
       const rawB64 = dataBase64.startsWith("data:") && commaIdx >= 0 ? dataBase64.slice(commaIdx + 1) : dataBase64;
       const buffer = Buffer.from(rawB64, "base64");
       const attachment = duet.saveUpload({
-        name: name || "attachment",
-        mimeType: mimeType || "application/octet-stream",
+        name: typeof name === "string" ? name : "attachment",
+        mimeType: typeof mimeType === "string" ? mimeType : "application/octet-stream",
         buffer,
       });
       res.json(attachment);
@@ -152,17 +348,29 @@ export function createApiRouter(duet: DuetService): Router {
   );
 
   router.get("/uploads/:id/:filename", (req, res) => {
-    const found = duet.findUpload(req.params.id);
+    const found = duet.findUpload(String(req.params.id || ""));
     if (!found) {
       res.status(404).json({ error: "Attachment not found" });
       return;
     }
-    res.setHeader("Content-Type", found.mimeType);
-    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-    res.setHeader(
-      "Content-Disposition",
-      `${found.type === "image" ? "inline" : "attachment"}; filename="${found.name.replace(/"/g, "")}"`,
-    );
+
+    const normalizedMime = (found.mimeType || "").toLowerCase().split(";")[0].trim();
+    const allowInline = found.type === "image" && SAFE_INLINE_IMAGE_MIMES.has(normalizedMime);
+    const safeFilename = sanitizeHeaderFilename(found.name);
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+
+    if (allowInline) {
+      res.setHeader("Content-Type", normalizedMime);
+      res.setHeader("Content-Disposition", `inline; filename="${safeFilename}"`);
+    } else {
+      // Force non-raster files (including SVG/HTML/JS) to download as opaque bytes — prevents Stored XSS
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}"`);
+    }
+
     res.sendFile(found.filePath, { dotfiles: "allow" });
   });
 
@@ -170,30 +378,41 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/chat",
     wrap(async (req, res) => {
-      const { channelId, content, source, attachments } = req.body as {
-        channelId: string;
+      const { channelId, content, source, attachments } = (req.body ?? {}) as {
+        channelId?: string;
         content?: string;
         source?: "chat" | "voice";
-        attachments?: Array<{
-          id: string;
-          type: "image" | "file";
-          name: string;
-          mimeType: string;
-          sizeBytes: number;
-          url: string;
-        }>;
+        attachments?: Array<{ id?: string }>;
       };
-      const cleanContent = (content ?? "").trim();
-      const validAttachments = Array.isArray(attachments) ? attachments.slice(0, 8) : [];
-      if (!cleanContent && validAttachments.length === 0) {
+      const cleanContent = typeof content === "string" ? content.trim().slice(0, 64_000) : "";
+
+      // Strictly verify every attachment ID against real server-stored uploads (blocks forged URLs)
+      const verifiedAttachments: DuetAttachment[] = [];
+      if (Array.isArray(attachments)) {
+        for (const item of attachments.slice(0, 8)) {
+          if (!item || typeof item.id !== "string") continue;
+          const stored = duet.findUpload(item.id);
+          if (!stored) continue;
+          verifiedAttachments.push({
+            id: item.id,
+            type: stored.type,
+            name: stored.name,
+            mimeType: stored.mimeType,
+            sizeBytes: stored.sizeBytes,
+            url: `/api/uploads/${encodeURIComponent(item.id)}/${encodeURIComponent(stored.name)}`,
+          });
+        }
+      }
+
+      if (!cleanContent && verifiedAttachments.length === 0) {
         throw new Error("Message content or at least one attachment is required");
       }
       // Run asynchronously so the UI immediately receives streaming SSE updates
       void duet.sendChatMessage({
-        channelId: channelId || "everything",
+        channelId: typeof channelId === "string" && channelId ? channelId : "everything",
         content: cleanContent,
-        source,
-        attachments: validAttachments.length > 0 ? validAttachments : undefined,
+        source: source === "voice" ? "voice" : "chat",
+        attachments: verifiedAttachments.length > 0 ? verifiedAttachments : undefined,
       });
       res.json({ accepted: true });
     }),
@@ -219,16 +438,19 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/cards/:cardId/resolve",
     wrap(async (req, res) => {
-      const { decision, answers, ruleName } = req.body as {
+      const { decision, answers, ruleName } = (req.body ?? {}) as {
         decision: "allow_once" | "always_allow" | "deny" | "respond";
         answers?: Record<string, unknown>;
         ruleName?: string;
       };
+      if (decision !== "allow_once" && decision !== "always_allow" && decision !== "deny" && decision !== "respond") {
+        throw new Error("Invalid decision value");
+      }
       const card = await duet.resolveCard({
-        cardId: req.params.cardId,
+        cardId: String(req.params.cardId),
         decision,
-        answers,
-        ruleName,
+        answers: answers && typeof answers === "object" ? stripDangerousKeys(answers) : undefined,
+        ruleName: typeof ruleName === "string" ? ruleName.slice(0, 120) : undefined,
       });
       res.json({ card });
     }),
@@ -238,9 +460,9 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/groups",
     wrap(async (req, res) => {
-      const { name } = req.body as { name: string };
-      if (!name?.trim()) throw new Error("Group name is required");
-      const group = duet.store.createGroup(name);
+      const { name } = (req.body ?? {}) as { name?: string };
+      if (typeof name !== "string" || !name.trim()) throw new Error("Group name is required");
+      const group = duet.store.createGroup(name.trim().slice(0, 80));
       res.json({ group, snapshot: duet.getSnapshot() });
     }),
   );
@@ -248,7 +470,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/groups/:groupId/toggle",
     wrap(async (req, res) => {
-      duet.store.toggleGroupCollapsed(req.params.groupId);
+      duet.store.toggleGroupCollapsed(String(req.params.groupId));
       res.json(duet.getSnapshot());
     }),
   );
@@ -256,15 +478,22 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/channels",
     wrap(async (req, res) => {
-      const { name, icon, description, groupId, linkedProjectId, systemInstructions } = req.body;
-      if (!name?.trim()) throw new Error("Channel name is required");
+      const { name, icon, description, groupId, linkedProjectId, systemInstructions } = (req.body ?? {}) as {
+        name?: string;
+        icon?: string;
+        description?: string;
+        groupId?: string | null;
+        linkedProjectId?: string | null;
+        systemInstructions?: string;
+      };
+      if (typeof name !== "string" || !name.trim()) throw new Error("Channel name is required");
       const channel = duet.store.createChannel({
-        name,
-        icon,
-        description,
-        groupId,
-        linkedProjectId,
-        systemInstructions,
+        name: name.trim().slice(0, 80),
+        icon: typeof icon === "string" ? icon.slice(0, 40) : undefined,
+        description: typeof description === "string" ? description.slice(0, 400) : undefined,
+        groupId: typeof groupId === "string" ? groupId : null,
+        linkedProjectId: typeof linkedProjectId === "string" ? linkedProjectId : null,
+        systemInstructions: typeof systemInstructions === "string" ? systemInstructions.slice(0, 4000) : undefined,
       });
       res.json({ channel, snapshot: duet.getSnapshot() });
     }),
@@ -273,7 +502,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/channels/:channelId/read",
     wrap(async (req, res) => {
-      duet.store.markChannelRead(req.params.channelId);
+      duet.store.markChannelRead(String(req.params.channelId));
       res.json(duet.getSnapshot());
     }),
   );
@@ -281,7 +510,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.delete(
     "/channels/:channelId",
     wrap(async (req, res) => {
-      duet.store.deleteChannel(req.params.channelId);
+      duet.store.deleteChannel(String(req.params.channelId));
       res.json(duet.getSnapshot());
     }),
   );
@@ -290,29 +519,30 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/artifacts",
     wrap(async (req, res) => {
-      const { title, type, content, summary, pinnedToSidebar, generatePrompt } = req.body as {
-        title: string;
-        type: MakeArtifactType;
+      const { title, type, content, summary, pinnedToSidebar, generatePrompt } = (req.body ?? {}) as {
+        title?: string;
+        type?: MakeArtifactType;
         content?: string;
         summary?: string;
         pinnedToSidebar?: boolean;
         generatePrompt?: string;
       };
-      if (!title?.trim()) throw new Error("Artifact title is required");
-      if (generatePrompt?.trim()) {
+      if (typeof title !== "string" || !title.trim()) throw new Error("Artifact title is required");
+      const safeType: MakeArtifactType = type && VALID_ARTIFACT_TYPES.has(type) ? type : "doc";
+      if (typeof generatePrompt === "string" && generatePrompt.trim()) {
         const artifact = await duet.generateMakeArtifact({
-          title: title.trim(),
-          type: type || "doc",
-          prompt: generatePrompt.trim(),
+          title: title.trim().slice(0, 200),
+          type: safeType,
+          prompt: generatePrompt.trim().slice(0, 4000),
         });
         res.json({ artifact, snapshot: duet.getSnapshot() });
         return;
       }
       const artifact = duet.store.createArtifact({
-        title: title.trim(),
-        type: type || "doc",
-        content: content ?? `# ${title.trim()}\n\n`,
-        summary: summary ?? "",
+        title: title.trim().slice(0, 200),
+        type: safeType,
+        content: typeof content === "string" ? content.slice(0, 500_000) : `# ${title.trim()}\n\n`,
+        summary: typeof summary === "string" ? summary.slice(0, 1000) : "",
         pinnedToSidebar: Boolean(pinnedToSidebar),
       });
       res.json({ artifact, snapshot: duet.getSnapshot() });
@@ -322,7 +552,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.patch(
     "/artifacts/:id",
     wrap(async (req, res) => {
-      const artifact = duet.store.updateArtifact(req.params.id, req.body);
+      const artifact = duet.store.updateArtifact(String(req.params.id), pickArtifactPatch(req.body));
       if (!artifact) throw new Error("Artifact not found");
       res.json({ artifact, snapshot: duet.getSnapshot() });
     }),
@@ -331,7 +561,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.delete(
     "/artifacts/:id",
     wrap(async (req, res) => {
-      duet.store.deleteArtifact(req.params.id);
+      duet.store.deleteArtifact(String(req.params.id));
       res.json(duet.getSnapshot());
     }),
   );
@@ -340,14 +570,14 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/rules",
     wrap(async (req, res) => {
-      const body = req.body as Omit<StandingRule, "id" | "createdAt">;
-      if (!body.name?.trim()) throw new Error("Rule name is required");
+      const body = stripDangerousKeys<Omit<StandingRule, "id" | "createdAt">>(req.body);
+      if (typeof body.name !== "string" || !body.name.trim()) throw new Error("Rule name is required");
       const rule = duet.store.addRule({
-        name: body.name.trim(),
-        description: body.description?.trim() || "",
-        actionType: body.actionType || "any",
-        matchPattern: body.matchPattern?.trim() || undefined,
-        mode: body.mode || "auto_allow",
+        name: body.name.trim().slice(0, 120),
+        description: typeof body.description === "string" ? body.description.trim().slice(0, 500) : "",
+        actionType: body.actionType && VALID_RULE_ACTIONS.has(body.actionType) ? body.actionType : "any",
+        matchPattern: typeof body.matchPattern === "string" ? body.matchPattern.trim().slice(0, 120) || undefined : undefined,
+        mode: body.mode && VALID_RULE_MODES.has(body.mode) ? body.mode : "auto_allow",
         enabled: body.enabled !== false,
       });
       res.json({ rule, snapshot: duet.getSnapshot() });
@@ -357,7 +587,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.patch(
     "/rules/:id",
     wrap(async (req, res) => {
-      const rule = duet.store.updateRule(req.params.id, req.body);
+      const rule = duet.store.updateRule(String(req.params.id), pickRulePatch(req.body));
       if (!rule) throw new Error("Rule not found");
       res.json({ rule, snapshot: duet.getSnapshot() });
     }),
@@ -366,7 +596,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.delete(
     "/rules/:id",
     wrap(async (req, res) => {
-      duet.store.deleteRule(req.params.id);
+      duet.store.deleteRule(String(req.params.id));
       res.json(duet.getSnapshot());
     }),
   );
@@ -375,11 +605,18 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/memories",
     wrap(async (req, res) => {
-      const { category, content, pinned } = req.body;
-      if (!content?.trim()) throw new Error("Memory content is required");
+      const { category, content, pinned } = (req.body ?? {}) as {
+        category?: string;
+        content?: string;
+        pinned?: boolean;
+      };
+      if (typeof content !== "string" || !content.trim()) throw new Error("Memory content is required");
+      const safeCategory = (
+        typeof category === "string" && VALID_MEMORY_CATEGORIES.has(category) ? category : "fact"
+      ) as "preference" | "project" | "workflow" | "fact";
       const memory = duet.store.addMemory({
-        category: category || "fact",
-        content: content.trim(),
+        category: safeCategory,
+        content: content.trim().slice(0, 2000),
         pinned: Boolean(pinned),
       });
       res.json({ memory, snapshot: duet.getSnapshot() });
@@ -389,7 +626,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.delete(
     "/memories/:id",
     wrap(async (req, res) => {
-      duet.store.deleteMemory(req.params.id);
+      duet.store.deleteMemory(String(req.params.id));
       res.json(duet.getSnapshot());
     }),
   );
@@ -399,7 +636,7 @@ export function createApiRouter(duet: DuetService): Router {
     "/t3/threads/:threadId",
     wrap(async (req, res) => {
       const view = req.query.view === "activity" ? "activity" : "messages";
-      const detail = await duet.getThreadDetail(req.params.threadId, view);
+      const detail = await duet.getThreadDetail(String(req.params.threadId), view);
       res.json(detail);
     }),
   );
@@ -407,7 +644,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/t3/threads/launch",
     wrap(async (req, res) => {
-      const launched = await duet.launchSession(req.body);
+      const launched = await duet.launchSession(stripDangerousKeys(req.body) as any);
       res.json({ launched, snapshot: duet.getSnapshot() });
     }),
   );
@@ -415,9 +652,9 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/t3/threads/:threadId/send",
     wrap(async (req, res) => {
-      const { message, freshSession } = req.body as { message: string; freshSession?: boolean };
-      if (!message?.trim()) throw new Error("Message is required");
-      const result = await duet.sendToSession(req.params.threadId, message.trim(), Boolean(freshSession));
+      const { message, freshSession } = (req.body ?? {}) as { message?: string; freshSession?: boolean };
+      if (typeof message !== "string" || !message.trim()) throw new Error("Message is required");
+      const result = await duet.sendToSession(String(req.params.threadId), message.trim().slice(0, 64_000), Boolean(freshSession));
       res.json({ result });
     }),
   );
@@ -425,7 +662,8 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/t3/threads/:threadId/interrupt",
     wrap(async (req, res) => {
-      const result = await duet.interruptSession(req.params.threadId, req.body?.reason);
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 400) : undefined;
+      const result = await duet.interruptSession(String(req.params.threadId), reason);
       res.json({ result });
     }),
   );
@@ -433,7 +671,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/t3/threads/:threadId/configure",
     wrap(async (req, res) => {
-      const result = await duet.configureSession(req.params.threadId, req.body);
+      const result = await duet.configureSession(String(req.params.threadId), stripDangerousKeys(req.body) as any);
       res.json({ result, snapshot: duet.getSnapshot() });
     }),
   );
@@ -441,10 +679,12 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/t3/threads/:threadId/requests/:requestId/respond",
     wrap(async (req, res) => {
+      const answers =
+        req.body?.answers && typeof req.body.answers === "object" ? stripDangerousKeys(req.body.answers) : {};
       const result = await duet.respondToPendingRequest(
-        req.params.threadId,
-        req.params.requestId,
-        req.body.answers ?? {},
+        String(req.params.threadId),
+        String(req.params.requestId),
+        answers,
       );
       res.json({ result, snapshot: duet.getSnapshot() });
     }),
@@ -454,7 +694,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/t3/scheduled-tasks",
     wrap(async (req, res) => {
-      const result = await duet.createScheduledTask(req.body);
+      const result = await duet.createScheduledTask(stripDangerousKeys(req.body) as any);
       res.json({ result, snapshot: duet.getSnapshot() });
     }),
   );
@@ -462,7 +702,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.delete(
     "/t3/scheduled-tasks/:id",
     wrap(async (req, res) => {
-      await duet.deleteScheduledTask(req.params.id);
+      await duet.deleteScheduledTask(String(req.params.id));
       res.json(duet.getSnapshot());
     }),
   );
@@ -470,7 +710,7 @@ export function createApiRouter(duet: DuetService): Router {
   router.post(
     "/t3/scheduled-tasks/:id/run",
     wrap(async (req, res) => {
-      const result = await duet.runScheduledTaskNow(req.params.id);
+      const result = await duet.runScheduledTaskNow(String(req.params.id));
       res.json({ result, snapshot: duet.getSnapshot() });
     }),
   );

@@ -19,6 +19,7 @@ data/
 *.key
 *credentials*.json
 *token*.json
+auth.json
 
 # Logs & OS files
 *.log

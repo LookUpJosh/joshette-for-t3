@@ -60,11 +60,14 @@ export interface T3Thread {
 export interface T3TimelineItem {
   itemId?: string;
   position?: number;
+  runId?: string;
   kind?: string;
   type?: string;
   role?: string;
   text?: string;
   content?: string;
+  textTruncated?: boolean;
+  nextTextOffset?: number | null;
   title?: string;
   toolName?: string;
   status?: string;
@@ -225,6 +228,8 @@ export interface DuetMessage {
   role: "user" | "assistant" | "system";
   content: string;
   attachments?: DuetAttachment[];
+  deliveryStatus?: "delivered" | "seen";
+  reactions?: string[];
   streaming?: boolean;
   source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
   activities?: DuetToolActivity[];
@@ -287,6 +292,7 @@ export interface DuetSettings {
 
 export interface DuetWorkspaceSnapshot {
   connected: boolean;
+  httpsUrl?: string | null;
   connection: Omit<T3ConnectionConfig, "accessToken"> | null;
   connectionError: string | null;
   coordinator: {

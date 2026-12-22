@@ -53,7 +53,7 @@ export const DuetMenuIcon: React.FC<{ className?: string }> = ({ className = "h-
 );
 
 /**
- * 4-square Plugins grid icon with offset upper-right tile (matches Screenshot 1).
+ * 4-square Plugins grid icon with offset upper-right tile.
  */
 export const DuetPluginsIcon: React.FC<{ className?: string }> = ({ className = "h-5 w-5" }) => (
   <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
@@ -65,7 +65,7 @@ export const DuetPluginsIcon: React.FC<{ className?: string }> = ({ className = 
 );
 
 /**
- * Audio waveform icon inside the black circular composer button when idle (Screenshot 1).
+ * Audio waveform icon inside the circular composer orb when idle.
  */
 export const WaveformIcon: React.FC<{ className?: string }> = ({ className = "h-5 w-5" }) => (
   <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
@@ -78,7 +78,7 @@ export const WaveformIcon: React.FC<{ className?: string }> = ({ className = "h-
 );
 
 /**
- * Delicate curved L-shaped tree branch connector for sub-channels & projects (Screenshot 3).
+ * Delicate curved L-shaped tree branch connector for sub-channels & projects.
  */
 export const TreeBranch: React.FC<{ className?: string }> = ({ className = "h-6 w-4 shrink-0" }) => (
   <svg viewBox="0 0 18 28" fill="none" className={className} aria-hidden="true">

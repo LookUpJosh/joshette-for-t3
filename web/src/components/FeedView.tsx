@@ -276,7 +276,7 @@ export const FeedView: React.FC<Props> = ({
 
   const composerPlaceholder = snapshot.connected
     ? channel.id === "everything"
-      ? "Message Duet"
+      ? "Message Joshette"
       : `Message #${channel.name}`
     : "Connect to T3 Code in Plugins…";
 
@@ -298,14 +298,14 @@ export const FeedView: React.FC<Props> = ({
         <div
           className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed"
           style={{
-            background: "rgba(247, 246, 242, 0.9)",
+            background: "rgba(250, 243, 230, 0.92)",
             borderColor: "var(--accent)",
           }}
         >
           <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
           <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
           <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Sent directly to Duet &amp; your T3 Code coordinator thread
+            Sent directly to Joshette &amp; your T3 Code coordinator thread
           </div>
         </div>
       )}
@@ -333,7 +333,7 @@ export const FeedView: React.FC<Props> = ({
         }}
       />
 
-      {/* Scrollable Main Feed Canvas (full-bleed under floating liquid-glass top bar, Screenshot 1) */}
+      {/* Scrollable Main Feed Canvas */}
       <div
         className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
         style={{
@@ -366,7 +366,7 @@ export const FeedView: React.FC<Props> = ({
                 className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
                 style={{ color: "var(--text-muted)" }}
               >
-                Message Duet, attach photos or files, or spin up parallel T3 Code sessions across any provider.
+                Message Joshette, attach photos or files, or spin up parallel T3 Code sessions across any provider.
               </p>
               <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {quickPrompts.map((prompt) => (
@@ -395,7 +395,7 @@ export const FeedView: React.FC<Props> = ({
 
               return (
                 <div key={msg.id} className="flex flex-col items-end gap-2">
-                  {/* Right-aligned large rounded-3xl photo previews (Screenshot 1) */}
+                  {/* Right-aligned rounded photo previews */}
                   {imageAtts.length > 0 && (
                     <div className="flex w-full flex-col items-end gap-2">
                       {imageAtts.map((img) => (
@@ -425,7 +425,7 @@ export const FeedView: React.FC<Props> = ({
                           key={f.id}
                           href={f.url}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left transition hover:opacity-85"
                           style={{
                             background: "var(--bg-surface)",
@@ -473,20 +473,20 @@ export const FeedView: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {/* Subtle right-aligned "Seen" caption (Screenshot 1) */}
+                  {/* Subtle right-aligned delivery status */}
                   <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    Seen
+                    {msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
                   </div>
                 </div>
               );
             }
 
-            // Assistant Message (Clean directly on warm alabaster canvas)
+            // Assistant Message
             const activePill = msg.activities?.find((a) => a.status === "running") ?? msg.activities?.[msg.activities.length - 1];
 
             return (
               <div key={msg.id} className="space-y-3">
-                {/* Floating "● Getting ready" / Thinking Pill while streaming (Screenshot 1) */}
+                {/* Floating Thinking Pill while streaming */}
                 {msg.streaming && (
                   <div
                     className="inline-flex items-center gap-2.5 rounded-full border px-4 py-2 text-[14px] font-medium shadow-xs"

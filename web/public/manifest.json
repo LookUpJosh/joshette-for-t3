@@ -1,7 +1,7 @@
 {
-  "name": "Duet for T3",
-  "short_name": "Duet T3",
-  "description": "Proactive Claude Duet workspace for T3 Code",
+  "name": "Joshette for T3",
+  "short_name": "Joshette",
+  "description": "Independent proactive AI chief-of-staff workspace for T3 Code",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FAF3E6",

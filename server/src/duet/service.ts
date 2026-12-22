@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { DuetStore, uid } from "../store/db.js";
@@ -34,9 +35,11 @@ export class DuetService {
   readonly events = new EventEmitter();
   private client: T3McpClient | null = null;
   private connectionError: string | null = null;
+  private httpsUrl: string | null = null;
   private watchTimer: NodeJS.Timeout | null = null;
   private syncInFlight = false;
   private coordinatorBusy = false;
+  private coordinatorHighWaterPos = new Map<string, number>();
 
   // Live T3 cache
   private projects: T3Project[] = [];
@@ -56,13 +59,14 @@ export class DuetService {
   constructor(readonly store: DuetStore) {}
 
   async start(): Promise<void> {
+    void this.detectTailscaleHttpsUrl();
     const saved = this.store.getState().connection;
     if (saved) {
       this.attachClient(saved);
       try {
         await this.syncFromT3(true);
       } catch (err) {
-        console.warn("[Duet] Saved T3 connection failed, attempting auto-reconnect:", err);
+        console.warn("[Joshette] Saved T3 connection failed, attempting auto-reconnect:", err);
         if (saved.mode === "local") {
           await this.tryAutoConnectLocal();
         } else {
@@ -74,6 +78,21 @@ export class DuetService {
     }
 
     this.startWatchLoop();
+  }
+
+  private detectTailscaleHttpsUrl(): Promise<void> {
+    return new Promise((resolve) => {
+      execFile("tailscale", ["serve", "status"], { timeout: 3000 }, (err, stdout) => {
+        if (!err && stdout) {
+          const match = stdout.match(/https:\/\/[a-zA-Z0-9.-]+\.ts\.net\b/);
+          if (match) {
+            this.httpsUrl = match[0];
+            this.emitSnapshot();
+          }
+        }
+        resolve();
+      });
+    });
   }
 
   stop(): void {
@@ -626,11 +645,11 @@ export class DuetService {
 
     const recentMsgs = (state.messagesByChannel[channelId] ?? [])
       .slice(-6)
-      .map((m) => `${m.role === "user" ? "User" : "Duet"}: ${m.content.slice(0, 300)}`);
+      .map((m) => `${m.role === "user" ? "User" : "Joshette"}: ${m.content.slice(0, 300)}`);
 
     return [
-      `[DUET FOR T3 — CHIEF OF STAFF CONTEXT]`,
-      `You are Duet, the user's proactive AI chief of staff orchestrating their T3 Code workspace.`,
+      `[JOSHETTE FOR T3 — CHIEF OF STAFF CONTEXT]`,
+      `You are Joshette, the user's proactive AI chief of staff orchestrating their T3 Code workspace.`,
       `Channel: ${channel.id === "everything" ? "Everything (main feed)" : `#${channel.name}`}${channel.description ? ` — ${channel.description}` : ""}`,
       channel.linkedProjectId ? `Channel linked T3 Project ID: ${channel.linkedProjectId}` : "",
       channel.systemInstructions ? `Channel instructions: ${channel.systemInstructions}` : "",
@@ -641,7 +660,7 @@ export class DuetService {
       `Recent T3 Code Sessions (${this.threads.filter((t) => t.threadId !== coordId).length} total):`,
       liveThreads.length > 0 ? liveThreads.join("\n") : "- (no other sessions)",
       ``,
-      `Unified Duet Memory:`,
+      `Unified Joshette Memory:`,
       memoryLines.length > 0 ? memoryLines.join("\n") : "- (empty)",
       ``,
       `Active Standing Rules:`,
@@ -663,6 +682,11 @@ export class DuetService {
       "```duet-memory",
       '{"category":"preference|project|workflow|fact","content":"Concise memory item"}',
       "```",
+      `- Emoji Reactions: You can naturally react to the user's latest message with a fitting emoji (e.g. 👍, 👀, ✅, ⚡, 🔥, 💜) when acknowledging quick updates, photos, or status messages by emitting:`,
+      "```duet-react",
+      '{"emoji":"👍"}',
+      "```",
+      `  If a quick emoji acknowledgment is all that's needed (no text reply required), emit ONLY the \`\`\`duet-react block and no extra text!`,
       `- Be concise, proactive, and always reference T3 threads cleanly by title and link when relevant.`,
       extraDirective ? `\nAdditional Directive:\n${extraDirective}` : "",
       recentMsgs.length > 0 ? `\nRecent messages in this channel:\n${recentMsgs.join("\n")}` : "",
@@ -689,22 +713,26 @@ export class DuetService {
     skipUserEcho?: boolean;
   }): Promise<DuetMessage> {
     if (!this.client) {
-      throw new Error("Duet is not connected to T3 Code yet. Open Settings or Plugins to connect.");
+      throw new Error("Joshette is not connected to T3 Code yet. Open Settings or Plugins to connect.");
     }
     if (this.coordinatorBusy) {
-      throw new Error("Duet Chief of Staff is currently finishing a turn. Wait a moment or tap Stop.");
+      throw new Error("Joshette is currently finishing a turn. Wait a moment or tap Stop.");
     }
 
     const channelId = params.channelId || "everything";
     const userAttachments = params.attachments?.length ? params.attachments : undefined;
+    let userMsg: DuetMessage | null = null;
     if (!params.skipUserEcho) {
-      this.store.addMessage({
+      userMsg = this.store.addMessage({
         channelId,
         role: "user",
         source: params.source ?? "chat",
         content: params.content,
         attachments: userAttachments,
+        deliveryStatus: "delivered",
       });
+      // Emit immediately so the UI shows "Delivered" right away
+      this.emitSnapshot();
     }
 
     const assistantMsg = this.store.addMessage({
@@ -720,10 +748,28 @@ export class DuetService {
     this.coordinatorBusy = true;
     try {
       const coordId = await this.ensureCoordinatorThread();
-      // Read baseline position before sending
-      const before = await this.client.readThread(coordId, { view: "activity", limit: 20 });
+
+      // Transition latest user message from "Delivered" -> "• Seen" as Joshette picks it up
+      if (userMsg) {
+        this.store.updateMessage(channelId, userMsg.id, { deliveryStatus: "seen" });
+        this.emitSnapshot();
+      }
+
+      // Page all the way to the true tail of the coordinator thread so threads with 50+ items
+      // never compute a stale baseline or repeat an earlier assistant reply.
+      const knownHighWater = this.coordinatorHighWaterPos.get(coordId) ?? 0;
+      const before = await this.client.readThreadFromPosition(coordId, {
+        view: "activity",
+        afterPosition: knownHighWater > 0 ? knownHighWater : undefined,
+        pageLimit: 100,
+      });
       const baselinePositions = new Set(before.items.map((i) => i.position ?? -1));
-      const baselineMaxPos = before.items.reduce((acc, i) => Math.max(acc, i.position ?? -1), -1);
+      const baselineMaxPos = Math.max(
+        knownHighWater,
+        before.latestPosition,
+        before.items.reduce((acc, i) => Math.max(acc, i.position ?? -1), -1),
+      );
+      this.coordinatorHighWaterPos.set(coordId, baselineMaxPos);
 
       // Upload any attached photos/files to T3 Code so the Coordinator AI can inspect them
       const uploadedForT3: Array<{
@@ -764,7 +810,7 @@ export class DuetService {
             att.t3AttachmentId = t3Att.id;
           } catch (uploadErr) {
             const reason = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
-            console.warn(`[Duet for T3] Failed to upload attachment "${att.name}" to T3 Code: ${reason}`);
+            console.warn(`[Joshette for T3] Failed to upload attachment "${att.name}" to T3 Code: ${reason}`);
             uploadNotes.push(`Could not upload "${att.name}" to T3 Code (${reason}).`);
           }
         }
@@ -786,33 +832,41 @@ export class DuetService {
       const combinedDirective = [params.extraDirective, attachmentContext].filter(Boolean).join("\n\n") || undefined;
       const envelope = this.buildCoordinatorEnvelope(channelId, promptBody, combinedDirective);
 
+      let sendRes: Record<string, unknown>;
       if (uploadedForT3.length > 0) {
-        await this.client.sendThreadAttachments(coordId, uploadedForT3, envelope);
+        sendRes = await this.client.sendThreadAttachments(coordId, uploadedForT3, envelope);
       } else {
-        await this.client.sendMessage(coordId, envelope, { clientRequestId: uid("duetreq") });
+        sendRes = await this.client.sendMessage(coordId, envelope, { clientRequestId: uid("duetreq") });
       }
+      const sentRunId = typeof sendRes.runId === "string" && sendRes.runId ? sendRes.runId : null;
 
-      // Stream progress by polling the coordinator thread until its run reaches terminal state
+      // Stream progress by paging from baselineMaxPos all the way to the tail until terminal state
       let finalText = "";
-      let activities: DuetToolActivity[] = [
-        { id: uid("act"), label: "Thinking…", status: "running" },
-      ];
+      let activities: DuetToolActivity[] = [{ id: uid("act"), label: "Thinking…", status: "running" }];
       let sawRunning = false;
       const startedAt = Date.now();
       const maxWaitMs = 5 * 60 * 1000;
 
       while (Date.now() - startedAt < maxWaitMs) {
         await sleep(1100);
-        const snap = await this.client.readThread(coordId, {
+        const snap = await this.client.readThreadFromPosition(coordId, {
           view: "activity",
-          limit: 60,
-          afterPosition: Math.max(0, baselineMaxPos),
+          afterPosition: baselineMaxPos,
+          pageLimit: 100,
         });
+        if (snap.latestPosition > baselineMaxPos) {
+          this.coordinatorHighWaterPos.set(coordId, snap.latestPosition);
+        }
+
         const newItems = snap.items.filter(
           (it) => (it.position ?? 0) > baselineMaxPos || !baselinePositions.has(it.position ?? -1),
         );
+        const scopedItems =
+          sentRunId && newItems.some((it) => it.runId === sentRunId)
+            ? newItems.filter((it) => it.runId === sentRunId)
+            : newItems;
 
-        const extracted = extractAssistantAndActivities(newItems);
+        const extracted = extractAssistantAndActivities(scopedItems);
         if (extracted.activities.length > 0) activities = extracted.activities;
         if (extracted.assistantText) finalText = extracted.assistantText;
 
@@ -828,26 +882,29 @@ export class DuetService {
 
         const isTerminal = TERMINAL_STATUSES.has(status);
         if (isTerminal && (sawRunning || finalText.length > 0 || Date.now() - startedAt > 5000)) {
-          // One quick read of messages view to guarantee complete final assistant text
-          const msgView = await this.client.readThread(coordId, {
-            view: "messages",
-            limit: 10,
-            afterPosition: Math.max(0, baselineMaxPos),
-          });
-          const latestAssistant = [...msgView.items]
-            .reverse()
-            .find((it) => it.role === "assistant" && (it.text?.trim().length ?? 0) > 0);
-          if (latestAssistant?.text) {
-            finalText = latestAssistant.text;
+          const latestReply = await this.readLatestAssistantReply(coordId, baselineMaxPos, sentRunId);
+          if (latestReply) {
+            finalText = latestReply;
           }
           break;
         }
       }
 
-      const parsed = await this.processStructuredOutputs(channelId, finalText || "Done.");
+      const targetUserMsgId = userMsg?.id ?? this.store.findLatestUserMessage(channelId)?.id ?? null;
+      const parsed = await this.processStructuredOutputs(channelId, finalText || "Done.", targetUserMsgId);
+
+      // Pure emoji reaction acknowledgment (e.g. only ```duet-react with no text/cards):
+      // remove the placeholder assistant bubble so it renders cleanly like IMG_6433!
+      if (parsed.reactions.length > 0 && !parsed.cleanText && parsed.cards.length === 0) {
+        this.store.removeMessage(channelId, assistantMsg.id);
+        await this.syncFromT3(false);
+        this.emitSnapshot();
+        return userMsg ?? assistantMsg;
+      }
+
       const doneActivities = activities.map((a) => ({ ...a, status: "done" as const }));
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
-        content: parsed.cleanText,
+        content: parsed.cleanText || (parsed.cards.length > 0 ? "Prepared the following update:" : "Done."),
         activities: doneActivities,
         cards: parsed.cards.length > 0 ? parsed.cards : undefined,
         streaming: false,
@@ -871,12 +928,57 @@ export class DuetService {
     }
   }
 
+  /**
+   * Read the brand-new assistant reply from the coordinator thread by paging from
+   * `baselineMaxPos` all the way to the tail (`hasMore === false`), filtering by `sentRunId`
+   * when present, and resolving any truncated chunks via `itemId` + `textOffset`.
+   */
+  private async readLatestAssistantReply(
+    coordId: string,
+    baselineMaxPos: number,
+    sentRunId: string | null,
+  ): Promise<string> {
+    if (!this.client) return "";
+    const msgPage = await this.client.readThreadFromPosition(coordId, {
+      view: "messages",
+      afterPosition: baselineMaxPos,
+      pageLimit: 100,
+      maxCharsPerItem: 50_000,
+    });
+    if (msgPage.latestPosition > baselineMaxPos) {
+      this.coordinatorHighWaterPos.set(coordId, msgPage.latestPosition);
+    }
+
+    const freshItems = msgPage.items.filter((it) => (it.position ?? 0) > baselineMaxPos);
+    const assistantItems = freshItems.filter((it) => {
+      const kind = (it.kind || it.type || "").toLowerCase();
+      return (
+        (it.role === "assistant" || kind === "assistant_message" || kind.includes("assistant")) &&
+        (it.text?.trim().length ?? 0) > 0
+      );
+    });
+
+    if (assistantItems.length === 0) return "";
+
+    // Prefer items explicitly belonging to `sentRunId` if available
+    const runMatched = sentRunId ? assistantItems.filter((it) => it.runId === sentRunId) : [];
+    const targetItems = runMatched.length > 0 ? runMatched : [assistantItems[assistantItems.length - 1]];
+
+    const resolvedParts: string[] = [];
+    for (const item of targetItems) {
+      const fullText = await this.client.readFullItemText(coordId, item);
+      if (fullText.trim()) resolvedParts.push(fullText.trim());
+    }
+
+    return resolvedParts.join("\n\n");
+  }
+
   async interruptCoordinator(): Promise<void> {
     const coordId = this.store.getState().settings.coordinatorThreadId;
     if (this.client && coordId) {
-      await this.client.interruptThread(coordId, "Interrupted from Duet UI");
+      await this.client.interruptThread(coordId, "Interrupted from Joshette UI");
       this.coordinatorBusy = false;
-      this.emitToast("Coordinator Stopped", "Duet Chief of Staff turn interrupted.", "info");
+      this.emitToast("Joshette Stopped", "Coordinator turn interrupted.", "info");
       this.emitSnapshot();
     }
   }
@@ -884,9 +986,31 @@ export class DuetService {
   private async processStructuredOutputs(
     channelId: string,
     rawText: string,
-  ): Promise<{ cleanText: string; cards: DuetCard[] }> {
+    targetUserMsgId?: string | null,
+  ): Promise<{ cleanText: string; cards: DuetCard[]; reactions: string[] }> {
     const cards: DuetCard[] = [];
+    const reactions: string[] = [];
     let cleanText = rawText;
+
+    // 0. Extract ```duet-react blocks (quick emoji acknowledgment on the latest user message)
+    const reactRegex = /```duet-react\s*\r?\n([\s\S]*?)```/g;
+    cleanText = cleanText.replace(reactRegex, (_full, inner: string) => {
+      try {
+        const parsed = JSON.parse(inner.trim()) as { emoji?: string };
+        const emoji = typeof parsed.emoji === "string" ? parsed.emoji.trim() : "";
+        if (emoji && emoji.length <= 16) {
+          reactions.push(emoji);
+          const msgId = targetUserMsgId ?? this.store.findLatestUserMessage(channelId)?.id ?? null;
+          if (msgId) {
+            this.store.addMessageReaction(channelId, msgId, emoji);
+            this.emitSnapshot();
+          }
+        }
+      } catch {
+        // ignore malformed reaction block
+      }
+      return "";
+    });
 
     // 1. Extract ```duet-artifact blocks
     const artifactRegex = /```duet-artifact\s*\r?\n([\s\S]*?)```/g;
@@ -901,7 +1025,7 @@ export class DuetService {
           summary?: string;
         };
         const artifact = this.store.createArtifact({
-          title: meta.title || "Untitled Duet Artifact",
+          title: meta.title || "Untitled Artifact",
           type: meta.type || "doc",
           summary: meta.summary || "",
           content: bodyRaw || meta.summary || "",
@@ -1004,7 +1128,7 @@ export class DuetService {
       }
     }
 
-    return { cleanText: cleanText.trim() || (cards.length > 0 ? "Prepared the following update:" : "Done."), cards };
+    return { cleanText: cleanText.trim(), cards, reactions };
   }
 
   private findMatchingRule(action: DuetApprovalAction) {
@@ -1336,9 +1460,10 @@ export class DuetService {
       connected: Boolean(this.client && !this.connectionError),
       connection: conn,
       connectionError: this.connectionError,
+      httpsUrl: this.httpsUrl,
       coordinator: {
         threadId: state.settings.coordinatorThreadId,
-        title: coordThread?.title ?? (state.settings.coordinatorThreadId ? "Duet Chief of Staff" : null),
+        title: coordThread?.title ?? (state.settings.coordinatorThreadId ? "Joshette Chief of Staff" : null),
         status: this.coordinatorBusy ? "running" : coordThread?.status ?? "uninitialized",
         providerInstanceId: coordThread?.providerInstanceId ?? state.settings.coordinatorProviderInstanceId,
         model: coordThread?.model ?? state.settings.coordinatorModel,
@@ -1409,6 +1534,7 @@ function humanizeActivityLabel(raw: string): string {
 
 function stripStructuredBlocksForPreview(text: string): string {
   return text
-    .replace(/```duet-(artifact|approval|memory)[\s\S]*?(```|$)/g, "\n_Drafting structured Duet card…_\n")
+    .replace(/```duet-react[\s\S]*?(```|$)/g, "")
+    .replace(/```duet-(artifact|approval|memory)[\s\S]*?(```|$)/g, "\n_Drafting structured card…_\n")
     .trim();
 }

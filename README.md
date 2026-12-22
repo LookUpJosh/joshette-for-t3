@@ -1,16 +1,42 @@
-# Duet for T3
+<p align="center">
+  <img src="./web/public/icon-512.png" alt="Joshette for T3 Logo" width="128" height="128" style="border-radius: 28px;" />
+</p>
 
-An open-source replica of **Claude Duet** — an always-on, proactive AI chief-of-staff workspace — built to attach natively to **T3 Code** so it can orchestrate coding sessions across **every provider** T3 Code supports (Claude, Codex, Antigravity, Gemini, ACP, and more).
+<h1 align="center">Joshette for T3</h1>
+
+<p align="center">
+  <strong>An independent, open-source proactive AI chief-of-staff workspace built natively for T3 Code.</strong>
+</p>
+
+<p align="center">
+  Orchestrate parallel coding sessions across every AI provider configured in your T3 Code instance — with a warm mobile-first PWA, photo &amp; file attachments, proactive session radar, approval rules, and hardened security by default.
+</p>
+
+---
 
 ## Features
 
-- **Native T3 Code Attachment (Local & Remote):** Auto-discovers your local T3 Code server and pairs via PKCE OAuth (`full-access` MCP token), or pairs with a remote T3 Code instance over Tailscale / T3 Connect using an origin URL and pairing code.
-- **Dedicated Chief-of-Staff Brain:** Runs inside a live T3 Code coordinator thread (`"Duet Chief of Staff"`), inheriting T3 Code's native MCP orchestration tools with live provider/model switching.
-- **Everything Feed & Channels:** Continuous chief-of-staff feed plus project-linked channels organized in collapsible sidebar groups, live tool activity indicators, and voice dictation (Web Speech API).
-- **Proactive Session Watcher & Action Cards:** Monitors all T3 Code threads in real time, surfacing completion/failure cards, interactive **T3 Pending Question** cards (`t3_pending_request`), and **Approval** cards (`Allow once`, `Always allow → Standing Rule`, `Deny`).
+- **Native T3 Code Attachment (Local & Remote):** Auto-discovers your local T3 Code server and pairs via PKCE OAuth (`S256`), or pairs with a remote T3 Code instance over Tailscale / T3 Connect using an origin URL and pairing code.
+- **Dedicated Chief-of-Staff Coordinator:** Runs inside a live T3 Code coordinator thread (`"Joshette Chief of Staff"`), inheriting T3 Code's native MCP orchestration tools with live provider & model switching.
+- **Everything Feed & Channels:** Continuous chief-of-staff feed plus project-linked channels organized in a clean slide-out drawer, with photo & file attachments, live tool activity pills, and voice dictation.
+- **Proactive Session Radar & Action Cards:** Monitors all T3 Code threads in real time, surfacing completion/failure cards, interactive **T3 Pending Question** cards (`t3_pending_request`), and **Approval** cards (`Allow once`, `Always allow → Standing Rule`, `Deny`).
 - **Tasks & T3 Queue:** Pending approvals, live/completed T3 sessions with filter & interrupt controls, daily **Morning Brief**, and native **T3 Scheduled Tasks**.
-- **Make Studio:** Living Markdown & sandboxed HTML artifacts that Duet can draft or you can edit and pin to the sidebar.
+- **Make Studio:** Living Markdown briefs & sandboxed HTML dashboards that Joshette can draft or you can edit and pin to your sidebar.
 - **Deep Session Inspector & `Ctrl/Cmd+K` Command Palette:** Inspect messages or tool activity in any T3 thread, switch models mid-thread, send follow-ups, interrupt runs, and jump anywhere instantly.
+
+---
+
+## Security Architecture
+
+Because Joshette attaches directly to T3 Code with orchestration capabilities, it ships with defense-in-depth protections enabled out of the box:
+
+- **Workspace Access Token & Signed `HttpOnly` Sessions:** Every `/api/*` endpoint (including `/api/events`, `/api/snapshot`, `/api/chat`, `/api/uploads/*`, and `/api/t3/*`) requires authentication. A 256-bit workspace token is auto-generated on first boot in `.duet-data/auth.json` (`0600` owner-only permissions) or supplied via `JOSHETTE_AUTH_TOKEN`. Unlocking sets a 30-day HMAC-SHA256 signed `HttpOnly; SameSite=Strict` cookie (`Secure` over HTTPS).
+- **Instant Token Rotation & Remote Device Revocation:** Rotate your workspace token anytime from **Settings → T3 & Security** to immediately invalidate all sessions on other devices.
+- **Zero Wildcard CORS + DNS Rebinding Protection:** Wildcard CORS is disabled. Every request validates the `Host` header (blocking DNS rebinding) and blocks unauthorized cross-origin `Origin` headers with `403 Forbidden`, preventing drive-by browser CSRF/RCE attacks against localhost.
+- **Brute-Force & Abuse Rate Limiting:** Sliding-window rate limits protect `/api/auth/login` (8 failed attempts per 15 min per IP), `/api/uploads`, general API endpoints, and concurrent SSE streams.
+- **Stored-XSS Prevention on Uploads & Sandboxed HTML Previews:** Only safe raster image types (`png`, `jpeg`, `webp`, `gif`, `avif`) are served inline; all other uploads (including SVG/HTML/JS) are forced to `application/octet-stream` downloads with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`. Make Studio HTML previews render inside `sandbox="allow-scripts"` iframes with `referrerPolicy="no-referrer"` (no `allow-same-origin`).
+- **Strict Security Headers & Input Validation:** Sends strict CSP, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `COOP`/`CORP: same-origin`, HSTS over HTTPS, strict field whitelisting against mass-assignment/prototype pollution, attachment ID verification, SSRF-safe OAuth origin validation, and token redaction in error responses.
+- **Loopback-First Networking:** Binds strictly to `127.0.0.1:4310` by default. For phone access, use **Tailscale Serve** (`tailscale serve --bg 4310`) so port `4310` is never exposed on untrusted Wi-Fi LANs.
 
 ---
 
@@ -31,9 +57,10 @@ npm run build
 npm start
 ```
 
-Open **http://127.0.0.1:4310** in your browser.
+1. Open **http://127.0.0.1:4310** in your browser.
+2. Copy your auto-generated `accessToken` from `.duet-data/auth.json` (or set `JOSHETTE_AUTH_TOKEN` before starting) and enter it once on the **Unlock Joshette** screen.
 
-On Windows, you can also double-click `start-duet.cmd` after building to launch Duet in LAN/Tailscale mode and open the browser automatically.
+On Windows, you can also double-click `start-duet.cmd` after building to start Joshette in loopback-only mode and open the browser automatically.
 
 ### Development Mode (Hot Reload)
 
@@ -49,46 +76,34 @@ npm run dev
 ## Connecting to T3 Code
 
 ### 1. Automatic Local Pairing (Default)
-When T3 Code is running on the same machine, Duet automatically:
+When T3 Code is running on the same machine, Joshette automatically:
 1. Reads `~/.t3/userdata/server-runtime.json` (respects `T3CODE_HOME` if set) to discover the running local T3 Code server.
-2. Runs `t3 auth pairing create --ttl 5m --label "Duet for T3" --json` (respects `T3CODE_CLI_PATH` if set).
-3. Completes T3 Code's 4-step PKCE OAuth exchange (`/oauth/mcp/register` → `/oauth/mcp/decision` → `/oauth/mcp/token`) to obtain a 30-day `full-access` Bearer token.
+2. Runs `t3 auth pairing create --ttl 5m --label "Joshette for T3" --json` (respects `T3CODE_CLI_PATH` if set).
+3. Completes T3 Code's 4-step PKCE (`S256`) OAuth exchange (`/oauth/mcp/register` → `/oauth/mcp/decision` → `/oauth/mcp/token`) to obtain a 30-day Bearer token.
 
-Your connection token and workspace state are stored locally in `.duet-data/state.json` (gitignored).
+Your connection token and workspace state are stored locally in `.duet-data/` (`state.json` and `auth.json`, both gitignored with owner-only `0600` permissions on POSIX).
 
 ### 2. Remote / Tailscale Pairing
-To attach Duet to a T3 Code server running on another machine:
+To attach Joshette to a T3 Code server running on another machine:
 1. On the remote host running T3 Code, generate a pairing code:
    ```bash
-   t3 auth pairing create --ttl 5m --label "Duet for T3"
+   t3 auth pairing create --ttl 5m --label "Joshette for T3"
    ```
-2. In Duet, open **Settings → T3 Connection → Attach to Remote T3 Code Server**, paste the remote origin URL (e.g. `https://<host>.ts.net` or relay URL) and the pairing code, and click **Pair Remote Server**.
+2. In Joshette, open **Settings → T3 & Security → Attach to Remote T3 Code Server**, paste the remote origin URL (e.g. `https://<host>.ts.net`) and the pairing code, and click **Pair Remote Server**.
 
 ---
 
-## Using Duet on Your Phone or Another PC
+## Using Joshette on Your Phone (Recommended: Tailscale HTTPS)
 
-Start the server bound to all network interfaces:
-
-```bash
-npm run start:lan
-```
-
-On startup, Duet prints your reachable URLs (Local, Wi-Fi LAN, and Tailscale if installed):
-- **Same Wi-Fi (LAN):** `http://<your-lan-ip>:4310`
-- **Anywhere via Tailscale:** `http://<your-tailscale-ip>:4310` or `http://<your-machine>.<tailnet>.ts.net:4310`
-
-### HTTPS & Mobile Voice Input (Recommended with Tailscale)
-Mobile browsers require HTTPS for microphone voice dictation. If you use Tailscale, run:
+Keep Joshette bound safely to localhost (`npm start`) and publish it exclusively to your private tailnet over HTTPS:
 
 ```bash
 tailscale serve --bg 4310
 ```
 
-Then open `https://<your-machine>.<tailnet>.ts.net` on your phone (and keep Duet running locally with `npm start`).
+Then open `https://<your-machine>.<tailnet>.ts.net` on your phone, unlock once with your workspace access token, and choose **Add to Home Screen** (iOS Safari) or **Install app** (Android Chrome) for a full-screen PWA experience with microphone voice support.
 
-### Install as a Mobile Web App (PWA)
-Open Duet in **Safari** (iOS) or **Chrome** (Android) and choose **Add to Home Screen** / **Install app** for a full-screen mobile experience with safe-area support.
+> **LAN-Only Fallback:** If you don't use Tailscale and want direct Wi-Fi LAN access on a trusted home network, run `npm run start:lan`. Workspace access-token authentication remains strictly enforced.
 
 ---
 
@@ -96,25 +111,17 @@ Open Duet in **Safari** (iOS) or **Chrome** (Android) and choose **Add to Home S
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DUET_PORT` / `PORT` | `4310` | HTTP port for the Duet daemon & UI |
-| `DUET_HOST` | `127.0.0.1` (`0.0.0.0` with `--lan`) | Bind address |
-| `DUET_DATA_DIR` | `./.duet-data` | Directory where local `state.json` (tokens, channels, rules, memory) is stored |
-| `T3CODE_HOME` | `~/.t3` | Override T3 Code home directory for local auto-discovery |
-| `T3CODE_CLI_PATH` | Auto-detected | Explicit path to the `t3` CLI binary |
+| `JOSHETTE_AUTH_TOKEN` | Auto-generated in `.duet-data/auth.json` | Fixed workspace access token (min 16 characters) |
+| `JOSHETTE_PORT` / `PORT` | `4310` | HTTP port for the daemon & UI |
+| `JOSHETTE_HOST` | `127.0.0.1` (`0.0.0.0` with `--lan`) | Bind address |
+| `JOSHETTE_DATA_DIR` | `./.duet-data` | Directory where local state, auth, and uploads are stored |
+| `JOSHETTE_ALLOWED_HOSTS` | Loopback, LAN, `*.ts.net` | Comma-separated extra hostnames allowed by the DNS-rebinding guard |
+| `JOSHETTE_ALLOWED_ORIGINS` | Same-origin (+ Vite dev) | Comma-separated extra browser origins allowed for CORS |
+| `T3CODE_HOME` | `~/.t3` | Custom T3 Code data directory for auto-discovery |
+| `T3CODE_CLI_PATH` | Auto-detected `t3` binary | Explicit path to the T3 Code CLI |
 
 ---
 
-## Architecture
+## Disclaimer
 
-```text
-server/src/
-  t3/oauth.ts        # Local T3 discovery + PKCE OAuth pairing (local & remote)
-  t3/mcpClient.ts    # Persistent Streamable HTTP MCP client for {origin}/mcp
-  store/db.ts        # Atomic JSON workspace state (.duet-data/state.json)
-  duet/service.ts    # Coordinator thread brain, session watcher, Morning Brief, rules
-  routes/api.ts      # REST + SSE (/api/events) endpoints
-  index.ts           # Express server & static web UI hosting
-web/src/
-  App.tsx            # Root SSE state, responsive 3-pane Duet layout, theme, Ctrl/Cmd+K
-  components/        # Sidebar, FeedView, DuetCardView, TasksView, MakeView, SessionView, RightPanel, Modals
-```
+Joshette for T3 is an independent, community-built open-source project. It is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or any other third-party AI provider. All product names, logos, and trademarks are the property of their respective owners.

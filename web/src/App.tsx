@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
-import { api, type ToastNotice } from "./api";
+import { api, ApiAuthError, type ToastNotice } from "./api";
+import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
 import { FeedView } from "./components/FeedView";
 import { MakeView } from "./components/MakeView";
@@ -19,6 +20,8 @@ import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 
 export const App: React.FC = () => {
+  const [authState, setAuthState] = useState<"checking" | "locked" | "authenticated">("checking");
+  const [authError, setAuthError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeNav, setActiveNav] = useState<ActiveNav>({
@@ -48,8 +51,52 @@ export const App: React.FC = () => {
     }, 5200);
   }, []);
 
-  // Load initial snapshot + subscribe to live SSE stream
+  // Verify authentication status on mount (supports one-tap #token=... fragment, scrubbed immediately)
   useEffect(() => {
+    let cancelled = false;
+    const bootstrapAuth = async () => {
+      try {
+        const hash = window.location.hash || "";
+        const hashMatch = hash.match(/token=([^&]+)/);
+        if (hashMatch) {
+          const candidate = decodeURIComponent(hashMatch[1]);
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          try {
+            await api.authLogin(candidate);
+            if (!cancelled) {
+              setAuthError(null);
+              setAuthState("authenticated");
+            }
+            return;
+          } catch (err) {
+            if (!cancelled) {
+              setAuthError(err instanceof Error ? err.message : "Invalid pairing token");
+              setAuthState("locked");
+            }
+            return;
+          }
+        }
+
+        const status = await api.authStatus();
+        if (!cancelled) {
+          setAuthState(status.authenticated ? "authenticated" : "locked");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : String(err));
+          setAuthState("locked");
+        }
+      }
+    };
+    void bootstrapAuth();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load initial snapshot + subscribe to live SSE stream once authenticated
+  useEffect(() => {
+    if (authState !== "authenticated") return;
     let closed = false;
 
     api
@@ -61,9 +108,13 @@ export const App: React.FC = () => {
         }
       })
       .catch((err) => {
-        if (!closed) {
-          setLoadError(err instanceof Error ? err.message : String(err));
+        if (closed) return;
+        if (err instanceof ApiAuthError) {
+          setSnapshot(null);
+          setAuthState("locked");
+          return;
         }
+        setLoadError(err instanceof Error ? err.message : String(err));
       });
 
     const es = new EventSource("/api/events");
@@ -124,7 +175,7 @@ export const App: React.FC = () => {
       closed = true;
       es.close();
     };
-  }, [pushToast]);
+  }, [authState, pushToast]);
 
   // Apply theme class & data-theme attribute
   useEffect(() => {
@@ -224,7 +275,20 @@ export const App: React.FC = () => {
     [pushToast],
   );
 
-  if (!snapshot) {
+  if (authState === "locked") {
+    return (
+      <AuthGate
+        initialError={authError}
+        onUnlock={async (token) => {
+          await api.authLogin(token);
+          setAuthError(null);
+          setAuthState("authenticated");
+        }}
+      />
+    );
+  }
+
+  if (authState === "checking" || !snapshot) {
     return (
       <div
         className="flex h-[100dvh] w-screen flex-col items-center justify-center gap-3 p-6 text-center"
@@ -233,7 +297,7 @@ export const App: React.FC = () => {
         {loadError ? (
           <>
             <WifiOff className="h-8 w-8" style={{ color: "var(--err)" }} />
-            <h1 className="font-serif-duet text-2xl font-medium">Duet Daemon Unreachable</h1>
+            <h1 className="font-serif-duet text-2xl font-medium">Joshette Daemon Unreachable</h1>
             <p className="max-w-md text-xs" style={{ color: "var(--text-muted)" }}>
               {loadError}
             </p>
@@ -250,7 +314,7 @@ export const App: React.FC = () => {
             <DuetEmblem size={44} variant="double" className="animate-pulse-soft" />
             <div className="mt-1 flex items-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
               <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
-              <span>Connecting to Duet for T3…</span>
+              <span>Connecting to Joshette for T3…</span>
             </div>
           </>
         )}
@@ -304,7 +368,7 @@ export const App: React.FC = () => {
       className="relative flex h-[100dvh] w-screen overflow-hidden"
       style={{ background: "var(--bg-sidebar)", color: "var(--text-primary)" }}
     >
-      {/* Desktop Warm-Stone Sidebar */}
+      {/* Desktop Warm Sidebar */}
       {desktopSidebarOpen && (
         <div
           className="hidden h-full border-r lg:block"
@@ -314,7 +378,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Mobile Slide-Out Drawer Surface (Screenshot 3: sits behind the shifted chat stage) */}
+      {/* Mobile Slide-Out Drawer Surface */}
       <div
         className={`fixed inset-y-0 left-0 z-20 h-full transition-opacity duration-300 lg:hidden ${
           mobileMenuOpen ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
@@ -327,14 +391,14 @@ export const App: React.FC = () => {
         <Sidebar {...sidebarProps} />
       </div>
 
-      {/* Main Stage (slides cleanly to the right with rounded left edge when mobile drawer opens — Screenshot 3!) */}
+      {/* Main Stage (slides cleanly to the right when mobile drawer opens) */}
       <main
         className={`relative z-30 flex min-w-0 flex-1 flex-col overflow-hidden transition-transform duration-300 ease-out lg:translate-x-0 lg:rounded-none ${
           mobileMenuOpen ? "translate-x-[min(82vw,320px)] rounded-l-[28px] shadow-2xl" : "translate-x-0"
         }`}
         style={{ background: "var(--bg-canvas)" }}
       >
-        {/* Dimming tap-to-close scrim over shifted mobile chat (Screenshot 3) */}
+        {/* Dimming tap-to-close scrim over shifted mobile chat */}
         {mobileMenuOpen && (
           <div
             onClick={() => setMobileMenuOpen(false)}
@@ -343,12 +407,12 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* Floating Liquid-Glass Top Bar (Screenshot 1) */}
+        {/* Floating Liquid-Glass Top Bar */}
         <header
           className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4"
           style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
         >
-          {/* Left: Circular Frosted Menu Button with Terracotta Unread Dot */}
+          {/* Left: Circular Frosted Menu Button with Unread Dot */}
           <button
             onClick={() => {
               if (window.innerWidth >= 1024) {
@@ -380,7 +444,7 @@ export const App: React.FC = () => {
                 ? `${activeChannel.name} — Tap to return to Everything`
                 : "Return to Everything"
             }
-            aria-label="Duet home"
+            aria-label="Joshette home"
           >
             <DuetEmblem size={36} />
           </button>
@@ -594,7 +658,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Plugins & Connectors Sheet Overlay (Screenshot 2) */}
+      {/* Plugins & Connectors Sheet Overlay */}
       {pluginsOpen && (
         <PluginsSheet
           snapshot={snapshot}
@@ -714,6 +778,21 @@ export const App: React.FC = () => {
             await api.runCheckIn();
             setSettingsTab(null);
             setActiveNav({ kind: "channel", channelId: "everything" });
+          }}
+          onLogout={async () => {
+            await api.authLogout();
+            setSettingsTab(null);
+            setSnapshot(null);
+            setAuthState("locked");
+          }}
+          onRotateToken={async () => {
+            const res = await api.authRotate();
+            pushToast({
+              title: "Workspace token rotated",
+              body: "All other devices have been signed out.",
+              tone: "success",
+            });
+            return res.token;
           }}
         />
       )}

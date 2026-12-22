@@ -337,12 +337,16 @@ export class T3McpClient {
       limit?: number;
       afterPosition?: number;
       maxCharsPerItem?: number;
+      itemId?: string;
+      textOffset?: number;
+      runLimit?: number;
       environmentId?: string;
     } = {},
   ): Promise<{
     thread: T3Thread;
     items: T3TimelineItem[];
     nextPosition: number | null;
+    hasMore: boolean;
     runs: Array<Record<string, unknown>>;
     raw: Record<string, unknown>;
   }> {
@@ -353,6 +357,9 @@ export class T3McpClient {
       maxCharsPerItem: opts.maxCharsPerItem ?? 20_000,
     };
     if (opts.afterPosition !== undefined) args.afterPosition = opts.afterPosition;
+    if (opts.itemId) args.itemId = opts.itemId;
+    if (opts.textOffset !== undefined) args.textOffset = opts.textOffset;
+    if (opts.runLimit !== undefined) args.runLimit = opts.runLimit;
     if (opts.environmentId) args.environmentId = opts.environmentId;
 
     const raw = await this.callTool<Record<string, unknown>>("t3_thread_read", args);
@@ -360,14 +367,141 @@ export class T3McpClient {
     const rawItems = (raw.items ?? raw.timeline ?? []) as Array<Record<string, unknown>>;
     const items = rawItems.map((it) => normalizeTimelineItem(it));
     const runs = (raw.recentRuns ?? raw.runs ?? []) as Array<Record<string, unknown>>;
+    const nextPosition = typeof raw.nextPosition === "number" ? raw.nextPosition : null;
+    const hasMore =
+      typeof raw.hasMore === "boolean"
+        ? raw.hasMore
+        : nextPosition !== null && items.length > 0 && nextPosition > (opts.afterPosition ?? -1);
 
     return {
       thread: normalizeThread({ ...threadObj, threadId: threadObj.threadId ?? threadId }),
       items,
-      nextPosition: typeof raw.nextPosition === "number" ? raw.nextPosition : null,
+      nextPosition,
+      hasMore,
       runs,
       raw,
     };
+  }
+
+  /**
+   * Page forward through a thread from `afterPosition` all the way to the tail
+   * (`hasMore === false`), guaranteeing we never miss items on threads with 50+ items.
+   */
+  async readThreadFromPosition(
+    threadId: string,
+    opts: {
+      view?: "messages" | "activity";
+      afterPosition?: number;
+      pageLimit?: number;
+      maxPages?: number;
+      maxCharsPerItem?: number;
+      environmentId?: string;
+    } = {},
+  ): Promise<{
+    thread: T3Thread;
+    items: T3TimelineItem[];
+    latestPosition: number;
+    runs: Array<Record<string, unknown>>;
+  }> {
+    const pageLimit = Math.min(100, Math.max(1, opts.pageLimit ?? 100));
+    const maxPages = opts.maxPages ?? 40;
+    let cursor = opts.afterPosition;
+    let latestPosition = opts.afterPosition ?? 0;
+    let lastThread: T3Thread | null = null;
+    let lastRuns: Array<Record<string, unknown>> = [];
+    const allItems: T3TimelineItem[] = [];
+    const seenKeys = new Set<string>();
+
+    for (let page = 0; page < maxPages; page++) {
+      const res = await this.readThread(threadId, {
+        view: opts.view ?? "activity",
+        limit: pageLimit,
+        afterPosition: cursor,
+        maxCharsPerItem: opts.maxCharsPerItem ?? 20_000,
+        environmentId: opts.environmentId,
+      });
+
+      lastThread = res.thread;
+      if (res.runs.length > 0) lastRuns = res.runs;
+
+      for (const it of res.items) {
+        const key = it.itemId ?? `pos:${it.position ?? allItems.length}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          allItems.push(it);
+        }
+        if (typeof it.position === "number" && it.position > latestPosition) {
+          latestPosition = it.position;
+        }
+      }
+
+      if (typeof res.nextPosition === "number" && res.nextPosition > latestPosition) {
+        latestPosition = res.nextPosition;
+      }
+
+      const nextCursor =
+        typeof res.nextPosition === "number"
+          ? res.nextPosition
+          : res.items.length > 0
+            ? res.items[res.items.length - 1]?.position
+            : undefined;
+
+      if (!res.hasMore || nextCursor === undefined || (cursor !== undefined && nextCursor <= cursor)) {
+        break;
+      }
+      cursor = nextCursor;
+    }
+
+    return {
+      thread:
+        lastThread ?? {
+          threadId,
+          projectId: null,
+          title: "Untitled Session",
+          status: "idle",
+        },
+      items: allItems,
+      latestPosition,
+      runs: lastRuns,
+    };
+  }
+
+  /**
+   * If a timeline item's text was truncated by T3 Code (`textTruncated: true`),
+   * page the remaining text chunks via `itemId` + `textOffset`.
+   */
+  async readFullItemText(
+    threadId: string,
+    item: T3TimelineItem,
+    opts: { environmentId?: string; maxChunks?: number } = {},
+  ): Promise<string> {
+    let text = item.text ?? "";
+    if (!item.textTruncated || !item.itemId || typeof item.nextTextOffset !== "number") {
+      return text;
+    }
+
+    let offset: number | null = item.nextTextOffset;
+    const maxChunks = opts.maxChunks ?? 10;
+
+    for (let i = 0; i < maxChunks && offset !== null; i++) {
+      const page = await this.readThread(threadId, {
+        view: "messages",
+        itemId: item.itemId,
+        textOffset: offset,
+        maxCharsPerItem: 50_000,
+        limit: 5,
+        environmentId: opts.environmentId,
+      });
+      const chunkItem = page.items.find((it) => it.itemId === item.itemId) ?? page.items[0];
+      if (!chunkItem?.text) break;
+      text += chunkItem.text;
+      if (!chunkItem.textTruncated || typeof chunkItem.nextTextOffset !== "number" || chunkItem.nextTextOffset <= offset) {
+        break;
+      }
+      offset = chunkItem.nextTextOffset;
+    }
+
+    return text;
   }
 
   async launchThread(params: {
@@ -754,10 +888,18 @@ function normalizeTimelineItem(it: Record<string, unknown>): T3TimelineItem {
   return {
     itemId: typeof it.itemId === "string" ? it.itemId : typeof it.id === "string" ? it.id : undefined,
     position: typeof it.position === "number" ? it.position : undefined,
+    runId:
+      typeof it.runId === "string"
+        ? it.runId
+        : typeof it.turnId === "string"
+          ? it.turnId
+          : undefined,
     kind,
     type: typeof it.type === "string" ? it.type : undefined,
     role,
     text,
+    textTruncated: Boolean(it.textTruncated),
+    nextTextOffset: typeof it.nextTextOffset === "number" ? it.nextTextOffset : null,
     title: typeof it.title === "string" ? it.title : undefined,
     toolName:
       typeof it.toolName === "string"

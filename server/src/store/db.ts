@@ -118,7 +118,7 @@ function createDefaultState(): PersistedDuetState {
           role: "assistant",
           source: "proactive",
           content:
-            "Welcome to **Duet for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on chief of staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), summarize what's running across your projects, run a **Morning Brief**, or draft a living brief in **Make**.",
+            "Welcome to **Joshette for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on chief of staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), summarize what's running across your projects, run a **Morning Brief**, or draft a living brief in **Make**.",
           createdAt: now,
         },
       ],
@@ -129,21 +129,21 @@ function createDefaultState(): PersistedDuetState {
     artifacts: [
       {
         id: "art_welcome_playbook",
-        title: "Duet for T3 — Orchestration Playbook",
+        title: "Joshette for T3 — Orchestration Playbook",
         type: "doc",
         summary: "Quick reference for orchestrating T3 Code sessions, standing rules, and morning briefs.",
         pinnedToSidebar: true,
         createdAt: now,
         updatedAt: now,
-        content: `# Duet for T3 — Orchestration Playbook
+        content: `# Joshette for T3 — Orchestration Playbook
 
 Welcome to your **Make** workspace. Living artifacts created during conversations (Morning Briefs, architecture docs, session digests, interactive HTML dashboards) live here and can be pinned to your sidebar.
 
-## What Duet Can Orchestrate in T3 Code
+## What Joshette Can Orchestrate in T3 Code
 
 - **Launch Parallel Sessions:** Spin up new top-level T3 Code threads in any project or isolated git worktree, choosing the best provider & model per job.
 - **Steer Active Sessions:** Send follow-up prompts, switch models mid-thread, or interrupt stalled runs.
-- **Proactive Session Radar:** Duet watches all T3 Code threads in the background and posts updates in **Everything** when runs finish, fail, or pause for input.
+- **Proactive Session Radar:** Joshette watches all T3 Code threads in the background and posts updates in **Everything** when runs finish, fail, or pause for input.
 - **Approval Cards & Standing Rules:** High-impact actions surface interactive cards (*Allow once*, *Always allow*, *Deny*) governed by **Settings → Rules**.
 - **Morning Brief & Scheduled Routines:** Trigger a Morning Brief anytime or schedule recurring T3 Code tasks from the **Tasks** tab.
 `,
@@ -163,7 +163,7 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
       {
         id: "rule_launch_ask",
         name: "Confirm before launching full-access sessions",
-        description: "Ask with a Recommendation Card before Duet launches a new T3 Code session unless explicitly requested.",
+        description: "Ask with a Recommendation Card before Joshette launches a new T3 Code session unless explicitly requested.",
         actionType: "launch_session",
         mode: "always_ask",
         enabled: false,
@@ -172,7 +172,7 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
       {
         id: "rule_interrupt_ask",
         name: "Ask before stopping running sessions",
-        description: "Always confirm before Duet interrupts an active coding agent turn.",
+        description: "Always confirm before Joshette interrupts an active coding agent turn.",
         actionType: "interrupt_session",
         mode: "always_ask",
         enabled: true,
@@ -200,7 +200,7 @@ export class DuetStore {
   constructor(dataDir?: string) {
     this.dataDir = dataDir || path.resolve(process.cwd(), ".duet-data");
     this.statePath = path.join(this.dataDir, "state.json");
-    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     this.state = this.load();
   }
 
@@ -223,7 +223,7 @@ export class DuetStore {
         };
       }
     } catch (err) {
-      console.warn("[DuetStore] Failed to load state.json, starting fresh:", err);
+      console.warn("[JoshetteStore] Failed to load state.json, starting fresh:", err);
     }
     const fresh = createDefaultState();
     this.writeNow(fresh);
@@ -232,8 +232,13 @@ export class DuetStore {
 
   private writeNow(state: PersistedDuetState): void {
     const tmp = `${this.statePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, this.statePath);
+    try {
+      fs.chmodSync(this.statePath, 0o600);
+    } catch {
+      // no-op on Windows
+    }
   }
 
   private scheduleSave(): void {
@@ -379,6 +384,42 @@ export class DuetStore {
     return msg;
   }
 
+  removeMessage(channelId: string, messageId: string): boolean {
+    const list = this.state.messagesByChannel[channelId];
+    if (!list) return false;
+    const idx = list.findIndex((m) => m.id === messageId);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    this.scheduleSave();
+    return true;
+  }
+
+  findLatestUserMessage(channelId: string): DuetMessage | null {
+    const list = this.state.messagesByChannel[channelId];
+    if (!list) return null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].role === "user") return list[i];
+    }
+    return null;
+  }
+
+  addMessageReaction(channelId: string, messageId: string, emoji: string): DuetMessage | null {
+    const list = this.state.messagesByChannel[channelId];
+    if (!list) return null;
+    const msg = list.find((m) => m.id === messageId);
+    if (!msg) return null;
+    const clean = emoji.trim();
+    if (!clean) return msg;
+    const current = Array.isArray(msg.reactions) ? [...msg.reactions] : [];
+    if (!current.includes(clean)) {
+      current.push(clean);
+      msg.reactions = current.slice(-6);
+      msg.updatedAt = nowIso();
+      this.scheduleSave();
+    }
+    return msg;
+  }
+
   findCard(cardId: string): { channelId: string; message: DuetMessage; card: DuetCard } | null {
     for (const [channelId, messages] of Object.entries(this.state.messagesByChannel)) {
       for (const message of messages) {
@@ -506,7 +547,7 @@ export class DuetStore {
   // Uploaded Photo & File Attachments (stored in .duet-data/uploads)
   getUploadsDir(): string {
     const dir = path.join(this.dataDir, "uploads");
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     return dir;
   }
 
@@ -523,14 +564,20 @@ export class DuetStore {
       .replace(/[\\/:*?"<>|\r\n]+/g, "_")
       .trim()
       .slice(0, 120) || "file";
-    const mimeType = params.mimeType || "application/octet-stream";
-    const type: "image" | "file" = mimeType.startsWith("image/") ? "image" : "file";
+    const mimeType = (params.mimeType || "application/octet-stream").toLowerCase().split(";")[0].trim();
+    const safeRasterImage =
+      mimeType === "image/png" ||
+      mimeType === "image/jpeg" ||
+      mimeType === "image/webp" ||
+      mimeType === "image/gif" ||
+      mimeType === "image/avif";
+    const type: "image" | "file" = safeRasterImage ? "image" : "file";
     const dir = this.getUploadsDir();
-    fs.writeFileSync(path.join(dir, `${id}.bin`), params.buffer);
+    fs.writeFileSync(path.join(dir, `${id}.bin`), params.buffer, { mode: 0o600 });
     fs.writeFileSync(
       path.join(dir, `${id}.meta.json`),
       JSON.stringify({ id, type, name: safeName, mimeType, sizeBytes: params.buffer.byteLength }),
-      "utf8",
+      { encoding: "utf8", mode: 0o600 },
     );
     return {
       id,

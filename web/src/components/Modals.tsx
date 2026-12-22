@@ -745,6 +745,8 @@ interface SettingsModalProps {
   onDeleteMemory: (id: string) => Promise<void>;
   onRunMorningBrief: () => Promise<void>;
   onRunCheckIn: () => Promise<void>;
+  onLogout?: () => Promise<void>;
+  onRotateToken?: () => Promise<string>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -765,10 +767,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDeleteMemory,
   onRunMorningBrief,
   onRunCheckIn,
+  onLogout,
+  onRotateToken,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [rotatedToken, setRotatedToken] = useState<string | null>(null);
 
   // Remote connection form
   const [remoteOrigin, setRemoteOrigin] = useState("");
@@ -815,8 +820,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
-    { id: "connection", label: "T3 Connection", icon: Wifi },
-    { id: "brain", label: "Duet Brain", icon: Cpu },
+    { id: "connection", label: "T3 & Security", icon: Wifi },
+    { id: "brain", label: "Joshette Brain", icon: Cpu },
     { id: "rules", label: "Standing Rules", icon: ShieldCheck },
     { id: "proactive", label: "Proactive & Brief", icon: Bell },
     { id: "memory", label: "Shared Memory", icon: Brain },
@@ -824,8 +829,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <ModalShell
-      title="Duet Workspace Settings"
-      subtitle="Attach to T3 Code, configure your Chief of Staff brain, standing rules, and proactive cadence."
+      title="Joshette Workspace Settings"
+      subtitle="Attach to T3 Code, manage workspace security, configure your Chief of Staff brain, and set standing rules."
       maxWidthClass="max-w-3xl"
       onClose={onClose}
     >
@@ -1057,10 +1062,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
               )}
+              {/* Workspace Security */}
+              {(onLogout || onRotateToken) && (
+                <div
+                  className="space-y-3 rounded-xl border p-4"
+                  style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <ShieldCheck className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                    Workspace Security
+                  </div>
+                  <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                    Protected by an <code className="font-mono-duet">HttpOnly</code> SameSite=Strict session
+                    cookie, strict Origin/Host guards, and brute-force rate limiting. Rotating the access token
+                    immediately signs out all other devices.
+                  </p>
+                  {rotatedToken && (
+                    <div
+                      className="rounded-xl border p-3 text-xs"
+                      style={{ background: "var(--bg-surface)", borderColor: "var(--accent)" }}
+                    >
+                      <div className="font-semibold" style={{ color: "var(--accent)" }}>
+                        New Workspace Access Token (save this now):
+                      </div>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <code className="font-mono-duet break-all text-[11px]">{rotatedToken}</code>
+                        <button
+                          type="button"
+                          onClick={() => void navigator.clipboard.writeText(rotatedToken)}
+                          className="shrink-0 rounded-lg border px-2 py-1 text-[11px] font-medium"
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onRotateToken && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAction("rotate-token", async () => {
+                            const next = await onRotateToken();
+                            setRotatedToken(next);
+                          })
+                        }
+                        disabled={busy !== null}
+                        className="flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                        style={{
+                          borderColor: "var(--border-strong)",
+                          background: "var(--bg-surface)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        {busy === "rotate-token" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        Rotate Access Token &amp; Revoke Other Devices
+                      </button>
+                    )}
+                    {onLogout && (
+                      <button
+                        type="button"
+                        onClick={() => runAction("logout", onLogout)}
+                        disabled={busy !== null}
+                        className="rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                        style={{
+                          borderColor: "var(--err)",
+                          color: "var(--err)",
+                          background: "var(--err-soft)",
+                        }}
+                      >
+                        Lock Workspace
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          {/* TAB 2: DUET BRAIN */}
+          {/* TAB 2: JOSHETTE BRAIN */}
           {tab === "brain" && (
             <div className="space-y-5">
               <div
@@ -1069,7 +1150,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <div className="text-xs font-semibold">Dedicated T3 Coordinator Thread</div>
                 <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
-                  Duet runs its Chief of Staff brain inside a live T3 Code thread, inheriting all of T3 Code&apos;s native MCP orchestration tools across Claude, Codex, Antigravity, Gemini, and ACP providers.
+                  Joshette runs its Chief of Staff brain inside a live T3 Code thread, inheriting all of T3 Code&apos;s native MCP orchestration tools across every provider configured in your T3 Code instance.
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
                   <span

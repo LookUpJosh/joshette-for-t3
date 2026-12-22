@@ -945,6 +945,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
+              {/* Profile Initials Badge */}
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div>
+                  <div className="text-xs font-semibold">Profile Badge Initials</div>
+                  <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    Shown in the top-right glass pill (e.g. JT, AB, ME).
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  maxLength={2}
+                  defaultValue={snapshot.settings.userInitials || "ME"}
+                  onBlur={(e) => {
+                    const val = e.target.value.trim().toUpperCase().slice(0, 2) || "ME";
+                    if (val !== (snapshot.settings.userInitials || "ME")) {
+                      void runAction("initials", () => onUpdateSettings({ userInitials: val }));
+                    }
+                  }}
+                  className="w-16 rounded-xl border px-3 py-1.5 text-center text-xs font-semibold uppercase outline-none"
+                  style={{
+                    background: "var(--bg-elevated)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </div>
+
               {/* Remote Connect */}
               <div
                 className="rounded-xl border p-4"

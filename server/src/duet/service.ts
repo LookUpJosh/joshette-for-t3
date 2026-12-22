@@ -1,9 +1,11 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import { DuetStore, uid } from "../store/db.js";
 import { T3McpClient } from "../t3/mcpClient.js";
 import { autoConnectLocalT3, connectRemoteT3, type T3McpAccessLevel } from "../t3/oauth.js";
 import type {
   DuetApprovalAction,
+  DuetAttachment,
   DuetCard,
   DuetMessage,
   DuetToolActivity,
@@ -670,27 +672,38 @@ export class DuetService {
       .join("\n");
   }
 
+  saveUpload(params: { name: string; mimeType: string; buffer: Buffer }): DuetAttachment {
+    return this.store.saveUpload(params);
+  }
+
+  findUpload(id: string) {
+    return this.store.findUpload(id);
+  }
+
   async sendChatMessage(params: {
     channelId: string;
     content: string;
+    attachments?: DuetAttachment[];
     source?: DuetMessage["source"];
     extraDirective?: string;
     skipUserEcho?: boolean;
   }): Promise<DuetMessage> {
     if (!this.client) {
-      throw new Error("Duet is not connected to T3 Code yet. Click the connection pill to connect.");
+      throw new Error("Duet is not connected to T3 Code yet. Open Settings or Plugins to connect.");
     }
     if (this.coordinatorBusy) {
-      throw new Error("Duet Chief of Staff is currently finishing a turn. Wait a moment or click Stop.");
+      throw new Error("Duet Chief of Staff is currently finishing a turn. Wait a moment or tap Stop.");
     }
 
     const channelId = params.channelId || "everything";
+    const userAttachments = params.attachments?.length ? params.attachments : undefined;
     if (!params.skipUserEcho) {
       this.store.addMessage({
         channelId,
         role: "user",
         source: params.source ?? "chat",
         content: params.content,
+        attachments: userAttachments,
       });
     }
 
@@ -700,7 +713,7 @@ export class DuetService {
       source: params.source ?? "chat",
       content: "",
       streaming: true,
-      activities: [{ id: uid("act"), label: "Connecting to Duet Chief of Staff in T3 Code…", status: "running" }],
+      activities: [{ id: uid("act"), label: "Getting ready", status: "running" }],
     });
     this.emitSnapshot();
 
@@ -712,13 +725,77 @@ export class DuetService {
       const baselinePositions = new Set(before.items.map((i) => i.position ?? -1));
       const baselineMaxPos = before.items.reduce((acc, i) => Math.max(acc, i.position ?? -1), -1);
 
-      const envelope = this.buildCoordinatorEnvelope(channelId, params.content, params.extraDirective);
-      await this.client.sendMessage(coordId, envelope, { clientRequestId: uid("duetreq") });
+      // Upload any attached photos/files to T3 Code so the Coordinator AI can inspect them
+      const uploadedForT3: Array<{
+        id: string;
+        type: "image" | "file";
+        name: string;
+        mimeType: string;
+        sizeBytes: number;
+      }> = [];
+      const uploadNotes: string[] = [];
+
+      if (userAttachments && userAttachments.length > 0) {
+        this.store.updateMessage(channelId, assistantMsg.id, {
+          activities: [
+            {
+              id: uid("act"),
+              label: `Uploading ${userAttachments.length} attachment${userAttachments.length === 1 ? "" : "s"}…`,
+              status: "running",
+            },
+          ],
+        });
+        this.emitSnapshot();
+
+        for (const att of userAttachments) {
+          const stored = this.store.findUpload(att.id);
+          if (!stored) {
+            uploadNotes.push(`Attachment "${att.name}" could not be found on disk.`);
+            continue;
+          }
+          try {
+            const buf = fs.readFileSync(stored.filePath);
+            const t3Att = await this.client.uploadAttachmentToT3(buf, {
+              type: stored.type,
+              name: stored.name,
+              mimeType: stored.mimeType,
+            });
+            uploadedForT3.push(t3Att);
+            att.t3AttachmentId = t3Att.id;
+          } catch (uploadErr) {
+            const reason = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
+            console.warn(`[Duet for T3] Failed to upload attachment "${att.name}" to T3 Code: ${reason}`);
+            uploadNotes.push(`Could not upload "${att.name}" to T3 Code (${reason}).`);
+          }
+        }
+      }
+
+      const attachmentContext =
+        userAttachments && userAttachments.length > 0
+          ? [
+              `User attached ${userAttachments.length} file(s): ${userAttachments.map((a) => `${a.name} (${a.mimeType}, ${a.sizeBytes} bytes)`).join(", ")}.`,
+              ...uploadNotes,
+            ].join("\n")
+          : "";
+
+      const promptBody =
+        params.content ||
+        (userAttachments?.length
+          ? "Please inspect the attached photo(s)/file(s) and help me with them."
+          : "");
+      const combinedDirective = [params.extraDirective, attachmentContext].filter(Boolean).join("\n\n") || undefined;
+      const envelope = this.buildCoordinatorEnvelope(channelId, promptBody, combinedDirective);
+
+      if (uploadedForT3.length > 0) {
+        await this.client.sendThreadAttachments(coordId, uploadedForT3, envelope);
+      } else {
+        await this.client.sendMessage(coordId, envelope, { clientRequestId: uid("duetreq") });
+      }
 
       // Stream progress by polling the coordinator thread until its run reaches terminal state
       let finalText = "";
       let activities: DuetToolActivity[] = [
-        { id: uid("act"), label: "Thinking & checking T3 Code workspace…", status: "running" },
+        { id: uid("act"), label: "Thinking…", status: "running" },
       ];
       let sawRunning = false;
       const startedAt = Date.now();

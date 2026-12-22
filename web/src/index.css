@@ -1,50 +1,83 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #faf8f4;
-  --bg-sidebar: #f2eee7;
+  /* Official Claude Duet Warm Alabaster / Stone Light Theme */
+  --bg-canvas: #f7f6f2;
+  --bg-sidebar: #f0eee8;
   --bg-surface: #ffffff;
-  --bg-subtle: #f5f1ea;
-  --bg-hover: #eae4da;
-  --border-subtle: #e6dfd4;
-  --border-strong: #d5cbbd;
-  --text-primary: #1c1917;
-  --text-secondary: #57514b;
-  --text-muted: #8a8279;
-  --accent: #c86442;
-  --accent-hover: #b25232;
-  --accent-soft: #f8e8e0;
-  --ok: #2e7d5b;
-  --ok-soft: #e6f4ed;
-  --warn: #b7791f;
-  --warn-soft: #fdf3df;
-  --err: #b83b3b;
-  --err-soft: #fbe8e8;
-  --font-serif: "Newsreader", Georgia, Cambria, serif;
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --bg-subtle: #ebe8e0;
+  --bg-elevated: #fbfaf7;
+  --bg-user-bubble: #f6c9b5;
+  --bg-drawer-active: #dedcd4;
+
+  --border-subtle: #e5e2d9;
+  --border-strong: #d4d0c5;
+
+  --text-primary: #1a1918;
+  --text-secondary: #5c5952;
+  --text-muted: #6e6b64;
+
+  --accent: #d96b4b;
+  --accent-hover: #c55a3b;
+  --accent-soft: #f7e4dc;
+
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.88);
+  --glass-ring: rgba(26, 25, 24, 0.08);
+  --glass-shadow: 0 4px 20px rgba(26, 25, 24, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  --composer-bg: rgba(255, 255, 255, 0.92);
+  --composer-border: rgba(26, 25, 24, 0.09);
+  --composer-shadow: 0 8px 28px rgba(26, 25, 24, 0.07), 0 1px 2px rgba(26, 25, 24, 0.05);
+
+  --ok: #2e7d52;
+  --ok-soft: #e6f4ec;
+  --warn: #b86e18;
+  --warn-soft: #fbf0df;
+  --err: #c24136;
+  --err-soft: #fce8e6;
+
+  --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .dark {
-  --bg-canvas: #191816;
-  --bg-sidebar: #131210;
-  --bg-surface: #22201d;
-  --bg-subtle: #282521;
-  --bg-hover: #302c27;
-  --border-subtle: #332f2a;
-  --border-strong: #46403a;
-  --text-primary: #f3efe8;
-  --text-secondary: #beb6ac;
-  --text-muted: #8b8378;
-  --accent: #d97757;
-  --accent-hover: #e58869;
-  --accent-soft: rgba(217, 119, 87, 0.16);
-  --ok: #48a87e;
-  --ok-soft: rgba(72, 168, 126, 0.15);
-  --warn: #e0a33c;
-  --warn-soft: rgba(224, 163, 60, 0.15);
-  --err: #e05d5d;
-  --err-soft: rgba(224, 93, 93, 0.15);
+  /* Warm Charcoal Dark Theme */
+  --bg-canvas: #171614;
+  --bg-sidebar: #1f1d1a;
+  --bg-surface: #252320;
+  --bg-subtle: #2b2824;
+  --bg-elevated: #2e2b27;
+  --bg-user-bubble: #5a3428;
+  --bg-drawer-active: #302d28;
+
+  --border-subtle: #322f2a;
+  --border-strong: #433f38;
+
+  --text-primary: #f4f1ea;
+  --text-secondary: #beb9ae;
+  --text-muted: #938e83;
+
+  --accent: #e07a5a;
+  --accent-hover: #ec8a6c;
+  --accent-soft: rgba(224, 122, 90, 0.18);
+
+  --glass-bg: rgba(37, 35, 32, 0.76);
+  --glass-border: rgba(255, 255, 255, 0.11);
+  --glass-ring: rgba(255, 255, 255, 0.08);
+  --glass-shadow: 0 6px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  --composer-bg: rgba(37, 35, 32, 0.94);
+  --composer-border: rgba(255, 255, 255, 0.12);
+  --composer-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+
+  --ok: #5ec489;
+  --ok-soft: rgba(94, 196, 137, 0.14);
+  --warn: #ebb05c;
+  --warn-soft: rgba(235, 176, 92, 0.14);
+  --err: #f0766b;
+  --err-soft: rgba(240, 118, 107, 0.14);
 }
 
 * {
@@ -61,6 +94,7 @@ body,
   color: var(--text-primary);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .font-serif-duet {
@@ -69,6 +103,32 @@ body,
 
 .font-mono-duet {
   font-family: var(--font-mono);
+}
+
+/* Liquid Glass Chrome (matches Claude Duet iOS floating pills & circles) */
+.duet-glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid var(--glass-ring);
+  box-shadow: var(--glass-shadow);
+}
+
+.duet-composer-pill {
+  background: var(--composer-bg);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--composer-border);
+  box-shadow: var(--composer-shadow);
+}
+
+/* Hide scrollbars cleanly for horizontal pill rows */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Custom subtle scrollbars */
@@ -92,7 +152,7 @@ body,
 
 /* Editorial Markdown Prose */
 .duet-prose {
-  font-size: 0.9375rem;
+  font-size: 0.96875rem;
   line-height: 1.65;
   color: var(--text-primary);
   overflow-wrap: anywhere;
@@ -150,28 +210,23 @@ body,
 }
 
 .duet-prose li {
-  margin: 0.25em 0;
-}
-
-.duet-prose a {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  margin-bottom: 0.35em;
 }
 
 .duet-prose code {
   font-family: var(--font-mono);
   font-size: 0.84em;
   background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
-  border-radius: 5px;
-  padding: 0.1em 0.35em;
+  padding: 0.14em 0.38em;
+  border-radius: 0.35rem;
 }
 
 .duet-prose pre {
-  background: var(--bg-sidebar);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: 0.85rem;
   padding: 0.85rem 1rem;
   overflow-x: auto;
   margin: 0.75em 0;
@@ -179,16 +234,20 @@ body,
 
 .duet-prose pre code {
   background: transparent;
-  border: none;
   padding: 0;
-  font-size: 0.82rem;
 }
 
 .duet-prose blockquote {
   border-left: 3px solid var(--accent);
-  padding-left: 0.85rem;
+  padding-left: 0.9rem;
   margin: 0.75em 0;
   color: var(--text-secondary);
+}
+
+.duet-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .duet-prose table {
@@ -210,17 +269,35 @@ body,
   font-weight: 600;
 }
 
-@keyframes pulseSoft {
-  0%, 100% {
+@keyframes pulse-soft {
+  0%,
+  100% {
     opacity: 1;
     transform: scale(1);
   }
   50% {
     opacity: 0.45;
-    transform: scale(0.88);
+    transform: scale(0.92);
   }
 }
 
 .animate-pulse-soft {
-  animation: pulseSoft 1.8s ease-in-out infinite;
+  animation: pulse-soft 1.8s ease-in-out infinite;
+}
+
+@keyframes marquee-scroll {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee-slow {
+  animation: marquee-scroll 34s linear infinite;
+}
+
+.animate-marquee-reverse {
+  animation: marquee-scroll 40s linear infinite reverse;
 }

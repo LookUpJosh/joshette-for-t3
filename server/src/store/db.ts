@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  DuetAttachment,
   DuetCard,
   DuetChannel,
   DuetChannelGroup,
@@ -40,6 +41,7 @@ function createDefaultState(): PersistedDuetState {
     connection: null,
     settings: {
       theme: "light",
+      userInitials: "ME",
       coordinatorThreadId: null,
       coordinatorProjectId: null,
       coordinatorProviderInstanceId: null,
@@ -499,5 +501,69 @@ export class DuetStore {
       return true;
     }
     return false;
+  }
+
+  // Uploaded Photo & File Attachments (stored in .duet-data/uploads)
+  getUploadsDir(): string {
+    const dir = path.join(this.dataDir, "uploads");
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  saveUpload(params: { name: string; mimeType: string; buffer: Buffer }): DuetAttachment {
+    const MAX_BYTES = 20 * 1024 * 1024;
+    if (params.buffer.byteLength === 0) {
+      throw new Error("Cannot upload an empty file.");
+    }
+    if (params.buffer.byteLength > MAX_BYTES) {
+      throw new Error(`File "${params.name}" exceeds the 20 MB upload limit.`);
+    }
+    const id = uid("att");
+    const safeName = (params.name || "file")
+      .replace(/[\\/:*?"<>|\r\n]+/g, "_")
+      .trim()
+      .slice(0, 120) || "file";
+    const mimeType = params.mimeType || "application/octet-stream";
+    const type: "image" | "file" = mimeType.startsWith("image/") ? "image" : "file";
+    const dir = this.getUploadsDir();
+    fs.writeFileSync(path.join(dir, `${id}.bin`), params.buffer);
+    fs.writeFileSync(
+      path.join(dir, `${id}.meta.json`),
+      JSON.stringify({ id, type, name: safeName, mimeType, sizeBytes: params.buffer.byteLength }),
+      "utf8",
+    );
+    return {
+      id,
+      type,
+      name: safeName,
+      mimeType,
+      sizeBytes: params.buffer.byteLength,
+      url: `/api/uploads/${encodeURIComponent(id)}/${encodeURIComponent(safeName)}`,
+    };
+  }
+
+  findUpload(id: string): { filePath: string; name: string; mimeType: string; type: "image" | "file"; sizeBytes: number } | null {
+    if (!/^att_[a-f0-9]+$/i.test(id)) return null;
+    const dir = this.getUploadsDir();
+    const binPath = path.join(dir, `${id}.bin`);
+    const metaPath = path.join(dir, `${id}.meta.json`);
+    if (!fs.existsSync(binPath) || !fs.existsSync(metaPath)) return null;
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
+        name: string;
+        mimeType: string;
+        type: "image" | "file";
+        sizeBytes: number;
+      };
+      return {
+        filePath: binPath,
+        name: meta.name || "file",
+        mimeType: meta.mimeType || "application/octet-stream",
+        type: meta.type === "image" ? "image" : "file",
+        sizeBytes: meta.sizeBytes || fs.statSync(binPath).size,
+      };
+    } catch {
+      return null;
+    }
   }
 }

@@ -38,6 +38,7 @@ export class T3McpError extends Error {
 }
 
 export class T3McpClient {
+  private readonly origin: string;
   private readonly endpoint: string;
   private readonly authorization: string;
   private sessionId: string | null = null;
@@ -48,6 +49,7 @@ export class T3McpClient {
 
   constructor(origin: string, accessToken: string) {
     const clean = origin.replace(/\/+$/, "").replace(/\/mcp$/i, "");
+    this.origin = clean;
     this.endpoint = `${clean}/mcp`;
     this.authorization = `Bearer ${accessToken}`;
   }
@@ -596,6 +598,89 @@ export class T3McpClient {
     return this.callTool<Record<string, unknown>>("t3_worktree_list", {
       threadId,
       ...(environmentId ? { environmentId } : {}),
+    });
+  }
+
+  async prepareAttachmentUpload(upload: {
+    type: "image" | "file";
+    name: string;
+    mimeType: string;
+    sizeBytes: number;
+  }): Promise<{ attachmentId: string; relativeUrl: string }> {
+    const res = await this.callTool<Record<string, unknown>>("t3_attachment_prepare_upload", {
+      upload,
+    });
+    const attachmentId = String(res.attachmentId ?? res.id ?? "");
+    const relativeUrl = String(res.relativeUrl ?? res.uploadUrl ?? res.url ?? "");
+    if (!attachmentId || !relativeUrl) {
+      throw new Error(`t3_attachment_prepare_upload returned unexpected payload: ${JSON.stringify(res)}`);
+    }
+    return { attachmentId, relativeUrl };
+  }
+
+  async uploadAttachmentToT3(
+    fileBuffer: Buffer,
+    meta: { type: "image" | "file"; name: string; mimeType: string },
+  ): Promise<{ id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number }> {
+    const T3_IMAGE_MIMES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+    const T3_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+    const effectiveType: "image" | "file" =
+      meta.type === "image" &&
+      T3_IMAGE_MIMES.has(meta.mimeType.toLowerCase()) &&
+      fileBuffer.byteLength <= T3_MAX_IMAGE_BYTES
+        ? "image"
+        : "file";
+
+    const prep = await this.prepareAttachmentUpload({
+      type: effectiveType,
+      name: meta.name,
+      mimeType: meta.mimeType,
+      sizeBytes: fileBuffer.byteLength,
+    });
+
+    const uploadUrl = /^https?:\/\//i.test(prep.relativeUrl)
+      ? prep.relativeUrl
+      : `${this.origin}${prep.relativeUrl.startsWith("/") ? "" : "/"}${prep.relativeUrl}`;
+
+    const uploadRes = await fetch(uploadUrl, {
+      method: "POST",
+      headers: {
+        Authorization: this.authorization,
+        "Content-Type": meta.mimeType || "application/octet-stream",
+      },
+      body: new Uint8Array(fileBuffer),
+      signal: AbortSignal.timeout(30_000),
+    });
+
+    if (!uploadRes.ok) {
+      const errBody = await uploadRes.text().catch(() => "");
+      throw new Error(`T3 attachment upload failed (HTTP ${uploadRes.status}): ${errBody.slice(0, 240)}`);
+    }
+
+    return {
+      id: prep.attachmentId,
+      type: effectiveType,
+      name: meta.name,
+      mimeType: meta.mimeType,
+      sizeBytes: fileBuffer.byteLength,
+    };
+  }
+
+  async sendThreadAttachments(
+    threadId: string,
+    attachments: Array<{
+      id: string;
+      type: "image" | "file";
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+    }>,
+    message?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.callTool<Record<string, unknown>>("t3_thread_send_attachments", {
+      threadId,
+      attachments,
+      ...(message ? { message } : {}),
     });
   }
 }

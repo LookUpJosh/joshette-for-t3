@@ -126,18 +126,75 @@ export function createApiRouter(duet: DuetService): Router {
     }),
   );
 
+  // Photo & File Uploads
+  router.post(
+    "/uploads",
+    wrap(async (req, res) => {
+      const { name, mimeType, dataBase64 } = req.body as {
+        name?: string;
+        mimeType?: string;
+        dataBase64?: string;
+      };
+      if (!dataBase64 || typeof dataBase64 !== "string") {
+        throw new Error("dataBase64 is required");
+      }
+      // Strip optional data URL prefix (e.g. data:image/png;base64,...)
+      const commaIdx = dataBase64.indexOf(",");
+      const rawB64 = dataBase64.startsWith("data:") && commaIdx >= 0 ? dataBase64.slice(commaIdx + 1) : dataBase64;
+      const buffer = Buffer.from(rawB64, "base64");
+      const attachment = duet.saveUpload({
+        name: name || "attachment",
+        mimeType: mimeType || "application/octet-stream",
+        buffer,
+      });
+      res.json(attachment);
+    }),
+  );
+
+  router.get("/uploads/:id/:filename", (req, res) => {
+    const found = duet.findUpload(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: "Attachment not found" });
+      return;
+    }
+    res.setHeader("Content-Type", found.mimeType);
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader(
+      "Content-Disposition",
+      `${found.type === "image" ? "inline" : "attachment"}; filename="${found.name.replace(/"/g, "")}"`,
+    );
+    res.sendFile(found.filePath, { dotfiles: "allow" });
+  });
+
   // Chat & Proactive triggers
   router.post(
     "/chat",
     wrap(async (req, res) => {
-      const { channelId, content, source } = req.body as {
+      const { channelId, content, source, attachments } = req.body as {
         channelId: string;
-        content: string;
+        content?: string;
         source?: "chat" | "voice";
+        attachments?: Array<{
+          id: string;
+          type: "image" | "file";
+          name: string;
+          mimeType: string;
+          sizeBytes: number;
+          url: string;
+        }>;
       };
-      if (!content?.trim()) throw new Error("Message content is required");
+      const cleanContent = (content ?? "").trim();
+      const validAttachments = Array.isArray(attachments) ? attachments.slice(0, 8) : [];
+      if (!cleanContent && validAttachments.length === 0) {
+        throw new Error("Message content or at least one attachment is required");
+      }
       // Run asynchronously so the UI immediately receives streaming SSE updates
-      void duet.sendChatMessage({ channelId: channelId || "everything", content: content.trim(), source });
+      void duet.sendChatMessage({
+        channelId: channelId || "everything",
+        content: cleanContent,
+        source,
+        attachments: validAttachments.length > 0 ? validAttachments : undefined,
+      });
       res.json({ accepted: true });
     }),
   );

@@ -2,31 +2,51 @@ import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  Activity,
   ArrowUp,
-  CheckCircle2,
-  Cpu,
-  FolderGit2,
-  Hash,
+  Download,
+  File as FileIcon,
+  Image as ImageIcon,
   Layers,
   Loader2,
   Mic,
   MicOff,
-  PanelRight,
+  Paperclip,
   Plus,
-  Sparkles,
   Square,
   Sun,
   Terminal,
+  X,
 } from "lucide-react";
-import type { DuetChannel, DuetMessage, DuetWorkspaceSnapshot } from "../../../server/src/types";
+import type {
+  DuetAttachment,
+  DuetChannel,
+  DuetMessage,
+  DuetWorkspaceSnapshot,
+} from "../../../server/src/types";
+import { api } from "../api";
 import { DuetCardView } from "./DuetCardView";
+import { WaveformIcon } from "./DuetEmblem";
+
+interface PendingAttachment {
+  localId: string;
+  name: string;
+  type: "image" | "file";
+  sizeBytes: number;
+  previewUrl?: string;
+  uploading: boolean;
+  uploaded?: DuetAttachment;
+  error?: string;
+}
 
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
   channel: DuetChannel;
   messages: DuetMessage[];
-  onSend: (content: string, source?: "chat" | "voice") => Promise<void>;
+  onSend: (
+    content: string,
+    source?: "chat" | "voice",
+    attachments?: DuetAttachment[],
+  ) => Promise<void>;
   onInterrupt: () => Promise<void>;
   onRunMorningBrief: () => Promise<void>;
   onRunCheckIn: () => Promise<void>;
@@ -44,6 +64,12 @@ interface Props {
   onToggleRightPanel: () => void;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export const FeedView: React.FC<Props> = ({
   snapshot,
   channel,
@@ -51,199 +77,305 @@ export const FeedView: React.FC<Props> = ({
   onSend,
   onInterrupt,
   onRunMorningBrief,
-  onRunCheckIn,
   onResolveCard,
   onOpenSession,
   onOpenArtifact,
   onPinArtifact,
   onOpenNewSession,
   onOpenMake,
-  onOpenBrainSettings,
-  onToggleRightPanel,
 }) => {
   const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listening, setListening] = useState(false);
-  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
+
   const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
 
-  useEffect(() => {
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    setVoiceSupported(Boolean(SR));
-  }, []);
+  const SpeechRecognitionCtor =
+    typeof window !== "undefined"
+      ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+      : null;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, messages[messages.length - 1]?.content]);
+  }, [messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.activities?.length]);
 
-  const linkedProject = channel.linkedProjectId
-    ? snapshot.t3.projects.find((p) => p.id === channel.linkedProjectId)
-    : null;
+  // Auto-grow textarea height smoothly
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [input]);
 
-  const handleSubmit = async (e?: React.FormEvent) => {
+  // Close popover menu when clicking outside
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = () => setMenuOpen(false);
+    const id = window.setTimeout(() => window.addEventListener("click", close), 0);
+    return () => {
+      window.clearTimeout(id);
+      window.removeEventListener("click", close);
+    };
+  }, [menuOpen]);
+
+  // Cleanup object URLs on unmount
+  useEffect(() => {
+    return () => {
+      for (const p of pendingAttachments) {
+        if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+      }
+    };
+  }, []);
+
+  const addFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
+    if (files.length === 0) return;
+
+    const newEntries: PendingAttachment[] = files.map((file) => {
+      const isImg = file.type.startsWith("image/");
+      return {
+        localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: file.name || (isImg ? "photo.png" : "file"),
+        type: isImg ? "image" : "file",
+        sizeBytes: file.size,
+        previewUrl: isImg ? URL.createObjectURL(file) : undefined,
+        uploading: true,
+      };
+    });
+
+    setPendingAttachments((prev) => [...prev, ...newEntries]);
+
+    await Promise.all(
+      files.map(async (file, idx) => {
+        const localId = newEntries[idx].localId;
+        try {
+          const uploaded = await api.uploadFile(file);
+          setPendingAttachments((prev) =>
+            prev.map((item) =>
+              item.localId === localId ? { ...item, uploading: false, uploaded } : item,
+            ),
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setPendingAttachments((prev) =>
+            prev.map((item) =>
+              item.localId === localId ? { ...item, uploading: false, error: msg } : item,
+            ),
+          );
+        }
+      }),
+    );
+  };
+
+  const removePending = (localId: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((p) => p.localId === localId);
+      if (target?.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.localId !== localId);
+    });
+  };
+
+  const hasUploading = pendingAttachments.some((p) => p.uploading);
+  const readyAttachments = pendingAttachments
+    .map((p) => p.uploaded)
+    .filter((a): a is DuetAttachment => Boolean(a));
+  const canSend =
+    snapshot.connected &&
+    !sending &&
+    !hasUploading &&
+    (Boolean(input.trim()) || readyAttachments.length > 0);
+
+  const handleSubmit = async (e?: React.FormEvent, source: "chat" | "voice" = "chat") => {
     e?.preventDefault();
+    if (!canSend) return;
     const text = input.trim();
-    if (!text) return;
+    const atts = readyAttachments.length > 0 ? [...readyAttachments] : undefined;
+
     setInput("");
-    await onSend(text, listening ? "voice" : "chat");
+    for (const p of pendingAttachments) {
+      if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+    }
+    setPendingAttachments([]);
+    setSending(true);
+    try {
+      await onSend(text, source, atts);
+    } finally {
+      setSending(false);
+    }
   };
 
   const toggleVoice = () => {
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) return;
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
+    if (!SpeechRecognitionCtor) return;
+    if (listening) {
+      recognitionRef.current?.stop();
       setListening(false);
       return;
     }
-    const rec = new SR();
-    rec.continuous = false;
-    rec.interimResults = true;
+    const rec = new SpeechRecognitionCtor();
     rec.lang = "en-US";
-    rec.onresult = (event: any) => {
-      let transcript = "";
-      for (let i = 0; i < event.results.length; i++) {
-        transcript += event.results[i][0].transcript;
+    rec.interimResults = true;
+    rec.continuous = false;
+    let finalTranscript = "";
+    rec.onresult = (ev: any) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const t = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) finalTranscript += t;
+        else interim += t;
       }
-      setInput(transcript);
+      setInput((prev) => {
+        const base = prev.trim() ? `${prev.trim()} ` : "";
+        return (base + (finalTranscript || interim)).trimStart();
+      });
     };
-    rec.onend = () => setListening(false);
     rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
     recognitionRef.current = rec;
     setListening(true);
     rec.start();
   };
 
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const pastedFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].kind === "file") {
+        const file = items[i].getAsFile();
+        if (file) pastedFiles.push(file);
+      }
+    }
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      void addFiles(pastedFiles);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    if (e.dataTransfer?.files?.length) {
+      void addFiles(e.dataTransfer.files);
+    }
+  };
+
   const quickPrompts = [
-    "Give me a status rollup of all active T3 Code sessions.",
-    "Run my Morning Brief and save it as a Make artifact.",
-    "Which T3 Code sessions are waiting on me or need follow-up?",
-    "Launch a new T3 Code session to review recent git changes.",
+    "Give me a Morning Brief across all my active T3 Code sessions.",
+    "Which T3 Code sessions are currently running or waiting for my input?",
+    "Launch a T3 Code session in a new worktree to audit tests.",
+    "Create a Make dashboard summarizing my active T3 Code projects.",
   ];
 
+  const composerPlaceholder = snapshot.connected
+    ? channel.id === "everything"
+      ? "Message Duet"
+      : `Message #${channel.name}`
+    : "Connect to T3 Code in Plugins…";
+
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col" style={{ background: "var(--bg-canvas)" }}>
-      {/* Channel Header */}
-      <header
-        className="flex shrink-0 items-center justify-between gap-3 border-b px-5 py-3"
-        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-canvas)" }}
-      >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-          >
-            {channel.id === "everything" ? <Sparkles className="h-4 w-4" /> : <Hash className="h-4 w-4" />}
+    <div
+      className="relative flex h-full flex-col"
+      style={{ background: "var(--bg-canvas)" }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {/* Drag & Drop Overlay */}
+      {dragging && (
+        <div
+          className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed"
+          style={{
+            background: "rgba(247, 246, 242, 0.9)",
+            borderColor: "var(--accent)",
+          }}
+        >
+          <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
+          <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
+          <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+            Sent directly to Duet &amp; your T3 Code coordinator thread
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="font-serif-duet truncate text-lg font-semibold leading-tight">
-                {channel.id === "everything" ? "Everything" : `#${channel.name}`}
-              </h1>
-              {linkedProject && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}
-                >
-                  <FolderGit2 className="h-3 w-3" />
-                  {linkedProject.title}
-                </span>
+        </div>
+      )}
+
+      {/* Hidden File Inputs */}
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) void addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) void addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      {/* Scrollable Main Feed Canvas (full-bleed under floating liquid-glass top bar, Screenshot 1) */}
+      <div
+        className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
+        style={{
+          paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.5rem)",
+          paddingBottom: "7.5rem",
+        }}
+      >
+        <div className="mx-auto max-w-2xl space-y-5">
+          {/* Subtle Channel Banner when in a sub-channel */}
+          {channel.id !== "everything" && (
+            <div className="pb-1 text-center">
+              <div className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
+                <span>#{channel.name}</span>
+              </div>
+              {channel.description && (
+                <p className="mt-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                  {channel.description}
+                </p>
               )}
             </div>
-            {channel.description && (
-              <p className="truncate text-xs" style={{ color: "var(--text-muted)" }}>
-                {channel.description}
-              </p>
-            )}
-          </div>
-        </div>
+          )}
 
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            onClick={() => void onRunMorningBrief()}
-            disabled={!snapshot.connected || snapshot.coordinator.busy}
-            className="hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85 disabled:opacity-45 sm:inline-flex"
-            style={{
-              background: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-            title="Synthesize a Morning Brief across your T3 Code sessions"
-          >
-            <Sun className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            Morning Brief
-          </button>
-
-          <button
-            onClick={() => void onRunCheckIn()}
-            disabled={!snapshot.connected || snapshot.coordinator.busy}
-            className="hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85 disabled:opacity-45 md:inline-flex"
-            style={{
-              background: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
-            title="Ask Duet to scan active T3 sessions and check in"
-          >
-            <Activity className="h-3.5 w-3.5" />
-            Check In
-          </button>
-
-          <button
-            onClick={onOpenBrainSettings}
-            className="hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-mono-duet transition hover:opacity-85 lg:inline-flex"
-            style={{
-              background: "var(--bg-subtle)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
-            title="Configure Duet's T3 Code Coordinator Brain model"
-          >
-            <Cpu className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-            <span>{snapshot.coordinator.model || "T3 Default Brain"}</span>
-          </button>
-
-          <button
-            onClick={onToggleRightPanel}
-            className="rounded-lg border p-1.5 transition hover:opacity-80"
-            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-            title="Toggle Context & Artifact Inspector"
-          >
-            <PanelRight className="h-4 w-4" />
-          </button>
-        </div>
-      </header>
-
-      {/* Scrollable Feed */}
-      <div className="flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-5 sm:px-8 sm:py-6">
-        <div className="mx-auto max-w-3xl space-y-5">
+          {/* Empty State */}
           {messages.length === 0 && (
-            <div
-              className="rounded-2xl border p-6 text-center"
-              style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
-            >
-              <div
-                className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl"
-                style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-              >
-                <Sparkles className="h-5 w-5" />
-              </div>
-              <h2 className="font-serif-duet text-xl font-semibold">
-                Start delegating in #{channel.name}
+            <div className="pt-6 text-center">
+              <h2 className="font-serif-duet text-2xl font-medium tracking-tight">
+                {channel.id === "everything" ? "What can I orchestrate?" : `Start in #${channel.name}`}
               </h2>
-              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                Duet shares unified memory across channels and runs on your dedicated T3 Code Coordinator Thread—so it
-                can launch, read, and steer sessions across any provider in T3 Code.
+              <p
+                className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
+                style={{ color: "var(--text-muted)" }}
+              >
+                Message Duet, attach photos or files, or spin up parallel T3 Code sessions across any provider.
               </p>
-              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {quickPrompts.map((prompt) => (
                   <button
                     key={prompt}
                     onClick={() => void onSend(prompt)}
-                    className="rounded-xl border p-3 text-left text-xs transition hover:shadow-xs"
+                    className="rounded-2xl border p-3.5 text-left text-[13px] transition hover:shadow-xs"
                     style={{
-                      background: "var(--bg-canvas)",
+                      background: "var(--bg-surface)",
                       borderColor: "var(--border-subtle)",
                       color: "var(--text-primary)",
                     }}
@@ -255,262 +387,460 @@ export const FeedView: React.FC<Props> = ({
             </div>
           )}
 
-          {messages.map((msg) => (
-            <div key={msg.id} className={msg.role === "user" ? "flex justify-end" : "space-y-2.5"}>
-              {msg.role === "user" ? (
-                <div
-                  className="max-w-[82%] rounded-2xl rounded-br-sm px-4 py-2.5 text-sm leading-relaxed shadow-xs"
-                  style={{
-                    background: "var(--bg-surface)",
-                    border: "1px solid var(--border-subtle)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  {msg.source === "voice" && (
-                    <div
-                      className="mb-1 inline-flex items-center gap-1 text-[10px] font-medium uppercase"
-                      style={{ color: "var(--accent)" }}
-                    >
-                      <Mic className="h-3 w-3" /> Voice
+          {/* Messages */}
+          {messages.map((msg) => {
+            if (msg.role === "user") {
+              const imageAtts = (msg.attachments ?? []).filter((a) => a.type === "image");
+              const fileAtts = (msg.attachments ?? []).filter((a) => a.type === "file");
+
+              return (
+                <div key={msg.id} className="flex flex-col items-end gap-2">
+                  {/* Right-aligned large rounded-3xl photo previews (Screenshot 1) */}
+                  {imageAtts.length > 0 && (
+                    <div className="flex w-full flex-col items-end gap-2">
+                      {imageAtts.map((img) => (
+                        <button
+                          key={img.id}
+                          type="button"
+                          onClick={() => setLightboxImage({ url: img.url, name: img.name })}
+                          className="group relative max-w-[84%] overflow-hidden rounded-[26px] border shadow-xs transition active:scale-[0.99] sm:max-w-[380px]"
+                          style={{ borderColor: "rgba(26, 25, 24, 0.08)" }}
+                        >
+                          <img
+                            src={img.url}
+                            alt={img.name}
+                            className="block max-h-[380px] w-full object-cover"
+                            loading="lazy"
+                          />
+                        </button>
+                      ))}
                     </div>
                   )}
-                  <div className="whitespace-pre-wrap">{msg.content}</div>
-                </div>
-              ) : (
-                <div className="flex items-start gap-3">
-                  <div
-                    className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-white"
-                    style={{ background: "var(--accent)" }}
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-2.5">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold">Duet</span>
-                      {msg.source && msg.source !== "chat" && (
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] font-medium capitalize"
-                          style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}
+
+                  {/* Right-aligned file attachment chips */}
+                  {fileAtts.length > 0 && (
+                    <div className="flex max-w-[86%] flex-col items-end gap-1.5 sm:max-w-[400px]">
+                      {fileAtts.map((f) => (
+                        <a
+                          key={f.id}
+                          href={f.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left transition hover:opacity-85"
+                          style={{
+                            background: "var(--bg-surface)",
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-primary)",
+                          }}
                         >
-                          {msg.source.replace("_", " ")}
-                        </span>
-                      )}
-                      <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        {new Date(msg.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-                      </span>
-                    </div>
-
-                    {/* Tool Activity Pills (like Claude Duet's "Working in your browser" pills) */}
-                    {msg.activities && msg.activities.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {msg.activities.map((act) => (
-                          <span
-                            key={act.id}
-                            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px]"
-                            style={{
-                              background: "var(--bg-subtle)",
-                              borderColor: "var(--border-subtle)",
-                              color: "var(--text-secondary)",
-                            }}
+                          <div
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                           >
-                            {act.status === "running" ? (
-                              <Loader2 className="h-3 w-3 animate-spin" style={{ color: "var(--accent)" }} />
-                            ) : (
-                              <CheckCircle2 className="h-3 w-3" style={{ color: "var(--ok)" }} />
-                            )}
-                            <span>{act.label}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Inline Cards placed before or alongside text */}
-                    {msg.cards
-                      ?.filter((c) => c.kind === "morning_brief")
-                      .map((card) => (
-                        <DuetCardView
-                          key={card.id}
-                          card={card}
-                          onResolveCard={onResolveCard}
-                          onOpenSession={onOpenSession}
-                          onOpenArtifact={onOpenArtifact}
-                          onPinArtifact={onPinArtifact}
-                        />
+                            <FileIcon className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13.5px] font-medium">{f.name}</div>
+                            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {formatBytes(f.sizeBytes)}
+                            </div>
+                          </div>
+                          <Download className="h-4 w-4 shrink-0" style={{ color: "var(--text-muted)" }} />
+                        </a>
                       ))}
+                    </div>
+                  )}
 
-                    {/* Assistant Markdown Body */}
-                    {msg.content && (
-                      <div className="duet-prose">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
-                      </div>
-                    )}
+                  {/* Soft Peach Pill User Text Bubble (Screenshot 1: #F6C9B5) */}
+                  {msg.content && (
+                    <div
+                      className="max-w-[84%] rounded-[24px] px-4 py-2.5 text-[15.5px] leading-relaxed sm:max-w-[78%]"
+                      style={{
+                        background: "var(--bg-user-bubble)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {msg.source === "voice" && (
+                        <div
+                          className="mb-1 inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide"
+                          style={{ color: "var(--accent)" }}
+                        >
+                          <Mic className="h-3 w-3" /> Voice
+                        </div>
+                      )}
+                      <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                    </div>
+                  )}
 
-                    {msg.streaming && !msg.content && (
-                      <div className="flex items-center gap-2 text-xs" style={{ color: "var(--text-muted)" }}>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
-                        <span>Duet Chief of Staff is working in T3 Code…</span>
-                      </div>
-                    )}
-
-                    {/* Action / Approval / Question / Session / Artifact Cards */}
-                    {msg.cards
-                      ?.filter((c) => c.kind !== "morning_brief")
-                      .map((card) => (
-                        <DuetCardView
-                          key={card.id}
-                          card={card}
-                          onResolveCard={onResolveCard}
-                          onOpenSession={onOpenSession}
-                          onOpenArtifact={onOpenArtifact}
-                          onPinArtifact={onPinArtifact}
-                          onAskAboutSession={(tid, title) =>
-                            setInput(`Inspect T3 session "${title}" (${tid}) and summarize what happened.`)
-                          }
-                        />
-                      ))}
+                  {/* Subtle right-aligned "Seen" caption (Screenshot 1) */}
+                  <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    Seen
                   </div>
                 </div>
-              )}
-            </div>
-          ))}
+              );
+            }
+
+            // Assistant Message (Clean directly on warm alabaster canvas)
+            const activePill = msg.activities?.find((a) => a.status === "running") ?? msg.activities?.[msg.activities.length - 1];
+
+            return (
+              <div key={msg.id} className="space-y-3">
+                {/* Floating "● Getting ready" / Thinking Pill while streaming (Screenshot 1) */}
+                {msg.streaming && (
+                  <div
+                    className="inline-flex items-center gap-2.5 rounded-full border px-4 py-2 text-[14px] font-medium shadow-xs"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    <span
+                      className="h-2.5 w-2.5 rounded-full animate-pulse-soft"
+                      style={{ background: "var(--accent)" }}
+                    />
+                    <span>{activePill?.label || "Getting ready"}</span>
+                  </div>
+                )}
+
+                {/* Morning Brief Card */}
+                {msg.cards
+                  ?.filter((c) => c.kind === "morning_brief")
+                  .map((card) => (
+                    <DuetCardView
+                      key={card.id}
+                      card={card}
+                      onResolveCard={onResolveCard}
+                      onOpenSession={onOpenSession}
+                      onOpenArtifact={onOpenArtifact}
+                      onPinArtifact={onPinArtifact}
+                    />
+                  ))}
+
+                {/* Clean Editorial Markdown Body directly on Alabaster Canvas */}
+                {msg.content && (
+                  <div className="duet-prose px-0.5">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                  </div>
+                )}
+
+                {/* Action / Approval / Question / Session / Artifact Cards */}
+                {msg.cards
+                  ?.filter((c) => c.kind !== "morning_brief")
+                  .map((card) => (
+                    <DuetCardView
+                      key={card.id}
+                      card={card}
+                      onResolveCard={onResolveCard}
+                      onOpenSession={onOpenSession}
+                      onOpenArtifact={onOpenArtifact}
+                      onPinArtifact={onPinArtifact}
+                      onAskAboutSession={(tid, title) =>
+                        void onSend(`Summarize what happened in "${title}" (${tid}) and recommend next steps.`)
+                      }
+                    />
+                  ))}
+              </div>
+            );
+          })}
           <div ref={bottomRef} />
         </div>
       </div>
 
-      {/* Composer */}
+      {/* Floating Bottom Pill Composer (Screenshot 1) */}
       <div
-        className="shrink-0 px-3.5 pt-2 sm:px-8"
-        style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3.5 pt-2 sm:px-6"
+        style={{
+          paddingBottom: "max(0.85rem, env(safe-area-inset-bottom))",
+          background: "linear-gradient(to top, var(--bg-canvas) 62%, transparent)",
+        }}
       >
-        <div className="mx-auto max-w-3xl">
+        <div className="pointer-events-auto mx-auto max-w-2xl">
+          {/* Pending Attachment Thumbnails & File Chips Strip */}
+          {pendingAttachments.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2 px-1">
+              {pendingAttachments.map((item) => (
+                <div
+                  key={item.localId}
+                  className="relative flex items-center gap-2 overflow-hidden rounded-2xl border shadow-xs"
+                  style={{
+                    background: "var(--bg-surface)",
+                    borderColor: item.error ? "var(--err)" : "var(--border-subtle)",
+                  }}
+                >
+                  {item.type === "image" && item.previewUrl ? (
+                    <div className="relative h-16 w-16">
+                      <img
+                        src={item.previewUrl}
+                        alt={item.name}
+                        className="h-full w-full object-cover"
+                      />
+                      {item.uploading && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/40">
+                          <Loader2 className="h-4 w-4 animate-spin text-white" />
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 py-2 pr-8 pl-3">
+                      {item.uploading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
+                      ) : (
+                        <FileIcon className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                      )}
+                      <div className="max-w-[160px]">
+                        <div className="truncate text-xs font-medium">{item.name}</div>
+                        <div className="text-[10px]" style={{ color: item.error ? "var(--err)" : "var(--text-muted)" }}>
+                          {item.error ? "Upload failed" : formatBytes(item.sizeBytes)}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => removePending(item.localId)}
+                    className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white transition hover:bg-black"
+                    aria-label={`Remove ${item.name}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Main Frosted Composer Pill */}
           <form
-            onSubmit={handleSubmit}
-            className="relative rounded-2xl border shadow-xs transition focus-within:shadow-sm"
-            style={{
-              background: "var(--bg-surface)",
-              borderColor: listening ? "var(--accent)" : "var(--border-strong)",
-            }}
+            onSubmit={(e) => void handleSubmit(e, "chat")}
+            className="duet-composer-pill relative flex items-end gap-1.5 rounded-[30px] p-1.5 pl-2.5"
           >
+            {/* Floating "+" Attachment & Quick-Action Popover */}
             {menuOpen && (
               <div
-                className="absolute bottom-full left-2 mb-2 w-56 rounded-xl border p-1.5 shadow-lg z-20"
-                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                onClick={(e) => e.stopPropagation()}
+                className="duet-glass absolute bottom-full left-0 z-30 mb-2.5 w-60 overflow-hidden rounded-2xl p-1.5 shadow-xl"
+                style={{ background: "var(--bg-surface)" }}
               >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    photoInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition hover:bg-black/5"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  <span
+                    className="flex h-7 w-7 items-center justify-center rounded-lg"
+                    style={{ background: "#E7EEFC", color: "#2F66D0" }}
+                  >
+                    <ImageIcon className="h-4 w-4" />
+                  </span>
+                  <span>Add Photos</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition hover:bg-black/5"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  <span
+                    className="flex h-7 w-7 items-center justify-center rounded-lg"
+                    style={{ background: "#FBF0DF", color: "#B86E18" }}
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </span>
+                  <span>Add Files</span>
+                </button>
+
+                <div className="my-1 h-px" style={{ background: "var(--border-subtle)" }} />
+
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     onOpenNewSession();
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition hover:opacity-80"
-                  style={{ color: "var(--text-primary)" }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition hover:bg-black/5"
+                  style={{ color: "var(--text-secondary)" }}
                 >
-                  <Terminal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                  Launch new T3 Session
+                  <Terminal className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                  <span>Launch T3 Session</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenMake();
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition hover:opacity-80"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  <Layers className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                  Create Make Artifact
-                </button>
+
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     void onRunMorningBrief();
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition hover:opacity-80"
-                  style={{ color: "var(--text-primary)" }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition hover:bg-black/5"
+                  style={{ color: "var(--text-secondary)" }}
                 >
-                  <Sun className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                  Run Morning Brief
+                  <Sun className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                  <span>Run Morning Brief</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenMake();
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition hover:bg-black/5"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                  <span>Open Make Studio</span>
                 </button>
               </div>
             )}
 
+            {/* Left "+" Button */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((v) => !v);
+              }}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+              style={{ color: "var(--text-primary)" }}
+              title="Attach photos, files, or quick actions"
+              aria-label="Add attachment or action"
+            >
+              <Plus className={`h-5 w-5 transition-transform ${menuOpen ? "rotate-45" : ""}`} strokeWidth={2} />
+            </button>
+
+            {/* Center Text Input */}
             <textarea
-              rows={2}
+              ref={textareaRef}
+              rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  void handleSubmit();
+                  void handleSubmit(undefined, "chat");
                 }
               }}
-              placeholder={
-                snapshot.connected
-                  ? `Message Duet in ${channel.id === "everything" ? "Everything" : `#${channel.name}`}… (Enter to send)`
-                  : "Connect to T3 Code in Settings to start orchestrating…"
-              }
-              className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-base outline-none sm:text-sm"
+              placeholder={composerPlaceholder}
+              className="max-h-[140px] min-h-[40px] flex-1 resize-none bg-transparent py-2 text-base leading-6 outline-none sm:text-[15.5px]"
               style={{ color: "var(--text-primary)" }}
             />
 
-            <div className="flex items-center justify-between px-2.5 pb-2.5">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setMenuOpen((v) => !v)}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border transition hover:opacity-80"
-                  style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                  title="Quick Actions (New Session, Make, Brief)"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
+            {/* Right Mic Button */}
+            <button
+              type="button"
+              onClick={toggleVoice}
+              disabled={!SpeechRecognitionCtor}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-35"
+              style={{
+                color: listening ? "var(--accent)" : "var(--text-primary)",
+                background: listening ? "var(--accent-soft)" : "transparent",
+              }}
+              title={
+                SpeechRecognitionCtor
+                  ? listening
+                    ? "Stop dictation"
+                    : "Voice dictation"
+                  : "Voice dictation requires HTTPS or desktop browser"
+              }
+              aria-label="Voice dictation"
+            >
+              {listening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" strokeWidth={1.85} />}
+            </button>
 
-                {voiceSupported && (
-                  <button
-                    type="button"
-                    onClick={toggleVoice}
-                    className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition"
-                    style={{
-                      borderColor: listening ? "var(--accent)" : "var(--border-subtle)",
-                      background: listening ? "var(--accent-soft)" : "transparent",
-                      color: listening ? "var(--accent)" : "var(--text-secondary)",
-                    }}
-                    title="Voice input (Web Speech API)"
-                  >
-                    {listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-                    <span>{listening ? "Listening…" : "Voice"}</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                {snapshot.coordinator.busy ? (
-                  <button
-                    type="button"
-                    onClick={() => void onInterrupt()}
-                    className="flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium text-white transition"
-                    style={{ background: "var(--err)" }}
-                  >
-                    <Square className="h-3 w-3 fill-current" />
-                    Stop
-                  </button>
+            {/* Right Solid Black Circular Action Button (Waveform when idle -> Send arrow when ready -> Stop when busy) */}
+            {snapshot.coordinator.busy ? (
+              <button
+                type="button"
+                onClick={() => void onInterrupt()}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition active:scale-95"
+                style={{ background: "var(--accent)" }}
+                title="Stop coordinator turn"
+                aria-label="Stop"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+              </button>
+            ) : input.trim() || readyAttachments.length > 0 || hasUploading ? (
+              <button
+                type="submit"
+                disabled={!canSend}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
+                style={{
+                  background: "var(--text-primary)",
+                  color: "var(--bg-surface)",
+                }}
+                title="Send message"
+                aria-label="Send"
+              >
+                {hasUploading || sending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <button
-                    type="submit"
-                    disabled={!input.trim() || !snapshot.connected}
-                    className="flex h-8 w-8 items-center justify-center rounded-xl text-white transition disabled:opacity-35"
-                    style={{ background: "var(--accent)" }}
-                    title="Send"
-                  >
-                    <ArrowUp className="h-4 w-4" />
-                  </button>
+                  <ArrowUp className="h-5 w-5" strokeWidth={2.2} />
                 )}
-              </div>
-            </div>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={toggleVoice}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+                style={{
+                  background: "var(--text-primary)",
+                  color: "var(--bg-surface)",
+                }}
+                title="Start voice mode"
+                aria-label="Voice mode"
+              >
+                <WaveformIcon className="h-5 w-5" />
+              </button>
+            )}
           </form>
         </div>
       </div>
+
+      {/* Full-Screen Photo Lightbox */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/88 p-4 backdrop-blur-sm"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className="absolute top-4 right-4 flex items-center gap-2"
+            style={{ top: "max(1rem, env(safe-area-inset-top))" }}
+          >
+            <a
+              href={lightboxImage.url}
+              download={lightboxImage.name}
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-md transition hover:bg-white/25"
+              title="Download image"
+            >
+              <Download className="h-5 w-5" />
+            </a>
+            <button
+              onClick={() => setLightboxImage(null)}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-md transition hover:bg-white/25"
+              aria-label="Close preview"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <img
+            src={lightboxImage.url}
+            alt={lightboxImage.name}
+            className="max-h-[85vh] max-w-[94vw] rounded-2xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+          <div className="mt-3 text-xs text-white/75">{lightboxImage.name}</div>
+        </div>
+      )}
     </div>
   );
 };

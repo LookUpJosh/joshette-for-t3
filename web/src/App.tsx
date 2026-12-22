@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, Loader2, Menu, WifiOff, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Info, Loader2, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { api, type ToastNotice } from "./api";
+import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
 import { FeedView } from "./components/FeedView";
 import { MakeView } from "./components/MakeView";
 import {
@@ -11,6 +12,7 @@ import {
   SettingsModal,
   type SettingsTab,
 } from "./components/Modals";
+import { PluginsSheet } from "./components/PluginsSheet";
 import { RightPanel } from "./components/RightPanel";
 import { SessionView } from "./components/SessionView";
 import { Sidebar, type ActiveNav } from "./components/Sidebar";
@@ -23,9 +25,11 @@ export const App: React.FC = () => {
     kind: "channel",
     channelId: "everything",
   });
-  const [rightPanelOpen, setRightPanelOpen] = useState(true);
-  const [rightArtifactId, setRightArtifactId] = useState<string | null>(null);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const [rightArtifactId, setRightArtifactId] = useState<string | null>(null);
+  const [pluginsOpen, setPluginsOpen] = useState(false);
 
   // Modals
   const [newSessionOpen, setNewSessionOpen] = useState(false);
@@ -160,7 +164,6 @@ export const App: React.FC = () => {
 
   const handleOpenArtifact = useCallback((artifactId: string) => {
     setRightArtifactId(artifactId);
-    setRightPanelOpen(true);
     setActiveNav({ kind: "make", artifactId });
   }, []);
 
@@ -218,7 +221,7 @@ export const App: React.FC = () => {
   if (!snapshot) {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-center justify-center gap-3 p-6 text-center"
+        className="flex h-[100dvh] w-screen flex-col items-center justify-center gap-3 p-6 text-center"
         style={{ background: "var(--bg-canvas)", color: "var(--text-primary)" }}
       >
         {loadError ? (
@@ -230,7 +233,7 @@ export const App: React.FC = () => {
             </p>
             <button
               onClick={() => window.location.reload()}
-              className="mt-2 rounded-xl px-4 py-2 text-xs font-medium text-white"
+              className="mt-2 rounded-full px-5 py-2 text-xs font-medium text-white"
               style={{ background: "var(--accent)" }}
             >
               Retry Connection
@@ -238,8 +241,11 @@ export const App: React.FC = () => {
           </>
         ) : (
           <>
-            <Loader2 className="h-6 w-6 animate-spin" style={{ color: "var(--accent)" }} />
-            <div className="font-serif-duet text-lg">Connecting to Duet for T3…</div>
+            <DuetEmblem size={44} variant="double" className="animate-pulse-soft" />
+            <div className="mt-1 flex items-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
+              <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
+              <span>Connecting to Duet for T3…</span>
+            </div>
           </>
         )}
       </div>
@@ -254,107 +260,158 @@ export const App: React.FC = () => {
   const defaultProjectIdForSession =
     activeNav.kind === "channel" ? activeChannel?.linkedProjectId ?? null : null;
 
+  const hasUnreadOrPending =
+    snapshot.pendingCards.length > 0 ||
+    snapshot.t3.pendingRequests.length > 0 ||
+    snapshot.channels.some((c) => c.unreadCount > 0);
+
+  const initials = (snapshot.settings.userInitials || "ME").trim().slice(0, 2).toUpperCase() || "ME";
+
+  const sidebarProps = {
+    snapshot,
+    activeNav,
+    onSelectNav: handleSelectNav,
+    onOpenNewSession: () => {
+      setMobileMenuOpen(false);
+      setNewSessionOpen(true);
+    },
+    onOpenNewChannel: () => {
+      setMobileMenuOpen(false);
+      setNewChannelOpen(true);
+    },
+    onOpenSettings: (tab?: SettingsTab) => {
+      setMobileMenuOpen(false);
+      setSettingsTab(tab ?? "connection");
+    },
+    onToggleGroup: (groupId: string) => {
+      void api.toggleGroup(groupId).then(setSnapshot);
+    },
+    onToggleTheme: () => void handleToggleTheme(),
+    onOpenCommandPalette: () => {
+      setMobileMenuOpen(false);
+      setCommandPaletteOpen(true);
+    },
+  };
+
   return (
     <div
-      className="flex h-[100dvh] w-screen overflow-hidden"
-      style={{ background: "var(--bg-canvas)", color: "var(--text-primary)" }}
+      className="relative flex h-[100dvh] w-screen overflow-hidden"
+      style={{ background: "var(--bg-sidebar)", color: "var(--text-primary)" }}
     >
-      {/* Desktop Sidebar */}
-      <div className="hidden h-full lg:block">
-        <Sidebar
-          snapshot={snapshot}
-          activeNav={activeNav}
-          onSelectNav={handleSelectNav}
-          onOpenNewSession={() => setNewSessionOpen(true)}
-          onOpenNewChannel={() => setNewChannelOpen(true)}
-          onOpenSettings={(tab) => setSettingsTab(tab ?? "connection")}
-          onToggleGroup={(groupId) => {
-            void api.toggleGroup(groupId).then(setSnapshot);
-          }}
-          onToggleTheme={() => void handleToggleTheme()}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        />
-      </div>
-
-      {/* Mobile Sidebar Drawer */}
-      {mobileMenuOpen && (
+      {/* Desktop Warm-Stone Sidebar */}
+      {desktopSidebarOpen && (
         <div
-          className="fixed inset-0 z-40 flex lg:hidden"
-          style={{ background: "rgba(18, 16, 14, 0.5)" }}
-          onClick={() => setMobileMenuOpen(false)}
+          className="hidden h-full border-r lg:block"
+          style={{ borderColor: "var(--border-subtle)" }}
         >
-          <div
-            className="h-full"
-            style={{
-              background: "var(--bg-sidebar)",
-              paddingTop: "env(safe-area-inset-top)",
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Sidebar
-              snapshot={snapshot}
-              activeNav={activeNav}
-              onSelectNav={handleSelectNav}
-              onOpenNewSession={() => {
-                setMobileMenuOpen(false);
-                setNewSessionOpen(true);
-              }}
-              onOpenNewChannel={() => {
-                setMobileMenuOpen(false);
-                setNewChannelOpen(true);
-              }}
-              onOpenSettings={(tab) => {
-                setMobileMenuOpen(false);
-                setSettingsTab(tab ?? "connection");
-              }}
-              onToggleGroup={(groupId) => {
-                void api.toggleGroup(groupId).then(setSnapshot);
-              }}
-              onToggleTheme={() => void handleToggleTheme()}
-              onOpenCommandPalette={() => {
-                setMobileMenuOpen(false);
-                setCommandPaletteOpen(true);
-              }}
-            />
-          </div>
+          <Sidebar {...sidebarProps} />
         </div>
       )}
 
-      {/* Center Stage */}
-      <main className="relative flex min-w-0 flex-1 flex-col">
-        {/* Mobile Header Trigger */}
-        <div
-          className="flex items-center justify-between border-b px-3 pb-2 lg:hidden"
-          style={{
-            background: "var(--bg-sidebar)",
-            borderColor: "var(--border-subtle)",
-            paddingTop: "max(0.5rem, env(safe-area-inset-top))",
-          }}
-        >
-          <button
-            onClick={() => setMobileMenuOpen(true)}
-            className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs font-medium"
-            style={{ color: "var(--text-primary)" }}
-          >
-            <Menu className="h-4 w-4" />
-            Duet for T3
-          </button>
-          <span
-            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-            style={{
-              background: snapshot.connected ? "var(--ok-soft)" : "var(--err-soft)",
-              color: snapshot.connected ? "var(--ok)" : "var(--err)",
-            }}
-          >
-            {snapshot.connected ? "T3 Attached" : "Disconnected"}
-          </span>
-        </div>
+      {/* Mobile Slide-Out Drawer Surface (Screenshot 3: sits behind the shifted chat stage) */}
+      <div
+        className={`fixed inset-y-0 left-0 z-20 h-full transition-opacity duration-300 lg:hidden ${
+          mobileMenuOpen ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
+        }`}
+        style={{
+          background: "var(--bg-sidebar)",
+          paddingTop: "env(safe-area-inset-top)",
+        }}
+      >
+        <Sidebar {...sidebarProps} />
+      </div>
 
-        {/* Disconnected Banner */}
+      {/* Main Stage (slides cleanly to the right with rounded left edge when mobile drawer opens — Screenshot 3!) */}
+      <main
+        className={`relative z-30 flex min-w-0 flex-1 flex-col overflow-hidden transition-transform duration-300 ease-out lg:translate-x-0 lg:rounded-none ${
+          mobileMenuOpen ? "translate-x-[min(82vw,320px)] rounded-l-[28px] shadow-2xl" : "translate-x-0"
+        }`}
+        style={{ background: "var(--bg-canvas)" }}
+      >
+        {/* Dimming tap-to-close scrim over shifted mobile chat (Screenshot 3) */}
+        {mobileMenuOpen && (
+          <div
+            onClick={() => setMobileMenuOpen(false)}
+            className="absolute inset-0 z-40 cursor-pointer bg-black/40 lg:hidden"
+            aria-label="Close navigation drawer"
+          />
+        )}
+
+        {/* Floating Liquid-Glass Top Bar (Screenshot 1) */}
+        <header
+          className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4"
+          style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
+        >
+          {/* Left: Circular Frosted Menu Button with Terracotta Unread Dot */}
+          <button
+            onClick={() => {
+              if (window.innerWidth >= 1024) {
+                setDesktopSidebarOpen((v) => !v);
+              } else {
+                setMobileMenuOpen((v) => !v);
+              }
+            }}
+            className="duet-glass pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-full transition active:scale-95"
+            style={{ color: "var(--text-primary)" }}
+            title="Toggle navigation"
+            aria-label="Toggle navigation"
+          >
+            <DuetMenuIcon className="h-5 w-5" />
+            {hasUnreadOrPending && (
+              <span
+                className="absolute top-0.5 right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-canvas)]"
+                style={{ background: "var(--accent)" }}
+              />
+            )}
+          </button>
+
+          {/* Center: Circular Frosted Duet Squiggle Emblem Button */}
+          <button
+            onClick={() => handleSelectNav({ kind: "channel", channelId: "everything" })}
+            className="duet-glass pointer-events-auto flex h-[52px] w-[52px] items-center justify-center rounded-full transition active:scale-95"
+            title={
+              activeNav.kind === "channel" && activeChannel
+                ? `${activeChannel.name} — Tap to return to Everything`
+                : "Return to Everything"
+            }
+            aria-label="Duet home"
+          >
+            <DuetEmblem size={30} variant="single" />
+          </button>
+
+          {/* Right: Frosted Glass Pill Capsule with Plugins Grid + User Initials Badge */}
+          <div className="duet-glass pointer-events-auto flex items-center gap-1 rounded-full p-1 pl-2.5">
+            <button
+              onClick={() => setPluginsOpen(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95"
+              style={{ color: "var(--text-primary)" }}
+              title="Plugins, T3 Providers & Connectors"
+              aria-label="Open plugins and connectors"
+            >
+              <DuetPluginsIcon className="h-[20px] w-[20px]" />
+            </button>
+            <button
+              onClick={() => setSettingsTab("connection")}
+              className="flex h-9 w-9 items-center justify-center rounded-full border text-[13px] font-semibold tracking-tight transition active:scale-95"
+              style={{
+                background: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+              title="Settings, Profile & Standing Rules"
+              aria-label="Open settings"
+            >
+              {initials}
+            </button>
+          </div>
+        </header>
+
+        {/* Subtle Disconnected Notice Banner (positioned below floating header when disconnected) */}
         {!snapshot.connected && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
+            className="z-20 mx-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs"
             style={{
+              marginTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)",
               background: "var(--warn-soft)",
               borderColor: "var(--warn)",
               color: "var(--warn)",
@@ -377,17 +434,17 @@ export const App: React.FC = () => {
                       }),
                     )
                 }
-                className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-white"
+                className="rounded-full px-3 py-1 text-[11px] font-medium text-white"
                 style={{ background: "var(--accent)" }}
               >
-                Auto-Attach Local T3
+                Auto-Attach
               </button>
               <button
                 onClick={() => setSettingsTab("connection")}
-                className="rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                className="rounded-full border px-3 py-1 text-[11px] font-medium"
                 style={{ borderColor: "var(--warn)", color: "var(--warn)" }}
               >
-                Connection Settings
+                Settings
               </button>
             </div>
           </div>
@@ -400,8 +457,8 @@ export const App: React.FC = () => {
               snapshot={snapshot}
               channel={activeChannel}
               messages={snapshot.messagesByChannel[activeChannel.id] ?? []}
-              onSend={async (content, source = "chat") => {
-                await api.sendChat(activeChannel.id, content, source);
+              onSend={async (content, source = "chat", attachments) => {
+                await api.sendChat(activeChannel.id, content, source, attachments);
               }}
               onInterrupt={async () => {
                 await api.interruptCoordinator();
@@ -424,86 +481,101 @@ export const App: React.FC = () => {
           )}
 
           {activeNav.kind === "tasks" && (
-            <TasksView
-              snapshot={snapshot}
-              onResolveCard={handleResolveCard}
-              onOpenSession={(threadId) => setActiveNav({ kind: "session", threadId })}
-              onOpenArtifact={handleOpenArtifact}
-              onInterruptSession={async (threadId) => {
-                await api.interruptThread(threadId);
-                await api.syncNow().then(setSnapshot);
-              }}
-              onOpenNewSession={() => setNewSessionOpen(true)}
-              onRunMorningBrief={async () => {
-                await api.runMorningBrief();
-                setActiveNav({ kind: "channel", channelId: "everything" });
-              }}
-              onCreateScheduledTask={async (payload) => {
-                const res = await api.createScheduledTask(payload);
-                setSnapshot(res.snapshot);
-                pushToast({ title: "Scheduled task created in T3 Code", tone: "success" });
-              }}
-              onDeleteScheduledTask={async (id) => {
-                const next = await api.deleteScheduledTask(id);
-                setSnapshot(next);
-              }}
-              onRunScheduledTaskNow={async (id) => {
-                const res = await api.runScheduledTaskNow(id);
-                setSnapshot(res.snapshot);
-                pushToast({ title: "Scheduled task triggered", tone: "info" });
-              }}
-              onSyncNow={async () => {
-                const next = await api.syncNow();
-                setSnapshot(next);
-              }}
-            />
+            <div
+              className="h-full"
+              style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)" }}
+            >
+              <TasksView
+                snapshot={snapshot}
+                onResolveCard={handleResolveCard}
+                onOpenSession={(threadId) => setActiveNav({ kind: "session", threadId })}
+                onOpenArtifact={handleOpenArtifact}
+                onInterruptSession={async (threadId) => {
+                  await api.interruptThread(threadId);
+                  await api.syncNow().then(setSnapshot);
+                }}
+                onOpenNewSession={() => setNewSessionOpen(true)}
+                onRunMorningBrief={async () => {
+                  await api.runMorningBrief();
+                  setActiveNav({ kind: "channel", channelId: "everything" });
+                }}
+                onCreateScheduledTask={async (payload) => {
+                  const res = await api.createScheduledTask(payload);
+                  setSnapshot(res.snapshot);
+                  pushToast({ title: "Scheduled task created in T3 Code", tone: "success" });
+                }}
+                onDeleteScheduledTask={async (id) => {
+                  const next = await api.deleteScheduledTask(id);
+                  setSnapshot(next);
+                }}
+                onRunScheduledTaskNow={async (id) => {
+                  const res = await api.runScheduledTaskNow(id);
+                  setSnapshot(res.snapshot);
+                  pushToast({ title: "Scheduled task triggered", tone: "info" });
+                }}
+                onSyncNow={async () => {
+                  const next = await api.syncNow();
+                  setSnapshot(next);
+                }}
+              />
+            </div>
           )}
 
           {activeNav.kind === "make" && (
-            <MakeView
-              artifacts={snapshot.artifacts}
-              selectedId={activeNav.artifactId}
-              onSelect={(id) => {
-                setActiveNav({ kind: "make", artifactId: id });
-                setRightArtifactId(id);
-              }}
-              onCreate={async (payload) => {
-                const res = await api.createArtifact(payload);
-                setSnapshot(res.snapshot);
-                setActiveNav({ kind: "make", artifactId: res.artifact.id });
-                setRightArtifactId(res.artifact.id);
-                return res.artifact;
-              }}
-              onUpdate={async (id, patch) => {
-                const res = await api.updateArtifact(id, patch);
-                setSnapshot(res.snapshot);
-              }}
-              onDelete={async (id) => {
-                const next = await api.deleteArtifact(id);
-                setSnapshot(next);
-                setActiveNav({ kind: "make" });
-              }}
-            />
+            <div
+              className="h-full"
+              style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)" }}
+            >
+              <MakeView
+                artifacts={snapshot.artifacts}
+                selectedId={activeNav.artifactId}
+                onSelect={(id) => {
+                  setActiveNav({ kind: "make", artifactId: id });
+                  setRightArtifactId(id);
+                }}
+                onCreate={async (payload) => {
+                  const res = await api.createArtifact(payload);
+                  setSnapshot(res.snapshot);
+                  setActiveNav({ kind: "make", artifactId: res.artifact.id });
+                  setRightArtifactId(res.artifact.id);
+                  return res.artifact;
+                }}
+                onUpdate={async (id, patch) => {
+                  const res = await api.updateArtifact(id, patch);
+                  setSnapshot(res.snapshot);
+                }}
+                onDelete={async (id) => {
+                  const next = await api.deleteArtifact(id);
+                  setSnapshot(next);
+                  setActiveNav({ kind: "make" });
+                }}
+              />
+            </div>
           )}
 
           {activeNav.kind === "session" && (
-            <SessionView
-              snapshot={snapshot}
-              threadId={activeNav.threadId}
-              onAskDuet={(prompt) => {
-                setActiveNav({ kind: "channel", channelId: "everything" });
-                void api.sendChat("everything", prompt, "chat");
-              }}
-              onAfterMutation={async () => {
-                const next = await api.syncNow();
-                setSnapshot(next);
-              }}
-            />
+            <div
+              className="h-full"
+              style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)" }}
+            >
+              <SessionView
+                snapshot={snapshot}
+                threadId={activeNav.threadId}
+                onAskDuet={(prompt) => {
+                  setActiveNav({ kind: "channel", channelId: "everything" });
+                  void api.sendChat("everything", prompt, "chat");
+                }}
+                onAfterMutation={async () => {
+                  const next = await api.syncNow();
+                  setSnapshot(next);
+                }}
+              />
+            </div>
           )}
         </div>
       </main>
 
-      {/* Right Context Panel (Radar / Artifact Preview / Shared Memory) */}
+      {/* Optional Desktop Right Context Panel */}
       {rightPanelOpen && (
         <RightPanel
           snapshot={snapshot}
@@ -513,6 +585,23 @@ export const App: React.FC = () => {
           onOpenMake={(artifactId) => setActiveNav({ kind: "make", artifactId })}
           onPinArtifact={(id) => void handlePinArtifact(id)}
           onOpenRulesSettings={() => setSettingsTab("rules")}
+        />
+      )}
+
+      {/* Plugins & Connectors Sheet Overlay (Screenshot 2) */}
+      {pluginsOpen && (
+        <PluginsSheet
+          snapshot={snapshot}
+          onClose={() => setPluginsOpen(false)}
+          onSetCoordinatorModel={async (providerInstanceId, model) => {
+            const next = await api.setCoordinatorModel(providerInstanceId, model);
+            setSnapshot(next);
+            pushToast({ title: "Coordinator Brain updated", body: model, tone: "success" });
+          }}
+          onOpenSettings={(tab) => setSettingsTab(tab ?? "connection")}
+          onOpenMake={() => setActiveNav({ kind: "make" })}
+          onOpenTasks={() => setActiveNav({ kind: "tasks" })}
+          onOpenNewSession={() => setNewSessionOpen(true)}
         />
       )}
 
@@ -645,13 +734,15 @@ export const App: React.FC = () => {
 
       {/* Toast Notifications */}
       {toasts.length > 0 && (
-        <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2">
+        <div
+          className="pointer-events-none fixed right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
+          style={{ bottom: "calc(max(0.85rem, env(safe-area-inset-bottom)) + 4.5rem)" }}
+        >
           {toasts.map((t) => (
             <div
               key={t.id}
-              className="pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 shadow-lg"
+              className="duet-glass pointer-events-auto flex items-start gap-2.5 rounded-2xl px-3.5 py-2.5 shadow-lg"
               style={{
-                background: "var(--bg-surface)",
                 borderColor:
                   t.tone === "error"
                     ? "var(--err)"
@@ -659,7 +750,7 @@ export const App: React.FC = () => {
                       ? "var(--ok)"
                       : t.tone === "warning"
                         ? "var(--warn)"
-                        : "var(--border-strong)",
+                        : "var(--glass-ring)",
               }}
             >
               {t.tone === "error" ? (

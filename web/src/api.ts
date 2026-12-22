@@ -1,4 +1,5 @@
 import type {
+  DuetAttachment,
   DuetSettings,
   DuetWorkspaceSnapshot,
   MakeArtifact,
@@ -14,6 +15,15 @@ export interface ToastNotice {
   title: string;
   body?: string;
   tone: "info" | "success" | "warning" | "error";
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(new Error(`Failed to read file "${file.name}"`));
+    reader.readAsDataURL(file);
+  });
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -56,10 +66,27 @@ export const api = {
 
   interruptCoordinator: () => req<{ ok: boolean }>("/api/coordinator/interrupt", { method: "POST" }),
 
-  sendChat: (channelId: string, content: string, source: "chat" | "voice" = "chat") =>
+  uploadFile: async (file: File): Promise<DuetAttachment> => {
+    const dataBase64 = await readFileAsDataUrl(file);
+    return req<DuetAttachment>("/api/uploads", {
+      method: "POST",
+      body: JSON.stringify({
+        name: file.name,
+        mimeType: file.type || "application/octet-stream",
+        dataBase64,
+      }),
+    });
+  },
+
+  sendChat: (
+    channelId: string,
+    content: string,
+    source: "chat" | "voice" = "chat",
+    attachments?: DuetAttachment[],
+  ) =>
     req<{ accepted: boolean }>("/api/chat", {
       method: "POST",
-      body: JSON.stringify({ channelId, content, source }),
+      body: JSON.stringify({ channelId, content, source, attachments }),
     }),
 
   runMorningBrief: () => req<{ accepted: boolean }>("/api/proactive/morning-brief", { method: "POST" }),

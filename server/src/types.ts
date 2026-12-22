@@ -209,11 +209,22 @@ export interface DuetToolActivity {
   detail?: string;
 }
 
+export interface DuetAttachment {
+  id: string;
+  type: "image" | "file";
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  t3AttachmentId?: string;
+}
+
 export interface DuetMessage {
   id: string;
   channelId: string;
   role: "user" | "assistant" | "system";
   content: string;
+  attachments?: DuetAttachment[];
   streaming?: boolean;
   source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
   activities?: DuetToolActivity[];
@@ -257,6 +268,7 @@ export interface DuetMemoryItem {
 
 export interface DuetSettings {
   theme: "light" | "dark";
+  userInitials?: string;
   coordinatorThreadId: string | null;
   coordinatorProjectId: string | null;
   coordinatorProviderInstanceId: string | null;

@@ -1,10 +1,10 @@
 import { api } from "./api";
 
 /**
- * Split longer replies into natural sentence chunks so sentence 1 starts
- * speaking almost immediately while sentence 2 pre-fetches in the background.
+ * Split replies sentence-by-sentence so sentence 1 starts playing almost
+ * immediately while sentences 2, 3, ... synthesize and decode in parallel.
  */
-export function splitIntoSpeechChunks(raw: string, maxChars = 280): string[] {
+export function splitIntoSpeechChunks(raw: string): string[] {
   const cleaned = raw
     .replace(/```[\s\S]*?```/g, " I included the code in the chat. ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
@@ -15,26 +15,40 @@ export function splitIntoSpeechChunks(raw: string, maxChars = 280): string[] {
     .trim();
 
   if (!cleaned) return [];
-  if (cleaned.length <= maxChars) return [cleaned];
 
-  const sentences = cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [cleaned];
+  const rawSentences = (cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [cleaned])
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (rawSentences.length <= 1) return rawSentences;
+
+  // Keep sentence 1 crisp for fastest time-to-first-audio; only glue tiny interjections (< 20 chars)
   const chunks: string[] = [];
-  let current = "";
-
-  for (const rawSentence of sentences) {
-    const s = rawSentence.trim();
-    if (!s) continue;
-    if (!current) {
-      current = s;
-    } else if (current.length + 1 + s.length <= maxChars) {
-      current = `${current} ${s}`;
+  for (const s of rawSentences) {
+    const prev = chunks[chunks.length - 1];
+    if (prev && prev.length < 20 && prev.length + 1 + s.length <= 140) {
+      chunks[chunks.length - 1] = `${prev} ${s}`;
+    } else if (s.length > 260) {
+      // Break an unusually long run-on sentence on a comma/semicolon clause
+      const clauses = s.match(/[^,;]+[,;]?/g) ?? [s];
+      let cur = "";
+      for (const c of clauses) {
+        const ct = c.trim();
+        if (!ct) continue;
+        if (!cur) cur = ct;
+        else if (cur.length + 1 + ct.length <= 180) cur = `${cur} ${ct}`;
+        else {
+          chunks.push(cur);
+          cur = ct;
+        }
+      }
+      if (cur) chunks.push(cur);
     } else {
-      chunks.push(current);
-      current = s;
+      chunks.push(s);
     }
   }
-  if (current) chunks.push(current);
-  return chunks.slice(0, 12);
+
+  return chunks.slice(0, 16);
 }
 
 /**
@@ -280,30 +294,44 @@ export class JoshetteVoicePlayer {
 
     let blocked = false;
     try {
-      let nextBufPromise: Promise<ArrayBuffer> | null = api.voiceSpeak(chunks[0], {
-        voiceId: opts?.voiceId,
-        rate,
-        signal,
-      });
+      const PREFETCH_AHEAD = 3;
+      const decodedPromises: Array<Promise<AudioBuffer> | undefined> = new Array(chunks.length);
+
+      const enqueue = (idx: number) => {
+        if (idx >= chunks.length || decodedPromises[idx]) return;
+        const p = api
+          .voiceSpeak(chunks[idx], {
+            voiceId: opts?.voiceId,
+            rate,
+            signal,
+          })
+          .then((buf) => {
+            if (this.runToken !== token) {
+              throw new DOMException("Aborted", "AbortError");
+            }
+            return this.decodeAudio(ctx, buf);
+          });
+        // Prevent unhandled rejection warnings if a later prefetch fails after stop()
+        p.catch(() => {});
+        decodedPromises[idx] = p;
+      };
+
+      // Kick off sentence 1 immediately, plus prefetch sentences 2..3 in parallel
+      for (let k = 0; k < Math.min(PREFETCH_AHEAD, chunks.length); k++) {
+        enqueue(k);
+      }
 
       let started = false;
       for (let i = 0; i < chunks.length; i++) {
         if (this.runToken !== token) break;
 
-        const currentPromise = nextBufPromise!;
-        nextBufPromise =
-          i + 1 < chunks.length
-            ? api.voiceSpeak(chunks[i + 1], {
-                voiceId: opts?.voiceId,
-                rate,
-                signal,
-              })
-            : null;
+        // Keep pipeline full ahead of playback
+        for (let k = i + 1; k < Math.min(i + PREFETCH_AHEAD + 1, chunks.length); k++) {
+          enqueue(k);
+        }
 
-        const rawArrayBuf = await currentPromise;
-        if (this.runToken !== token) break;
-
-        const decoded = await this.decodeAudio(ctx, rawArrayBuf);
+        const decoded = await decodedPromises[i]!;
+        decodedPromises[i] = undefined;
         if (this.runToken !== token) break;
 
         if ((ctx.state as AudioContextState) !== "running") {

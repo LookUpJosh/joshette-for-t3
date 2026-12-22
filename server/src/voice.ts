@@ -147,6 +147,29 @@ function formatRatePercent(rate: number): string {
   return pct >= 0 ? `+${pct}%` : `${pct}%`;
 }
 
+const TTS_CACHE_MAX = 64;
+const ttsCache = new Map<string, { buffer: Buffer; mimeType: string }>();
+
+function getCachedTts(key: string): { buffer: Buffer; mimeType: string } | undefined {
+  const hit = ttsCache.get(key);
+  if (!hit) return undefined;
+  // Refresh LRU recency
+  ttsCache.delete(key);
+  ttsCache.set(key, hit);
+  return hit;
+}
+
+function putCachedTts(key: string, value: { buffer: Buffer; mimeType: string }): void {
+  if (value.buffer.length > 512 * 1024) return;
+  if (ttsCache.has(key)) ttsCache.delete(key);
+  ttsCache.set(key, value);
+  while (ttsCache.size > TTS_CACHE_MAX) {
+    const oldest = ttsCache.keys().next().value;
+    if (oldest !== undefined) ttsCache.delete(oldest);
+    else break;
+  }
+}
+
 export async function synthesizeSpeech(params: {
   text: string;
   voiceId?: string;
@@ -159,10 +182,19 @@ export async function synthesizeSpeech(params: {
 
   const voice = isValidVoiceId(params.voiceId) ? params.voiceId : DEFAULT_VOICE_ID;
   const rateNum = typeof params.rate === "number" && Number.isFinite(params.rate) ? params.rate : 1.04;
+  const provider =
+    (process.env.OPENAI_API_KEY || "").trim() &&
+    (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai"
+      ? "openai"
+      : "neural";
+
+  const cacheKey = `${provider}|${voice}|${rateNum.toFixed(2)}|${cleanText}`;
+  const cached = getCachedTts(cacheKey);
+  if (cached) return cached;
 
   // Optional OpenAI TTS if explicitly enabled via JOSHETTE_TTS_PROVIDER=openai
   const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
-  if (openaiKey && (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai") {
+  if (provider === "openai" && openaiKey) {
     const openaiVoice = voice.includes("Andrew") || voice.includes("Brian") ? "onyx" : "nova";
     const res = await fetch("https://api.openai.com/v1/audio/speech", {
       method: "POST",
@@ -182,40 +214,52 @@ export async function synthesizeSpeech(params: {
       throw new Error(`OpenAI TTS failed (${res.status})`);
     }
     const arr = await res.arrayBuffer();
-    return { buffer: Buffer.from(arr), mimeType: "audio/mpeg" };
+    const out = { buffer: Buffer.from(arr), mimeType: "audio/mpeg" };
+    putCachedTts(cacheKey, out);
+    return out;
   }
 
   // Default: free, studio-quality Microsoft Edge Neural TTS
   const tts = new MsEdgeTTS();
-  await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-  const { audioStream } = tts.toStream(escapeXml(cleanText), {
-    rate: formatRatePercent(rateNum),
-  });
-
-  const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error("Neural TTS timed out"));
-    }, 20_000);
-
-    audioStream.on("data", (chunk: Buffer | Uint8Array) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  try {
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(escapeXml(cleanText), {
+      rate: formatRatePercent(rateNum),
     });
-    audioStream.on("end", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    audioStream.on("error", (err: Error) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-  });
 
-  const buffer = Buffer.concat(chunks);
-  if (buffer.length === 0) {
-    throw new Error("Neural TTS returned empty audio stream");
+    const chunks: Buffer[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error("Neural TTS timed out"));
+      }, 20_000);
+
+      audioStream.on("data", (chunk: Buffer | Uint8Array) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      audioStream.on("end", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      audioStream.on("error", (err: Error) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    const buffer = Buffer.concat(chunks);
+    if (buffer.length === 0) {
+      throw new Error("Neural TTS returned empty audio stream");
+    }
+    const out = { buffer, mimeType: "audio/mpeg" };
+    putCachedTts(cacheKey, out);
+    return out;
+  } finally {
+    try {
+      tts.close();
+    } catch {
+      // ignore socket cleanup errors
+    }
   }
-  return { buffer, mimeType: "audio/mpeg" };
 }
 
 /**

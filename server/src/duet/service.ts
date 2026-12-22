@@ -696,6 +696,61 @@ export class DuetService {
       .join("\n");
   }
 
+  private buildVoiceCoordinatorEnvelope(channelId: string, userMessage: string, extraDirective?: string): string {
+    const state = this.store.getState();
+    const channel = state.channels.find((c) => c.id === channelId) ?? state.channels[0];
+    const coordId = state.settings.coordinatorThreadId;
+
+    const otherThreads = this.threads.filter((t) => t.threadId !== coordId);
+    const prioritizedThreads = [
+      ...otherThreads.filter((t) => RUNNING_STATUSES.has(t.status.toLowerCase()) || t.hasPendingRequest),
+      ...otherThreads.filter((t) => !RUNNING_STATUSES.has(t.status.toLowerCase()) && !t.hasPendingRequest).slice(0, 4),
+    ].slice(0, 8);
+
+    const threadLines = prioritizedThreads.map(
+      (t) =>
+        `- [${t.status}] "${t.title}" (${t.projectTitle ?? "scratch"}${t.hasPendingRequest ? ", NEEDS INPUT" : ""})`,
+    );
+
+    const projectNames = this.projects
+      .slice(0, 8)
+      .map((p) => p.title)
+      .join(", ");
+
+    const memoryLines = state.memories
+      .slice(0, 6)
+      .map((m) => `- ${m.content}`);
+
+    const activeRules = state.rules
+      .filter((r) => r.enabled)
+      .slice(0, 4)
+      .map((r) => `- (${r.mode}) ${r.name}`);
+
+    const recentMsgs = (state.messagesByChannel[channelId] ?? [])
+      .filter((m) => m.source !== "proactive")
+      .slice(-3)
+      .map((m) => `${m.role === "user" ? "User" : "Joshette"}: ${m.content.slice(0, 160)}`);
+
+    return [
+      `[JOSHETTE LIVE VOICE MODE]`,
+      `You are Joshette, the user's warm, sharp AI chief of staff on a live voice call.`,
+      `Reply immediately in 1-3 crisp, natural spoken sentences of plain English (unless asked for detail).`,
+      `No markdown, bullets, tables, raw paths, or code blocks in spoken text.`,
+      `Only invoke T3 MCP tools if the user specifically asks to inspect, launch, or change a session.`,
+      `Channel: ${channel.id === "everything" ? "Main" : `#${channel.name}`}${channel.linkedProjectId ? ` (project ${channel.linkedProjectId})` : ""}`,
+      channel.systemInstructions ? `Channel note: ${channel.systemInstructions}` : "",
+      projectNames ? `Projects: ${projectNames}` : "",
+      threadLines.length > 0 ? `Active/Recent Sessions:\n${threadLines.join("\n")}` : "",
+      memoryLines.length > 0 ? `Memory:\n${memoryLines.join("\n")}` : "",
+      activeRules.length > 0 ? `Rules:\n${activeRules.join("\n")}` : "",
+      extraDirective ? `Note: ${extraDirective}` : "",
+      recentMsgs.length > 0 ? `Recent:\n${recentMsgs.join("\n")}` : "",
+      `[SPOKEN BY USER]\n${userMessage}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
   saveUpload(params: { name: string; mimeType: string; buffer: Buffer }): DuetAttachment {
     return this.store.saveUpload(params);
   }
@@ -824,19 +879,17 @@ export class DuetService {
             ].join("\n")
           : "";
 
-      const voiceDirective =
-        params.source === "voice"
-          ? "LIVE VOICE CONVERSATION MODE: The user is talking to you aloud and will hear your reply spoken in a natural voice. Respond warmly, naturally, and concisely in plain spoken English (typically 2-4 crisp sentences unless they ask for an in-depth walkthrough). Do NOT use markdown tables, raw file paths, or code blocks in your spoken reply — if you generate code or a detailed report, put it in a Make artifact block and summarize it conversationally aloud."
-          : "";
-
+      const isVoice = params.source === "voice";
       const promptBody =
         params.content ||
         (userAttachments?.length
           ? "Please inspect the attached photo(s)/file(s) and help me with them."
           : "");
       const combinedDirective =
-        [voiceDirective, params.extraDirective, attachmentContext].filter(Boolean).join("\n\n") || undefined;
-      const envelope = this.buildCoordinatorEnvelope(channelId, promptBody, combinedDirective);
+        [params.extraDirective, attachmentContext].filter(Boolean).join("\n\n") || undefined;
+      const envelope = isVoice
+        ? this.buildVoiceCoordinatorEnvelope(channelId, promptBody, combinedDirective)
+        : this.buildCoordinatorEnvelope(channelId, promptBody, combinedDirective);
 
       let sendRes: Record<string, unknown>;
       if (uploadedForT3.length > 0) {
@@ -850,12 +903,14 @@ export class DuetService {
       let finalText = "";
       let activities: DuetToolActivity[] = [{ id: uid("act"), label: "Thinking…", status: "running" }];
       let sawRunning = false;
+      let pollCount = 0;
       const startedAt = Date.now();
       const maxWaitMs = 5 * 60 * 1000;
-      const pollMs = params.source === "voice" ? 650 : 1100;
+      const pollMs = isVoice ? 220 : 1100;
 
       while (Date.now() - startedAt < maxWaitMs) {
-        await sleep(pollMs);
+        await sleep(pollCount === 0 && isVoice ? 120 : pollMs);
+        pollCount += 1;
         const snap = await this.client.readThreadFromPosition(coordId, {
           view: "activity",
           afterPosition: baselineMaxPos,
@@ -889,9 +944,16 @@ export class DuetService {
 
         const isTerminal = TERMINAL_STATUSES.has(status);
         if (isTerminal && (sawRunning || finalText.length > 0 || Date.now() - startedAt > 5000)) {
-          const latestReply = await this.readLatestAssistantReply(coordId, baselineMaxPos, sentRunId);
-          if (latestReply) {
-            finalText = latestReply;
+          const hasTruncatedAssistant = scopedItems.some(
+            (it) =>
+              it.textTruncated &&
+              (it.role === "assistant" || (it.kind || it.type || "").toLowerCase().includes("assistant")),
+          );
+          if (!isVoice || !finalText || hasTruncatedAssistant) {
+            const latestReply = await this.readLatestAssistantReply(coordId, baselineMaxPos, sentRunId);
+            if (latestReply) {
+              finalText = latestReply;
+            }
           }
           break;
         }
@@ -904,8 +966,8 @@ export class DuetService {
       // remove the placeholder assistant bubble so it renders cleanly like IMG_6433!
       if (parsed.reactions.length > 0 && !parsed.cleanText && parsed.cards.length === 0) {
         this.store.removeMessage(channelId, assistantMsg.id);
-        await this.syncFromT3(false);
         this.emitSnapshot();
+        void this.syncFromT3(false).catch(() => {});
         return userMsg ?? assistantMsg;
       }
 
@@ -917,8 +979,14 @@ export class DuetService {
         streaming: false,
       });
 
-      await this.syncFromT3(false);
+      // Emit final reply immediately so live voice TTS begins with zero sync delay
       this.emitSnapshot();
+      if (isVoice) {
+        void this.syncFromT3(false).catch(() => {});
+      } else {
+        await this.syncFromT3(false);
+        this.emitSnapshot();
+      }
       return updated ?? assistantMsg;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);

@@ -1,43 +1,45 @@
-import React from "react";
+import React, { useId } from "react";
 
 /**
- * Signature Duet terracotta circle emblem with the dark ink looping squiggle
- * (matches the center glass emblem and drawer logo in Claude Duet).
+ * Vanilla Bean Scoop + Plum Crazy Purple resistor emblem:
+ * radial Plum Crazy medallion (#A665E2 -> #6B2CA6) crossed by a crisp
+ * horizontal schematic resistor zigzag line.
  */
-export const DuetEmblem: React.FC<{ size?: number; variant?: "single" | "double"; className?: string }> = ({
-  size = 32,
-  variant = "double",
-  className = "",
-}) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 40 40"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-hidden="true"
-  >
-    <circle cx="20" cy="20" r="16" fill="#DA6E4E" />
-    {variant === "single" ? (
+export const DuetEmblem: React.FC<{
+  size?: number;
+  variant?: "single" | "double";
+  className?: string;
+  strokeColor?: string;
+}> = ({ size = 32, className = "", strokeColor }) => {
+  const gradId = useId();
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 48 48"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden="true"
+    >
+      <defs>
+        <radialGradient id={gradId} cx="40%" cy="35%" r="65%">
+          <stop offset="0%" stopColor="#A665E2" />
+          <stop offset="100%" stopColor="#6B2CA6" />
+        </radialGradient>
+      </defs>
+      <circle cx="24" cy="24" r="11.5" fill={`url(#${gradId})`} />
       <path
-        d="M5 22.5C9.5 23.8 14.2 24.4 18.2 22.8C21.4 21.5 22.8 18.6 21.7 16.5C20.7 14.6 17.8 15 17.2 17.4C16.6 19.9 19.6 23.2 25.4 23.3C29.4 23.4 33 22.7 35.6 22.1"
-        stroke="#1A1918"
-        strokeWidth="2.4"
+        d="M5 24 H13.5 L16 17.5 L20 30.5 L24 17.5 L28 30.5 L32 17.5 L34.5 24 H43"
+        stroke={strokeColor ?? "var(--text-primary, #1E1426)"}
+        strokeWidth="2.6"
         strokeLinecap="round"
         strokeLinejoin="round"
+        fill="none"
       />
-    ) : (
-      <path
-        d="M4.5 22.2C8 23.2 11.4 22.8 13.7 20.8C15.8 19 16.5 16.1 15.2 14.7C14 13.4 11.9 14.5 11.9 17C11.9 19.9 14.7 22.7 18.4 22.4C21.7 22.1 24.3 19.4 24.1 16.5C23.9 14.2 21.8 13.7 20.7 15.3C19.5 17 20.6 20.8 24.5 22.5C28.2 24.1 32.4 23.1 35.8 20.6"
-        stroke="#1A1918"
-        strokeWidth="2.35"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    )}
-  </svg>
-);
+    </svg>
+  );
+};
 
 /**
  * Staggered 3-line left-aligned menu icon (top long, middle medium, bottom short).

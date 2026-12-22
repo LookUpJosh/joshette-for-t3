@@ -1,87 +1,105 @@
 @import "tailwindcss";
 
 :root {
-  /* Official Claude Duet Warm Alabaster / Stone Light Theme */
-  --bg-canvas: #f7f6f2;
-  --bg-sidebar: #f0eee8;
-  --bg-surface: #ffffff;
-  --bg-subtle: #ebe8e0;
-  --bg-elevated: #fbfaf7;
-  --bg-user-bubble: #f6c9b5;
-  --bg-drawer-active: #dedcd4;
+  /* Option 3 — Vanilla Bean Scoop + Plum Crazy Purple Light Theme */
+  --bg-canvas: #faf3e6;
+  --bg-canvas-depth: #f5ecdc;
+  --bg-sidebar: #efe5d4;
+  --bg-surface: #fffbf4;
+  --bg-subtle: #f5ecdc;
+  --bg-elevated: #fffcf7;
+  --bg-user-bubble: #e5d4f6;
+  --border-user-bubble: rgba(107, 44, 166, 0.14);
+  --bg-drawer-active: #e6d9c4;
 
-  --border-subtle: #e5e2d9;
-  --border-strong: #d4d0c5;
+  --border-subtle: rgba(30, 20, 38, 0.09);
+  --border-strong: rgba(30, 20, 38, 0.18);
 
-  --text-primary: #1a1918;
-  --text-secondary: #5c5952;
-  --text-muted: #6e6b64;
+  --text-primary: #1e1426;
+  --text-secondary: #4e3f5a;
+  --text-muted: #6d6175;
 
-  --accent: #d96b4b;
-  --accent-hover: #c55a3b;
-  --accent-soft: #f7e4dc;
+  --accent: #6b2ca6;
+  --accent-hover: #5a2290;
+  --accent-bright: #8e4ad4;
+  --accent-soft: #efe2fb;
 
-  --glass-bg: rgba(255, 255, 255, 0.72);
-  --glass-border: rgba(255, 255, 255, 0.88);
-  --glass-ring: rgba(26, 25, 24, 0.08);
-  --glass-shadow: 0 4px 20px rgba(26, 25, 24, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --orb-bg: #1e1426;
+  --orb-fg: #faf3e6;
 
-  --composer-bg: rgba(255, 255, 255, 0.92);
-  --composer-border: rgba(26, 25, 24, 0.09);
-  --composer-shadow: 0 8px 28px rgba(26, 25, 24, 0.07), 0 1px 2px rgba(26, 25, 24, 0.05);
+  --glass-bg: rgba(255, 251, 244, 0.8);
+  --glass-border: rgba(255, 251, 244, 0.92);
+  --glass-ring: rgba(30, 20, 38, 0.08);
+  --glass-shadow: 0 4px 20px rgba(30, 20, 38, 0.08), inset 0 1px 0 rgba(255, 253, 248, 0.9);
+
+  --composer-bg: rgba(255, 251, 244, 0.86);
+  --composer-border: rgba(30, 20, 38, 0.09);
+  --composer-shadow: 0 8px 28px rgba(30, 20, 38, 0.08), 0 1px 2px rgba(30, 20, 38, 0.05);
 
   --ok: #2e7d52;
   --ok-soft: #e6f4ec;
   --warn: #b86e18;
   --warn-soft: #fbf0df;
-  --err: #c24136;
-  --err-soft: #fce8e6;
+  --err: #b8324b;
+  --err-soft: #fbe6ea;
 
   --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-.dark {
-  /* Warm Charcoal Dark Theme */
-  --bg-canvas: #171614;
-  --bg-sidebar: #1f1d1a;
-  --bg-surface: #252320;
-  --bg-subtle: #2b2824;
-  --bg-elevated: #2e2b27;
-  --bg-user-bubble: #5a3428;
-  --bg-drawer-active: #302d28;
+.dark,
+[data-theme="dark"] {
+  /* Midnight Plum Dark Theme */
+  --bg-canvas: #16101c;
+  --bg-canvas-depth: #1c1424;
+  --bg-sidebar: #201729;
+  --bg-surface: #251b30;
+  --bg-subtle: #2b2038;
+  --bg-elevated: #2f233d;
+  --bg-user-bubble: #37234b;
+  --border-user-bubble: rgba(179, 128, 235, 0.24);
+  --bg-drawer-active: #322442;
 
-  --border-subtle: #322f2a;
-  --border-strong: #433f38;
+  --border-subtle: rgba(250, 243, 230, 0.1);
+  --border-strong: rgba(250, 243, 230, 0.18);
 
-  --text-primary: #f4f1ea;
-  --text-secondary: #beb9ae;
-  --text-muted: #938e83;
+  --text-primary: #faf3e6;
+  --text-secondary: #d5c9de;
+  --text-muted: #9e8fae;
 
-  --accent: #e07a5a;
-  --accent-hover: #ec8a6c;
-  --accent-soft: rgba(224, 122, 90, 0.18);
+  --accent: #b380eb;
+  --accent-hover: #c498f2;
+  --accent-bright: #a665e2;
+  --accent-soft: rgba(179, 128, 235, 0.18);
 
-  --glass-bg: rgba(37, 35, 32, 0.76);
-  --glass-border: rgba(255, 255, 255, 0.11);
-  --glass-ring: rgba(255, 255, 255, 0.08);
-  --glass-shadow: 0 6px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --orb-bg: #faf3e6;
+  --orb-fg: #1e1426;
 
-  --composer-bg: rgba(37, 35, 32, 0.94);
-  --composer-border: rgba(255, 255, 255, 0.12);
-  --composer-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --glass-bg: rgba(32, 23, 41, 0.8);
+  --glass-border: rgba(250, 243, 230, 0.11);
+  --glass-ring: rgba(250, 243, 230, 0.09);
+  --glass-shadow: 0 6px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(250, 243, 230, 0.08);
+
+  --composer-bg: rgba(37, 27, 48, 0.9);
+  --composer-border: rgba(250, 243, 230, 0.12);
+  --composer-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
 
   --ok: #5ec489;
   --ok-soft: rgba(94, 196, 137, 0.14);
   --warn: #ebb05c;
   --warn-soft: rgba(235, 176, 92, 0.14);
-  --err: #f0766b;
-  --err-soft: rgba(240, 118, 107, 0.14);
+  --err: #f0768b;
+  --err-soft: rgba(240, 118, 139, 0.15);
 }
 
 * {
   box-sizing: border-box;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 html,
@@ -90,11 +108,17 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
+  background: linear-gradient(180deg, var(--bg-canvas) 0%, var(--bg-canvas-depth) 100%);
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text-primary);
 }
 
 .font-serif-duet {
@@ -105,19 +129,19 @@ body,
   font-family: var(--font-mono);
 }
 
-/* Liquid Glass Chrome (matches Claude Duet iOS floating pills & circles) */
+/* Frosted Warm Vanilla Glass Chrome */
 .duet-glass {
   background: var(--glass-bg);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   border: 1px solid var(--glass-ring);
   box-shadow: var(--glass-shadow);
 }
 
 .duet-composer-pill {
   background: var(--composer-bg);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   border: 1px solid var(--composer-border);
   box-shadow: var(--composer-shadow);
 }

@@ -451,12 +451,13 @@ export const FeedView: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {/* Soft Peach Pill User Text Bubble (Screenshot 1: #F6C9B5) */}
+                  {/* Creamy Plum-Vanilla User Text Bubble (#E5D4F6) */}
                   {msg.content && (
                     <div
                       className="max-w-[84%] rounded-[24px] px-4 py-2.5 text-[15.5px] leading-relaxed sm:max-w-[78%]"
                       style={{
                         background: "var(--bg-user-bubble)",
+                        border: "1px solid var(--border-user-bubble)",
                         color: "var(--text-primary)",
                       }}
                     >
@@ -633,7 +634,7 @@ export const FeedView: React.FC<Props> = ({
                 >
                   <span
                     className="flex h-7 w-7 items-center justify-center rounded-lg"
-                    style={{ background: "#E7EEFC", color: "#2F66D0" }}
+                    style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
                     <ImageIcon className="h-4 w-4" />
                   </span>
@@ -756,13 +757,13 @@ export const FeedView: React.FC<Props> = ({
               {listening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" strokeWidth={1.85} />}
             </button>
 
-            {/* Right Solid Black Circular Action Button (Waveform when idle -> Send arrow when ready -> Stop when busy) */}
+            {/* Right Solid Circular Action Button (Deep Plum-Charcoal Waveform when idle -> Plum Crazy Send when ready -> Stop when busy) */}
             {snapshot.coordinator.busy ? (
               <button
                 type="button"
                 onClick={() => void onInterrupt()}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition active:scale-95"
-                style={{ background: "var(--accent)" }}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+                style={{ background: "var(--accent)", color: "#FAF3E6" }}
                 title="Stop coordinator turn"
                 aria-label="Stop"
               >
@@ -774,8 +775,8 @@ export const FeedView: React.FC<Props> = ({
                 disabled={!canSend}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
                 style={{
-                  background: "var(--text-primary)",
-                  color: "var(--bg-surface)",
+                  background: "var(--accent)",
+                  color: "#FAF3E6",
                 }}
                 title="Send message"
                 aria-label="Send"
@@ -792,8 +793,8 @@ export const FeedView: React.FC<Props> = ({
                 onClick={toggleVoice}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95"
                 style={{
-                  background: "var(--text-primary)",
-                  color: "var(--bg-surface)",
+                  background: "var(--orb-bg)",
+                  color: "var(--orb-fg)",
                 }}
                 title="Start voice mode"
                 aria-label="Voice mode"

@@ -43,12 +43,12 @@ interface Props {
 }
 
 const PASTEL_PALETTES = [
-  { bg: "#F7DFE3", fg: "#C2455D" }, // blush rose
-  { bg: "#DEEBF9", fg: "#2E6BC6" }, // sky blue
-  { bg: "#E7E5DF", fg: "#4E4B45" }, // warm stone
-  { bg: "#F9E5D8", fg: "#CC633F" }, // soft coral
-  { bg: "#E3F2EA", fg: "#2E7D52" }, // sage mint
-  { bg: "#EDE4F8", fg: "#6F42C1" }, // lavender
+  { bg: "#E5D4F6", fg: "#6B2CA6" }, // plum crazy lavender
+  { bg: "#F4DCE5", fg: "#9C3460" }, // berry rose
+  { bg: "#DEE8FA", fg: "#2E5EB8" }, // periwinkle blue
+  { bg: "#E6D9C4", fg: "#4E3F5A" }, // toasted vanilla bean
+  { bg: "#DFF0E6", fg: "#2E7D52" }, // sage mint
+  { bg: "#F5E6CC", fg: "#9A6318" }, // honey caramel
 ];
 
 function getPastel(index: number) {
@@ -133,13 +133,13 @@ export const Sidebar: React.FC<Props> = ({
         color: "var(--text-primary)",
       }}
     >
-      {/* Header: Terracotta Squiggle Emblem + Duet for T3 (Screenshot 3) */}
+      {/* Header: Resistor Emblem + Duet for T3 */}
       <div className="px-5 pt-5 pb-4">
         <button
           onClick={() => onSelectNav({ kind: "channel", channelId: "everything" })}
           className="flex items-center gap-3 text-left transition hover:opacity-85"
         >
-          <DuetEmblem size={34} variant="double" />
+          <DuetEmblem size={36} />
           <span className="text-[20px] font-semibold tracking-tight">Duet for T3</span>
         </button>
         <div className="mt-4 h-px w-full" style={{ background: "var(--border-subtle)" }} />

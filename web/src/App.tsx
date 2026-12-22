@@ -126,13 +126,19 @@ export const App: React.FC = () => {
     };
   }, [pushToast]);
 
-  // Apply theme class
+  // Apply theme class & data-theme attribute
   useEffect(() => {
     const theme = snapshot?.settings.theme ?? "light";
     if (theme === "dark") {
       document.documentElement.classList.add("dark");
+      document.documentElement.setAttribute("data-theme", "dark");
     } else {
       document.documentElement.classList.remove("dark");
+      document.documentElement.setAttribute("data-theme", "light");
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#16101C" : "#FAF3E6");
     }
   }, [snapshot?.settings.theme]);
 
@@ -365,7 +371,7 @@ export const App: React.FC = () => {
             )}
           </button>
 
-          {/* Center: Circular Frosted Duet Squiggle Emblem Button */}
+          {/* Center: Circular Frosted Resistor Emblem Button */}
           <button
             onClick={() => handleSelectNav({ kind: "channel", channelId: "everything" })}
             className="duet-glass pointer-events-auto flex h-[52px] w-[52px] items-center justify-center rounded-full transition active:scale-95"
@@ -376,7 +382,7 @@ export const App: React.FC = () => {
             }
             aria-label="Duet home"
           >
-            <DuetEmblem size={30} variant="single" />
+            <DuetEmblem size={36} />
           </button>
 
           {/* Right: Frosted Glass Pill Capsule with Plugins Grid + User Initials Badge */}

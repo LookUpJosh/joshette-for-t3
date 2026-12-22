@@ -52,11 +52,11 @@ interface PluginEntry {
 }
 
 const PROVIDER_TINTS: Record<string, { bg: string; fg: string }> = {
-  claudeAgent: { bg: "#FCE8DE", fg: "#D96B4B" },
+  claudeAgent: { bg: "#EFE2FB", fg: "#6B2CA6" },
   codex: { bg: "#E6F4EC", fg: "#2E7D52" },
   antigravity: { bg: "#E7EEFC", fg: "#2F66D0" },
-  grok: { bg: "#ECEAE4", fg: "#1A1918" },
-  cursor: { bg: "#EFE8FB", fg: "#6F42C1" },
+  grok: { bg: "#EFE5D4", fg: "#1E1426" },
+  cursor: { bg: "#E5D4F6", fg: "#5A2290" },
   opencode: { bg: "#FBF0DF", fg: "#B86E18" },
   kiro: { bg: "#E6F5F7", fg: "#0E7490" },
 };
@@ -99,8 +99,8 @@ export const PluginsSheet: React.FC<Props> = ({
       category: "Tools & MCP",
       connected: snapshot.connected,
       actionLabel: snapshot.connected ? "Connected" : "Connect",
-      tintBg: "#FCE8DE",
-      tintFg: "#D96B4B",
+      tintBg: "#EFE2FB",
+      tintFg: "#6B2CA6",
       icon: <Plug className="h-5 w-5" />,
       meta: snapshot.connected ? `MCP · ${snapshot.connection?.mode ?? "local"}` : "Not attached",
       onAction: () => {
@@ -111,7 +111,7 @@ export const PluginsSheet: React.FC<Props> = ({
 
     // 2. Live T3 Code Providers (Claude, Codex, Antigravity, Grok, Cursor, etc.)
     for (const cap of snapshot.t3.capabilities) {
-      const tint = PROVIDER_TINTS[cap.provider] ?? { bg: "#ECEAE4", fg: "#5C5952" };
+      const tint = PROVIDER_TINTS[cap.provider] ?? { bg: "#EFE5D4", fg: "#4E3F5A" };
       const isBrain = snapshot.coordinator.providerInstanceId === cap.instanceId;
       const hasModels = cap.models.length > 0;
       const primaryModel = cap.models[0]?.slug;
@@ -194,8 +194,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: snapshot.connected,
         actionLabel: "Open",
-        tintBg: "#FCE8DE",
-        tintFg: "#D96B4B",
+        tintBg: "#EFE2FB",
+        tintFg: "#6B2CA6",
         icon: <CalendarClock className="h-5 w-5" />,
         meta: `Tasks · ${snapshot.t3.scheduledTasks.length} scheduled`,
         onAction: () => {
@@ -210,8 +210,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: snapshot.connected,
         actionLabel: snapshot.connected ? "Connected" : "Connect",
-        tintBg: "#EFE8FB",
-        tintFg: "#6F42C1",
+        tintBg: "#E5D4F6",
+        tintFg: "#5A2290",
         icon: <GitPullRequest className="h-5 w-5" />,
         meta: "MCP · link_pull_request & watch_pull_request",
         onAction: () => onClose(),
@@ -239,8 +239,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: snapshot.connected,
         actionLabel: snapshot.connected ? "Connected" : "Add",
-        tintBg: "#ECEAE4",
-        tintFg: "#1A1918",
+        tintBg: "#EFE5D4",
+        tintFg: "#1E1426",
         icon: <Smartphone className="h-5 w-5" />,
         meta: "MCP · device_open & device_screenshot",
         onAction: () => onClose(),
@@ -252,8 +252,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: true,
         actionLabel: "Connected",
-        tintBg: "#FCE8DE",
-        tintFg: "#D96B4B",
+        tintBg: "#EFE2FB",
+        tintFg: "#6B2CA6",
         icon: <Mic className="h-5 w-5" />,
         meta: "Web Speech API",
         onAction: () => onClose(),
@@ -278,17 +278,17 @@ export const PluginsSheet: React.FC<Props> = ({
       ...snapshot.t3.capabilities.map((c) => ({
         id: c.instanceId,
         label: c.label || c.provider,
-        tint: PROVIDER_TINTS[c.provider] ?? { bg: "#ECEAE4", fg: "#1A1918" },
+        tint: PROVIDER_TINTS[c.provider] ?? { bg: "#EFE5D4", fg: "#1E1426" },
         icon: <Bot className="h-3.5 w-3.5" />,
       })),
       { id: "wt", label: "Git Worktrees", tint: { bg: "#E6F4EC", fg: "#2E7D52" }, icon: <GitBranch className="h-3.5 w-3.5" /> },
-      { id: "pr", label: "PR Watch", tint: { bg: "#EFE8FB", fg: "#6F42C1" }, icon: <GitPullRequest className="h-3.5 w-3.5" /> },
+      { id: "pr", label: "PR Watch", tint: { bg: "#E5D4F6", fg: "#5A2290" }, icon: <GitPullRequest className="h-3.5 w-3.5" /> },
       { id: "mk", label: "Make Studio", tint: { bg: "#FBF0DF", fg: "#B86E18" }, icon: <Layers className="h-3.5 w-3.5" /> },
       { id: "ts", label: "Tailscale", tint: { bg: "#E6F5F7", fg: "#0E7490" }, icon: <Globe className="h-3.5 w-3.5" /> },
-      { id: "sc", label: "Schedules", tint: { bg: "#FCE8DE", fg: "#D96B4B" }, icon: <CalendarClock className="h-3.5 w-3.5" /> },
+      { id: "sc", label: "Schedules", tint: { bg: "#EFE2FB", fg: "#6B2CA6" }, icon: <CalendarClock className="h-3.5 w-3.5" /> },
       { id: "up", label: "Photos & Files", tint: { bg: "#E7EEFC", fg: "#2F66D0" }, icon: <ImageIcon className="h-3.5 w-3.5" /> },
-      { id: "dv", label: "Simulators", tint: { bg: "#ECEAE4", fg: "#1A1918" }, icon: <Smartphone className="h-3.5 w-3.5" /> },
-      { id: "rl", label: "Standing Rules", tint: { bg: "#FCE8DE", fg: "#D96B4B" }, icon: <Wrench className="h-3.5 w-3.5" /> },
+      { id: "dv", label: "Simulators", tint: { bg: "#EFE5D4", fg: "#1E1426" }, icon: <Smartphone className="h-3.5 w-3.5" /> },
+      { id: "rl", label: "Standing Rules", tint: { bg: "#EFE2FB", fg: "#6B2CA6" }, icon: <Wrench className="h-3.5 w-3.5" /> },
     ];
     if (shuffleSeed === 0) return base;
     const copy = [...base];
@@ -324,7 +324,7 @@ export const PluginsSheet: React.FC<Props> = ({
       className="fixed inset-0 z-50 flex flex-col overflow-hidden"
       style={{ background: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
-      {/* Top Floating Bar (Screenshot 2) */}
+      {/* Top Floating Bar */}
       <div
         className="mx-auto flex w-full max-w-2xl shrink-0 items-center justify-between px-4 pb-3"
         style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
@@ -344,8 +344,8 @@ export const PluginsSheet: React.FC<Props> = ({
           style={{ color: "var(--text-primary)" }}
         >
           <span
-            className="flex h-6 w-6 items-center justify-center rounded-lg text-[11px] font-bold text-white"
-            style={{ background: snapshot.connected ? "#2F66D0" : "var(--accent)" }}
+            className="flex h-6 w-6 items-center justify-center rounded-lg text-[11px] font-bold"
+            style={{ background: "var(--accent)", color: "#FAF3E6" }}
           >
             {connectedCount}
           </span>

@@ -1,26 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180">
   <defs>
-    <linearGradient id="plumCrazy" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#7B2FD0" />
-      <stop offset="50%" stop-color="#6D28B8" />
-      <stop offset="100%" stop-color="#4C1688" />
+    <linearGradient id="vanilla-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FAF3E6" />
+      <stop offset="100%" stop-color="#EADDC8" />
     </linearGradient>
-    <radialGradient id="sheen" cx="30%" cy="22%" r="65%">
-      <stop offset="0%" stop-color="#A86BFF" stop-opacity="0.32" />
-      <stop offset="100%" stop-color="#4C1688" stop-opacity="0" />
+    <radialGradient id="plum-medallion" cx="40%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#A665E2" />
+      <stop offset="100%" stop-color="#6B2CA6" />
     </radialGradient>
   </defs>
-  <rect width="512" height="512" fill="url(#plumCrazy)" />
-  <rect width="512" height="512" fill="url(#sheen)" />
-  <!-- Warm cream / off-white Duet emblem disc + looping squiggle -->
-  <circle cx="256" cy="256" r="126" fill="#F8F5EE" fill-opacity="0.16" />
-  <circle cx="256" cy="256" r="102" fill="#F8F5EE" />
+  <!-- Full-bleed opaque Vanilla Bean Scoop background -->
+  <rect width="180" height="180" fill="url(#vanilla-bg)" />
+  <!-- Subtle toasted vanilla bean specks -->
+  <g fill="#4A3928">
+    <circle cx="24" cy="26" r="1.4" opacity="0.22" />
+    <circle cx="52" cy="18" r="1.1" opacity="0.20" />
+    <circle cx="96" cy="24" r="1.5" opacity="0.23" />
+    <circle cx="142" cy="22" r="1.2" opacity="0.21" />
+    <circle cx="160" cy="46" r="1.4" opacity="0.24" />
+    <circle cx="34" cy="54" r="1.2" opacity="0.21" />
+    <circle cx="15" cy="118" r="1.3" opacity="0.22" />
+    <circle cx="40" cy="144" r="1.5" opacity="0.24" />
+    <circle cx="22" cy="162" r="1.1" opacity="0.20" />
+    <circle cx="74" cy="158" r="1.4" opacity="0.22" />
+    <circle cx="122" cy="152" r="1.2" opacity="0.21" />
+    <circle cx="154" cy="134" r="1.5" opacity="0.23" />
+    <circle cx="164" cy="160" r="1.2" opacity="0.20" />
+    <circle cx="132" cy="48" r="1.1" opacity="0.21" />
+    <circle cx="62" cy="42" r="1.0" opacity="0.19" />
+    <circle cx="108" cy="166" r="1.1" opacity="0.22" />
+    <circle cx="28" cy="74" r="1.0" opacity="0.20" />
+    <circle cx="152" cy="70" r="1.1" opacity="0.21" />
+    <circle cx="146" cy="112" r="1.2" opacity="0.20" />
+    <circle cx="48" cy="126" r="1.1" opacity="0.22" />
+  </g>
+  <!-- Center Plum Crazy radial medallion -->
+  <circle cx="90" cy="90" r="42" fill="url(#plum-medallion)" />
+  <!-- Crisp horizontal schematic resistor zigzag -->
   <path
-    d="M116 276 C154 287 188 282 208 262 C228 242 234 214 221 200 C208 186 187 198 187 223 C187 254 217 282 254 278 C288 274 313 247 311 217 C309 194 288 189 276 205 C264 222 276 260 315 278 C348 293 379 283 402 260"
-    fill="none"
-    stroke="#4C1688"
-    stroke-width="24"
+    d="M22 90 H52 L61 65 L75 115 L90 65 L105 115 L119 65 L128 90 H158"
+    stroke="#1E1426"
+    stroke-width="9.5"
     stroke-linecap="round"
     stroke-linejoin="round"
+    fill="none"
   />
 </svg>

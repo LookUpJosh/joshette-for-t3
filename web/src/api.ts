@@ -271,4 +271,60 @@ export const api = {
     req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/t3/scheduled-tasks/${encodeURIComponent(id)}/run`, {
       method: "POST",
     }),
+
+  voiceConfig: () =>
+    req<{
+      voices: Array<{
+        id: string;
+        name: string;
+        accent: string;
+        style: string;
+        gender: "female" | "male";
+      }>;
+      defaultVoiceId: string;
+      whisperEnabled: boolean;
+      ttsProvider: "neural" | "openai";
+    }>("/api/voice/config"),
+
+  voiceSpeak: async (
+    text: string,
+    opts?: { voiceId?: string; rate?: number; signal?: AbortSignal },
+  ): Promise<Blob> => {
+    const res = await fetch("/api/voice/speak", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text,
+        voiceId: opts?.voiceId,
+        rate: opts?.rate,
+      }),
+      signal: opts?.signal,
+    });
+    if (res.status === 401) {
+      throw new ApiAuthError("Authentication required");
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error((data as { error?: string }).error || `Voice synthesis failed (${res.status})`);
+    }
+    return await res.blob();
+  },
+
+  voiceTranscribe: async (blob: Blob): Promise<string> => {
+    const dataBase64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error("Failed to encode audio clip"));
+      reader.readAsDataURL(blob);
+    });
+    const res = await req<{ text: string }>("/api/voice/transcribe", {
+      method: "POST",
+      body: JSON.stringify({
+        dataBase64,
+        mimeType: blob.type || "audio/webm",
+      }),
+    });
+    return res.text;
+  },
 };

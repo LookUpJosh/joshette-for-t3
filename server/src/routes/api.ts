@@ -14,6 +14,7 @@ import {
 } from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
 import type { DuetAttachment, DuetSettings, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
+import { getVoiceConfig, isValidVoiceId, synthesizeSpeech, transcribeAudio } from "../voice.js";
 
 const MAX_SSE_CLIENTS = 32;
 const VALID_ARTIFACT_TYPES = new Set<MakeArtifactType>(["doc", "brief", "plan", "digest", "html"]);
@@ -70,6 +71,11 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
   if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
   if (typeof clean.autoApproveReadOnly === "boolean") out.autoApproveReadOnly = clean.autoApproveReadOnly;
+  if (isValidVoiceId(clean.voiceId)) out.voiceId = clean.voiceId;
+  if (typeof clean.voiceRate === "number" && Number.isFinite(clean.voiceRate)) {
+    out.voiceRate = Math.min(1.4, Math.max(0.75, Math.round(clean.voiceRate * 100) / 100));
+  }
+  if (typeof clean.voiceAutoListen === "boolean") out.voiceAutoListen = clean.voiceAutoListen;
   return out;
 }
 
@@ -760,6 +766,78 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     wrap(async (req, res) => {
       const result = await duet.runScheduledTaskNow(String(req.params.id));
       res.json({ result, snapshot: duet.getSnapshot() });
+    }),
+  );
+
+  // ============================================================
+  // Neural Voice Conversation API (TTS + Optional Whisper STT)
+  // ============================================================
+
+  router.get("/voice/config", (_req, res) => {
+    res.json(getVoiceConfig());
+  });
+
+  router.post(
+    "/voice/speak",
+    wrap(async (req, res) => {
+      const { text, voiceId, rate } = (req.body ?? {}) as {
+        text?: unknown;
+        voiceId?: unknown;
+        rate?: unknown;
+      };
+      if (typeof text !== "string" || !text.trim()) {
+        res.status(400).json({ error: "Text is required" });
+        return;
+      }
+      const settings = duet.getSnapshot().settings;
+      const chosenVoice = typeof voiceId === "string" && isValidVoiceId(voiceId) ? voiceId : settings.voiceId;
+      const chosenRate =
+        typeof rate === "number" && Number.isFinite(rate) ? rate : settings.voiceRate ?? 1.04;
+
+      const { buffer, mimeType } = await synthesizeSpeech({
+        text: text.slice(0, 3000),
+        voiceId: chosenVoice,
+        rate: chosenRate,
+      });
+
+      res.setHeader("Content-Type", mimeType);
+      res.setHeader("Content-Length", String(buffer.length));
+      res.setHeader("Cache-Control", "no-store");
+      res.send(buffer);
+    }),
+  );
+
+  router.post(
+    "/voice/transcribe",
+    wrap(async (req, res) => {
+      const ip = getClientIp(req);
+      const { allowed, retryAfterSec } = uploadLimiter.check(ip);
+      if (!allowed) {
+        res.setHeader("Retry-After", String(retryAfterSec));
+        res.status(429).json({ error: `Rate limited. Try again in ${retryAfterSec}s.` });
+        return;
+      }
+      const { dataBase64, mimeType, filename } = (req.body ?? {}) as {
+        dataBase64?: unknown;
+        mimeType?: unknown;
+        filename?: unknown;
+      };
+      if (typeof dataBase64 !== "string" || !dataBase64.trim()) {
+        res.status(400).json({ error: "Audio payload is required" });
+        return;
+      }
+      const rawB64 = dataBase64.includes(",") ? dataBase64.slice(dataBase64.indexOf(",") + 1) : dataBase64;
+      const buffer = Buffer.from(rawB64, "base64");
+      if (buffer.length === 0 || buffer.length > 15 * 1024 * 1024) {
+        res.status(400).json({ error: "Audio clip must be between 1 byte and 15 MB" });
+        return;
+      }
+      const text = await transcribeAudio({
+        buffer,
+        mimeType: typeof mimeType === "string" ? mimeType : "audio/webm",
+        filename: typeof filename === "string" ? filename : undefined,
+      });
+      res.json({ text });
     }),
   );
 

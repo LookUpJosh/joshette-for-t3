@@ -3,6 +3,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ArrowUp,
+  Check,
+  Copy,
   Download,
   File as FileIcon,
   Image as ImageIcon,
@@ -15,6 +17,8 @@ import {
   Square,
   Sun,
   Terminal,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import type {
@@ -24,6 +28,7 @@ import type {
   DuetWorkspaceSnapshot,
 } from "../../../server/src/types";
 import { api } from "../api";
+import { sharedVoicePlayer } from "../voiceAudio";
 import { DuetCardView } from "./DuetCardView";
 import { WaveformIcon } from "./DuetEmblem";
 
@@ -62,6 +67,7 @@ interface Props {
   onOpenMake: () => void;
   onOpenBrainSettings: () => void;
   onToggleRightPanel: () => void;
+  onOpenVoiceMode: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -83,29 +89,51 @@ export const FeedView: React.FC<Props> = ({
   onPinArtifact,
   onOpenNewSession,
   onOpenMake,
+  onOpenVoiceMode,
 }) => {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listening, setListening] = useState(false);
+  const [dictationError, setDictationError] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
+  const dictationBaseRef = useRef("");
 
   const SpeechRecognitionCtor =
     typeof window !== "undefined"
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distFromBottom < 140;
+  };
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (isNearBottomRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.activities?.length]);
+
+  // Always snap to bottom when switching channels
+  useEffect(() => {
+    isNearBottomRef.current = true;
+    bottomRef.current?.scrollIntoView({ behavior: "auto" });
+  }, [channel.id]);
 
   // Auto-grow textarea height smoothly
   useEffect(() => {
@@ -126,14 +154,44 @@ export const FeedView: React.FC<Props> = ({
     };
   }, [menuOpen]);
 
-  // Cleanup object URLs on unmount
+  // Cleanup object URLs & dictation on unmount
   useEffect(() => {
     return () => {
+      try {
+        recognitionRef.current?.abort?.();
+      } catch {
+        // ignore
+      }
       for (const p of pendingAttachments) {
         if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
       }
     };
   }, []);
+
+  const handleSpeakMessage = (msg: DuetMessage) => {
+    if (speakingMsgId === msg.id) {
+      sharedVoicePlayer.stop();
+      setSpeakingMsgId(null);
+      return;
+    }
+    sharedVoicePlayer.unlock();
+    setSpeakingMsgId(msg.id);
+    void sharedVoicePlayer.speak(msg.content, {
+      voiceId: snapshot.settings.voiceId,
+      rate: snapshot.settings.voiceRate ?? 1.04,
+      onEnd: () => {
+        setSpeakingMsgId((cur) => (cur === msg.id ? null : cur));
+      },
+    });
+  };
+
+  const handleCopyMessage = (msg: DuetMessage) => {
+    void navigator.clipboard.writeText(msg.content);
+    setCopiedMsgId(msg.id);
+    window.setTimeout(() => {
+      setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
+    }, 1800);
+  };
 
   const addFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
@@ -196,9 +254,18 @@ export const FeedView: React.FC<Props> = ({
   const handleSubmit = async (e?: React.FormEvent, source: "chat" | "voice" = "chat") => {
     e?.preventDefault();
     if (!canSend) return;
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+    }
     const text = input.trim();
     const atts = readyAttachments.length > 0 ? [...readyAttachments] : undefined;
 
+    isNearBottomRef.current = true;
     setInput("");
     for (const p of pendingAttachments) {
       if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
@@ -214,33 +281,52 @@ export const FeedView: React.FC<Props> = ({
 
   const toggleVoice = () => {
     if (!SpeechRecognitionCtor) return;
+    setDictationError(null);
     if (listening) {
-      recognitionRef.current?.stop();
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
       setListening(false);
       return;
     }
+
+    // Capture existing composer text ONCE so interim results cleanly replace only the spoken tail
+    dictationBaseRef.current = input.trim();
+
     const rec = new SpeechRecognitionCtor();
     rec.lang = "en-US";
     rec.interimResults = true;
     rec.continuous = false;
-    let finalTranscript = "";
+    rec.maxAlternatives = 1;
+
     rec.onresult = (ev: any) => {
-      let interim = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const t = ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) finalTranscript += t;
-        else interim += t;
+      let spoken = "";
+      for (let i = 0; i < ev.results.length; i++) {
+        spoken += ev.results[i][0].transcript;
       }
-      setInput((prev) => {
-        const base = prev.trim() ? `${prev.trim()} ` : "";
-        return (base + (finalTranscript || interim)).trimStart();
-      });
+      const cleanSpoken = spoken.replace(/\s+/g, " ").trim();
+      const base = dictationBaseRef.current;
+      setInput(base ? (cleanSpoken ? `${base} ${cleanSpoken}` : base) : cleanSpoken);
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
+    rec.onerror = (ev: any) => {
+      const code = String(ev?.error || "");
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        setDictationError("Mic permission blocked in browser settings.");
+      }
+      setListening(false);
+    };
+    rec.onend = () => {
+      setListening(false);
+    };
     recognitionRef.current = rec;
     setListening(true);
-    rec.start();
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+    }
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -335,6 +421,8 @@ export const FeedView: React.FC<Props> = ({
 
       {/* Scrollable Main Feed Canvas */}
       <div
+        ref={scrollRef}
+        onScroll={handleScroll}
         className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
         style={{
           paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.5rem)",
@@ -518,16 +606,65 @@ export const FeedView: React.FC<Props> = ({
                     />
                   ))}
 
-                {/* Soft, borderless rounded assistant reply surface (matches IMG_6426) */}
+                {/* Soft, borderless rounded assistant reply surface */}
                 {msg.content && (
-                  <div
-                    className="duet-prose rounded-[22px]"
-                    style={{
-                      background: "var(--bg-assistant-card)",
-                      padding: "14px 18px",
-                    }}
-                  >
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                  <div className="space-y-1.5">
+                    <div
+                      className="duet-prose rounded-[22px]"
+                      style={{
+                        background: "var(--bg-assistant-card)",
+                        padding: "14px 18px",
+                      }}
+                    >
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                    </div>
+                    {!msg.streaming && (
+                      <div className="flex items-center gap-1 pl-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSpeakMessage(msg)}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition hover:bg-black/5 active:scale-95"
+                          style={{
+                            color: speakingMsgId === msg.id ? "var(--accent)" : "var(--text-muted)",
+                            background: speakingMsgId === msg.id ? "var(--accent-soft)" : "transparent",
+                          }}
+                          title={speakingMsgId === msg.id ? "Stop reading aloud" : "Listen to Joshette"}
+                        >
+                          {speakingMsgId === msg.id ? (
+                            <>
+                              <VolumeX className="h-3.5 w-3.5" />
+                              <span>Stop</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="h-3.5 w-3.5" />
+                              <span>Listen</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMessage(msg)}
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition hover:bg-black/5 active:scale-95"
+                          style={{
+                            color: copiedMsgId === msg.id ? "var(--ok)" : "var(--text-muted)",
+                          }}
+                          title="Copy reply"
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -563,6 +700,36 @@ export const FeedView: React.FC<Props> = ({
         }}
       >
         <div className="pointer-events-auto mx-auto max-w-2xl">
+          {/* Live Dictation Pill or Error Notice */}
+          {(listening || dictationError) && (
+            <div className="mb-2 flex items-center justify-between px-1">
+              <div
+                className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-xs"
+                style={{
+                  background: dictationError ? "var(--err-soft)" : "var(--bg-surface)",
+                  borderColor: dictationError ? "var(--err)" : "var(--accent)",
+                  color: dictationError ? "var(--err)" : "var(--accent)",
+                }}
+              >
+                {listening && (
+                  <span
+                    className="h-2 w-2 animate-pulse rounded-full"
+                    style={{ background: "var(--accent)" }}
+                  />
+                )}
+                <span>{dictationError || "Dictating… tap mic to finish"}</span>
+                {dictationError && (
+                  <button
+                    type="button"
+                    onClick={() => setDictationError(null)}
+                    className="ml-1 opacity-75 hover:opacity-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {/* Pending Attachment Thumbnails & File Chips Strip */}
           {pendingAttachments.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2 px-1">
@@ -797,14 +964,25 @@ export const FeedView: React.FC<Props> = ({
             ) : (
               <button
                 type="button"
-                onClick={toggleVoice}
+                onClick={() => {
+                  if (listening) {
+                    try {
+                      recognitionRef.current?.stop();
+                    } catch {
+                      // ignore
+                    }
+                    setListening(false);
+                  }
+                  sharedVoicePlayer.unlock();
+                  onOpenVoiceMode();
+                }}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
                 style={{
                   background: "var(--orb-bg)",
                   color: "var(--orb-fg)",
                 }}
-                title="Start voice mode"
-                aria-label="Voice mode"
+                title="Talk to Joshette (live voice mode)"
+                aria-label="Talk to Joshette"
               >
                 <WaveformIcon className="h-[19px] w-[19px]" />
               </button>

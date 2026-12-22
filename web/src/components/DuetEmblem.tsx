@@ -10,8 +10,15 @@ export const DuetEmblem: React.FC<{
   variant?: "single" | "double";
   className?: string;
   strokeColor?: string;
-}> = ({ size = 32, className = "", strokeColor }) => {
+  state?: "idle" | "thinking" | "active";
+}> = ({ size = 32, className = "", strokeColor, state = "idle" }) => {
   const gradId = useId();
+  const stateClass =
+    state === "thinking"
+      ? "duet-emblem-thinking"
+      : state === "active"
+        ? "duet-emblem-active"
+        : "";
   return (
     <svg
       width={size}
@@ -19,7 +26,7 @@ export const DuetEmblem: React.FC<{
       viewBox="0 0 48 48"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={className}
+      className={`${stateClass} ${className}`.trim()}
       aria-hidden="true"
     >
       <defs>
@@ -28,7 +35,7 @@ export const DuetEmblem: React.FC<{
           <stop offset="100%" stopColor="#6B2CA6" />
         </radialGradient>
       </defs>
-      <circle cx="24" cy="24" r="11.5" fill={`url(#${gradId})`} />
+      <circle cx="24" cy="24" r="11.5" fill={`url(#${gradId})`} className="duet-emblem-core" />
       <path
         d="M5 24 H13.5 L16 17.5 L20 30.5 L24 17.5 L28 30.5 L32 17.5 L34.5 24 H43"
         stroke={strokeColor ?? "var(--text-primary, #1E1426)"}
@@ -36,6 +43,7 @@ export const DuetEmblem: React.FC<{
         strokeLinecap="round"
         strokeLinejoin="round"
         fill="none"
+        className="duet-emblem-wave"
       />
     </svg>
   );

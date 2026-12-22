@@ -1,0 +1,269 @@
+import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+
+export interface VoiceOption {
+  id: string;
+  name: string;
+  accent: string;
+  style: string;
+  gender: "female" | "male";
+}
+
+export const DEFAULT_VOICE_ID = "en-US-AvaMultilingualNeural";
+
+export const VOICE_CATALOG: VoiceOption[] = [
+  {
+    id: "en-US-AvaMultilingualNeural",
+    name: "Ava",
+    accent: "US",
+    style: "Warm, natural & expressive",
+    gender: "female",
+  },
+  {
+    id: "en-US-EmmaMultilingualNeural",
+    name: "Emma",
+    accent: "US",
+    style: "Bright & conversational",
+    gender: "female",
+  },
+  {
+    id: "en-US-JennyNeural",
+    name: "Jenny",
+    accent: "US",
+    style: "Crisp & upbeat assistant",
+    gender: "female",
+  },
+  {
+    id: "en-US-AriaNeural",
+    name: "Aria",
+    accent: "US",
+    style: "Clear & articulate",
+    gender: "female",
+  },
+  {
+    id: "en-GB-SoniaNeural",
+    name: "Sonia",
+    accent: "UK",
+    style: "Warm British",
+    gender: "female",
+  },
+  {
+    id: "en-US-AndrewMultilingualNeural",
+    name: "Andrew",
+    accent: "US",
+    style: "Calm, warm & steady",
+    gender: "male",
+  },
+  {
+    id: "en-US-BrianMultilingualNeural",
+    name: "Brian",
+    accent: "US",
+    style: "Deep & reassuring",
+    gender: "male",
+  },
+];
+
+const ALLOWED_VOICE_IDS = new Set(VOICE_CATALOG.map((v) => v.id));
+
+export function isValidVoiceId(voiceId: string | undefined | null): voiceId is string {
+  return typeof voiceId === "string" && ALLOWED_VOICE_IDS.has(voiceId);
+}
+
+export function getVoiceConfig() {
+  const hasGroq = Boolean((process.env.GROQ_API_KEY || "").trim());
+  const hasOpenAI = Boolean((process.env.OPENAI_API_KEY || "").trim());
+  return {
+    voices: VOICE_CATALOG,
+    defaultVoiceId: DEFAULT_VOICE_ID,
+    whisperEnabled: hasGroq || hasOpenAI,
+    ttsProvider:
+      hasOpenAI && (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai"
+        ? "openai"
+        : "neural",
+  };
+}
+
+/**
+ * Strip markdown formatting, code fences, URLs, and file paths so spoken
+ * replies sound like natural human speech instead of punctuation soup.
+ */
+export function prepareTextForSpeech(raw: string): string {
+  if (!raw) return "";
+  let text = raw;
+
+  // Replace fenced code blocks with a brief natural cue
+  text = text.replace(/```[\s\S]*?```/g, " I included the code in the chat. ");
+
+  // Convert markdown links [label](url) -> label
+  text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+
+  // Strip bare URLs
+  text = text.replace(/https?:\/\/\S+/gi, "");
+
+  // Shorten Windows / POSIX absolute file paths to just the filename
+  text = text.replace(/[A-Za-z]:\\(?:[^\s\\]+\\)+([^\s\\]+)/g, "$1");
+  text = text.replace(/(?:\/[A-Za-z0-9._-]+){3,}\/([A-Za-z0-9._-]+)/g, "$1");
+
+  // Unwrap inline code backticks
+  text = text.replace(/`([^`]+)`/g, "$1");
+
+  // Remove markdown headings, bold/italic markers, blockquotes, horizontal rules, tables
+  text = text.replace(/^#{1,6}\s+/gm, "");
+  text = text.replace(/^\s*[-*•]\s+/gm, "");
+  text = text.replace(/^\s*\d+\.\s+/gm, "");
+  text = text.replace(/^\s*>\s?/gm, "");
+  text = text.replace(/^\s*[-*_]{3,}\s*$/gm, " ");
+  text = text.replace(/\|/g, ", ");
+  text = text.replace(/\*\*([^*]+)\*\*/g, "$1");
+  text = text.replace(/__([^_]+)__/g, "$1");
+  text = text.replace(/\*([^*]+)\*/g, "$1");
+  text = text.replace(/(^|\s)_([^_]+)_(\s|$)/g, "$1$2$3");
+  text = text.replace(/~~([^~]+)~~/g, "$1");
+
+  // Remove most decorative emojis so TTS doesn't pause awkwardly
+  text = text.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "");
+
+  // Normalize whitespace & newlines into smooth pauses
+  text = text.replace(/\r?\n{2,}/g, ". ");
+  text = text.replace(/\r?\n/g, " ");
+  text = text.replace(/\s+/g, " ").trim();
+  text = text.replace(/\.{2,}/g, ".");
+  text = text.replace(/\.\s*\./g, ".");
+
+  return text.slice(0, 2400).trim();
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function formatRatePercent(rate: number): string {
+  const clamped = Math.min(1.4, Math.max(0.75, Number.isFinite(rate) ? rate : 1.0));
+  const pct = Math.round((clamped - 1.0) * 100);
+  return pct >= 0 ? `+${pct}%` : `${pct}%`;
+}
+
+export async function synthesizeSpeech(params: {
+  text: string;
+  voiceId?: string;
+  rate?: number;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  const cleanText = prepareTextForSpeech(params.text);
+  if (!cleanText) {
+    throw new Error("Nothing speakable in text.");
+  }
+
+  const voice = isValidVoiceId(params.voiceId) ? params.voiceId : DEFAULT_VOICE_ID;
+  const rateNum = typeof params.rate === "number" && Number.isFinite(params.rate) ? params.rate : 1.04;
+
+  // Optional OpenAI TTS if explicitly enabled via JOSHETTE_TTS_PROVIDER=openai
+  const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
+  if (openaiKey && (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai") {
+    const openaiVoice = voice.includes("Andrew") || voice.includes("Brian") ? "onyx" : "nova";
+    const res = await fetch("https://api.openai.com/v1/audio/speech", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${openaiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: process.env.JOSHETTE_OPENAI_TTS_MODEL || "gpt-4o-mini-tts",
+        voice: openaiVoice,
+        input: cleanText,
+        response_format: "mp3",
+        speed: Math.min(1.4, Math.max(0.75, rateNum)),
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`OpenAI TTS failed (${res.status})`);
+    }
+    const arr = await res.arrayBuffer();
+    return { buffer: Buffer.from(arr), mimeType: "audio/mpeg" };
+  }
+
+  // Default: free, studio-quality Microsoft Edge Neural TTS
+  const tts = new MsEdgeTTS();
+  await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+  const { audioStream } = tts.toStream(escapeXml(cleanText), {
+    rate: formatRatePercent(rateNum),
+  });
+
+  const chunks: Buffer[] = [];
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Neural TTS timed out"));
+    }, 20_000);
+
+    audioStream.on("data", (chunk: Buffer | Uint8Array) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    audioStream.on("end", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    audioStream.on("error", (err: Error) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+
+  const buffer = Buffer.concat(chunks);
+  if (buffer.length === 0) {
+    throw new Error("Neural TTS returned empty audio stream");
+  }
+  return { buffer, mimeType: "audio/mpeg" };
+}
+
+/**
+ * Optional server-side Whisper transcription when GROQ_API_KEY or OPENAI_API_KEY is configured.
+ */
+export async function transcribeAudio(params: {
+  buffer: Buffer;
+  mimeType: string;
+  filename?: string;
+}): Promise<string> {
+  const groqKey = (process.env.GROQ_API_KEY || "").trim();
+  const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
+  if (!groqKey && !openaiKey) {
+    throw new Error("Server transcription requires GROQ_API_KEY or OPENAI_API_KEY.");
+  }
+
+  const ext = params.mimeType.includes("mp4") || params.mimeType.includes("m4a")
+    ? "m4a"
+    : params.mimeType.includes("ogg")
+      ? "ogg"
+      : params.mimeType.includes("wav")
+        ? "wav"
+        : "webm";
+
+  const form = new FormData();
+  const blob = new Blob([new Uint8Array(params.buffer)], { type: params.mimeType || "audio/webm" });
+  form.append("file", blob, params.filename || `voice.${ext}`);
+
+  const endpoint = groqKey
+    ? "https://api.groq.com/openai/v1/audio/transcriptions"
+    : "https://api.openai.com/v1/audio/transcriptions";
+  const model = groqKey
+    ? process.env.JOSHETTE_WHISPER_MODEL || "whisper-large-v3-turbo"
+    : process.env.JOSHETTE_WHISPER_MODEL || "whisper-1";
+  form.append("model", model);
+  form.append("language", "en");
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${groqKey || openaiKey}`,
+    },
+    body: form,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as { text?: string; error?: { message?: string } };
+  if (!res.ok) {
+    throw new Error(data.error?.message || `Transcription failed (${res.status})`);
+  }
+  return (data.text || "").trim();
+}

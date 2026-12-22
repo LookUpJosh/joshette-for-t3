@@ -288,6 +288,9 @@ export interface DuetSettings {
   notifyOnSessionError: boolean;
   notifyOnNeedsInput: boolean;
   autoApproveReadOnly: boolean;
+  voiceId?: string;
+  voiceRate?: number;
+  voiceAutoListen?: boolean;
 }
 
 export interface DuetWorkspaceSnapshot {

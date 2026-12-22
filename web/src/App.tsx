@@ -18,6 +18,8 @@ import { RightPanel } from "./components/RightPanel";
 import { SessionView } from "./components/SessionView";
 import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
+import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
+import { sharedVoicePlayer } from "./voiceAudio";
 
 export const App: React.FC = () => {
   const [authState, setAuthState] = useState<"checking" | "locked" | "authenticated">("checking");
@@ -33,6 +35,7 @@ export const App: React.FC = () => {
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightArtifactId, setRightArtifactId] = useState<string | null>(null);
   const [pluginsOpen, setPluginsOpen] = useState(false);
+  const [voiceModeOpen, setVoiceModeOpen] = useState(false);
 
   // Modals
   const [newSessionOpen, setNewSessionOpen] = useState(false);
@@ -215,12 +218,16 @@ export const App: React.FC = () => {
     }
   }, [snapshot?.settings.theme]);
 
-  // Global Ctrl+K / Cmd+K shortcut
+  // Global Ctrl+K / Cmd+K and Ctrl+Shift+V / Cmd+Shift+V shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        sharedVoicePlayer.unlock();
+        setVoiceModeOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -468,7 +475,10 @@ export const App: React.FC = () => {
             }
             aria-label="Joshette home"
           >
-            <DuetEmblem size={36} />
+            <DuetEmblem
+              size={36}
+              state={snapshot.coordinator.busy ? "thinking" : voiceModeOpen ? "active" : "idle"}
+            />
           </button>
 
           {/* Right: Frosted Glass Pill Capsule with Plugins Grid + User Initials Badge */}
@@ -569,6 +579,7 @@ export const App: React.FC = () => {
               onOpenMake={() => setActiveNav({ kind: "make" })}
               onOpenBrainSettings={() => setSettingsTab("brain")}
               onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
+              onOpenVoiceMode={() => setVoiceModeOpen(true)}
             />
           )}
 
@@ -839,6 +850,29 @@ export const App: React.FC = () => {
             setActiveNav({ kind: "channel", channelId: "everything" });
           }}
           onToggleTheme={() => void handleToggleTheme()}
+        />
+      )}
+
+      {/* Full-Screen Live Voice Conversation Mode */}
+      {activeChannel && (
+        <VoiceModeOverlay
+          open={voiceModeOpen}
+          channel={activeChannel}
+          messages={snapshot.messagesByChannel[activeChannel.id] ?? []}
+          settings={snapshot.settings}
+          coordinatorBusy={snapshot.coordinator.busy}
+          connected={snapshot.connected}
+          onClose={() => setVoiceModeOpen(false)}
+          onSendVoice={async (text) => {
+            await api.sendChat(activeChannel.id, text, "voice");
+          }}
+          onInterrupt={async () => {
+            await api.interruptCoordinator();
+          }}
+          onUpdateSettings={async (patch) => {
+            const next = await api.updateSettings(patch);
+            setSnapshot(next);
+          }}
         />
       )}
 

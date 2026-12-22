@@ -24,6 +24,7 @@ import {
   Terminal,
   Trash2,
   Unplug,
+  Volume2,
   Wifi,
   X,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import type {
   StandingRule,
 } from "../../../server/src/types";
 import type { PairingPayload } from "../api";
+import { sharedVoicePlayer } from "../voiceAudio";
 import type { ActiveNav } from "./Sidebar";
 
 export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memory";
@@ -1302,7 +1304,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       color: "var(--text-primary)",
                     }}
                   >
-                    <option value="">Auto-create fresh &ldquo;Duet Chief of Staff&rdquo; thread</option>
+                    <option value="">Auto-create fresh &ldquo;Joshette Chief of Staff&rdquo; thread</option>
                     {snapshot.t3.threads.map((t) => (
                       <option key={t.threadId} value={t.threadId}>
                         {t.title} {t.projectTitle ? `(${t.projectTitle})` : ""}
@@ -1321,6 +1323,89 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Neural Voice & Conversation Settings */}
+              <div className="space-y-3 rounded-xl border p-4" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <Volume2 className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    Joshette Neural Voice
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sharedVoicePlayer.unlock();
+                      void sharedVoicePlayer.speak(
+                        "Hey! I'm Joshette. Tap the waveform button anytime and we can talk hands-free.",
+                        {
+                          voiceId: snapshot.settings.voiceId || "en-US-AvaMultilingualNeural",
+                          rate: snapshot.settings.voiceRate ?? 1.04,
+                        },
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition hover:opacity-85"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--accent)" }}
+                  >
+                    <Volume2 className="h-3 w-3" />
+                    Preview Voice
+                  </button>
+                </div>
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  Used in Live Voice Mode (waveform button) and when tapping <strong>Listen</strong> on any reply.
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value={snapshot.settings.voiceId || "en-US-AvaMultilingualNeural"}
+                    onChange={(e) =>
+                      runAction("voice-id", () => onUpdateSettings({ voiceId: e.target.value }))
+                    }
+                    className="rounded-xl border px-3 py-2 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <option value="en-US-AvaMultilingualNeural">Ava (US — Warm &amp; natural)</option>
+                    <option value="en-US-EmmaMultilingualNeural">Emma (US — Bright &amp; conversational)</option>
+                    <option value="en-US-JennyNeural">Jenny (US — Crisp &amp; upbeat)</option>
+                    <option value="en-US-AriaNeural">Aria (US — Clear &amp; articulate)</option>
+                    <option value="en-GB-SoniaNeural">Sonia (UK — Warm British)</option>
+                    <option value="en-US-AndrewMultilingualNeural">Andrew (US — Calm &amp; warm)</option>
+                    <option value="en-US-BrianMultilingualNeural">Brian (US — Deep &amp; reassuring)</option>
+                  </select>
+                  <select
+                    value={String(snapshot.settings.voiceRate ?? 1.04)}
+                    onChange={(e) =>
+                      runAction("voice-rate", () => onUpdateSettings({ voiceRate: Number(e.target.value) }))
+                    }
+                    className="rounded-xl border px-3 py-2 text-xs outline-none"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <option value="0.92">Speaking Speed: Relaxed (0.9×)</option>
+                    <option value="1.04">Speaking Speed: Natural (1.0×)</option>
+                    <option value="1.18">Speaking Speed: Brisk (1.2×)</option>
+                  </select>
+                </div>
+                <label className="flex cursor-pointer items-center justify-between pt-1 text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    Hands-free auto-listen after Joshette finishes speaking
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={snapshot.settings.voiceAutoListen ?? true}
+                    onChange={(e) =>
+                      runAction("voice-auto", () =>
+                        onUpdateSettings({ voiceAutoListen: e.target.checked }),
+                      )
+                    }
+                  />
+                </label>
+              </div>
             </div>
           )}
 
@@ -1334,7 +1419,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   <div className="text-xs font-semibold">Auto-approve read-only inspection</div>
                   <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    Let Duet inspect T3 projects, threads, PRs, and git status without asking first.
+                    Let Joshette inspect T3 projects, threads, PRs, and git status without asking first.
                   </div>
                 </div>
                 <input

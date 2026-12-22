@@ -56,6 +56,9 @@ function createDefaultState(): PersistedDuetState {
       notifyOnSessionError: true,
       notifyOnNeedsInput: true,
       autoApproveReadOnly: true,
+      voiceId: "en-US-AvaMultilingualNeural",
+      voiceRate: 1.04,
+      voiceAutoListen: true,
     },
     groups: [
       { id: "grp_workflows", name: "Workflows", collapsed: false, order: 0 },

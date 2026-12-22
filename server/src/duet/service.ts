@@ -824,12 +824,18 @@ export class DuetService {
             ].join("\n")
           : "";
 
+      const voiceDirective =
+        params.source === "voice"
+          ? "LIVE VOICE CONVERSATION MODE: The user is talking to you aloud and will hear your reply spoken in a natural voice. Respond warmly, naturally, and concisely in plain spoken English (typically 2-4 crisp sentences unless they ask for an in-depth walkthrough). Do NOT use markdown tables, raw file paths, or code blocks in your spoken reply — if you generate code or a detailed report, put it in a Make artifact block and summarize it conversationally aloud."
+          : "";
+
       const promptBody =
         params.content ||
         (userAttachments?.length
           ? "Please inspect the attached photo(s)/file(s) and help me with them."
           : "");
-      const combinedDirective = [params.extraDirective, attachmentContext].filter(Boolean).join("\n\n") || undefined;
+      const combinedDirective =
+        [voiceDirective, params.extraDirective, attachmentContext].filter(Boolean).join("\n\n") || undefined;
       const envelope = this.buildCoordinatorEnvelope(channelId, promptBody, combinedDirective);
 
       let sendRes: Record<string, unknown>;
@@ -846,9 +852,10 @@ export class DuetService {
       let sawRunning = false;
       const startedAt = Date.now();
       const maxWaitMs = 5 * 60 * 1000;
+      const pollMs = params.source === "voice" ? 650 : 1100;
 
       while (Date.now() - startedAt < maxWaitMs) {
-        await sleep(1100);
+        await sleep(pollMs);
         const snap = await this.client.readThreadFromPosition(coordId, {
           view: "activity",
           afterPosition: baselineMaxPos,

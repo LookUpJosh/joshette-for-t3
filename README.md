@@ -24,8 +24,8 @@ An open-source replica of **Claude Duet** — an always-on, proactive AI chief-o
 ## Quick Start
 
 ```bash
-git clone <your-repo-url>
-cd claude-duet-replica
+git clone https://github.com/LookUpJosh/joshette-for-t3.git
+cd joshette-for-t3
 npm install
 npm run build
 npm start

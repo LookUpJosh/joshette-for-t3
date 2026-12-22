@@ -15,6 +15,7 @@ import {
   Loader2,
   Moon,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -32,6 +33,7 @@ import type {
   DuetWorkspaceSnapshot,
   StandingRule,
 } from "../../../server/src/types";
+import type { PairingPayload } from "../api";
 import type { ActiveNav } from "./Sidebar";
 
 export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memory";
@@ -746,6 +748,7 @@ interface SettingsModalProps {
   onRunMorningBrief: () => Promise<void>;
   onRunCheckIn: () => Promise<void>;
   onLogout?: () => Promise<void>;
+  onCreatePairing?: () => Promise<PairingPayload>;
   onRotateToken?: () => Promise<string>;
 }
 
@@ -768,12 +771,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRunMorningBrief,
   onRunCheckIn,
   onLogout,
+  onCreatePairing,
   onRotateToken,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [rotatedToken, setRotatedToken] = useState<string | null>(null);
+  const [pairing, setPairing] = useState<PairingPayload | null>(null);
 
   // Remote connection form
   const [remoteOrigin, setRemoteOrigin] = useState("");
@@ -1063,20 +1068,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
               {/* Workspace Security */}
-              {(onLogout || onRotateToken) && (
+              {(onLogout || onRotateToken || onCreatePairing) && (
                 <div
                   className="space-y-3 rounded-xl border p-4"
                   style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
                 >
                   <div className="flex items-center gap-2 text-xs font-semibold">
                     <ShieldCheck className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                    Workspace Security
+                    Workspace Security &amp; Phone Pairing
                   </div>
                   <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
                     Protected by an <code className="font-mono-duet">HttpOnly</code> SameSite=Strict session
-                    cookie, strict Origin/Host guards, and brute-force rate limiting. Rotating the access token
-                    immediately signs out all other devices.
+                    cookie, strict Origin/Host guards, and brute-force rate limiting. Pair a phone with a
+                    single-use 5-minute QR code or short code — no need to copy long tokens.
                   </p>
+                  {pairing && (
+                    <div
+                      className="flex flex-col items-center gap-3 rounded-2xl border p-4 text-center sm:flex-row sm:text-left"
+                      style={{ background: "var(--bg-surface)", borderColor: "var(--accent)" }}
+                    >
+                      <img
+                        src={pairing.qrDataUrl}
+                        alt="Scan to pair phone"
+                        className="h-36 w-36 shrink-0 rounded-xl border p-1"
+                        style={{ borderColor: "var(--border-subtle)", background: "#FAF3E6" }}
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="text-xs font-semibold" style={{ color: "var(--accent)" }}>
+                          Scan with your phone camera (single-use, 5 min)
+                        </div>
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          Or open Joshette on your phone and enter this one-time code:
+                        </div>
+                        <div className="flex items-center justify-center gap-2 sm:justify-start">
+                          <code
+                            className="font-mono-duet rounded-lg border px-2.5 py-1 text-base font-bold tracking-widest"
+                            style={{
+                              background: "var(--bg-canvas)",
+                              borderColor: "var(--border-strong)",
+                              color: "var(--text-primary)",
+                            }}
+                          >
+                            {pairing.code}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => void navigator.clipboard.writeText(pairing.code)}
+                            className="rounded-lg border px-2 py-1 text-[11px] font-medium"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   {rotatedToken && (
                     <div
                       className="rounded-xl border p-3 text-xs"
@@ -1099,12 +1145,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
                   <div className="flex flex-wrap items-center gap-2">
+                    {onCreatePairing && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAction("pair-phone", async () => {
+                            const grant = await onCreatePairing();
+                            setPairing(grant);
+                          })
+                        }
+                        disabled={busy !== null}
+                        className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        style={{ background: "var(--accent)" }}
+                      >
+                        {busy === "pair-phone" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <QrCode className="h-3.5 w-3.5" />
+                        )}
+                        {pairing ? "New Pairing QR" : "Pair Phone (QR Code)"}
+                      </button>
+                    )}
                     {onRotateToken && (
                       <button
                         type="button"
                         onClick={() =>
                           runAction("rotate-token", async () => {
                             const next = await onRotateToken();
+                            setPairing(null);
                             setRotatedToken(next);
                           })
                         }

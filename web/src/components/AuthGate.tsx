@@ -55,8 +55,8 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
             Unlock Joshette for T3
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
-            Enter your workspace access token once on this device. Your session is protected by an{" "}
-            <code className="font-mono-duet">HttpOnly</code> cookie.
+            Scan a one-time QR code, enter an 8-character pairing code, or paste your workspace access token.
+            Your session stays unlocked via an <code className="font-mono-duet">HttpOnly</code> cookie.
           </p>
         </div>
 
@@ -68,7 +68,7 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
               style={{ color: "var(--text-secondary)" }}
             >
               <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-              Workspace Access Token
+              Pairing Code or Access Token
             </label>
             <div
               className="flex items-center rounded-2xl border px-3 py-1 transition"
@@ -82,10 +82,13 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
                 type={show ? "text" : "password"}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
-                autoComplete="current-password"
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 autoFocus
-                placeholder="Paste token from .duet-data/auth.json"
-                className="duet-composer-input font-mono-duet w-full bg-transparent py-2 text-xs"
+                placeholder="e.g. K7M4-P9Q2 or workspace token"
+                className="duet-composer-input font-mono-duet w-full bg-transparent py-2 text-sm"
                 style={{ color: "var(--text-primary)" }}
               />
               <button
@@ -93,7 +96,7 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
                 onClick={() => setShow((v) => !v)}
                 className="ml-2 rounded-lg p-1.5 opacity-65 transition hover:opacity-100"
                 style={{ color: "var(--text-secondary)" }}
-                aria-label={show ? "Hide token" : "Show token"}
+                aria-label={show ? "Hide code" : "Show code"}
               >
                 {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
@@ -136,9 +139,8 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
             color: "var(--text-muted)",
           }}
         >
-          Find your auto-generated token in <code className="font-mono-duet">.duet-data/auth.json</code> on
-          the host machine, or set <code className="font-mono-duet">JOSHETTE_AUTH_TOKEN</code> before
-          starting the server.
+          Tip: Run <code className="font-mono-duet">npm run pair</code> on your host machine (or tap{" "}
+          <strong>Pair Phone</strong> in Settings) for a 5-minute single-use QR code &amp; short code.
         </div>
       </div>
     </div>

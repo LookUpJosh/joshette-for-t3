@@ -1,8 +1,11 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
+import QRCode from "qrcode";
 import type { DuetService, SseEvent } from "../duet/service.js";
 import {
+  assertSafeHttpOrigin,
   type AuthManager,
   getClientIp,
+  isHttpsRequest,
   SAFE_INLINE_IMAGE_MIMES,
   sanitizeErrorMessage,
   sanitizeHeaderFilename,
@@ -137,7 +140,11 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     const ip = getClientIp(req);
     const { token } = (req.body ?? {}) as { token?: unknown };
 
-    if (typeof token !== "string" || !auth.verifyToken(token)) {
+    const valid =
+      typeof token === "string" &&
+      (auth.verifyToken(token) || auth.redeemPairingGrant(token));
+
+    if (!valid) {
       const limit = loginFailLimiter.check(ip);
       if (!limit.allowed) {
         res.setHeader("Retry-After", String(limit.retryAfterSec));
@@ -146,7 +153,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         });
         return;
       }
-      res.status(401).json({ error: "Invalid workspace access token." });
+      res.status(401).json({ error: "Invalid access token or expired pairing code." });
       return;
     }
 
@@ -173,6 +180,47 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }
     next();
   });
+
+  // Issue a short-lived, single-use mobile pairing code + QR code (never exposes permanent access token)
+  router.post(
+    "/auth/pair",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const { baseUrl, ttlSec } = (req.body ?? {}) as { baseUrl?: unknown; ttlSec?: unknown };
+
+      let origin: string;
+      if (typeof baseUrl === "string" && baseUrl.trim()) {
+        origin = assertSafeHttpOrigin(baseUrl);
+      } else {
+        const proto = isHttpsRequest(req) ? "https" : "http";
+        const host = req.headers.host || "127.0.0.1:4310";
+        origin = assertSafeHttpOrigin(`${proto}://${host}`);
+      }
+
+      const ttlMs =
+        typeof ttlSec === "number" && Number.isFinite(ttlSec) ? Math.round(ttlSec * 1000) : undefined;
+      const grant = auth.createPairingGrant(ttlMs);
+      const pairUrl = `${origin}/#pair=${encodeURIComponent(grant.qrToken)}`;
+      const qrDataUrl = await QRCode.toDataURL(pairUrl, {
+        errorCorrectionLevel: "M",
+        margin: 2,
+        width: 320,
+        color: {
+          dark: "#1E1426",
+          light: "#FAF3E6",
+        },
+      });
+
+      res.json({
+        code: grant.code,
+        qrToken: grant.qrToken,
+        pairUrl,
+        qrDataUrl,
+        expiresAt: grant.expiresAt,
+        ttlSec: grant.ttlSec,
+      });
+    }),
+  );
 
   // Rotate workspace access token (revokes all other sessions immediately)
   router.post(

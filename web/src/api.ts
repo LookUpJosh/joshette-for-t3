@@ -49,6 +49,15 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface PairingPayload {
+  code: string;
+  qrToken: string;
+  pairUrl: string;
+  qrDataUrl: string;
+  expiresAt: number;
+  ttlSec: number;
+}
+
 export const api = {
   authStatus: () => req<{ authenticated: boolean; envManaged: boolean }>("/api/auth/status"),
   authLogin: (token: string) =>
@@ -57,6 +66,11 @@ export const api = {
       body: JSON.stringify({ token }),
     }),
   authLogout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  authPair: (baseUrl?: string) =>
+    req<PairingPayload>("/api/auth/pair", {
+      method: "POST",
+      body: JSON.stringify(baseUrl ? { baseUrl } : {}),
+    }),
   authRotate: () => req<{ token: string }>("/api/auth/rotate", { method: "POST" }),
 
   getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),

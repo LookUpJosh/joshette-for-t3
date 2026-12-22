@@ -111,9 +111,15 @@ Keep Joshette bound safely to localhost (`npm start`) and publish it exclusively
 tailscale serve --bg 4310
 ```
 
-Then open `https://<your-machine>.<tailnet>.ts.net` on your phone, unlock once with your workspace access token, and choose **Add to Home Screen** (iOS Safari) or **Install app** (Android Chrome) for a full-screen PWA experience with microphone voice support.
+Then pair your phone effortlessly — no copying long tokens:
 
-> **LAN-Only Fallback:** If you don't use Tailscale and want direct Wi-Fi LAN access on a trusted home network, run `npm run start:lan`. Workspace access-token authentication remains strictly enforced.
+```bash
+npm run pair
+```
+
+Point your phone camera at the single-use 5-minute QR code (or type the 8-character code like `K7M4-P9Q2`, or click **Pair Phone (QR Code)** in **Settings → T3 & Security**). Then choose **Add to Home Screen** (iOS Safari) or **Install app** (Android Chrome) for a full-screen PWA experience with microphone voice support.
+
+> **LAN-Only Fallback:** If you don't use Tailscale and want direct Wi-Fi LAN access on a trusted home network, run `npm run start:lan`. Workspace authentication remains strictly enforced.
 
 ---
 

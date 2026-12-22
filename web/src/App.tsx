@@ -51,13 +51,13 @@ export const App: React.FC = () => {
     }, 5200);
   }, []);
 
-  // Verify authentication status on mount (supports one-tap #token=... fragment, scrubbed immediately)
+  // Verify authentication status on mount (supports one-tap #pair=... / #token=... fragment, scrubbed immediately)
   useEffect(() => {
     let cancelled = false;
     const bootstrapAuth = async () => {
       try {
         const hash = window.location.hash || "";
-        const hashMatch = hash.match(/token=([^&]+)/);
+        const hashMatch = hash.match(/(?:pair|token)=([^&]+)/);
         if (hashMatch) {
           const candidate = decodeURIComponent(hashMatch[1]);
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -70,7 +70,7 @@ export const App: React.FC = () => {
             return;
           } catch (err) {
             if (!cancelled) {
-              setAuthError(err instanceof Error ? err.message : "Invalid pairing token");
+              setAuthError(err instanceof Error ? err.message : "Pairing link expired or already used");
               setAuthState("locked");
             }
             return;
@@ -784,6 +784,9 @@ export const App: React.FC = () => {
             setSettingsTab(null);
             setSnapshot(null);
             setAuthState("locked");
+          }}
+          onCreatePairing={async () => {
+            return await api.authPair();
           }}
           onRotateToken={async () => {
             const res = await api.authRotate();

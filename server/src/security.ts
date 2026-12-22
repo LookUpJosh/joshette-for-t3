@@ -69,10 +69,41 @@ export function getClientIp(req: Request): string {
   return remote;
 }
 
+export interface PairingGrant {
+  code: string;
+  qrToken: string;
+  expiresAt: number;
+  ttlSec: number;
+}
+
+interface StoredPairingGrant {
+  normalizedCode: string;
+  qrToken: string;
+  expiresAt: number;
+}
+
+const PAIRING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // 32 unambiguous chars -> 40 bits across 8 chars
+const MAX_ACTIVE_PAIRING_GRANTS = 5;
+const DEFAULT_PAIRING_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+function generatePairingCode(): string {
+  const bytes = crypto.randomBytes(8);
+  let chars = "";
+  for (let i = 0; i < 8; i++) {
+    chars += PAIRING_ALPHABET[bytes[i] % PAIRING_ALPHABET.length];
+  }
+  return `${chars.slice(0, 4)}-${chars.slice(4)}`;
+}
+
+function normalizePairingCode(raw: string): string {
+  return raw.toUpperCase().replace(/[\s-]+/g, "");
+}
+
 export class AuthManager {
   private readonly authPath: string;
   private readonly envToken: string | null;
   private state: PersistedAuthState;
+  private pairingGrants: StoredPairingGrant[] = [];
 
   constructor(dataDir?: string) {
     const dir = dataDir || path.resolve(process.cwd(), ".duet-data");
@@ -131,6 +162,58 @@ export class AuthManager {
     } catch {
       // chmod is a no-op on Windows
     }
+  }
+
+  private pruneExpiredPairingGrants(): void {
+    const now = Date.now();
+    this.pairingGrants = this.pairingGrants.filter((g) => g.expiresAt > now);
+  }
+
+  createPairingGrant(ttlMs = DEFAULT_PAIRING_TTL_MS): PairingGrant {
+    this.pruneExpiredPairingGrants();
+    const clampedTtl = Math.min(15 * 60 * 1000, Math.max(60 * 1000, ttlMs));
+    const code = generatePairingCode();
+    const qrToken = crypto.randomBytes(24).toString("base64url");
+    const expiresAt = Date.now() + clampedTtl;
+
+    this.pairingGrants.push({
+      normalizedCode: normalizePairingCode(code),
+      qrToken,
+      expiresAt,
+    });
+    if (this.pairingGrants.length > MAX_ACTIVE_PAIRING_GRANTS) {
+      this.pairingGrants = this.pairingGrants.slice(-MAX_ACTIVE_PAIRING_GRANTS);
+    }
+    return {
+      code,
+      qrToken,
+      expiresAt,
+      ttlSec: Math.round(clampedTtl / 1000),
+    };
+  }
+
+  redeemPairingGrant(candidate: string): boolean {
+    if (!candidate || typeof candidate !== "string") return false;
+    const trimmed = candidate.trim();
+    if (trimmed.length < 8 || trimmed.length > 256) return false;
+
+    this.pruneExpiredPairingGrants();
+    const normalized = normalizePairingCode(trimmed);
+    let matchedIndex = -1;
+
+    for (let i = 0; i < this.pairingGrants.length; i++) {
+      const grant = this.pairingGrants[i];
+      const matchesQr = trimmed.length >= 20 && constantTimeEqual(trimmed, grant.qrToken);
+      const matchesCode = normalized.length === 8 && constantTimeEqual(normalized, grant.normalizedCode);
+      if (matchesQr || matchesCode) {
+        matchedIndex = i;
+      }
+    }
+
+    if (matchedIndex < 0) return false;
+    // Single-use: burn immediately on first successful redemption
+    this.pairingGrants.splice(matchedIndex, 1);
+    return true;
   }
 
   getActiveToken(): string {
@@ -240,6 +323,7 @@ export class AuthManager {
       tokenVersion: this.state.tokenVersion + 1,
       rotatedAt: new Date().toISOString(),
     };
+    this.pairingGrants = [];
     this.save(this.state);
     return nextToken;
   }

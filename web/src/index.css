@@ -10,7 +10,9 @@
   --bg-elevated: #fffcf7;
   --bg-user-bubble: #e5d4f6;
   --border-user-bubble: rgba(107, 44, 166, 0.14);
+  --bg-assistant-card: #efe7d8;
   --bg-drawer-active: #e6d9c4;
+  --code-inline-bg: rgba(30, 20, 38, 0.055);
 
   --border-subtle: rgba(30, 20, 38, 0.09);
   --border-strong: rgba(30, 20, 38, 0.18);
@@ -32,9 +34,11 @@
   --glass-ring: rgba(30, 20, 38, 0.08);
   --glass-shadow: 0 4px 20px rgba(30, 20, 38, 0.08), inset 0 1px 0 rgba(255, 253, 248, 0.9);
 
-  --composer-bg: rgba(255, 251, 244, 0.86);
-  --composer-border: rgba(30, 20, 38, 0.09);
-  --composer-shadow: 0 8px 28px rgba(30, 20, 38, 0.08), 0 1px 2px rgba(30, 20, 38, 0.05);
+  --composer-bg: rgba(255, 255, 255, 0.85);
+  --composer-border: rgba(30, 20, 38, 0.08);
+  --composer-focus-border: rgba(30, 20, 38, 0.13);
+  --composer-shadow: 0 4px 18px rgba(30, 20, 38, 0.06), 0 1px 2px rgba(30, 20, 38, 0.04);
+  --composer-focus-shadow: 0 6px 22px rgba(30, 20, 38, 0.09), 0 1px 2px rgba(30, 20, 38, 0.05);
 
   --ok: #2e7d52;
   --ok-soft: #e6f4ec;
@@ -59,7 +63,9 @@
   --bg-elevated: #2f233d;
   --bg-user-bubble: #37234b;
   --border-user-bubble: rgba(179, 128, 235, 0.24);
+  --bg-assistant-card: rgba(255, 255, 255, 0.05);
   --bg-drawer-active: #322442;
+  --code-inline-bg: rgba(250, 243, 230, 0.08);
 
   --border-subtle: rgba(250, 243, 230, 0.1);
   --border-strong: rgba(250, 243, 230, 0.18);
@@ -81,9 +87,11 @@
   --glass-ring: rgba(250, 243, 230, 0.09);
   --glass-shadow: 0 6px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(250, 243, 230, 0.08);
 
-  --composer-bg: rgba(37, 27, 48, 0.9);
-  --composer-border: rgba(250, 243, 230, 0.12);
-  --composer-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  --composer-bg: rgba(37, 27, 48, 0.88);
+  --composer-border: rgba(250, 243, 230, 0.11);
+  --composer-focus-border: rgba(250, 243, 230, 0.18);
+  --composer-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --composer-focus-shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
 
   --ok: #5ec489;
   --ok-soft: rgba(94, 196, 137, 0.14);
@@ -97,7 +105,9 @@
   box-sizing: border-box;
 }
 
-*:focus-visible {
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -144,6 +154,26 @@ body,
   -webkit-backdrop-filter: blur(18px) saturate(160%);
   border: 1px solid var(--composer-border);
   box-shadow: var(--composer-shadow);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.duet-composer-pill:focus-within {
+  border-color: var(--composer-focus-border);
+  box-shadow: var(--composer-focus-shadow);
+}
+
+.duet-composer-input {
+  caret-color: var(--accent);
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+.duet-composer-input:focus,
+.duet-composer-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
 }
 
 /* Hide scrollbars cleanly for horizontal pill rows */
@@ -176,8 +206,8 @@ body,
 
 /* Editorial Markdown Prose */
 .duet-prose {
-  font-size: 0.96875rem;
-  line-height: 1.65;
+  font-size: 15.5px;
+  line-height: 1.5;
   color: var(--text-primary);
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -189,40 +219,44 @@ body,
   font-family: var(--font-serif);
   font-weight: 600;
   letter-spacing: -0.015em;
-  margin-top: 1.15em;
+  margin-top: 1.05em;
   margin-bottom: 0.4em;
   color: var(--text-primary);
 }
 
 .duet-prose h1 {
-  font-size: 1.55rem;
+  font-size: 1.45rem;
 }
 
 .duet-prose h2 {
-  font-size: 1.25rem;
+  font-size: 1.2rem;
 }
 
 .duet-prose h3 {
-  font-size: 1.05rem;
+  font-size: 1.02rem;
 }
 
 .duet-prose p {
   margin-top: 0.45em;
-  margin-bottom: 0.65em;
+  margin-bottom: 0.7em;
 }
 
-.duet-prose p:first-child {
+.duet-prose p:first-child,
+.duet-prose ul:first-child,
+.duet-prose ol:first-child {
   margin-top: 0;
 }
 
-.duet-prose p:last-child {
+.duet-prose p:last-child,
+.duet-prose ul:last-child,
+.duet-prose ol:last-child {
   margin-bottom: 0;
 }
 
 .duet-prose ul,
 .duet-prose ol {
-  padding-left: 1.35rem;
-  margin: 0.5em 0 0.75em;
+  padding-left: 1.25rem;
+  margin: 0.45em 0 0.75em;
 }
 
 .duet-prose ul {
@@ -234,15 +268,19 @@ body,
 }
 
 .duet-prose li {
-  margin-bottom: 0.35em;
+  margin-bottom: 0.4em;
+}
+
+.duet-prose li:last-child {
+  margin-bottom: 0;
 }
 
 .duet-prose code {
   font-family: var(--font-mono);
-  font-size: 0.84em;
-  background: var(--bg-subtle);
-  padding: 0.14em 0.38em;
-  border-radius: 0.35rem;
+  font-size: 0.88em;
+  background: var(--code-inline-bg);
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.375rem;
 }
 
 .duet-prose pre {

@@ -518,9 +518,15 @@ export const FeedView: React.FC<Props> = ({
                     />
                   ))}
 
-                {/* Clean Editorial Markdown Body directly on Alabaster Canvas */}
+                {/* Soft, borderless rounded assistant reply surface (matches IMG_6426) */}
                 {msg.content && (
-                  <div className="duet-prose px-0.5">
+                  <div
+                    className="duet-prose rounded-[22px]"
+                    style={{
+                      background: "var(--bg-assistant-card)",
+                      padding: "14px 18px",
+                    }}
+                  >
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                   </div>
                 )}
@@ -548,12 +554,12 @@ export const FeedView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Floating Bottom Pill Composer (Screenshot 1) */}
+      {/* Floating Bottom Pill Composer (sleek, hugs mobile keyboard cleanly) */}
       <div
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3.5 pt-2 sm:px-6"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3 pt-4 sm:px-6"
         style={{
-          paddingBottom: "max(0.85rem, env(safe-area-inset-bottom))",
-          background: "linear-gradient(to top, var(--bg-canvas) 62%, transparent)",
+          paddingBottom: "max(10px, env(safe-area-inset-bottom))",
+          background: "linear-gradient(to top, var(--bg-canvas) 66%, transparent 100%)",
         }}
       >
         <div className="pointer-events-auto mx-auto max-w-2xl">
@@ -614,7 +620,7 @@ export const FeedView: React.FC<Props> = ({
           {/* Main Frosted Composer Pill */}
           <form
             onSubmit={(e) => void handleSubmit(e, "chat")}
-            className="duet-composer-pill relative flex items-end gap-1.5 rounded-[30px] p-1.5 pl-2.5"
+            className="duet-composer-pill relative flex min-h-[48px] items-end gap-1 rounded-[26px] px-1.5 py-1.5 pl-2"
           >
             {/* Floating "+" Attachment & Quick-Action Popover */}
             {menuOpen && (
@@ -709,18 +715,19 @@ export const FeedView: React.FC<Props> = ({
                 e.stopPropagation();
                 setMenuOpen((v) => !v);
               }}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
               style={{ color: "var(--text-primary)" }}
               title="Attach photos, files, or quick actions"
               aria-label="Add attachment or action"
             >
-              <Plus className={`h-5 w-5 transition-transform ${menuOpen ? "rotate-45" : ""}`} strokeWidth={2} />
+              <Plus className={`h-5 w-5 transition-transform ${menuOpen ? "rotate-45" : ""}`} strokeWidth={1.9} />
             </button>
 
-            {/* Center Text Input */}
+            {/* Center Text Input (no focus outline/box inside pill) */}
             <textarea
               ref={textareaRef}
               rows={1}
+              enterKeyHint="send"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onPaste={handlePaste}
@@ -731,7 +738,7 @@ export const FeedView: React.FC<Props> = ({
                 }
               }}
               placeholder={composerPlaceholder}
-              className="max-h-[140px] min-h-[40px] flex-1 resize-none bg-transparent py-2 text-base leading-6 outline-none sm:text-[15.5px]"
+              className="duet-composer-input max-h-[140px] min-h-[36px] flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-base leading-6 shadow-none outline-none focus:border-0 focus:shadow-none focus:ring-0 focus:outline-none sm:text-[15.5px]"
               style={{ color: "var(--text-primary)" }}
             />
 
@@ -740,7 +747,7 @@ export const FeedView: React.FC<Props> = ({
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-35"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-35"
               style={{
                 color: listening ? "var(--accent)" : "var(--text-primary)",
                 background: listening ? "var(--accent-soft)" : "transparent",
@@ -754,7 +761,7 @@ export const FeedView: React.FC<Props> = ({
               }
               aria-label="Voice dictation"
             >
-              {listening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" strokeWidth={1.85} />}
+              {listening ? <MicOff className="h-[19px] w-[19px]" /> : <Mic className="h-[19px] w-[19px]" strokeWidth={1.85} />}
             </button>
 
             {/* Right Solid Circular Action Button (Deep Plum-Charcoal Waveform when idle -> Plum Crazy Send when ready -> Stop when busy) */}
@@ -762,7 +769,7 @@ export const FeedView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => void onInterrupt()}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
                 style={{ background: "var(--accent)", color: "#FAF3E6" }}
                 title="Stop coordinator turn"
                 aria-label="Stop"
@@ -773,7 +780,7 @@ export const FeedView: React.FC<Props> = ({
               <button
                 type="submit"
                 disabled={!canSend}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
                 style={{
                   background: "var(--accent)",
                   color: "#FAF3E6",
@@ -784,14 +791,14 @@ export const FeedView: React.FC<Props> = ({
                 {hasUploading || sending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <ArrowUp className="h-5 w-5" strokeWidth={2.2} />
+                  <ArrowUp className="h-[19px] w-[19px]" strokeWidth={2.2} />
                 )}
               </button>
             ) : (
               <button
                 type="button"
                 onClick={toggleVoice}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
                 style={{
                   background: "var(--orb-bg)",
                   color: "var(--orb-fg)",
@@ -799,7 +806,7 @@ export const FeedView: React.FC<Props> = ({
                 title="Start voice mode"
                 aria-label="Voice mode"
               >
-                <WaveformIcon className="h-5 w-5" />
+                <WaveformIcon className="h-[19px] w-[19px]" />
               </button>
             )}
           </form>

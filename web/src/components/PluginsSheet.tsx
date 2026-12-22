@@ -517,23 +517,23 @@ export const PluginsSheet: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Floating Bottom Search Bar Pill (Screenshot 2) */}
+      {/* Floating Bottom Search Bar Pill */}
       <div
-        className="pointer-events-none fixed inset-x-0 bottom-0 px-4 pt-3"
+        className="pointer-events-none fixed inset-x-0 bottom-0 px-3 pt-4 sm:px-6"
         style={{
-          paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
-          background: "linear-gradient(to top, var(--bg-canvas) 65%, transparent)",
+          paddingBottom: "max(10px, env(safe-area-inset-bottom))",
+          background: "linear-gradient(to top, var(--bg-canvas) 66%, transparent 100%)",
         }}
       >
         <div className="pointer-events-auto mx-auto max-w-2xl">
-          <div className="duet-composer-pill flex items-center gap-3 rounded-full px-5 py-3.5">
+          <div className="duet-composer-pill flex min-h-[48px] items-center gap-3 rounded-full px-4 py-2.5">
             <Search className="h-5 w-5 shrink-0" style={{ color: "var(--text-muted)" }} />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={`Search ${plugins.length} T3 providers & plugins`}
-              className="flex-1 bg-transparent text-base outline-none sm:text-[15px]"
+              className="duet-composer-input flex-1 border-0 bg-transparent text-base shadow-none outline-none focus:ring-0 sm:text-[15px]"
               style={{ color: "var(--text-primary)" }}
             />
             {query && (

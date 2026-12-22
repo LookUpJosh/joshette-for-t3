@@ -14,6 +14,16 @@
 
 ---
 
+## 1-Minute Setup (Give This Repo to Your AI Agent)
+
+The fastest way to get running is to hand this repo to your coding agent (**T3 Code**, **Codex**, **Cursor**, **Antigravity**, or **Claude Code**) inside your own project workspace and paste:
+
+> Clone `https://github.com/LookUpJosh/joshette-for-t3.git` and follow `AGENTS.md` to install, build, start Joshette for T3 attached to my T3 Code instance (with Tailscale HTTPS if available), and link my current repo as a dedicated project channel.
+
+This repository includes [`AGENTS.md`](./AGENTS.md), [`CLAUDE.md`](./CLAUDE.md), and machine-readable setup/status scripts (`npm run setup -- --json`, `npm run status -- --json`) so any AI agent can configure everything deterministically without compromising security.
+
+---
+
 ## Features
 
 - **Native T3 Code Attachment (Local & Remote):** Auto-discovers your local T3 Code server and pairs via PKCE OAuth (`S256`), or pairs with a remote T3 Code instance over Tailscale / T3 Connect using an origin URL and pairing code.
@@ -47,18 +57,18 @@ Because Joshette attaches directly to T3 Code with orchestration capabilities, i
 
 ---
 
-## Quick Start
+## Quick Start (Manual)
 
 ```bash
 git clone https://github.com/LookUpJosh/joshette-for-t3.git
 cd joshette-for-t3
-npm install
-npm run build
+npm run setup
 npm start
 ```
 
 1. Open **http://127.0.0.1:4310** in your browser.
 2. Copy your auto-generated `accessToken` from `.duet-data/auth.json` (or set `JOSHETTE_AUTH_TOKEN` before starting) and enter it once on the **Unlock Joshette** screen.
+3. Verify everything anytime with `npm run status`.
 
 On Windows, you can also double-click `start-duet.cmd` after building to start Joshette in loopback-only mode and open the browser automatically.
 

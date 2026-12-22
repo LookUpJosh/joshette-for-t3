@@ -11,6 +11,8 @@
     "build": "npm run build:web && npm run build:server",
     "build:web": "vite build --config web/vite.config.ts",
     "build:server": "tsc -p server/tsconfig.json",
+    "setup": "node scripts/setup.mjs",
+    "status": "node scripts/status.mjs",
     "start": "node dist/server/index.js",
     "start:lan": "node dist/server/index.js --lan",
     "typecheck": "tsc -p server/tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit"

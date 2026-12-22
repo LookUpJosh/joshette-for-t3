@@ -8,14 +8,42 @@ export interface VoiceOption {
   gender: "female" | "male";
 }
 
-export const DEFAULT_VOICE_ID = "en-US-AvaMultilingualNeural";
+export const DEFAULT_VOICE_ID = "en-US-JennyNeural";
 
 export const VOICE_CATALOG: VoiceOption[] = [
+  {
+    id: "en-US-JennyNeural",
+    name: "Jenny",
+    accent: "US",
+    style: "Fast, crisp & natural (recommended)",
+    gender: "female",
+  },
+  {
+    id: "en-US-AriaNeural",
+    name: "Aria",
+    accent: "US",
+    style: "Fast, clear & articulate",
+    gender: "female",
+  },
+  {
+    id: "en-GB-SoniaNeural",
+    name: "Sonia",
+    accent: "UK",
+    style: "Fast, warm British",
+    gender: "female",
+  },
+  {
+    id: "en-US-GuyNeural",
+    name: "Guy",
+    accent: "US",
+    style: "Fast, calm & natural",
+    gender: "male",
+  },
   {
     id: "en-US-AvaMultilingualNeural",
     name: "Ava",
     accent: "US",
-    style: "Warm, natural & expressive",
+    style: "Warm & expressive (slower)",
     gender: "female",
   },
   {
@@ -24,34 +52,6 @@ export const VOICE_CATALOG: VoiceOption[] = [
     accent: "US",
     style: "Bright & conversational",
     gender: "female",
-  },
-  {
-    id: "en-US-JennyNeural",
-    name: "Jenny",
-    accent: "US",
-    style: "Crisp & upbeat assistant",
-    gender: "female",
-  },
-  {
-    id: "en-US-AriaNeural",
-    name: "Aria",
-    accent: "US",
-    style: "Clear & articulate",
-    gender: "female",
-  },
-  {
-    id: "en-GB-SoniaNeural",
-    name: "Sonia",
-    accent: "UK",
-    style: "Warm British",
-    gender: "female",
-  },
-  {
-    id: "en-US-AndrewMultilingualNeural",
-    name: "Andrew",
-    accent: "US",
-    style: "Calm, warm & steady",
-    gender: "male",
   },
   {
     id: "en-US-BrianMultilingualNeural",
@@ -170,6 +170,106 @@ function putCachedTts(key: string, value: { buffer: Buffer; mimeType: string }):
   }
 }
 
+// Persistent warm Edge TTS WebSocket pool keyed by voiceId so per-sentence synthesis
+// skips the ~1-2s TLS + WebSocket + speech.config handshake on every sentence.
+interface WarmEdgeEntry {
+  tts: MsEdgeTTS;
+  ready: Promise<void>;
+  lastUsedMs: number;
+}
+
+const warmEdgeClients = new Map<string, WarmEdgeEntry>();
+const WARM_TTL_MS = 45_000;
+
+function evictWarmClient(voice: string, expected?: MsEdgeTTS): void {
+  const existing = warmEdgeClients.get(voice);
+  if (!existing) return;
+  if (expected && existing.tts !== expected) return;
+  warmEdgeClients.delete(voice);
+  try {
+    existing.tts.close();
+  } catch {
+    // ignore
+  }
+}
+
+async function getWarmEdgeClient(voice: string): Promise<MsEdgeTTS> {
+  const now = Date.now();
+  const existing = warmEdgeClients.get(voice);
+  if (existing) {
+    if (now - existing.lastUsedMs < WARM_TTL_MS) {
+      existing.lastUsedMs = now;
+      await existing.ready;
+      return existing.tts;
+    }
+    evictWarmClient(voice, existing.tts);
+  }
+
+  // Keep pool compact (max 3 warm voice sockets)
+  while (warmEdgeClients.size >= 3) {
+    const oldestKey = warmEdgeClients.keys().next().value;
+    if (oldestKey) evictWarmClient(oldestKey);
+    else break;
+  }
+
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 8000, synthesisTimeoutMs: 18000 });
+  const ready = tts
+    .setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
+    .catch((err) => {
+      evictWarmClient(voice, tts);
+      throw err;
+    });
+  warmEdgeClients.set(voice, { tts, ready, lastUsedMs: now });
+  await ready;
+  return tts;
+}
+
+/**
+ * Pre-warm the Edge TTS WebSocket right when a voice turn starts so the socket is
+ * already open and handshaked before sentence 1 finishes generating.
+ */
+export function warmVoiceTts(voiceId?: string): void {
+  const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
+  if (openaiKey && (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai") {
+    return;
+  }
+  const voice = isValidVoiceId(voiceId) ? voiceId : DEFAULT_VOICE_ID;
+  void getWarmEdgeClient(voice).catch(() => {
+    // best-effort pre-warm; synthesizeSpeech handles retries
+  });
+}
+
+async function runEdgeTtsOnce(tts: MsEdgeTTS, cleanText: string, rateNum: number): Promise<Buffer> {
+  const { audioStream } = tts.toStream(escapeXml(cleanText), {
+    rate: formatRatePercent(rateNum),
+  });
+
+  const chunks: Buffer[] = [];
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Neural TTS timed out"));
+    }, 18_000);
+
+    audioStream.on("data", (chunk: Buffer | Uint8Array) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    audioStream.on("end", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    audioStream.on("error", (err: Error) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+
+  const buffer = Buffer.concat(chunks);
+  if (buffer.length === 0) {
+    throw new Error("Neural TTS returned empty audio stream");
+  }
+  return buffer;
+}
+
 export async function synthesizeSpeech(params: {
   text: string;
   voiceId?: string;
@@ -219,47 +319,23 @@ export async function synthesizeSpeech(params: {
     return out;
   }
 
-  // Default: free, studio-quality Microsoft Edge Neural TTS
-  const tts = new MsEdgeTTS();
-  try {
-    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(escapeXml(cleanText), {
-      rate: formatRatePercent(rateNum),
-    });
-
-    const chunks: Buffer[] = [];
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error("Neural TTS timed out"));
-      }, 20_000);
-
-      audioStream.on("data", (chunk: Buffer | Uint8Array) => {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      });
-      audioStream.on("end", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      audioStream.on("error", (err: Error) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
-
-    const buffer = Buffer.concat(chunks);
-    if (buffer.length === 0) {
-      throw new Error("Neural TTS returned empty audio stream");
-    }
-    const out = { buffer, mimeType: "audio/mpeg" };
-    putCachedTts(cacheKey, out);
-    return out;
-  } finally {
+  // Default: free, studio-quality Microsoft Edge Neural TTS over a warm persistent WebSocket
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let tts: MsEdgeTTS | undefined;
     try {
-      tts.close();
-    } catch {
-      // ignore socket cleanup errors
+      tts = await getWarmEdgeClient(voice);
+      const buffer = await runEdgeTtsOnce(tts, cleanText, rateNum);
+      const out = { buffer, mimeType: "audio/mpeg" };
+      putCachedTts(cacheKey, out);
+      return out;
+    } catch (err) {
+      lastErr = err;
+      if (tts) evictWarmClient(voice, tts);
+      else evictWarmClient(voice);
     }
   }
+  throw lastErr instanceof Error ? lastErr : new Error("Neural TTS failed");
 }
 
 /**

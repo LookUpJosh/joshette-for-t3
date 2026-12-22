@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { DuetStore, uid } from "../store/db.js";
 import { T3McpClient } from "../t3/mcpClient.js";
 import { autoConnectLocalT3, connectRemoteT3, type T3McpAccessLevel } from "../t3/oauth.js";
+import { prepareTextForSpeech, warmVoiceTts } from "../voice.js";
 import type {
   DuetApprovalAction,
   DuetAttachment,
@@ -26,8 +27,16 @@ import type {
 const TERMINAL_STATUSES = new Set(["idle", "completed", "failed", "cancelled", "interrupted", "error"]);
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
 
+export interface VoiceSentencePayload {
+  messageId: string;
+  channelId: string;
+  seq: number;
+  text: string;
+  final: boolean;
+}
+
 export interface SseEvent {
-  type: "snapshot" | "message" | "toast" | "heartbeat";
+  type: "snapshot" | "message" | "toast" | "heartbeat" | "voice_sentence";
   payload: unknown;
 }
 
@@ -880,6 +889,11 @@ export class DuetService {
           : "";
 
       const isVoice = params.source === "voice";
+      if (isVoice) {
+        // Pre-warm the persistent Edge TTS WebSocket while T3 generates sentence 1
+        warmVoiceTts(this.store.getState().settings.voiceId);
+      }
+
       const promptBody =
         params.content ||
         (userAttachments?.length
@@ -899,17 +913,62 @@ export class DuetService {
       }
       const sentRunId = typeof sendRes.runId === "string" && sendRes.runId ? sendRes.runId : null;
 
+      // Live incremental sentence streamer for voice turns
+      let voiceSpokenOffset = 0;
+      let voiceSeq = 0;
+      let voiceStreamClosed = false;
+      let lastVoiceRawText = "";
+      const emittedVoiceChunks: string[] = [];
+
+      const emitVoiceSentence = (text: string, isFinal: boolean) => {
+        if (!isVoice || voiceStreamClosed) return;
+        const clean = text ? prepareTextForSpeech(text) : "";
+        if (!clean && !isFinal) return;
+        if (clean) emittedVoiceChunks.push(clean);
+        if (isFinal) voiceStreamClosed = true;
+        this.emit({
+          type: "voice_sentence",
+          payload: {
+            messageId: assistantMsg.id,
+            channelId,
+            seq: voiceSeq++,
+            text: clean,
+            final: isFinal,
+          } satisfies VoiceSentencePayload,
+        });
+      };
+
+      const pumpVoiceSentences = (rawLiveText: string) => {
+        if (!isVoice || voiceStreamClosed || !rawLiveText) return;
+        const streamable = getStreamableVoicePrefix(rawLiveText);
+        if (streamable.length <= voiceSpokenOffset) return;
+        // If T3 rewrote the prefix unexpectedly, clamp safely rather than re-speaking
+        if (lastVoiceRawText && !streamable.startsWith(lastVoiceRawText.slice(0, Math.min(voiceSpokenOffset, 40)))) {
+          voiceSpokenOffset = Math.min(voiceSpokenOffset, streamable.length);
+        }
+        lastVoiceRawText = streamable;
+
+        while (true) {
+          const next = extractNextStreamableVoiceChunk(streamable, voiceSpokenOffset, voiceSeq === 0);
+          if (!next) break;
+          voiceSpokenOffset = next.nextOffset;
+          emitVoiceSentence(next.chunk, false);
+        }
+      };
+
       // Stream progress by paging from baselineMaxPos all the way to the tail until terminal state
       let finalText = "";
       let activities: DuetToolActivity[] = [{ id: uid("act"), label: "Thinking…", status: "running" }];
       let sawRunning = false;
       let pollCount = 0;
+      let lastPreviewText = "";
+      let lastActivitySig = "";
       const startedAt = Date.now();
       const maxWaitMs = 5 * 60 * 1000;
-      const pollMs = isVoice ? 220 : 1100;
+      const pollMs = isVoice ? 100 : 1100;
 
       while (Date.now() - startedAt < maxWaitMs) {
-        await sleep(pollCount === 0 && isVoice ? 120 : pollMs);
+        await sleep(pollCount === 0 && isVoice ? 80 : pollMs);
         pollCount += 1;
         const snap = await this.client.readThreadFromPosition(coordId, {
           view: "activity",
@@ -930,17 +989,28 @@ export class DuetService {
 
         const extracted = extractAssistantAndActivities(scopedItems);
         if (extracted.activities.length > 0) activities = extracted.activities;
-        if (extracted.assistantText) finalText = extracted.assistantText;
+        if (extracted.assistantText) {
+          finalText = extracted.assistantText;
+          if (isVoice) {
+            pumpVoiceSentences(finalText);
+          }
+        }
 
         const status = snap.thread.status.toLowerCase();
         if (RUNNING_STATUSES.has(status)) sawRunning = true;
 
-        this.store.updateMessage(channelId, assistantMsg.id, {
-          content: stripStructuredBlocksForPreview(finalText),
-          activities,
-          streaming: true,
-        });
-        this.emitSnapshot();
+        const preview = stripStructuredBlocksForPreview(finalText);
+        const actSig = activities.map((a) => `${a.id}:${a.status}:${a.label}`).join("|");
+        if (preview !== lastPreviewText || actSig !== lastActivitySig) {
+          lastPreviewText = preview;
+          lastActivitySig = actSig;
+          this.store.updateMessage(channelId, assistantMsg.id, {
+            content: preview,
+            activities,
+            streaming: true,
+          });
+          this.emitSnapshot();
+        }
 
         const isTerminal = TERMINAL_STATUSES.has(status);
         if (isTerminal && (sawRunning || finalText.length > 0 || Date.now() - startedAt > 5000)) {
@@ -965,21 +1035,47 @@ export class DuetService {
       // Pure emoji reaction acknowledgment (e.g. only ```duet-react with no text/cards):
       // remove the placeholder assistant bubble so it renders cleanly like IMG_6433!
       if (parsed.reactions.length > 0 && !parsed.cleanText && parsed.cards.length === 0) {
+        if (isVoice) emitVoiceSentence("", true);
         this.store.removeMessage(channelId, assistantMsg.id);
         this.emitSnapshot();
         void this.syncFromT3(false).catch(() => {});
         return userMsg ?? assistantMsg;
       }
 
+      const finalCleanContent =
+        parsed.cleanText || (parsed.cards.length > 0 ? "Prepared the following update:" : "Done.");
+
+      // Flush any remaining unspoken sentences/tail cleanly with zero duplication
+      if (isVoice && !voiceStreamClosed) {
+        const remainingRaw = computeRemainingUnspokenTail(finalCleanContent, voiceSpokenOffset, emittedVoiceChunks);
+        // If multiple sentences arrived all at once at completion, still stream sentence-by-sentence
+        let tailOffset = 0;
+        while (remainingRaw && tailOffset < remainingRaw.length) {
+          const next = extractNextStreamableVoiceChunk(remainingRaw, tailOffset, voiceSeq === 0);
+          if (!next) break;
+          tailOffset = next.nextOffset;
+          const tailLeft = remainingRaw.slice(tailOffset).trim();
+          if (!tailLeft) {
+            emitVoiceSentence(next.chunk, true);
+            break;
+          }
+          emitVoiceSentence(next.chunk, false);
+        }
+        if (!voiceStreamClosed) {
+          const leftover = remainingRaw ? remainingRaw.slice(tailOffset).trim() : "";
+          emitVoiceSentence(leftover, true);
+        }
+      }
+
       const doneActivities = activities.map((a) => ({ ...a, status: "done" as const }));
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
-        content: parsed.cleanText || (parsed.cards.length > 0 ? "Prepared the following update:" : "Done."),
+        content: finalCleanContent,
         activities: doneActivities,
         cards: parsed.cards.length > 0 ? parsed.cards : undefined,
         streaming: false,
       });
 
-      // Emit final reply immediately so live voice TTS begins with zero sync delay
+      // Emit final reply immediately so chat feed updates cleanly with zero sync delay
       this.emitSnapshot();
       if (isVoice) {
         void this.syncFromT3(false).catch(() => {});
@@ -990,6 +1086,18 @@ export class DuetService {
       return updated ?? assistantMsg;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (params.source === "voice") {
+        this.emit({
+          type: "voice_sentence",
+          payload: {
+            messageId: assistantMsg.id,
+            channelId,
+            seq: 9999,
+            text: "",
+            final: true,
+          } satisfies VoiceSentencePayload,
+        });
+      }
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
         content: `I hit an issue talking to the T3 Code Coordinator Thread:\n\n> ${errMsg}`,
         streaming: false,
@@ -1613,3 +1721,141 @@ function stripStructuredBlocksForPreview(text: string): string {
     .replace(/```duet-(artifact|approval|memory)[\s\S]*?(```|$)/g, "\n_Drafting structured card…_\n")
     .trim();
 }
+
+const STREAM_ABBREVIATIONS = new Set([
+  "mr",
+  "mrs",
+  "ms",
+  "dr",
+  "prof",
+  "sr",
+  "jr",
+  "st",
+  "vs",
+  "etc",
+  "e.g",
+  "i.e",
+  "fig",
+  "no",
+]);
+
+/**
+ * Remove completed fenced/structured blocks and stop before any unclosed ``` fence
+ * so raw JSON or code is never emitted into live spoken TTS.
+ */
+function getStreamableVoicePrefix(raw: string): string {
+  let text = raw.replace(/```[\s\S]*?```/g, " ");
+  const unclosedFence = text.indexOf("```");
+  if (unclosedFence >= 0) {
+    text = text.slice(0, unclosedFence);
+  }
+  return text;
+}
+
+/**
+ * Extract the next complete sentence (or first clause >= 45 chars at a strong pause
+ * when nothing has been spoken yet) starting from `offset`.
+ */
+function extractNextStreamableVoiceChunk(
+  text: string,
+  offset: number,
+  isFirstChunk: boolean,
+): { chunk: string; nextOffset: number } | null {
+  let start = offset;
+  while (start < text.length && /\s/.test(text[start])) start++;
+  if (start >= text.length) return null;
+
+  const remaining = text.slice(start);
+
+  // 1. Scan for sentence-ending punctuation (. ! ?) followed by whitespace/newline, or a newline
+  for (let i = 0; i < remaining.length; i++) {
+    const ch = remaining[i];
+
+    if (ch === "\n") {
+      const candidate = remaining.slice(0, i).trim();
+      if (candidate.length >= 2) {
+        return { chunk: candidate, nextOffset: start + i + 1 };
+      }
+      continue;
+    }
+
+    if (ch === "." || ch === "!" || ch === "?") {
+      const nextCh = remaining[i + 1];
+      // Require whitespace/newline after punctuation so we don't split inside a streaming token or decimal/URL
+      if (nextCh === undefined || !/[\s"')\]]/.test(nextCh)) continue;
+
+      if (ch === ".") {
+        // Avoid splitting on decimals (e.g. 3.5) or ellipsis (...)
+        const prevCh = i > 0 ? remaining[i - 1] : "";
+        if (/\d/.test(prevCh) && nextCh && /\d/.test(nextCh)) continue;
+        if (prevCh === "." || nextCh === ".") continue;
+
+        // Avoid splitting on common abbreviations (Mr., Dr., e.g., etc.)
+        const before = remaining.slice(Math.max(0, i - 6), i);
+        const wordMatch = before.match(/([a-zA-Z.]+)$/);
+        if (wordMatch && STREAM_ABBREVIATIONS.has(wordMatch[1].toLowerCase())) continue;
+      }
+
+      // Consume any closing quote/paren right after punctuation
+      let endIdx = i + 1;
+      while (endIdx < remaining.length && /["')\]]/.test(remaining[endIdx])) endIdx++;
+      const candidate = remaining.slice(0, endIdx).trim();
+      if (candidate.length >= 2) {
+        return { chunk: candidate, nextOffset: start + endIdx };
+      }
+    }
+  }
+
+  // 2. If nothing has been spoken yet and the opening sentence is long (>= 45 chars),
+  // split at the first strong clause pause so voice starts immediately!
+  if (isFirstChunk && remaining.length >= 45) {
+    const clauseMatch = remaining.slice(32).match(/(?:,\s+|;\s+|:\s+|\s+—\s+|\s+-\s+)/);
+    if (clauseMatch && typeof clauseMatch.index === "number") {
+      const cut = 32 + clauseMatch.index + clauseMatch[0].length;
+      const candidate = remaining.slice(0, cut).trim();
+      if (candidate.length >= 30) {
+        return { chunk: candidate, nextOffset: start + cut };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Compute the unspoken tail of the finalized reply without ever duplicating sentences
+ * that were already streamed during generation.
+ */
+function computeRemainingUnspokenTail(
+  finalCleanContent: string,
+  spokenOffset: number,
+  emittedChunks: string[],
+): string {
+  if (!finalCleanContent.trim()) return "";
+  if (emittedChunks.length === 0) return finalCleanContent.trim();
+
+  // Fast path: offset-based slice when finalCleanContent aligns with streamed prefix
+  if (spokenOffset > 0 && spokenOffset <= finalCleanContent.length) {
+    const byOffset = finalCleanContent.slice(spokenOffset).trim();
+    const lastEmitted = emittedChunks[emittedChunks.length - 1];
+    // Verify the offset slice doesn't start by repeating the last emitted chunk
+    const normalizedByOffset = prepareTextForSpeech(byOffset).toLowerCase();
+    const normalizedLast = lastEmitted.toLowerCase();
+    if (!normalizedLast || !normalizedByOffset.startsWith(normalizedLast)) {
+      return byOffset;
+    }
+  }
+
+  // Fallback: locate the end of the last emitted chunk inside the sanitized final text
+  const sanitizedFinal = prepareTextForSpeech(finalCleanContent);
+  const lastEmitted = emittedChunks[emittedChunks.length - 1];
+  if (lastEmitted) {
+    const idx = sanitizedFinal.toLowerCase().lastIndexOf(lastEmitted.toLowerCase());
+    if (idx >= 0) {
+      return sanitizedFinal.slice(idx + lastEmitted.length).trim();
+    }
+  }
+
+  return "";
+}
+

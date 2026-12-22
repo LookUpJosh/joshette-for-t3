@@ -51,13 +51,68 @@ export function splitIntoSpeechChunks(raw: string): string[] {
   return chunks.slice(0, 16);
 }
 
+export interface VoiceSentenceEvent {
+  messageId: string;
+  channelId: string;
+  seq: number;
+  text: string;
+  final: boolean;
+}
+
+type VoiceSentenceListener = (ev: VoiceSentenceEvent) => void;
+const voiceSentenceListeners = new Set<VoiceSentenceListener>();
+
+export function emitVoiceSentenceEvent(ev: VoiceSentenceEvent): void {
+  for (const fn of voiceSentenceListeners) {
+    try {
+      fn(ev);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeVoiceSentence(fn: VoiceSentenceListener): () => void {
+  voiceSentenceListeners.add(fn);
+  return () => {
+    voiceSentenceListeners.delete(fn);
+  };
+}
+
+interface StreamSlot {
+  text: string;
+  decodedPromise: Promise<AudioBuffer> | null;
+}
+
+interface ActiveStreamSession {
+  id: string;
+  token: number;
+  ctx: AudioContext;
+  voiceId?: string;
+  rate: number;
+  signal: AbortSignal;
+  slots: Map<number, StreamSlot>;
+  orderedTexts: Map<number, string>;
+  finalSeq: number | null;
+  notify: (() => void) | null;
+  opts: {
+    onStart?: () => void;
+    onEnd?: () => void;
+    onError?: (message: string) => void;
+    onBlocked?: (fullTextSoFar: string) => void;
+    onLevel?: (level: number) => void;
+    onChunk?: (chunk: string) => void;
+  };
+}
+
 /**
  * Web Audio API neural voice player built specifically for rock-solid
  * iOS Safari & desktop playback:
  * - Single shared AudioContext unlocked synchronously on user gesture
  *   (survives across SpeechRecognition turns and long model waits!)
+ * - True streaming sentence queue: prefetches & decodes sentences in parallel
+ *   the instant each SSE `voice_sentence` arrives while preserving strict sequential order
  * - Real-time AnalyserNode amplitude feedback for organic orb pulsing
- * - Pipelined sentence pre-fetching for gapless speech
  * - Subtle synthesized earcon chimes for listening/sending transitions
  * - Zero silent hangs (never relies on broken async iOS speechSynthesis)
  */
@@ -65,6 +120,7 @@ export class JoshetteVoicePlayer {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private activeSource: AudioBufferSourceNode | null = null;
+  private activeStream: ActiveStreamSession | null = null;
   private levelRaf: number | null = null;
   private abortCtrl: AbortController | null = null;
   private runToken = 0;
@@ -151,6 +207,12 @@ export class JoshetteVoicePlayer {
     this.runToken += 1;
     this.speaking = false;
     this.stopLevelPump();
+    if (this.activeStream) {
+      const wake = this.activeStream.notify;
+      this.activeStream.notify = null;
+      this.activeStream = null;
+      wake?.();
+    }
     if (this.abortCtrl) {
       this.abortCtrl.abort();
       this.abortCtrl = null;
@@ -361,6 +423,184 @@ export class JoshetteVoicePlayer {
         opts?.onLevel?.(0);
         if (!blocked) {
           opts?.onEnd?.();
+        }
+      }
+    }
+  }
+
+  /**
+   * Start a true streaming TTS playback session for a live assistant reply.
+   * Each sentence pushed via `pushStreamSentence` immediately starts fetching & decoding
+   * TTS in parallel while playing strictly sequentially through the unlocked AudioContext.
+   */
+  beginStream(
+    streamId: string,
+    opts?: {
+      voiceId?: string;
+      rate?: number;
+      onStart?: () => void;
+      onEnd?: () => void;
+      onError?: (message: string) => void;
+      onBlocked?: (fullTextSoFar: string) => void;
+      onLevel?: (level: number) => void;
+      onChunk?: (chunk: string) => void;
+    },
+  ): boolean {
+    this.stop();
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      opts?.onError?.("Audio playback is not available in this browser.");
+      opts?.onEnd?.();
+      return false;
+    }
+
+    const token = this.runToken;
+    this.speaking = true;
+    this.abortCtrl = new AbortController();
+    const session: ActiveStreamSession = {
+      id: streamId,
+      token,
+      ctx,
+      voiceId: opts?.voiceId,
+      rate: opts?.rate ?? 1.04,
+      signal: this.abortCtrl.signal,
+      slots: new Map(),
+      orderedTexts: new Map(),
+      finalSeq: null,
+      notify: null,
+      opts: {
+        onStart: opts?.onStart,
+        onEnd: opts?.onEnd,
+        onError: opts?.onError,
+        onBlocked: opts?.onBlocked,
+        onLevel: opts?.onLevel,
+        onChunk: opts?.onChunk,
+      },
+    };
+    this.activeStream = session;
+    void this.runStreamConsumer(session);
+    return true;
+  }
+
+  pushStreamSentence(streamId: string, seq: number, text: string, isFinal: boolean): void {
+    const session = this.activeStream;
+    if (!session || session.id !== streamId || this.runToken !== session.token) return;
+
+    const clean = text.trim();
+    if (clean && !session.slots.has(seq)) {
+      session.orderedTexts.set(seq, clean);
+      // Immediately start fetching & decoding TTS in parallel (zero wait for prior sentence!)
+      const decodedPromise = api
+        .voiceSpeak(clean, {
+          voiceId: session.voiceId,
+          rate: session.rate,
+          signal: session.signal,
+        })
+        .then((buf) => {
+          if (this.runToken !== session.token) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+          return this.decodeAudio(session.ctx, buf);
+        });
+      decodedPromise.catch(() => {});
+      session.slots.set(seq, { text: clean, decodedPromise });
+    } else if (!session.slots.has(seq)) {
+      session.slots.set(seq, { text: "", decodedPromise: null });
+    }
+
+    if (isFinal) {
+      session.finalSeq = seq;
+    }
+
+    const wake = session.notify;
+    session.notify = null;
+    wake?.();
+  }
+
+  private async runStreamConsumer(session: ActiveStreamSession): Promise<void> {
+    const { token, ctx, opts } = session;
+    let nextSeq = 0;
+    let started = false;
+    let blocked = false;
+
+    const waitForUpdate = () =>
+      new Promise<void>((resolve) => {
+        if (this.runToken !== token || this.activeStream !== session) {
+          resolve();
+          return;
+        }
+        session.notify = resolve;
+      });
+
+    const getOrderedFullText = () =>
+      [...session.orderedTexts.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, t]) => t)
+        .join(" ")
+        .trim();
+
+    try {
+      while (this.runToken === token && this.activeStream === session) {
+        if (!session.slots.has(nextSeq)) {
+          if (session.finalSeq !== null) {
+            // Find next higher seq if any (handles non-contiguous terminal seq on errors)
+            const remainingSeqs = [...session.slots.keys()].filter((k) => k >= nextSeq).sort((a, b) => a - b);
+            if (remainingSeqs.length === 0 || nextSeq > session.finalSeq) {
+              break;
+            }
+            nextSeq = remainingSeqs[0];
+          } else {
+            await waitForUpdate();
+            continue;
+          }
+        }
+
+        const slot = session.slots.get(nextSeq);
+        session.slots.delete(nextSeq);
+        nextSeq += 1;
+
+        if (!slot || !slot.decodedPromise) {
+          if (session.finalSeq !== null && nextSeq > session.finalSeq) break;
+          continue;
+        }
+
+        const decoded = await slot.decodedPromise;
+        if (this.runToken !== token || this.activeStream !== session) break;
+
+        if ((ctx.state as AudioContextState) !== "running") {
+          await ctx.resume().catch(() => {});
+        }
+        if ((ctx.state as AudioContextState) !== "running") {
+          blocked = true;
+          opts.onBlocked?.(getOrderedFullText());
+          return;
+        }
+
+        if (!started) {
+          started = true;
+          opts.onStart?.();
+        }
+        opts.onChunk?.(slot.text);
+        await this.playBuffer(ctx, decoded, token, opts.onLevel);
+
+        if (session.finalSeq !== null && nextSeq > session.finalSeq) {
+          break;
+        }
+      }
+    } catch (err) {
+      if (this.runToken === token && !(err instanceof DOMException && err.name === "AbortError")) {
+        opts.onError?.(err instanceof Error ? err.message : "Could not play voice audio.");
+      }
+    } finally {
+      if (this.runToken === token) {
+        if (this.activeStream === session) {
+          this.activeStream = null;
+        }
+        this.speaking = false;
+        this.stopLevelPump();
+        opts.onLevel?.(0);
+        if (!blocked) {
+          opts.onEnd?.();
         }
       }
     }

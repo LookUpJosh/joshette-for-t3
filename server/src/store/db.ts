@@ -56,7 +56,7 @@ function createDefaultState(): PersistedDuetState {
       notifyOnSessionError: true,
       notifyOnNeedsInput: true,
       autoApproveReadOnly: true,
-      voiceId: "en-US-AvaMultilingualNeural",
+      voiceId: "en-US-JennyNeural",
       voiceRate: 1.04,
       voiceAutoListen: true,
     },

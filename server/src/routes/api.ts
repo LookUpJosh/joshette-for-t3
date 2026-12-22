@@ -777,35 +777,35 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     res.json(getVoiceConfig());
   });
 
-  router.post(
-    "/voice/speak",
-    wrap(async (req, res) => {
-      const { text, voiceId, rate } = (req.body ?? {}) as {
-        text?: unknown;
-        voiceId?: unknown;
-        rate?: unknown;
-      };
-      if (typeof text !== "string" || !text.trim()) {
-        res.status(400).json({ error: "Text is required" });
-        return;
-      }
-      const settings = duet.getSnapshot().settings;
-      const chosenVoice = typeof voiceId === "string" && isValidVoiceId(voiceId) ? voiceId : settings.voiceId;
-      const chosenRate =
-        typeof rate === "number" && Number.isFinite(rate) ? rate : settings.voiceRate ?? 1.04;
+  const handleVoiceTts = wrap(async (req, res) => {
+    const { text, voiceId, rate } = (req.body ?? {}) as {
+      text?: unknown;
+      voiceId?: unknown;
+      rate?: unknown;
+    };
+    if (typeof text !== "string" || !text.trim()) {
+      res.status(400).json({ error: "Text is required" });
+      return;
+    }
+    const settings = duet.getSnapshot().settings;
+    const chosenVoice = typeof voiceId === "string" && isValidVoiceId(voiceId) ? voiceId : settings.voiceId;
+    const chosenRate =
+      typeof rate === "number" && Number.isFinite(rate) ? rate : settings.voiceRate ?? 1.04;
 
-      const { buffer, mimeType } = await synthesizeSpeech({
-        text: text.slice(0, 3000),
-        voiceId: chosenVoice,
-        rate: chosenRate,
-      });
+    const { buffer, mimeType } = await synthesizeSpeech({
+      text: text.slice(0, 3000),
+      voiceId: chosenVoice,
+      rate: chosenRate,
+    });
 
-      res.setHeader("Content-Type", mimeType);
-      res.setHeader("Content-Length", String(buffer.length));
-      res.setHeader("Cache-Control", "no-store");
-      res.send(buffer);
-    }),
-  );
+    res.setHeader("Content-Type", mimeType);
+    res.setHeader("Content-Length", String(buffer.length));
+    res.setHeader("Cache-Control", "no-store");
+    res.send(buffer);
+  });
+
+  router.post("/voice/speak", handleVoiceTts);
+  router.post("/voice/tts", handleVoiceTts);
 
   router.post(
     "/voice/transcribe",

@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { DuetChannel, DuetMessage, DuetSettings } from "../../../server/src/types";
 import { api } from "../api";
-import { sharedVoicePlayer } from "../voiceAudio";
+import { sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
 import { DuetEmblem } from "./DuetEmblem";
 
 interface VoiceOption {
@@ -48,12 +48,12 @@ interface Props {
 }
 
 const FALLBACK_VOICES: VoiceOption[] = [
-  { id: "en-US-AvaMultilingualNeural", name: "Ava", accent: "US", style: "Warm, natural & expressive", gender: "female" },
+  { id: "en-US-JennyNeural", name: "Jenny", accent: "US", style: "Fast, crisp & natural (recommended)", gender: "female" },
+  { id: "en-US-AriaNeural", name: "Aria", accent: "US", style: "Fast, clear & articulate", gender: "female" },
+  { id: "en-GB-SoniaNeural", name: "Sonia", accent: "UK", style: "Fast, warm British", gender: "female" },
+  { id: "en-US-GuyNeural", name: "Guy", accent: "US", style: "Fast, calm & natural", gender: "male" },
+  { id: "en-US-AvaMultilingualNeural", name: "Ava", accent: "US", style: "Warm & expressive (slower)", gender: "female" },
   { id: "en-US-EmmaMultilingualNeural", name: "Emma", accent: "US", style: "Bright & conversational", gender: "female" },
-  { id: "en-US-JennyNeural", name: "Jenny", accent: "US", style: "Crisp & upbeat assistant", gender: "female" },
-  { id: "en-US-AriaNeural", name: "Aria", accent: "US", style: "Clear & articulate", gender: "female" },
-  { id: "en-GB-SoniaNeural", name: "Sonia", accent: "UK", style: "Warm British", gender: "female" },
-  { id: "en-US-AndrewMultilingualNeural", name: "Andrew", accent: "US", style: "Calm, warm & steady", gender: "male" },
   { id: "en-US-BrianMultilingualNeural", name: "Brian", accent: "US", style: "Deep & reassuring", gender: "male" },
 ];
 
@@ -148,7 +148,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const [audioLevel, setAudioLevel] = useState(0);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
 
-  const selectedVoiceId = settings.voiceId || "en-US-AvaMultilingualNeural";
+  const selectedVoiceId = settings.voiceId || "en-US-JennyNeural";
   const selectedRate = settings.voiceRate ?? 1.04;
   const autoListen = settings.voiceAutoListen ?? true;
 
@@ -170,6 +170,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   voiceIdRef.current = selectedVoiceId;
   const voiceRateRef = useRef(selectedRate);
   voiceRateRef.current = selectedRate;
+  const channelIdRef = useRef(channel.id);
+  channelIdRef.current = channel.id;
 
   const recognitionRef = useRef<any>(null);
   const transcriptRef = useRef("");
@@ -178,6 +180,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const emptyRestartsRef = useRef(0);
   const submittingRef = useRef(false);
   const waitingForReplyRef = useRef(false);
+  const activeStreamMessageIdRef = useRef<string | null>(null);
+  const blockedStreamMessageIdRef = useRef<string | null>(null);
   const baselineVoiceAssistantIdRef = useRef<string | null>(null);
   const spokenMessageIdsRef = useRef<Set<string>>(new Set());
   const blockedReplyTextRef = useRef<string | null>(null);
@@ -329,6 +333,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         .reverse()
         .find((m) => m.role === "assistant" && m.source === "voice");
       baselineVoiceAssistantIdRef.current = lastVoiceAssistant?.id ?? null;
+      activeStreamMessageIdRef.current = null;
+      blockedStreamMessageIdRef.current = null;
       waitingForReplyRef.current = true;
 
       try {
@@ -563,6 +569,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       setError(null);
       setSpokenCaption("");
       blockedReplyTextRef.current = null;
+      blockedStreamMessageIdRef.current = null;
+      activeStreamMessageIdRef.current = null;
       waitingForReplyRef.current = false;
       submittingRef.current = false;
       emptyRestartsRef.current = 0;
@@ -572,6 +580,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       startListening(true);
     } else {
       waitingForReplyRef.current = false;
+      activeStreamMessageIdRef.current = null;
+      blockedStreamMessageIdRef.current = null;
       submittingRef.current = false;
       blockedReplyTextRef.current = null;
       stopAllCapture();
@@ -589,9 +599,120 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     };
   }, [stopAllCapture]);
 
-  // Watch strictly for Joshette's new VOICE assistant reply (ignores proactive messages)
+  // True streaming TTS: start prefetching & playing sentence 1 the instant SSE emits `voice_sentence`,
+  // while the coordinator is still generating sentences 2, 3, ...
+  useEffect(() => {
+    if (!open) return;
+    return subscribeVoiceSentence((ev) => {
+      if (!openRef.current) return;
+      if (ev.channelId !== channelIdRef.current) return;
+
+      // If Safari suspended AudioContext mid-stream, keep appending any remaining sentences for tap-to-play
+      if (
+        phaseRef.current === "tap_to_play" &&
+        blockedStreamMessageIdRef.current === ev.messageId
+      ) {
+        if (ev.text.trim()) {
+          blockedReplyTextRef.current = blockedReplyTextRef.current
+            ? `${blockedReplyTextRef.current} ${ev.text.trim()}`
+            : ev.text.trim();
+        }
+        return;
+      }
+
+      // Route subsequent sentences of the active live stream immediately into parallel prefetch queue
+      if (activeStreamMessageIdRef.current === ev.messageId) {
+        sharedVoicePlayer.pushStreamSentence(ev.messageId, ev.seq, ev.text, ev.final);
+        return;
+      }
+
+      // Claim the first sentence of a brand-new reply we're waiting on
+      if (!waitingForReplyRef.current) return;
+      if (ev.messageId === baselineVoiceAssistantIdRef.current) return;
+      if (spokenMessageIdsRef.current.has(ev.messageId)) return;
+
+      spokenMessageIdsRef.current.add(ev.messageId);
+
+      // Empty terminal flush (e.g. reaction-only or interrupted before any text)
+      if (ev.final && !ev.text.trim()) {
+        waitingForReplyRef.current = false;
+        activeStreamMessageIdRef.current = null;
+        if (autoListenRef.current) {
+          startListening(!isIOS);
+        } else {
+          setPhase("muted");
+        }
+        return;
+      }
+
+      activeStreamMessageIdRef.current = ev.messageId;
+      blockedStreamMessageIdRef.current = null;
+      blockedReplyTextRef.current = null;
+      setError(null);
+      setSpokenCaption("");
+
+      const startedStream = sharedVoicePlayer.beginStream(ev.messageId, {
+        voiceId: voiceIdRef.current,
+        rate: voiceRateRef.current,
+        onStart: () => {
+          if (!openRef.current) return;
+          setPhase("speaking");
+        },
+        onLevel: (lvl) => {
+          if (!openRef.current) return;
+          setAudioLevel(lvl);
+        },
+        onChunk: (chunk) => {
+          if (!openRef.current) return;
+          setSpokenCaption(chunk);
+        },
+        onBlocked: (fullTextSoFar) => {
+          if (!openRef.current) return;
+          activeStreamMessageIdRef.current = null;
+          waitingForReplyRef.current = false;
+          blockedStreamMessageIdRef.current = ev.messageId;
+          blockedReplyTextRef.current = fullTextSoFar || ev.text;
+          setPhase("tap_to_play");
+        },
+        onError: (msg) => {
+          if (!openRef.current) return;
+          setError(msg);
+        },
+        onEnd: () => {
+          if (!openRef.current) return;
+          if (phaseRef.current === "tap_to_play") return;
+          activeStreamMessageIdRef.current = null;
+          waitingForReplyRef.current = false;
+          setAudioLevel(0);
+          setSpokenCaption("");
+          if (autoListenRef.current) {
+            restartTimerRef.current = window.setTimeout(
+              () => {
+                if (openRef.current && (phaseRef.current === "speaking" || phaseRef.current === "thinking")) {
+                  startListening(!isIOS);
+                }
+              },
+              isIOS ? 450 : 240,
+            );
+          } else {
+            setPhase("muted");
+          }
+        },
+      });
+
+      if (startedStream) {
+        sharedVoicePlayer.pushStreamSentence(ev.messageId, ev.seq, ev.text, ev.final);
+      } else {
+        activeStreamMessageIdRef.current = null;
+        waitingForReplyRef.current = false;
+      }
+    });
+  }, [open, startListening]);
+
+  // Fallback watcher: only fires if a voice reply completed without emitting live `voice_sentence` events
   useEffect(() => {
     if (!open || !waitingForReplyRef.current) return;
+    if (activeStreamMessageIdRef.current) return;
 
     const latestVoiceAssistant = [...messages]
       .reverse()
@@ -637,6 +758,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
     if (phase === "tap_to_play" && blockedReplyTextRef.current) {
       const text = blockedReplyTextRef.current;
+      blockedStreamMessageIdRef.current = null;
       speakReply(text, () => {
         if (!openRef.current) return;
         if (autoListenRef.current) {
@@ -651,6 +773,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
 
     if (phase === "speaking") {
+      activeStreamMessageIdRef.current = null;
+      waitingForReplyRef.current = false;
       sharedVoicePlayer.stop();
       emptyRestartsRef.current = 0;
       startListening(true);
@@ -690,7 +814,9 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     sharedVoicePlayer.unlock();
 
     if (phase === "thinking") {
+      activeStreamMessageIdRef.current = null;
       waitingForReplyRef.current = false;
+      sharedVoicePlayer.stop();
       void onInterrupt().finally(() => {
         if (openRef.current) setPhase("muted");
       });
@@ -698,6 +824,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
 
     if (phase === "speaking") {
+      activeStreamMessageIdRef.current = null;
+      waitingForReplyRef.current = false;
       sharedVoicePlayer.stop();
       emptyRestartsRef.current = 0;
       startListening(true);

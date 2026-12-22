@@ -19,7 +19,7 @@ import { SessionView } from "./components/SessionView";
 import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
-import { sharedVoicePlayer } from "./voiceAudio";
+import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
 
 export const App: React.FC = () => {
   const [authState, setAuthState] = useState<"checking" | "locked" | "authenticated">("checking");
@@ -191,6 +191,17 @@ export const App: React.FC = () => {
           body: payload.body,
           tone: payload.tone ?? "info",
         });
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("voice_sentence", (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as VoiceSentenceEvent;
+        if (!closed && payload && typeof payload.messageId === "string") {
+          emitVoiceSentenceEvent(payload);
+        }
       } catch {
         // ignore
       }

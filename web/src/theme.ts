@@ -3,8 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
-export const THEME_STORAGE_KEY = "joshette.theme";
-export const LIGHT_THEME_COLOR = "#FAF3E6";
+export const THEME_STORAGE_KEY = "zeus.theme";
+const LEGACY_THEME_STORAGE_KEY = "joshette.theme";
+export const LIGHT_THEME_COLOR = "#FFFFFF";
 export const DARK_THEME_COLOR = "#120E17";
 
 function isThemePreference(value: unknown): value is ThemePreference {
@@ -14,7 +15,9 @@ function isThemePreference(value: unknown): value is ThemePreference {
 export function getStoredThemePreference(): ThemePreference {
   if (typeof window === "undefined") return "system";
   try {
-    const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(THEME_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
     if (isThemePreference(raw)) return raw;
   } catch {
     // ignore storage errors (private browsing / restricted storage)
@@ -43,7 +46,7 @@ function syncMetaThemeColor(pref: ThemePreference, resolved: ResolvedTheme): voi
   // Replace any initial media-aware theme-color tags with a single live-managed meta tag
   // so iOS Safari and Home Screen PWAs update immediately both on system changes and manual overrides.
   const existing = Array.from(head.querySelectorAll('meta[name="theme-color"]'));
-  let managed = existing.find((el) => el.getAttribute("data-joshette-managed") === "true") as
+  let managed = existing.find((el) => el.getAttribute("data-zeus-managed") === "true") as
     | HTMLMetaElement
     | undefined;
 
@@ -56,7 +59,7 @@ function syncMetaThemeColor(pref: ThemePreference, resolved: ResolvedTheme): voi
   if (!managed) {
     managed = document.createElement("meta");
     managed.name = "theme-color";
-    managed.setAttribute("data-joshette-managed", "true");
+    managed.setAttribute("data-zeus-managed", "true");
     head.appendChild(managed);
   }
   managed.setAttribute("content", targetColor);

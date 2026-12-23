@@ -1,3 +1,4 @@
+import { QuestionForm } from "./QuestionForm";
 import React, { useState } from "react";
 import {
   AlertTriangle,
@@ -39,8 +40,6 @@ export const DuetCardView: React.FC<Props> = ({
   onAskAboutSession,
 }) => {
   const [busy, setBusy] = useState(false);
-  const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
-  const [freeText, setFreeText] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
   const runAction = async (
@@ -61,10 +60,10 @@ export const DuetCardView: React.FC<Props> = ({
   if (card.kind === "morning_brief") {
     return (
       <div
-        className="rounded-xl border px-4 py-3.5"
+        className="rounded-[22px] border px-4 py-3.5"
         style={{
-          background: "linear-gradient(135deg, var(--accent-soft) 0%, var(--bg-surface) 72%)",
-          borderColor: "var(--border-strong)",
+          background: "var(--bg-assistant-card)",
+          borderColor: "var(--border-subtle)",
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -98,7 +97,7 @@ export const DuetCardView: React.FC<Props> = ({
   if (card.kind === "artifact_created") {
     return (
       <div
-        className="flex flex-col gap-3 rounded-xl border px-4 py-3 transition hover:shadow-xs sm:flex-row sm:items-center sm:justify-between"
+        className="flex flex-col gap-3 rounded-2xl border px-4 py-3 shadow-[0_1px_4px_rgba(30,20,38,0.05)] transition hover:shadow-sm sm:flex-row sm:items-center sm:justify-between"
         style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
       >
         <div className="flex min-w-0 items-center gap-3">
@@ -146,7 +145,7 @@ export const DuetCardView: React.FC<Props> = ({
     const isFailed = card.status === "failed";
     return (
       <div
-        className="rounded-xl border px-3.5 py-3 sm:px-4"
+        className="rounded-[21px] border px-3.5 py-3 shadow-[0_1px_4px_rgba(30,20,38,0.05)] sm:px-4"
         style={{
           background: "var(--bg-surface)",
           borderColor: isFailed ? "var(--err)" : "var(--border-subtle)",
@@ -164,14 +163,14 @@ export const DuetCardView: React.FC<Props> = ({
               {isFailed ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold leading-snug break-words">{card.title}</div>
+              <div className="text-[15.5px] font-semibold leading-snug break-words">{card.title}</div>
               {card.subtitle && (
                 <div className="mt-0.5 text-xs font-mono-duet break-words" style={{ color: "var(--text-muted)" }}>
                   {card.subtitle}
                 </div>
               )}
               {card.body && (
-                <div className="mt-1 text-xs leading-relaxed break-words" style={{ color: "var(--text-secondary)" }}>
+                <div className="mt-1 whitespace-pre-line text-[14.5px] leading-relaxed break-words" style={{ color: "var(--text-secondary)" }}>
                   {card.body.replace(/\*\*/g, "")}
                 </div>
               )}
@@ -192,11 +191,27 @@ export const DuetCardView: React.FC<Props> = ({
               <button
                 onClick={() => onAskAboutSession(card.threadId!, card.title)}
                 className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
-                style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                style={{
+                  background: isFailed ? "var(--err-soft)" : "var(--accent-soft)",
+                  color: isFailed ? "var(--err)" : "var(--accent)",
+                }}
               >
                 <Sparkles className="h-3 w-3" />
-                Ask Duet
+                {isFailed ? "Diagnose & Fix" : "Ask Zeus"}
               </button>
+            )}
+            {card.prUrl && (
+              <a
+                href={card.prUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition hover:opacity-80"
+                style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                title={card.prNumber ? `Open PR #${card.prNumber}` : "Open Pull Request"}
+              >
+                {card.prNumber ? `PR #${card.prNumber}` : "PR"}
+                <ExternalLink className="h-3 w-3" />
+              </a>
             )}
             {card.threadLink && (
               <a
@@ -219,22 +234,6 @@ export const DuetCardView: React.FC<Props> = ({
   if (card.kind === "t3_question") {
     const isPending = card.status === "pending";
     const questions = card.questions ?? [];
-
-    const handleSubmitQuestion = () => {
-      const payload: Record<string, unknown> = {};
-      if (questions.length > 0) {
-        for (const q of questions) {
-          const val = answers[q.id];
-          if (val !== undefined) payload[q.id] = val;
-        }
-        if (Object.keys(payload).length === 0 && freeText.trim()) {
-          payload[questions[0].id] = freeText.trim();
-        }
-      } else if (freeText.trim()) {
-        payload.answer = freeText.trim();
-      }
-      void runAction("respond", payload);
-    };
 
     return (
       <div
@@ -271,106 +270,16 @@ export const DuetCardView: React.FC<Props> = ({
               color: isPending ? "var(--warn)" : "var(--ok)",
             }}
           >
-            {isPending ? "Needs Input" : "Answered"}
+            {isPending ? "Needs Input" : "Closed"}
           </span>
         </div>
 
         {isPending ? (
-          <div className="mt-3 space-y-3">
-            {questions.length > 0 ? (
-              questions.map((q) => (
-                <div key={q.id} className="space-y-1.5">
-                  <div className="text-xs font-medium">{q.question}</div>
-                  {q.options && q.options.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {q.options.map((opt) => {
-                        const selected = q.multiSelect
-                          ? Array.isArray(answers[q.id]) && (answers[q.id] as string[]).includes(opt.label)
-                          : answers[q.id] === opt.label;
-                        return (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={() => {
-                              setAnswers((prev) => {
-                                if (q.multiSelect) {
-                                  const cur = Array.isArray(prev[q.id]) ? (prev[q.id] as string[]) : [];
-                                  const next = cur.includes(opt.label)
-                                    ? cur.filter((v) => v !== opt.label)
-                                    : [...cur, opt.label];
-                                  return { ...prev, [q.id]: next };
-                                }
-                                return { ...prev, [q.id]: opt.label };
-                              });
-                            }}
-                            className="rounded-lg border px-3 py-1.5 text-left text-xs transition"
-                            style={{
-                              borderColor: selected ? "var(--accent)" : "var(--border-subtle)",
-                              background: selected ? "var(--accent-soft)" : "var(--bg-subtle)",
-                              color: selected ? "var(--accent)" : "var(--text-primary)",
-                            }}
-                          >
-                            <div className="font-medium">{opt.label}</div>
-                            {opt.description && (
-                              <div className="text-[11px] opacity-80">{opt.description}</div>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-              ))
-            ) : (
-              card.body && (
-                <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                  {card.body}
-                </p>
-              )
-            )}
-
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={freeText}
-                onChange={(e) => setFreeText(e.target.value)}
-                placeholder="Or type a custom answer…"
-                className="flex-1 rounded-lg border px-3 py-1.5 text-xs outline-none"
-                style={{
-                  background: "var(--bg-canvas)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-primary)",
-                }}
-              />
-              <button
-                disabled={busy}
-                onClick={handleSubmitQuestion}
-                className="flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white transition disabled:opacity-50"
-                style={{ background: "var(--accent)" }}
-              >
-                <Check className="h-3.5 w-3.5" />
-                Send Answer
-              </button>
-              {card.threadId && (
-                <button
-                  onClick={() => onOpenSession(card.threadId!)}
-                  className="rounded-lg border px-2.5 py-1.5 text-xs"
-                  style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                >
-                  Open Session
-                </button>
-              )}
-            </div>
-            {err && (
-              <div className="text-xs" style={{ color: "var(--err)" }}>
-                {err}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="mt-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-            {card.body || "Response sent to T3 Code session."}
-          </div>
+          <QuestionForm key={card.id} questions={questions} onSend={answers => onResolveCard(card.id, "respond", answers)} />
+        ) : <p className="mt-2 text-xs">{card.body}</p>}
+        {card.threadId && (
+          <button type="button" className="mt-2 rounded-lg border px-3 py-2 text-xs"
+            onClick={() => onOpenSession(card.threadId!)}>Open session</button>
         )}
       </div>
     );

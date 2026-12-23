@@ -1,3 +1,4 @@
+import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
@@ -754,6 +755,7 @@ interface SettingsModalProps {
   onAddMemory: (category: "preference" | "project" | "workflow" | "fact", content: string) => Promise<void>;
   onDeleteMemory: (id: string) => Promise<void>;
   onRunMorningBrief: () => Promise<void>;
+  onRunEndOfDayWrapUp: () => Promise<void>;
   onRunCheckIn: () => Promise<void>;
   onLogout?: () => Promise<void>;
   onCreatePairing?: () => Promise<PairingPayload>;
@@ -779,6 +781,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onAddMemory,
   onDeleteMemory,
   onRunMorningBrief,
+  onRunEndOfDayWrapUp,
   onRunCheckIn,
   onLogout,
   onCreatePairing,
@@ -822,6 +825,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [brainProvider, selectedBrainCap, brainModel]);
 
+  const [pushSetup, setPushSetup] = useState<PushSetup | null>(null);
+  const [pushError, setPushError] = useState("");
+  const [pushBusy, setPushBusy] = useState("");
+  const [pushAttempt, setPushAttempt] = useState(0);
+  const permission = typeof Notification === "undefined" ? "unavailable" : Notification.permission;
+  const devicePush = permission === "granted" && !!pushSetup?.status.registered;
+  useEffect(() => {
+    if (tab !== "proactive") return;
+    let live = true;
+    setPushSetup(null);
+    setPushError("");
+    setPushBusy("Checking device...");
+    preparePush().then(setup => {
+      if (live) setPushSetup(setup);
+    }).catch(e => {
+      if (live) setPushError(e.message);
+    }).finally(() => { if (live) setPushBusy(""); });
+    return () => { live = false; };
+  }, [tab, pushAttempt]);
+
+  const changePush = async (enable: boolean, test = false) => {
+    if (!pushSetup || pushBusy) return;
+    setPushError("");
+    setPushBusy(test ? "Sending test..." : enable ? "Registering device..." : "Removing device...");
+    try {
+      if (test && pushSetup.sub) {
+        pushSetup.status = await pushStatus(pushSetup.sub, true);
+        setPushSetup({ ...pushSetup });
+        setPushBusy("Waiting for device confirmation...");
+        for (let i = 0; i < 8 && !pushSetup.status.last?.displayed; i++) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          pushSetup.status = await pushStatus(pushSetup.sub);
+        }
+      } else {
+        await configurePush(enable, false, pushSetup);
+      }
+      setPushSetup({ ...pushSetup });
+    } catch (e) {
+      setPushError(e instanceof Error ? e.message : String(e));
+    } finally { setPushBusy(""); }
+  };
+  const lastPush = pushSetup?.status.last;
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
     setErr(null);
@@ -836,7 +881,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
     { id: "connection", label: "T3 & Security", icon: Wifi },
-    { id: "brain", label: "Joshette Brain", icon: Cpu },
+    { id: "brain", label: "Zeus Brain", icon: Cpu },
     { id: "rules", label: "Standing Rules", icon: ShieldCheck },
     { id: "proactive", label: "Proactive & Brief", icon: Bell },
     { id: "memory", label: "Shared Memory", icon: Brain },
@@ -844,7 +889,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <ModalShell
-      title="Joshette Workspace Settings"
+      title="Zeus Workspace Settings"
       subtitle="Attach to T3 Code, manage workspace security, configure your Chief of Staff brain, and set standing rules."
       maxWidthClass="max-w-3xl"
       onClose={onClose}
@@ -1115,14 +1160,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         src={pairing.qrDataUrl}
                         alt="Scan to pair phone"
                         className="h-36 w-36 shrink-0 rounded-xl border p-1"
-                        style={{ borderColor: "var(--border-subtle)", background: "#FAF3E6" }}
+                        style={{ borderColor: "var(--border-subtle)", background: "#FFFFFF" }}
                       />
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="text-xs font-semibold" style={{ color: "var(--accent)" }}>
                           Scan with your phone camera (single-use, 5 min)
                         </div>
                         <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                          Or open Joshette on your phone and enter this one-time code:
+                          Or open Zeus on your phone and enter this one-time code:
                         </div>
                         <div className="flex items-center justify-center gap-2 sm:justify-start">
                           <code
@@ -1233,7 +1278,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: JOSHETTE BRAIN */}
+          {/* TAB 2: ZEUS BRAIN */}
           {tab === "brain" && (
             <div className="space-y-5">
               <div
@@ -1242,7 +1287,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <div className="text-xs font-semibold">Dedicated T3 Coordinator Thread</div>
                 <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
-                  Joshette runs its Chief of Staff brain inside a live T3 Code thread, inheriting all of T3 Code&apos;s native MCP orchestration tools across every provider configured in your T3 Code instance.
+                  Zeus runs its Master Chief of Staff brain inside a live T3 Code thread, inheriting all of T3 Code&apos;s native MCP orchestration tools across every provider configured in your T3 Code instance.
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
                   <span
@@ -1326,7 +1371,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       color: "var(--text-primary)",
                     }}
                   >
-                    <option value="">Auto-create fresh &ldquo;Joshette Chief of Staff&rdquo; thread</option>
+                    <option value="">Auto-create fresh &ldquo;Zeus Chief of Staff&rdquo; thread</option>
                     {snapshot.t3.threads.map((t) => (
                       <option key={t.threadId} value={t.threadId}>
                         {t.title} {t.projectTitle ? `(${t.projectTitle})` : ""}
@@ -1351,14 +1396,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
                     <Volume2 className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                    Joshette Neural Voice
+                    Zeus Neural Voice
                   </div>
                   <button
                     type="button"
                     onClick={() => {
                       sharedVoicePlayer.unlock();
                       void sharedVoicePlayer.speak(
-                        "Hey! I'm Joshette. Tap the waveform button anytime and we can talk hands-free.",
+                        "Hey! I'm Zeus. Tap the waveform button anytime and we can talk hands-free.",
                         {
                           voiceId: snapshot.settings.voiceId || DEFAULT_VOICE_ID,
                           rate: snapshot.settings.voiceRate ?? 1.04,
@@ -1415,7 +1460,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <label className="flex cursor-pointer items-center justify-between pt-1 text-xs">
                   <span style={{ color: "var(--text-secondary)" }}>
-                    Hands-free auto-listen after Joshette finishes speaking
+                    Hands-free auto-listen after Zeus finishes speaking
                   </span>
                   <input
                     type="checkbox"
@@ -1441,7 +1486,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   <div className="text-xs font-semibold">Auto-approve read-only inspection</div>
                   <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    Let Joshette inspect T3 projects, threads, PRs, and git status without asking first.
+                    Let Zeus inspect T3 projects, threads, PRs, and git status without asking first.
                   </div>
                 </div>
                 <input
@@ -1685,6 +1730,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <div className="flex items-center justify-between">
                   <div>
+                    <div className="text-xs font-semibold">End-of-Day Executive Wrap-Up</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      Synthesizes what shipped today, what&apos;s still running overnight, and tomorrow&apos;s highest-leverage first move.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(snapshot.settings.eodWrapEnabled)}
+                    onChange={(e) =>
+                      runAction("eod-en", () =>
+                        onUpdateSettings({ eodWrapEnabled: e.target.checked }),
+                      )
+                    }
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span style={{ color: "var(--text-muted)" }}>Time:</span>
+                    <input
+                      type="time"
+                      value={snapshot.settings.eodWrapTime || "17:30"}
+                      onChange={(e) =>
+                        runAction("eod-time", () =>
+                          onUpdateSettings({ eodWrapTime: e.target.value }),
+                        )
+                      }
+                      className="rounded-lg border px-2 py-1 text-xs outline-none"
+                      style={{
+                        background: "var(--bg-elevated)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    />
+                  </div>
+                  <button
+                    onClick={() => runAction("eod-now", onRunEndOfDayWrapUp)}
+                    disabled={busy !== null || !snapshot.connected}
+                    className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
+                  >
+                    <Moon className="h-3.5 w-3.5" />
+                    Run EOD Wrap-Up Now
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="space-y-3 rounded-xl border p-4"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center justify-between">
+                  <div>
                     <div className="text-xs font-semibold">Proactive Chief-of-Staff Check-In</div>
                     <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                       Periodically scans live T3 Code sessions and surfaces recommendations if anything needs attention.
@@ -1740,11 +1838,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="space-y-2.5 rounded-xl border p-4"
                 style={{ borderColor: "var(--border-subtle)" }}
               >
-                <div className="text-xs font-semibold">Session Event Alerts</div>
+                <div className="text-xs font-semibold">Session, PR & Desktop Alerts</div>
                 {[
                   {
                     key: "notifyOnSessionComplete" as const,
-                    label: "Notify when a T3 session finishes a run",
+                    label: "Notify with outcome summary when a T3 session finishes",
                   },
                   {
                     key: "notifyOnSessionError" as const,
@@ -1752,14 +1850,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   },
                   {
                     key: "notifyOnNeedsInput" as const,
-                    label: "Surface interactive cards when a T3 session asks a question",
+                    label: "Show and notify me about T3 questions in Everything",
+                  },
+                  {
+                    key: "notifyOnPrChecks" as const,
+                    label: "PR & CI Watchtower: alert on failing checks, green checks, or merges",
                   },
                 ].map((opt) => (
                   <label key={opt.key} className="flex cursor-pointer items-center justify-between text-xs">
                     <span style={{ color: "var(--text-secondary)" }}>{opt.label}</span>
                     <input
                       type="checkbox"
-                      checked={snapshot.settings[opt.key]}
+                      checked={snapshot.settings[opt.key] ?? true}
                       onChange={(e) =>
                         runAction(opt.key, () => onUpdateSettings({ [opt.key]: e.target.checked }))
                       }
@@ -1767,6 +1869,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </label>
                 ))}
+                <label className="flex cursor-pointer items-center justify-between text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    Browser notifications and session push (all devices)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(snapshot.settings.browserNotifications)}
+                    onChange={(e) => {
+                      const nextVal = e.target.checked;
+                      void runAction("browser-notif", async () => {
+                        if (nextVal && typeof Notification !== "undefined" && Notification.permission === "default") {
+                          await Notification.requestPermission();
+                        }
+                        await onUpdateSettings({ browserNotifications: nextVal });
+                      });
+                    }}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                </label>
+                <label className="flex items-center justify-between text-xs">
+                  Session alerts on this device, even when Zeus is closed
+                  <input type="checkbox" checked={devicePush} aria-describedby="device-push-status"
+                    disabled={!!pushBusy || !pushSetup || (!devicePush && !snapshot.settings.browserNotifications)}
+                    onChange={e => void changePush(e.target.checked)} />
+                </label>
+                <div id="device-push-status" className="space-y-2 text-xs break-words" aria-live="polite">
+                  <p>Alerts 04 / Permission {permission} / {devicePush ? "Registered" : "Not registered"}</p>
+                  {!snapshot.settings.browserNotifications && <p>Enable browser notifications above.</p>}
+                  {permission === "denied" && <p>Allow Zeus in Settings &gt; Notifications, then retry.</p>}
+                  {pushBusy && <p>{pushBusy}</p>}
+                  {pushError && <p role="alert" style={{ color: "var(--err)" }}>{pushError}</p>}
+                  {lastPush && <p>{lastPush.test ? "Test" : "Session"} {lastPush.displayed
+                    ? "display confirmed by worker " + new Date(lastPush.displayed).toLocaleString()
+                    : lastPush.error ? "provider error " + lastPush.error
+                    : lastPush.accepted ? "accepted by provider. Display unconfirmed." : "sending..."}</p>}
+                  {devicePush && snapshot.settings.browserNotifications &&
+                    <button type="button" className="rounded-full border px-3 py-2" disabled={!!pushBusy}
+                      onClick={() => void changePush(true, true)}>Send test alert</button>}
+                  <button type="button" className="rounded-full border px-3 py-2" disabled={!!pushBusy}
+                    onClick={() => setPushAttempt(n => n + 1)}>Recheck device</button>
+                </div>
+                <p className="text-xs">On iPhone, open Zeus from the Home Screen over HTTPS. Alerts may show result text on your lock screen.</p>
               </div>
             </div>
           )}
@@ -1829,7 +1973,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-2">
                 {snapshot.memories.length === 0 ? (
                   <p className="py-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-                    No shared memories yet. Duet automatically learns preferences or you can add them above.
+                    No shared memories yet. Zeus automatically learns preferences or you can add them above.
                   </p>
                 ) : (
                   snapshot.memories.map((m) => (
@@ -1879,6 +2023,7 @@ interface CommandPaletteModalProps {
   onOpenNewChannel: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onRunMorningBrief: () => Promise<void>;
+  onRunEndOfDayWrapUp: () => Promise<void>;
   onRunCheckIn: () => Promise<void>;
   onToggleTheme: () => void;
 }
@@ -1901,6 +2046,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenNewChannel,
   onOpenSettings,
   onRunMorningBrief,
+  onRunEndOfDayWrapUp,
   onRunCheckIn,
   onToggleTheme,
 }) => {
@@ -1913,6 +2059,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, []);
 
   const items = useMemo<PaletteItem[]>(() => {
+    const openLoopCount = (snapshot.loops ?? []).filter((l) => l.status !== "done").length;
     const nextThemeLabel =
       themePreference === "system"
         ? "Dark"
@@ -1935,11 +2082,22 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         id: "act-brief",
         section: "Actions",
         label: "Generate Morning Brief Now",
-        meta: "Summarize all T3 sessions & pending items",
+        meta: "Summarize all T3 sessions, PRs & open loops",
         icon: <Sun className="h-4 w-4" />,
         run: () => {
           onClose();
           void onRunMorningBrief();
+        },
+      },
+      {
+        id: "act-eod",
+        section: "Actions",
+        label: "Generate End-of-Day Wrap-Up",
+        meta: "Review what shipped today & tomorrow's first move",
+        icon: <Moon className="h-4 w-4" />,
+        run: () => {
+          onClose();
+          void onRunEndOfDayWrapUp();
         },
       },
       {
@@ -2005,8 +2163,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "nav-tasks",
         section: "Workspace",
-        label: "Tasks & T3 Queue",
-        meta: `${snapshot.pendingCards.length} pending approvals · ${snapshot.t3.threads.length} sessions`,
+        label: "Tasks, Open Loops & T3 Queue",
+        meta: `${openLoopCount} open loops · ${snapshot.pendingCards.filter(c => c.kind === "approval").length} pending approvals · ${snapshot.t3.threads.length} sessions`,
         icon: <CheckSquare className="h-4 w-4" />,
         run: () => {
           onSelectNav({ kind: "tasks" });
@@ -2041,7 +2199,23 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       });
     }
 
-    for (const th of snapshot.t3.threads.slice(0, 25)) {
+    const coordId = snapshot.coordinator.threadId;
+    const voiceCoordId = snapshot.voiceCoordinator?.threadId ?? null;
+    const userThreads = snapshot.t3.threads.filter(
+      (th) =>
+        th.threadId !== coordId &&
+        th.threadId !== voiceCoordId &&
+        !th.threadId.startsWith("thread:delegated-task:") &&
+        !th.threadId.startsWith("thread:provider:") &&
+        ![
+          "Zeus Chief of Staff",
+          "Joshette Chief of Staff",
+          "Duet Chief of Staff",
+          "Zeus Live Voice",
+          "Joshette Live Voice",
+        ].includes(th.title.trim()),
+    );
+    for (const th of userThreads.slice(0, 30)) {
       list.push({
         id: `th-${th.threadId}`,
         section: "T3 Code Sessions",
@@ -2084,6 +2258,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onClose,
     onOpenNewSession,
     onRunMorningBrief,
+    onRunEndOfDayWrapUp,
     onRunCheckIn,
     onOpenNewChannel,
     onOpenSettings,

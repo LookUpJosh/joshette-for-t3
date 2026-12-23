@@ -95,8 +95,8 @@ export const MakeView: React.FC<Props> = ({
     <div className="flex h-full min-w-0 flex-1 overflow-hidden" style={{ background: "var(--bg-canvas)" }}>
       {/* Artifact List Column */}
       <div
-        className="flex w-72 shrink-0 flex-col border-r"
-        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+        className={`${selectedId ? "hidden lg:flex" : "flex"} w-full shrink-0 flex-col border-r bg-[var(--bg-canvas)] lg:w-72 lg:bg-[var(--bg-subtle)]`}
+        style={{ borderColor: "var(--border-subtle)" }}
       >
         <div
           className="flex items-center justify-between border-b px-4 py-3.5"
@@ -172,7 +172,7 @@ export const MakeView: React.FC<Props> = ({
           </form>
         )}
 
-        <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+        <div className="flex-1 space-y-1 overflow-y-auto p-2.5" style={{ paddingBottom: "calc(var(--nav-bottom) + var(--nav-space))" }}>
           {artifacts.map((art) => {
             const isSel = active?.id === art.id;
             return (
@@ -204,7 +204,7 @@ export const MakeView: React.FC<Props> = ({
 
       {/* Main Editor / Preview */}
       {active ? (
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className={`${selectedId ? "flex" : "hidden lg:flex"} min-w-0 flex-1 flex-col`} style={{ paddingBottom: "calc(var(--nav-space) + min(var(--nav-bottom), var(--nav-space)))" }}>
           <header
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-6 py-3"
             style={{ borderColor: "var(--border-subtle)" }}
@@ -307,7 +307,7 @@ export const MakeView: React.FC<Props> = ({
               className="h-full w-full flex-1 border-0 bg-white"
             />
           ) : (
-            <div className="flex-1 overflow-y-auto px-8 py-8">
+            <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-8">
               <article
                 className="duet-prose mx-auto max-w-3xl rounded-2xl border p-8 shadow-xs"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
@@ -322,7 +322,7 @@ export const MakeView: React.FC<Props> = ({
           <FileText className="mb-3 h-8 w-8" style={{ color: "var(--text-muted)" }} />
           <div className="font-serif-duet text-lg font-semibold">No artifacts yet</div>
           <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
-            Create a living brief, plan, or HTML dashboard—or ask Joshette to build one for you.
+            Create a living brief, plan, or HTML dashboard—or ask Zeus to build one for you.
           </p>
         </div>
       )}

@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, Loader2, WifiOff, X } from "lucide-react";
+import { DuetCardView } from "./components/DuetCardView";
+import { configurePush, pushEnabled } from "./api";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { api, ApiAuthError, type ToastNotice } from "./api";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
 import { FeedView } from "./components/FeedView";
+import { GlassNav } from "./components/GlassNav";
 import { MakeView } from "./components/MakeView";
 import {
   CommandPaletteModal,
@@ -32,25 +35,50 @@ export const App: React.FC = () => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [activeNav, setActiveNav] = useState<ActiveNav>({
+  const [activeNav, setActiveNav] = useState<ActiveNav>(() => {
+    const threadId = new URLSearchParams(location.search).get("session");
+    return threadId ? { kind: "session", threadId } : {
     kind: "channel",
     channelId: "everything",
+    };
   });
+  const [questionId, setQuestionId] = useState(() => new URLSearchParams(location.search).get("question"));
+  const questionCard = snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId);
+  const closeQuestion = () => {
+    setQuestionId(null);
+    const url = new URL(location.href);
+    url.searchParams.delete("question");
+    history.replaceState(null, "", url);
+  };
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightArtifactId, setRightArtifactId] = useState<string | null>(null);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  const voiceOpenRef = useRef(false);
+  voiceOpenRef.current = voiceModeOpen;
+  const [callSettingsOpen, setCallSettingsOpen] = useState(false);
+  // The call draws itself into the chat it started in, and keeps going while the user looks around.
+  const [callIndicatorSlot, setCallIndicatorSlot] = useState<HTMLElement | null>(null);
+  const [callControlsSlot, setCallControlsSlot] = useState<HTMLElement | null>(null);
+  const [callMiniSlot, setCallMiniSlot] = useState<HTMLElement | null>(null);
+  const lastChannelIdRef = useRef<string | null>(null);
+  const callSendRef = useRef<((text: string) => Promise<void>) | null>(null);
 
   // Modals
   const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [newSessionProjectId, setNewSessionProjectId] = useState<string | null>(null);
   const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
-  // Toasts
+  // Toasts & native background notifications
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const browserNotificationsRef = useRef(false);
+  useEffect(() => {
+    browserNotificationsRef.current = Boolean(snapshot?.settings.browserNotifications);
+  }, [snapshot?.settings.browserNotifications]);
 
   const pushToast = useCallback((notice: Omit<ToastNotice, "id">) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -58,6 +86,28 @@ export const App: React.FC = () => {
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 5200);
+    if (
+      browserNotificationsRef.current && !(notice.session && pushEnabled()) &&
+      typeof document !== "undefined" &&
+      document.hidden &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted"
+    ) {
+      try {
+        const notification = new Notification(`Zeus — ${notice.title}`, {
+          body: notice.body || undefined,
+          icon: "/icon-192.png?v=3",
+          tag: notice.questionId,
+        });
+        if (notice.questionId) notification.onclick = () => {
+          window.focus();
+          setActiveNav({ kind: "channel", channelId: "everything" });
+          setQuestionId(notice.questionId!);
+        };
+      } catch {
+        // ignore notification errors on restricted browsers
+      }
+    }
   }, []);
 
   // Verify authentication status on mount & hashchange (supports #pair= / #token= / ?pair=, scrubbed immediately)
@@ -125,15 +175,36 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (authState === "authenticated" && pushEnabled()) {
+      void configurePush(true, true).catch(() => console.warn("Push registration failed"));
+    }
+  }, [authState]);
+
+  // Mobile browsers can resume with an apparently open but frozen SSE connection.
+  const [streamGeneration, setStreamGeneration] = useState(0);
+  useEffect(() => {
+    const resume = () => {
+      if (!document.hidden) setStreamGeneration(n => n + 1);
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+    };
+  }, []);
+
   // Load initial snapshot + subscribe to live SSE stream once authenticated
   useEffect(() => {
     if (authState !== "authenticated") return;
     let closed = false;
+    let receivedSnapshot = false;
 
     api
       .getSnapshot()
       .then((snap) => {
-        if (!closed) {
+        if (!closed && !receivedSnapshot) {
           setSnapshot(snap);
           setLoadError(null);
         }
@@ -148,12 +219,14 @@ export const App: React.FC = () => {
         setLoadError(err instanceof Error ? err.message : String(err));
       });
 
+
     const es = new EventSource("/api/events");
 
     es.addEventListener("snapshot", (ev) => {
       try {
         const next = JSON.parse((ev as MessageEvent).data) as DuetWorkspaceSnapshot;
         if (!closed) {
+          receivedSnapshot = true;
           setSnapshot(next);
           setLoadError(null);
         }
@@ -191,11 +264,15 @@ export const App: React.FC = () => {
           title: string;
           body?: string;
           tone?: ToastNotice["tone"];
+          session?: boolean;
+          questionId?: string;
         };
         pushToast({
           title: payload.title,
           body: payload.body,
           tone: payload.tone ?? "info",
+          session: payload.session,
+          questionId: payload.questionId,
         });
       } catch {
         // ignore
@@ -217,7 +294,31 @@ export const App: React.FC = () => {
       closed = true;
       es.close();
     };
-  }, [authState, pushToast]);
+  }, [authState, pushToast, streamGeneration]);
+
+  // Keep root layout locked to the live visualViewport when mobile soft keyboards open/close
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const syncViewportHeight = () => {
+      const root = document.documentElement;
+      root.style.setProperty("--app-height", `${Math.round(vv.height)}px`);
+      // The keyboard shrinks only the visual viewport. Ignore pinch zoom, which does the same.
+      root.toggleAttribute("data-keyboard", vv.scale < 1.05 && window.innerHeight - vv.height > 140);
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+    syncViewportHeight();
+    vv.addEventListener("resize", syncViewportHeight);
+    vv.addEventListener("scroll", syncViewportHeight);
+    return () => {
+      vv.removeEventListener("resize", syncViewportHeight);
+      vv.removeEventListener("scroll", syncViewportHeight);
+      document.documentElement.style.removeProperty("--app-height");
+      document.documentElement.removeAttribute("data-keyboard");
+    };
+  }, []);
 
   // Global Ctrl+K / Cmd+K and Ctrl+Shift+V / Cmd+Shift+V shortcuts
   useEffect(() => {
@@ -229,6 +330,7 @@ export const App: React.FC = () => {
         e.preventDefault();
         sharedVoicePlayer.unlock();
         setVoiceModeOpen((v) => !v);
+        if (!voiceOpenRef.current) setActiveNav({ kind: "channel", channelId: "everything" });
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -296,7 +398,15 @@ export const App: React.FC = () => {
     ) => {
       try {
         await api.resolveCard(cardId, decision, answers);
+        if (decision === "respond") {
+          setQuestionId(null);
+          const url = new URL(location.href);
+          url.searchParams.delete("question");
+          history.replaceState(null, "", url);
+          pushToast({ title: "Answer sent to T3", tone: "success", session: true });
+        }
       } catch (err) {
+        if (decision === "respond") throw err;
         pushToast({
           title: "Action failed",
           body: err instanceof Error ? err.message : String(err),
@@ -329,7 +439,7 @@ export const App: React.FC = () => {
         {loadError ? (
           <>
             <WifiOff className="h-8 w-8" style={{ color: "var(--err)" }} />
-            <h1 className="font-serif-duet text-2xl font-medium">Joshette Daemon Unreachable</h1>
+            <h1 className="font-serif-duet text-2xl font-medium">Zeus Daemon Unreachable</h1>
             <p className="max-w-md text-xs" style={{ color: "var(--text-muted)" }}>
               {loadError}
             </p>
@@ -346,7 +456,7 @@ export const App: React.FC = () => {
             <DuetEmblem size={44} variant="double" className="animate-pulse-soft" />
             <div className="mt-1 flex items-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
               <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
-              <span>Connecting to Joshette for T3…</span>
+              <span>Connecting to Zeus for T3…</span>
             </div>
           </>
         )}
@@ -359,8 +469,17 @@ export const App: React.FC = () => {
       ? snapshot.channels.find((c) => c.id === activeNav.channelId) ?? snapshot.channels[0]
       : snapshot.channels[0];
 
+  if (activeNav.kind === "channel") lastChannelIdRef.current = activeChannel?.id ?? null;
+  // Calls always live in the main channel, whichever one is open.
+  const callChannel = snapshot.channels.find((c) => c.id === "everything") ?? activeChannel;
+  const chatInCall = voiceModeOpen && activeNav.kind === "channel" && activeChannel?.id === callChannel?.id;
+  const centeredTop = voiceModeOpen || (activeNav.kind !== "session" && !snapshot.coordinator.busy &&
+    !(activeNav.kind === "channel" && activeNav.channelId !== "everything"));
+  const needsYou = snapshot.pendingCards.length > 0 || snapshot.t3.pendingRequests.length > 0;
+
   const defaultProjectIdForSession =
-    activeNav.kind === "channel" ? activeChannel?.linkedProjectId ?? null : null;
+    newSessionProjectId ??
+    (activeNav.kind === "channel" ? activeChannel?.linkedProjectId ?? null : null);
 
   const hasUnreadOrPending =
     snapshot.pendingCards.length > 0 ||
@@ -374,8 +493,9 @@ export const App: React.FC = () => {
     activeNav,
     themePreference,
     onSelectNav: handleSelectNav,
-    onOpenNewSession: () => {
+    onOpenNewSession: (projectId?: string) => {
       setMobileMenuOpen(false);
+      setNewSessionProjectId(projectId ?? null);
       setNewSessionOpen(true);
     },
     onOpenNewChannel: () => {
@@ -398,7 +518,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="relative flex h-[100dvh] w-screen overflow-hidden"
+      className="relative flex h-[var(--app-height,100dvh)] w-screen overflow-hidden"
       style={{ background: "var(--bg-sidebar)", color: "var(--text-primary)" }}
     >
       {/* Desktop Warm Sidebar */}
@@ -413,7 +533,7 @@ export const App: React.FC = () => {
 
       {/* Mobile Slide-Out Drawer Surface */}
       <div
-        className={`fixed inset-y-0 left-0 z-20 h-full transition-opacity duration-300 lg:hidden ${
+        className={`fixed top-0 left-0 z-20 flex h-[var(--app-height,100dvh)] flex-col overflow-hidden transition-opacity duration-300 lg:hidden ${
           mobileMenuOpen ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
         }`}
         style={{
@@ -440,13 +560,22 @@ export const App: React.FC = () => {
           />
         )}
 
+        {activeNav.kind === "channel" && (
+          <div aria-hidden className="duet-top-fade pointer-events-none absolute inset-x-0 top-0 z-20" />
+        )}
+
         {/* Floating Liquid-Glass Top Bar */}
         <header
-          className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4"
+          className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${
+            centeredTop && !(voiceModeOpen && !chatInCall)
+              ? "grid grid-cols-[1fr_auto_1fr] *:first:justify-self-start *:last:justify-self-end"
+              : "flex justify-between"
+          }`}
           style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
         >
           {/* Left: Circular Frosted Menu Button with Unread Dot */}
           <button
+            type="button"
             onClick={() => {
               if (window.innerWidth >= 1024) {
                 setDesktopSidebarOpen((v) => !v);
@@ -454,7 +583,7 @@ export const App: React.FC = () => {
                 setMobileMenuOpen((v) => !v);
               }
             }}
-            className="duet-glass pointer-events-auto relative flex h-11 w-11 items-center justify-center rounded-full transition active:scale-95"
+            className="duet-glass pointer-events-auto relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition active:scale-95"
             style={{ color: "var(--text-primary)" }}
             title="Toggle navigation"
             aria-label="Toggle navigation"
@@ -468,25 +597,128 @@ export const App: React.FC = () => {
             )}
           </button>
 
-          {/* Center: Circular Frosted Resistor Emblem Button */}
-          <button
-            onClick={() => handleSelectNav({ kind: "channel", channelId: "everything" })}
-            className="duet-glass pointer-events-auto flex h-[52px] w-[52px] items-center justify-center rounded-full transition active:scale-95"
-            title={
-              activeNav.kind === "channel" && activeChannel
-                ? `${activeChannel.name} — Tap to return to Everything`
-                : "Return to Everything"
+          {/* Center: Dynamic Liquid-Glass Status Pill (Claude Duet style) or Compact Emblem */}
+          {(() => {
+            const activeSession =
+              activeNav.kind === "session"
+                ? snapshot.t3.threads.find((t) => t.threadId === activeNav.threadId) ?? null
+                : null;
+            const sessionStatus = (activeSession?.status || "").toLowerCase();
+            const sessionThinking =
+              sessionStatus === "running" ||
+              sessionStatus === "working" ||
+              sessionStatus === "in_progress" ||
+              sessionStatus === "streaming";
+            const sessionWaiting = Boolean(activeSession?.hasPendingRequest);
+            const showExpandedPill =
+              activeNav.kind === "session" ||
+              snapshot.coordinator.busy ||
+              (activeNav.kind === "channel" && activeNav.channelId !== "everything");
+
+            if (voiceModeOpen && !chatInCall) {
+              return <div ref={setCallMiniSlot} className="duet-glass pointer-events-auto flex h-14 items-center gap-1.5 rounded-full pr-1.5 pl-1" role="group" aria-label="Call in progress" />;
             }
-            aria-label="Joshette home"
-          >
-            <DuetEmblem
-              size={36}
-              state={snapshot.coordinator.busy ? "thinking" : voiceModeOpen ? "active" : "idle"}
-            />
-          </button>
+
+            if (chatInCall) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => setCallSettingsOpen((v) => !v)}
+                  className="duet-lens pointer-events-auto h-16 w-16 shrink-0 rounded-full transition active:scale-95"
+                  title="Voice settings"
+                  aria-label="Voice settings"
+                  aria-expanded={callSettingsOpen}
+                />
+              );
+            }
+
+            if (!showExpandedPill) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => handleSelectNav({ kind: "channel", channelId: "everything" })}
+                  className="duet-lens pointer-events-auto flex h-16 w-16 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+                  title="Return to Everything"
+                  aria-label="Zeus home"
+                >
+                  <DuetEmblem size={40} state={voiceModeOpen ? "active" : "idle"} />
+                </button>
+              );
+            }
+
+            const pillTitle =
+              activeNav.kind === "session"
+                ? activeSession?.title || "T3 Session"
+                : activeChannel?.name || "Everything";
+
+            const isThinking =
+              activeNav.kind === "session" ? sessionThinking : snapshot.coordinator.busy;
+
+            const pillSubtitle =
+              activeNav.kind === "session"
+                ? sessionThinking
+                  ? "Thinking it through"
+                  : sessionWaiting
+                    ? "Needs your input"
+                    : activeSession?.projectTitle || "T3 Session"
+                : snapshot.coordinator.busy
+                  ? "Thinking it through"
+                  : activeChannel?.description || "Channel";
+
+            return (
+              <button
+                type="button"
+                onClick={() => handleSelectNav({ kind: "channel", channelId: "everything" })}
+                className="duet-glass pointer-events-auto flex h-[48px] min-w-0 max-w-[min(56vw,270px)] items-center gap-2.5 rounded-full py-1.5 pr-3.5 pl-1.5 text-left transition active:scale-[0.98]"
+                title={`${pillTitle} — Tap to return to Everything`}
+              >
+                {activeNav.kind === "session" ? (
+                  <span
+                    className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                    style={{
+                      background: sessionThinking ? "var(--tint-rose-bg)" : "var(--tint-plum-bg)",
+                      color: sessionThinking ? "var(--tint-rose-fg)" : "var(--tint-plum-fg)",
+                    }}
+                  >
+                    <Terminal className="h-4 w-4" />
+                    {sessionThinking && (
+                      <span
+                        className="absolute right-0.5 bottom-0.5 h-2 w-2 rounded-full animate-pulse-soft"
+                        style={{ background: "var(--accent)" }}
+                      />
+                    )}
+                  </span>
+                ) : (
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center">
+                    <DuetEmblem
+                      size={32}
+                      state={snapshot.coordinator.busy ? "thinking" : voiceModeOpen ? "active" : "idle"}
+                    />
+                  </span>
+                )}
+                <div className="min-w-0 flex-1 leading-tight">
+                  <div className="truncate text-[13.5px] font-semibold tracking-tight">
+                    {pillTitle}
+                  </div>
+                  <div
+                    className={`truncate text-[11.5px] ${isThinking ? "duet-thinking-subtitle font-medium" : ""}`}
+                    style={{
+                      color: sessionWaiting
+                        ? "var(--warn)"
+                        : isThinking
+                          ? "var(--text-secondary)"
+                          : "var(--text-muted)",
+                    }}
+                  >
+                    {pillSubtitle}
+                  </div>
+                </div>
+              </button>
+            );
+          })()}
 
           {/* Right: Frosted Glass Pill Capsule with Plugins Grid + User Initials Badge */}
-          <div className="duet-glass pointer-events-auto flex items-center gap-1 rounded-full p-1 pl-2.5">
+          <div className="duet-glass pointer-events-auto flex shrink-0 items-center gap-1 rounded-full p-[5px] pl-2.5">
             <button
               onClick={() => setPluginsOpen(true)}
               className="flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95"
@@ -498,12 +730,8 @@ export const App: React.FC = () => {
             </button>
             <button
               onClick={() => setSettingsTab("connection")}
-              className="flex h-9 w-9 items-center justify-center rounded-full border text-[13px] font-semibold tracking-tight transition active:scale-95"
-              style={{
-                background: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-primary)",
-              }}
+              className="duet-glass-flat flex h-[38px] w-[38px] items-center justify-center rounded-full text-[14px] font-semibold tracking-tight transition active:scale-95"
+              style={{ color: "var(--text-primary)" }}
               title="Settings, Profile & Standing Rules"
               aria-label="Open settings"
             >
@@ -572,6 +800,9 @@ export const App: React.FC = () => {
               onRunMorningBrief={async () => {
                 await api.runMorningBrief();
               }}
+              onRunEndOfDayWrapUp={async () => {
+                await api.runEndOfDayWrapUp();
+              }}
               onRunCheckIn={async () => {
                 await api.runCheckIn();
               }}
@@ -583,7 +814,16 @@ export const App: React.FC = () => {
               onOpenMake={() => setActiveNav({ kind: "make" })}
               onOpenBrainSettings={() => setSettingsTab("brain")}
               onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
-              onOpenVoiceMode={() => setVoiceModeOpen(true)}
+              onOpenVoiceMode={() => {
+                setActiveNav({ kind: "channel", channelId: "everything" });
+                setVoiceModeOpen(true);
+              }}
+              inCall={chatInCall}
+              callIndicatorRef={setCallIndicatorSlot}
+              callControlsRef={setCallControlsSlot}
+              onSendInCall={async (text) => {
+                if (callSendRef.current) await callSendRef.current(text);
+              }}
             />
           )}
 
@@ -605,6 +845,22 @@ export const App: React.FC = () => {
                 onRunMorningBrief={async () => {
                   await api.runMorningBrief();
                   setActiveNav({ kind: "channel", channelId: "everything" });
+                }}
+                onRunEndOfDayWrapUp={async () => {
+                  await api.runEndOfDayWrapUp();
+                  setActiveNav({ kind: "channel", channelId: "everything" });
+                }}
+                onAddLoop={async (payload) => {
+                  const res = await api.addLoop(payload);
+                  setSnapshot(res.snapshot);
+                }}
+                onUpdateLoop={async (id, patch) => {
+                  const res = await api.updateLoop(id, patch);
+                  setSnapshot(res.snapshot);
+                }}
+                onDeleteLoop={async (id) => {
+                  const next = await api.deleteLoop(id);
+                  setSnapshot(next);
                 }}
                 onCreateScheduledTask={async (payload) => {
                   const res = await api.createScheduledTask(payload);
@@ -666,6 +922,7 @@ export const App: React.FC = () => {
               style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)" }}
             >
               <SessionView
+                key={activeNav.threadId}
                 snapshot={snapshot}
                 threadId={activeNav.threadId}
                 onAskDuet={(prompt) => {
@@ -680,6 +937,18 @@ export const App: React.FC = () => {
             </div>
           )}
         </div>
+
+        {activeNav.kind !== "session" && (
+          <GlassNav
+            tab={activeNav.kind === "tasks" ? "tasks" : activeNav.kind === "make" ? "cards" : "chat"}
+            needsYou={needsYou}
+            computerOpen={rightPanelOpen}
+            onSelect={(tab) =>
+              handleSelectNav(tab === "tasks" ? { kind: "tasks" } : tab === "cards" ? { kind: "make" }
+                : { kind: "channel", channelId: voiceModeOpen ? "everything" : lastChannelIdRef.current ?? "everything" })}
+            onComputer={() => setRightPanelOpen((v) => !v)}
+          />
+        )}
       </main>
 
       {/* Optional Desktop Right Context Panel */}
@@ -688,8 +957,14 @@ export const App: React.FC = () => {
           snapshot={snapshot}
           selectedArtifactId={rightArtifactId}
           onClose={() => setRightPanelOpen(false)}
-          onOpenSession={(threadId) => setActiveNav({ kind: "session", threadId })}
-          onOpenMake={(artifactId) => setActiveNav({ kind: "make", artifactId })}
+          onOpenSession={(threadId) => {
+            if (window.innerWidth < 1280) setRightPanelOpen(false);
+            setActiveNav({ kind: "session", threadId });
+          }}
+          onOpenMake={(artifactId) => {
+            if (window.innerWidth < 1280) setRightPanelOpen(false);
+            setActiveNav({ kind: "make", artifactId });
+          }}
           onPinArtifact={(id) => void handlePinArtifact(id)}
           onOpenRulesSettings={() => setSettingsTab("rules")}
         />
@@ -708,7 +983,10 @@ export const App: React.FC = () => {
           onOpenSettings={(tab) => setSettingsTab(tab ?? "connection")}
           onOpenMake={() => setActiveNav({ kind: "make" })}
           onOpenTasks={() => setActiveNav({ kind: "tasks" })}
-          onOpenNewSession={() => setNewSessionOpen(true)}
+          onOpenNewSession={() => {
+            setNewSessionProjectId(null);
+            setNewSessionOpen(true);
+          }}
         />
       )}
 
@@ -717,7 +995,10 @@ export const App: React.FC = () => {
         <NewSessionModal
           snapshot={snapshot}
           defaultProjectId={defaultProjectIdForSession}
-          onClose={() => setNewSessionOpen(false)}
+          onClose={() => {
+            setNewSessionOpen(false);
+            setNewSessionProjectId(null);
+          }}
           onLaunch={async (payload) => {
             const res = await api.launchThread(payload);
             setSnapshot(res.snapshot);
@@ -813,12 +1094,18 @@ export const App: React.FC = () => {
             setSettingsTab(null);
             setActiveNav({ kind: "channel", channelId: "everything" });
           }}
+          onRunEndOfDayWrapUp={async () => {
+            await api.runEndOfDayWrapUp();
+            setSettingsTab(null);
+            setActiveNav({ kind: "channel", channelId: "everything" });
+          }}
           onRunCheckIn={async () => {
             await api.runCheckIn();
             setSettingsTab(null);
             setActiveNav({ kind: "channel", channelId: "everything" });
           }}
           onLogout={async () => {
+            if (pushEnabled()) await configurePush(false);
             await api.authLogout();
             setSettingsTab(null);
             setSnapshot(null);
@@ -852,6 +1139,10 @@ export const App: React.FC = () => {
             await api.runMorningBrief();
             setActiveNav({ kind: "channel", channelId: "everything" });
           }}
+          onRunEndOfDayWrapUp={async () => {
+            await api.runEndOfDayWrapUp();
+            setActiveNav({ kind: "channel", channelId: "everything" });
+          }}
           onRunCheckIn={async () => {
             await api.runCheckIn();
             setActiveNav({ kind: "channel", channelId: "everything" });
@@ -860,20 +1151,27 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Full-Screen Live Voice Conversation Mode */}
-      {activeChannel && (
+      {/* Live call. It draws into the chat and floats a small bar over other views. */}
+      {callChannel && (
         <VoiceModeOverlay
           open={voiceModeOpen}
-          channel={activeChannel}
-          messages={snapshot.messagesByChannel[activeChannel.id] ?? []}
+          indicatorSlot={callIndicatorSlot}
+          controlsSlot={callControlsSlot}
+          miniSlot={callMiniSlot}
+          settingsOpen={callSettingsOpen}
+          onSettingsOpenChange={setCallSettingsOpen}
+          sendRef={callSendRef}
+          channel={callChannel}
+          messages={snapshot.messagesByChannel[callChannel.id] ?? []}
           settings={snapshot.settings}
           coordinatorBusy={snapshot.voiceCoordinator?.busy ?? snapshot.coordinator.busy}
           voiceCoordinator={snapshot.voiceCoordinator}
           capabilities={snapshot.t3.capabilities}
           connected={snapshot.connected}
           onClose={() => setVoiceModeOpen(false)}
+          onSnapshot={setSnapshot}
           onSendVoice={async (text) => {
-            await api.sendChat(activeChannel.id, text, "voice");
+            await api.sendChat(callChannel.id, text, "voice");
           }}
           onInterrupt={async (silent?: boolean) => {
             await api.interruptCoordinator("voice", Boolean(silent));
@@ -889,17 +1187,31 @@ export const App: React.FC = () => {
         />
       )}
 
+      {questionId && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-3">
+          <section role="dialog" aria-modal="true" aria-label="T3 question"
+            className="max-h-[85dvh] w-full max-w-lg overflow-auto rounded-2xl bg-[var(--bg-surface)] p-4">
+            <button type="button" className="mb-2 rounded border px-3 py-1" onClick={closeQuestion}>Close</button>
+            {questionCard ? <DuetCardView key={questionCard.id} card={questionCard}
+              onResolveCard={handleResolveCard} onOpenArtifact={() => {}}
+              onOpenSession={threadId => { closeQuestion(); setActiveNav({ kind: "session", threadId }); }} />
+              : <p>This question is no longer pending.</p>}
+          </section>
+        </div>
+      )}
+
       {/* Toast Notifications */}
       {toasts.length > 0 && (
         <div
           className="pointer-events-none fixed right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
-          style={{ bottom: "calc(max(0.85rem, env(safe-area-inset-bottom)) + 4.5rem)" }}
+          style={{ bottom: "calc(var(--nav-bottom) + var(--nav-space) + 4.5rem)" }}
         >
           {toasts.map((t) => (
             <div
               key={t.id}
               className="duet-glass pointer-events-auto flex items-start gap-2.5 rounded-2xl px-3.5 py-2.5 shadow-lg"
               style={{
+                background: "var(--bg-surface)",
                 borderColor:
                   t.tone === "error"
                     ? "var(--err)"
@@ -919,6 +1231,12 @@ export const App: React.FC = () => {
               )}
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold">{t.title}</div>
+                {t.questionId && <button type="button" className="my-1 rounded border px-3 py-2"
+                  onClick={() => {
+                    setActiveNav({ kind: "channel", channelId: "everything" });
+                    setQuestionId(t.questionId!);
+                    setToasts(prev => prev.filter(item => item.id !== t.id));
+                  }}>Answer question</button>}
                 {t.body && (
                   <div className="mt-0.5 line-clamp-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
                     {t.body}

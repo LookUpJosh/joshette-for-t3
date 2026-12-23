@@ -1,0 +1,118 @@
+import React, { useMemo, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { Check, ChevronDown, Copy, CornerDownRight, MessageCircle, Volume2, VolumeX } from "lucide-react";
+import type { DuetMessage, T3Thread } from "../../../server/src/types";
+import { splitSpoken, threadStatusLabel } from "../spokenReply";
+
+interface Props {
+  msg: DuetMessage;
+  /** The newest message in the feed. */
+  latest: boolean;
+  thread: T3Thread | null;
+  showActions: boolean;
+  speaking: boolean;
+  copied: boolean;
+  onSpeak: () => void;
+  onCopy: () => void;
+  onOpenSession: (threadId: string) => void;
+  onSuggest?: (text: string) => void;
+}
+
+export const AssistantBubble: React.FC<Props> = ({
+  msg, latest, thread, showActions, speaking, copied, onSpeak, onCopy, onOpenSession, onSuggest,
+}) => {
+  const spoken = msg.source === "voice";
+  const { lead, detail } = useMemo(
+    () => (spoken ? splitSpoken(msg) : { lead: msg.content, detail: msg.detail ?? "" }),
+    [spoken, msg.content, msg.detail],
+  );
+  // Text that was on screen while it streamed must not fold away under the reader.
+  const [open, setOpen] = useState(() => Boolean(msg.streaming) || (latest && Boolean(msg.detail)));
+  const [tapped, setTapped] = useState(false);
+
+  const chevron = detail && !msg.streaming ? (
+    <button
+      type="button"
+      onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+      aria-expanded={open}
+      aria-label={open ? "Hide full reply" : "Show full reply"}
+      className="duet-chevron"
+    >
+      <ChevronDown className="h-3 w-3" strokeWidth={2.4} style={{ rotate: open ? "180deg" : "0deg" }} />
+    </button>
+  ) : null;
+
+  return (
+    <div className="flex flex-col items-start">
+      {thread && (
+        <button
+          type="button"
+          onClick={() => onOpenSession(thread.threadId)}
+          className="mb-1 flex max-w-full items-center gap-1.5 py-1 pr-3 pl-3.5 text-[13.5px]"
+          style={{ color: "var(--text-secondary)" }}
+          title={`Open ${thread.title}`}
+        >
+          <span aria-hidden className="duet-thread-hook" />
+          <MessageCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+          <span className="truncate">{thread.title}</span>
+          <span className="shrink-0">· {threadStatusLabel(thread)}</span>
+        </button>
+      )}
+      <div
+        className={`duet-prose duet-bubble w-fit max-w-full ${spoken ? "duet-spoken" : ""}`}
+        style={{ background: "var(--bg-assistant-card)" }}
+        onClick={(e) => {
+          if (!(e.target as HTMLElement).closest("a,button") && !window.getSelection()?.toString()) setTapped((v) => !v);
+        }}
+      >
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={spoken ? { p: ({ children }) => <p>{children}{chevron && <> {chevron}</>}</p> } : undefined}
+        >
+          {lead}
+        </ReactMarkdown>
+        {!spoken && chevron}
+        {detail && open && (
+          <div className="duet-detail">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{detail}</ReactMarkdown>
+          </div>
+        )}
+      </div>
+      {!msg.streaming && showActions && (latest || tapped || speaking) && (
+        <div className="mt-1 flex items-center gap-1 pl-1.5">
+          <button
+            type="button"
+            onClick={onSpeak}
+            className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-medium transition active:scale-95"
+            style={{ color: speaking ? "var(--accent)" : "var(--text-muted)", background: speaking ? "var(--accent-soft)" : "transparent" }}
+            title={speaking ? "Stop reading aloud" : "Listen to Zeus"}
+          >
+            {speaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            <span>{speaking ? "Stop" : "Listen"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onCopy}
+            className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-medium transition active:scale-95"
+            style={{ color: copied ? "var(--ok)" : "var(--text-muted)" }}
+            title="Copy reply"
+          >
+            {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+      )}
+      {latest && !msg.streaming && onSuggest && Boolean(msg.suggestions?.length) && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {msg.suggestions!.map((s) => (
+            <button key={s} type="button" onClick={() => onSuggest(s)} className="duet-suggest">
+              <CornerDownRight className="h-4 w-4 shrink-0" strokeWidth={1.9} />
+              <span>{s}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

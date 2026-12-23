@@ -1,10 +1,7 @@
+import { JumpToLatest } from "./JumpToLatest";
 import React, { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   ArrowUp,
-  Check,
-  Copy,
   Download,
   File as FileIcon,
   Image as ImageIcon,
@@ -12,13 +9,12 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Moon,
   Paperclip,
   Plus,
   Square,
   Sun,
   Terminal,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
 import type {
@@ -29,6 +25,8 @@ import type {
 } from "../../../server/src/types";
 import { api } from "../api";
 import { sharedVoicePlayer } from "../voiceAudio";
+import { mentionedThread } from "../spokenReply";
+import { AssistantBubble } from "./AssistantBubble";
 import { DuetCardView } from "./DuetCardView";
 import { WaveformIcon } from "./DuetEmblem";
 
@@ -54,6 +52,7 @@ interface Props {
   ) => Promise<void>;
   onInterrupt: () => Promise<void>;
   onRunMorningBrief: () => Promise<void>;
+  onRunEndOfDayWrapUp: () => Promise<void>;
   onRunCheckIn: () => Promise<void>;
   onResolveCard: (
     cardId: string,
@@ -68,6 +67,19 @@ interface Props {
   onOpenBrainSettings: () => void;
   onToggleRightPanel: () => void;
   onOpenVoiceMode: () => void;
+  /** A call is live in this channel. */
+  inCall: boolean;
+  /** Where the call puts its indicator and its mic and end buttons. */
+  callIndicatorRef: (el: HTMLElement | null) => void;
+  callControlsRef: (el: HTMLElement | null) => void;
+  /** Sends text through the live call, so the answer comes from the same conversation. */
+  onSendInCall: (content: string) => Promise<void>;
+}
+
+/** Posts whose text only repeats the card below it. */
+function isCardOnly(msg: DuetMessage): boolean {
+  return msg.source === "proactive" && Boolean(msg.cards?.length) &&
+    msg.cards!.every((c) => c.kind === "session_event" || c.kind === "t3_question");
 }
 
 function formatBytes(bytes: number): string {
@@ -83,6 +95,7 @@ export const FeedView: React.FC<Props> = ({
   onSend,
   onInterrupt,
   onRunMorningBrief,
+  onRunEndOfDayWrapUp,
   onResolveCard,
   onOpenSession,
   onOpenArtifact,
@@ -90,6 +103,10 @@ export const FeedView: React.FC<Props> = ({
   onOpenNewSession,
   onOpenMake,
   onOpenVoiceMode,
+  inCall,
+  callIndicatorRef,
+  callControlsRef,
+  onSendInCall,
 }) => {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -116,23 +133,34 @@ export const FeedView: React.FC<Props> = ({
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
+  const [showScrollDown, setShowScrollDown] = useState(false);
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    isNearBottomRef.current = distFromBottom < 140;
+    const nearBottom = distFromBottom < 140;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollDown(!nearBottom && el.scrollHeight > el.clientHeight + 220);
   };
 
   useEffect(() => {
-    if (isNearBottomRef.current) {
-      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = scrollRef.current;
+    if (el && isNearBottomRef.current) {
+      const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (still) el.scrollTop = el.scrollHeight;
+      else el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
-  }, [messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.activities?.length]);
+  }, [messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.activities?.length, inCall]);
 
   // Always snap to bottom when switching channels
   useEffect(() => {
     isNearBottomRef.current = true;
-    bottomRef.current?.scrollIntoView({ behavior: "auto" });
+    setShowScrollDown(false);
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+    }
   }, [channel.id]);
 
   // Auto-grow textarea height smoothly
@@ -186,7 +214,7 @@ export const FeedView: React.FC<Props> = ({
   };
 
   const handleCopyMessage = (msg: DuetMessage) => {
-    void navigator.clipboard.writeText(msg.content);
+    void navigator.clipboard.writeText([msg.content, msg.detail].filter(Boolean).join("\n\n"));
     setCopiedMsgId(msg.id);
     window.setTimeout(() => {
       setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
@@ -264,6 +292,21 @@ export const FeedView: React.FC<Props> = ({
     }
     const text = input.trim();
     const atts = readyAttachments.length > 0 ? [...readyAttachments] : undefined;
+
+    if (inCall && !atts) {
+      setSending(true);
+      setDictationError(null);
+      setInput("");
+      try {
+        await onSendInCall(text);
+      } catch (err) {
+        setInput((cur) => cur || text);
+        setDictationError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
 
     isNearBottomRef.current = true;
     setInput("");
@@ -362,7 +405,7 @@ export const FeedView: React.FC<Props> = ({
 
   const composerPlaceholder = snapshot.connected
     ? channel.id === "everything"
-      ? "Message Joshette"
+      ? inCall ? "Message" : "Message Zeus"
       : `Message #${channel.name}`
     : "Connect to T3 Code in Plugins…";
 
@@ -391,7 +434,7 @@ export const FeedView: React.FC<Props> = ({
           <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
           <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
           <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Sent directly to Joshette &amp; your T3 Code coordinator thread
+            Sent directly to Zeus &amp; your T3 Code coordinator thread
           </div>
         </div>
       )}
@@ -425,11 +468,11 @@ export const FeedView: React.FC<Props> = ({
         onScroll={handleScroll}
         className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
         style={{
-          paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.5rem)",
-          paddingBottom: "7.5rem",
+          paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.75rem)",
+          paddingBottom: `calc(var(--nav-bottom) + var(--nav-space) + ${inCall ? 180 : 92}px)`,
         }}
       >
-        <div className="mx-auto max-w-2xl space-y-5">
+        <div className="mx-auto max-w-2xl space-y-[18px]">
           {/* Subtle Channel Banner when in a sub-channel */}
           {channel.id !== "everything" && (
             <div className="pb-1 text-center">
@@ -454,7 +497,7 @@ export const FeedView: React.FC<Props> = ({
                 className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
                 style={{ color: "var(--text-muted)" }}
               >
-                Message Joshette, attach photos or files, or spin up parallel T3 Code sessions across any provider.
+                Message Zeus, attach photos or files, or spin up parallel T3 Code sessions across any provider.
               </p>
               <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {quickPrompts.map((prompt) => (
@@ -476,7 +519,8 @@ export const FeedView: React.FC<Props> = ({
           )}
 
           {/* Messages */}
-          {messages.map((msg) => {
+          {messages.map((msg, index) => {
+            const latest = index === messages.length - 1;
             if (msg.role === "user") {
               const imageAtts = (msg.attachments ?? []).filter((a) => a.type === "image");
               const fileAtts = (msg.attachments ?? []).filter((a) => a.type === "file");
@@ -542,29 +586,20 @@ export const FeedView: React.FC<Props> = ({
                   {/* User Text Bubble */}
                   {msg.content && (
                     <div
-                      className="max-w-[84%] rounded-[24px] px-4 py-2.5 text-[15.5px] leading-relaxed sm:max-w-[78%]"
-                      style={{
-                        background: "var(--bg-user-bubble)",
-                        border: "1px solid var(--border-user-bubble)",
-                        color: "var(--text-user-bubble)",
-                      }}
+                      className={`duet-bubble duet-user-bubble max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%] ${msg.source === "voice" ? "duet-spoken-text" : ""}`}
+                      style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}
                     >
-                      {msg.source === "voice" && (
-                        <div
-                          className="mb-1 inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide"
-                          style={{ color: "var(--accent)" }}
-                        >
-                          <Mic className="h-3 w-3" /> Voice
-                        </div>
-                      )}
-                      <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                      {msg.source === "voice" && <span className="sr-only">Spoken: </span>}
+                      {msg.content}
                     </div>
                   )}
 
                   {/* Subtle right-aligned delivery status */}
-                  <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    {msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
-                  </div>
+                  {!inCall && index >= messages.length - 2 && !messages.slice(index + 1).some((m) => m.role === "user" || m.content) && (
+                    <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      {msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
+                    </div>
+                  )}
                 </div>
               );
             }
@@ -574,21 +609,26 @@ export const FeedView: React.FC<Props> = ({
 
             return (
               <div key={msg.id} className="space-y-3">
-                {/* Floating Thinking Pill while streaming */}
+                {/* Claude Duet iMessage-style 3-Dot Typing Bubble while thinking/streaming */}
                 {msg.streaming && (
-                  <div
-                    className="inline-flex items-center gap-2.5 rounded-full border px-4 py-2 text-[14px] font-medium shadow-xs"
-                    style={{
-                      background: "var(--bg-elevated)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-secondary)",
-                    }}
-                  >
-                    <span
-                      className="h-2.5 w-2.5 rounded-full animate-pulse-soft"
-                      style={{ background: "var(--accent)" }}
-                    />
-                    <span>{activePill?.label || "Getting ready"}</span>
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="inline-flex h-10 items-center gap-1.5 rounded-full px-4"
+                      style={{ background: "var(--bg-assistant-card)" }}
+                      aria-label="Zeus is thinking"
+                    >
+                      <span className="duet-typing-dot" />
+                      <span className="duet-typing-dot" />
+                      <span className="duet-typing-dot" />
+                    </div>
+                    {activePill?.label && activePill.label !== "Getting ready" && (
+                      <span
+                        className="duet-thinking-subtitle truncate text-[12.5px] font-medium"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {activePill.label}
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -606,66 +646,27 @@ export const FeedView: React.FC<Props> = ({
                     />
                   ))}
 
-                {/* Soft, borderless rounded assistant reply surface */}
-                {msg.content && (
-                  <div className="space-y-1.5">
-                    <div
-                      className="duet-prose rounded-[22px]"
-                      style={{
-                        background: "var(--bg-assistant-card)",
-                        padding: "14px 18px",
-                      }}
-                    >
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
-                    </div>
-                    {!msg.streaming && (
-                      <div className="flex items-center gap-1 pl-2">
-                        <button
-                          type="button"
-                          onClick={() => handleSpeakMessage(msg)}
-                          className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95"
-                          style={{
-                            color: speakingMsgId === msg.id ? "var(--accent)" : "var(--text-muted)",
-                            background: speakingMsgId === msg.id ? "var(--accent-soft)" : "transparent",
-                          }}
-                          title={speakingMsgId === msg.id ? "Stop reading aloud" : "Listen to Joshette"}
-                        >
-                          {speakingMsgId === msg.id ? (
-                            <>
-                              <VolumeX className="h-3.5 w-3.5" />
-                              <span>Stop</span>
-                            </>
-                          ) : (
-                            <>
-                              <Volume2 className="h-3.5 w-3.5" />
-                              <span>Listen</span>
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyMessage(msg)}
-                          className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95"
-                          style={{
-                            color: copiedMsgId === msg.id ? "var(--ok)" : "var(--text-muted)",
-                          }}
-                          title="Copy reply"
-                        >
-                          {copiedMsgId === msg.id ? (
-                            <>
-                              <Check className="h-3.5 w-3.5" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                {/* A post that only repeats its card shows the card alone. */}
+                {msg.content && !isCardOnly(msg) && (
+                  <AssistantBubble
+                    msg={msg}
+                    latest={latest}
+                    thread={index >= messages.length - 12 && !msg.streaming && (msg.source === "chat" || msg.source === "voice")
+                      ? mentionedThread(`${msg.content}\n${msg.detail ?? ""}`, snapshot.t3.threads,
+                          [snapshot.settings.coordinatorThreadId, snapshot.settings.voiceCoordinatorThreadId])
+                      : null}
+                    showActions={!inCall}
+                    speaking={speakingMsgId === msg.id}
+                    copied={copiedMsgId === msg.id}
+                    onSpeak={() => handleSpeakMessage(msg)}
+                    onCopy={() => handleCopyMessage(msg)}
+                    onOpenSession={onOpenSession}
+                    onSuggest={snapshot.connected && !sending ? (text) => {
+                      isNearBottomRef.current = true;
+                      void (inCall ? onSendInCall(text) : onSend(text)).catch((err) =>
+                        setDictationError(err instanceof Error ? err.message : String(err)));
+                    } : undefined}
+                  />
                 )}
 
                 {/* Action / Approval / Question / Session / Artifact Cards */}
@@ -680,7 +681,11 @@ export const FeedView: React.FC<Props> = ({
                       onOpenArtifact={onOpenArtifact}
                       onPinArtifact={onPinArtifact}
                       onAskAboutSession={(tid, title) =>
-                        void onSend(`Summarize what happened in "${title}" (${tid}) and recommend next steps.`)
+                        void onSend(
+                          card.status === "failed"
+                            ? `Diagnose why "${title}" (${tid}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
+                            : `Summarize what happened in "${title}" (${tid}) and recommend next steps.`,
+                        )
                       }
                     />
                   ))}
@@ -693,13 +698,16 @@ export const FeedView: React.FC<Props> = ({
 
       {/* Floating Bottom Pill Composer (sleek, hugs mobile keyboard cleanly) */}
       <div
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3 pt-4 sm:px-6"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6"
         style={{
-          paddingBottom: "max(10px, env(safe-area-inset-bottom))",
-          background: "linear-gradient(to top, var(--bg-canvas) 66%, transparent 100%)",
+          paddingTop: inCall ? 0 : 26,
+          paddingBottom: "calc(var(--nav-bottom) + var(--nav-space))",
+          background: `linear-gradient(to bottom, transparent 0, var(--bg-canvas) ${inCall ? 64 : 26}px)`,
         }}
       >
-        <div className="pointer-events-auto mx-auto max-w-2xl">
+        <JumpToLatest visible={showScrollDown} scrollRef={scrollRef} padTop={16} solid="66%" maxWidth="max-w-2xl" cloud={false} />
+        {inCall && <div ref={callIndicatorRef} className="mx-auto flex h-[116px] max-w-2xl flex-col items-center pt-5" />}
+        <div className="pointer-events-auto relative mx-auto max-w-2xl">
           {/* Live Dictation Pill or Error Notice */}
           {(listening || dictationError) && (
             <div className="mb-2 flex items-center justify-between px-1">
@@ -785,9 +793,10 @@ export const FeedView: React.FC<Props> = ({
           )}
 
           {/* Main Frosted Composer Pill */}
+          <div className="flex items-end gap-2">
           <form
             onSubmit={(e) => void handleSubmit(e, "chat")}
-            className="duet-composer-pill relative flex min-h-[48px] items-end gap-1 rounded-[26px] px-1.5 py-1.5 pl-2"
+            className="duet-composer-pill relative flex min-h-[54px] min-w-0 flex-1 items-end gap-1 rounded-[27px] px-2 py-[8px] pl-2.5"
           >
             {/* Floating "+" Attachment & Quick-Action Popover */}
             {menuOpen && (
@@ -864,6 +873,19 @@ export const FeedView: React.FC<Props> = ({
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
+                    void onRunEndOfDayWrapUp();
+                  }}
+                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <Moon className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                  <span>Run EOD Wrap-Up</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
                     onOpenMake();
                   }}
                   className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
@@ -896,7 +918,10 @@ export const FeedView: React.FC<Props> = ({
               rows={1}
               enterKeyHint="send"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setDictationError(null);
+              }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
@@ -905,12 +930,12 @@ export const FeedView: React.FC<Props> = ({
                 }
               }}
               placeholder={composerPlaceholder}
-              className="duet-composer-input max-h-[140px] min-h-[36px] flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-base leading-6 shadow-none outline-none focus:border-0 focus:shadow-none focus:ring-0 focus:outline-none sm:text-[15.5px]"
+              className="duet-composer-input max-h-[140px] min-h-[36px] flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-[16.5px] leading-6 shadow-none outline-none focus:border-0 focus:shadow-none focus:ring-0 focus:outline-none"
               style={{ color: "var(--text-primary)" }}
             />
 
-            {/* Right Mic Button */}
-            <button
+            {/* Dictation. In a call the call's own mic button replaces it. */}
+            {!inCall && <button
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}
@@ -928,30 +953,15 @@ export const FeedView: React.FC<Props> = ({
               }
               aria-label="Voice dictation"
             >
-              {listening ? <MicOff className="h-[19px] w-[19px]" /> : <Mic className="h-[19px] w-[19px]" strokeWidth={1.85} />}
-            </button>
+              {listening ? <MicOff className="h-[20px] w-[20px]" /> : <Mic className="h-[20px] w-[20px]" strokeWidth={1.8} />}
+            </button>}
 
-            {/* Right Solid Circular Action Button */}
-            {snapshot.coordinator.busy ? (
-              <button
-                type="button"
-                onClick={() => void onInterrupt()}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
-                style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
-                title="Stop coordinator turn"
-                aria-label="Stop"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-              </button>
-            ) : input.trim() || readyAttachments.length > 0 || hasUploading ? (
+            {(input.trim() || readyAttachments.length > 0 || hasUploading) && (
               <button
                 type="submit"
                 disabled={!canSend}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
-                style={{
-                  background: "var(--accent-solid)",
-                  color: "var(--accent-fg)",
-                }}
+                className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
+                style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
                 title="Send message"
                 aria-label="Send"
               >
@@ -961,33 +971,46 @@ export const FeedView: React.FC<Props> = ({
                   <ArrowUp className="h-[19px] w-[19px]" strokeWidth={2.2} />
                 )}
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  if (listening) {
-                    try {
-                      recognitionRef.current?.stop();
-                    } catch {
-                      // ignore
-                    }
-                    setListening(false);
-                  }
-                  sharedVoicePlayer.unlock();
-                  onOpenVoiceMode();
-                }}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
-                style={{
-                  background: "var(--orb-bg)",
-                  color: "var(--orb-fg)",
-                }}
-                title="Talk to Joshette (live voice mode)"
-                aria-label="Talk to Joshette"
-              >
-                <WaveformIcon className="h-[19px] w-[19px]" />
-              </button>
             )}
           </form>
+          {inCall ? (
+            <div ref={callControlsRef} className="flex shrink-0 gap-2" />
+          ) : snapshot.coordinator.busy ? (
+            <button
+              type="button"
+              onClick={() => void onInterrupt()}
+              className="duet-glass-flat flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
+              style={{ color: "var(--text-primary)" }}
+              title="Stop coordinator turn"
+              aria-label="Stop"
+            >
+              <Square className="h-4 w-4 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (listening) {
+                  try {
+                    recognitionRef.current?.stop();
+                  } catch {
+                    // ignore
+                  }
+                  setListening(false);
+                }
+                setSpeakingMsgId(null);
+                sharedVoicePlayer.unlock();
+                onOpenVoiceMode();
+              }}
+              className="duet-glass-flat flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
+              style={{ color: "var(--text-primary)" }}
+              title="Talk to Zeus (live voice mode)"
+              aria-label="Talk to Zeus"
+            >
+              <WaveformIcon className="h-[23px] w-[23px]" />
+            </button>
+          )}
+          </div>
         </div>
       </div>
 

@@ -3,8 +3,11 @@ import {
   AlertCircle,
   CalendarClock,
   CheckCircle2,
+  Circle,
   Clock,
   ExternalLink,
+  ListChecks,
+  Moon,
   Play,
   Plus,
   RefreshCw,
@@ -13,7 +16,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import type { DuetWorkspaceSnapshot } from "../../../server/src/types";
+import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
 import { DuetCardView } from "./DuetCardView";
 
 interface Props {
@@ -28,6 +31,15 @@ interface Props {
   onInterruptSession: (threadId: string) => Promise<void>;
   onOpenNewSession: () => void;
   onRunMorningBrief: () => Promise<void>;
+  onRunEndOfDayWrapUp: () => Promise<void>;
+  onAddLoop: (payload: {
+    title: string;
+    priority?: DuetLoop["priority"];
+    dueAt?: string;
+    owner?: DuetLoop["owner"];
+  }) => Promise<void>;
+  onUpdateLoop: (id: string, patch: Partial<Pick<DuetLoop, "status" | "priority" | "title">>) => Promise<void>;
+  onDeleteLoop: (id: string) => Promise<void>;
   onCreateScheduledTask: (payload: {
     title: string;
     prompt: string;
@@ -47,12 +59,22 @@ export const TasksView: React.FC<Props> = ({
   onInterruptSession,
   onOpenNewSession,
   onRunMorningBrief,
+  onRunEndOfDayWrapUp,
+  onAddLoop,
+  onUpdateLoop,
+  onDeleteLoop,
   onCreateScheduledTask,
   onDeleteScheduledTask,
   onRunScheduledTaskNow,
   onSyncNow,
 }) => {
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "waiting" | "completed">("all");
+  const [loopFilter, setLoopFilter] = useState<"active" | "done">("active");
+  const [loopTitle, setLoopTitle] = useState("");
+  const [loopPriority, setLoopPriority] = useState<DuetLoop["priority"]>("normal");
+  const [loopDueAt, setLoopDueAt] = useState("");
+  const [addingLoop, setAddingLoop] = useState(false);
+
   const [showNewSchedule, setShowNewSchedule] = useState(false);
   const [schedTitle, setSchedTitle] = useState("");
   const [schedPrompt, setSchedPrompt] = useState("");
@@ -62,13 +84,50 @@ export const TasksView: React.FC<Props> = ({
   const [schedEveryMin, setSchedEveryMin] = useState("60");
   const [creating, setCreating] = useState(false);
 
+  const allLoops = snapshot.loops ?? [];
+  const activeLoops = allLoops.filter((l) => l.status !== "done");
+  const doneLoops = allLoops.filter((l) => l.status === "done");
+  const visibleLoops = loopFilter === "active" ? activeLoops : doneLoops;
+
+  const coordId = snapshot.coordinator.threadId;
+  const voiceCoordId = snapshot.voiceCoordinator?.threadId ?? null;
   const threads = snapshot.t3.threads.filter((t) => {
+    if (
+      t.threadId === coordId ||
+      t.threadId === voiceCoordId ||
+      t.threadId.startsWith("thread:delegated-task:") ||
+      t.threadId.startsWith("thread:provider:") ||
+      ["Zeus Chief of Staff", "Joshette Chief of Staff", "Duet Chief of Staff", "Zeus Live Voice", "Joshette Live Voice"].includes(
+        t.title.trim(),
+      )
+    ) {
+      return false;
+    }
     const s = t.status.toLowerCase();
-    if (statusFilter === "running") return s === "running" || s === "working" || s === "in_progress";
+    if (statusFilter === "running") return s === "running" || s === "working" || s === "in_progress" || s === "streaming";
     if (statusFilter === "waiting") return t.hasPendingRequest || s.includes("wait") || s.includes("input");
     if (statusFilter === "completed") return s === "completed" || s === "idle";
     return true;
   });
+
+  const handleAddLoop = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loopTitle.trim()) return;
+    setAddingLoop(true);
+    try {
+      await onAddLoop({
+        title: loopTitle.trim(),
+        priority: loopPriority,
+        dueAt: loopDueAt.trim() || undefined,
+      });
+      setLoopTitle("");
+      setLoopDueAt("");
+      setLoopPriority("normal");
+      setLoopFilter("active");
+    } finally {
+      setAddingLoop(false);
+    }
+  };
 
   const handleCreateSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,9 +159,9 @@ export const TasksView: React.FC<Props> = ({
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <div>
-          <h1 className="font-serif-duet text-xl font-semibold">Tasks & Automations</h1>
+          <h1 className="font-serif-duet text-xl font-semibold">Tasks, Loops & Automations</h1>
           <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Monitor live T3 Code sessions, resolve waiting approvals, and schedule recurring jobs.
+            Track open commitments, monitor live T3 Code sessions, resolve approvals, and schedule routines.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -125,7 +184,7 @@ export const TasksView: React.FC<Props> = ({
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-6 py-6">
+      <div className="flex-1 overflow-y-auto px-4 pt-6 sm:px-6" style={{ paddingBottom: "calc(var(--nav-bottom) + var(--nav-space) + 1.5rem)" }}>
         <div className="mx-auto max-w-4xl space-y-8">
           {/* Section 1: Pending Approvals & Questions */}
           <section className="space-y-3">
@@ -140,7 +199,7 @@ export const TasksView: React.FC<Props> = ({
                 className="rounded-xl border px-4 py-4 text-xs"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
               >
-                All clear—no T3 Code sessions or Duet recommendations are waiting for your approval right now.
+                All clear—no T3 Code sessions or Zeus recommendations are waiting for your approval right now.
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -153,6 +212,182 @@ export const TasksView: React.FC<Props> = ({
                     onOpenArtifact={onOpenArtifact}
                   />
                 ))}
+              </div>
+            )}
+          </section>
+
+          {/* Section 1b: Open Loops & Commitments */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
+                <ListChecks className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                Open Loops & Commitments ({activeLoops.length})
+              </h2>
+              <div className="flex items-center gap-1 rounded-lg border p-0.5 text-[11px]" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                <button
+                  type="button"
+                  onClick={() => setLoopFilter("active")}
+                  className="rounded-md px-2.5 py-1 font-medium transition"
+                  style={{
+                    background: loopFilter === "active" ? "var(--accent-soft)" : "transparent",
+                    color: loopFilter === "active" ? "var(--accent)" : "var(--text-muted)",
+                  }}
+                >
+                  Open ({activeLoops.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLoopFilter("done")}
+                  className="rounded-md px-2.5 py-1 font-medium transition"
+                  style={{
+                    background: loopFilter === "done" ? "var(--accent-soft)" : "transparent",
+                    color: loopFilter === "done" ? "var(--accent)" : "var(--text-muted)",
+                  }}
+                >
+                  Closed ({doneLoops.length})
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleAddLoop}
+              className="flex flex-wrap items-center gap-2 rounded-xl border p-2.5"
+              style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+            >
+              <input
+                type="text"
+                value={loopTitle}
+                onChange={(e) => setLoopTitle(e.target.value)}
+                placeholder="Track a commitment or follow-up (Zeus also tracks these from chat & voice)…"
+                className="min-w-[200px] flex-1 bg-transparent px-2 py-1 text-xs outline-none"
+                style={{ color: "var(--text-primary)" }}
+              />
+              <input
+                type="text"
+                value={loopDueAt}
+                onChange={(e) => setLoopDueAt(e.target.value)}
+                placeholder="Due (optional)"
+                className="w-28 rounded-lg border px-2 py-1 text-xs outline-none"
+                style={{ background: "var(--bg-elevated)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+              />
+              <select
+                value={loopPriority}
+                onChange={(e) => setLoopPriority(e.target.value as DuetLoop["priority"])}
+                className="rounded-lg border px-2 py-1 text-xs outline-none"
+                style={{ background: "var(--bg-elevated)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+              >
+                <option value="high">High</option>
+                <option value="normal">Normal</option>
+                <option value="low">Low</option>
+              </select>
+              <button
+                type="submit"
+                disabled={addingLoop || !loopTitle.trim()}
+                className="flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium text-white disabled:opacity-45"
+                style={{ background: "var(--accent)" }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </form>
+
+            {visibleLoops.length === 0 ? (
+              <div
+                className="rounded-xl border px-4 py-4 text-xs"
+                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+              >
+                {loopFilter === "active"
+                  ? "No open loops right now. Tell Zeus in chat or voice to remember any follow-up, or add one above."
+                  : "No closed loops yet."}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {visibleLoops.map((loop) => {
+                  const isDone = loop.status === "done";
+                  const isHigh = loop.priority === "high";
+                  return (
+                    <div
+                      key={loop.id}
+                      className="flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5"
+                      style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void onUpdateLoop(loop.id, { status: isDone ? "open" : "done" })}
+                        className="mt-0.5 shrink-0 transition hover:opacity-80"
+                        style={{ color: isDone ? "var(--ok)" : isHigh ? "var(--err)" : "var(--text-muted)" }}
+                        title={isDone ? "Reopen loop" : "Mark done"}
+                      >
+                        {isDone ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-xs font-semibold ${isDone ? "line-through opacity-60" : ""}`}
+                          >
+                            {loop.title}
+                          </span>
+                          {isHigh && !isDone && (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              style={{ background: "var(--err-soft)", color: "var(--err)" }}
+                            >
+                              high
+                            </span>
+                          )}
+                          {loop.status === "waiting" && (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              style={{ background: "var(--warn-soft)", color: "var(--warn)" }}
+                            >
+                              waiting
+                            </span>
+                          )}
+                          {loop.owner !== "user" && (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}
+                            >
+                              {loop.owner === "zeus" ? "Zeus" : "T3 session"}
+                            </span>
+                          )}
+                          {loop.dueAt && (
+                            <span className="flex items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              <Clock className="h-3 w-3" />
+                              {loop.dueAt}
+                            </span>
+                          )}
+                        </div>
+                        {loop.notes && (
+                          <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {loop.notes}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {loop.threadId && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSession(loop.threadId!)}
+                            className="rounded-lg border px-2 py-1 text-[11px] font-medium transition hover:opacity-80"
+                            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                          >
+                            Session
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteLoop(loop.id)}
+                          className="rounded-lg p-1.5 transition hover:opacity-75"
+                          style={{ color: "var(--text-muted)" }}
+                          title="Delete loop"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -330,6 +565,39 @@ export const TasksView: React.FC<Props> = ({
                 disabled={!snapshot.connected || snapshot.coordinator.busy}
                 className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45"
                 style={{ background: "var(--accent)" }}
+              >
+                <Play className="h-3 w-3 fill-current" />
+                Run Now
+              </button>
+            </div>
+
+            {/* Built-in End-of-Day Executive Wrap-Up routine card */}
+            <div
+              className="flex items-center justify-between gap-3 rounded-xl border px-4 py-3"
+              style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+            >
+              <div className="flex items-center gap-3">
+                <div
+                  className="flex h-8 w-8 items-center justify-center rounded-lg"
+                  style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                >
+                  <Moon className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold">End-of-Day Executive Wrap-Up</div>
+                  <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    {snapshot.settings.eodWrapEnabled
+                      ? `Scheduled daily at ${snapshot.settings.eodWrapTime || "17:30"}`
+                      : "Manual trigger (enable schedule in Settings)"}
+                    {snapshot.settings.lastEodWrapDate ? ` · Last run ${snapshot.settings.lastEodWrapDate}` : ""}
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => void onRunEndOfDayWrapUp()}
+                disabled={!snapshot.connected || snapshot.coordinator.busy}
+                className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-45"
+                style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
               >
                 <Play className="h-3 w-3 fill-current" />
                 Run Now

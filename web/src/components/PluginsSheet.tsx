@@ -348,7 +348,7 @@ export const PluginsSheet: React.FC<Props> = ({
         >
           <span
             className="flex h-6 w-6 items-center justify-center rounded-lg text-[11px] font-bold"
-            style={{ background: "var(--accent)", color: "#FAF3E6" }}
+            style={{ background: "var(--accent)", color: "var(--accent-fg)" }}
           >
             {connectedCount}
           </span>

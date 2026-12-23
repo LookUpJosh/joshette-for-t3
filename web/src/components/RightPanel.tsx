@@ -44,9 +44,12 @@ export const RightPanel: React.FC<Props> = ({
   });
 
   return (
+    <>
+    <div className="fixed inset-0 z-40 bg-black/30 xl:hidden" onClick={onClose} aria-hidden />
     <aside
-      className="hidden h-full w-[340px] shrink-0 flex-col border-l xl:flex"
-      style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+      aria-label="Sessions on your computer"
+      className="fixed inset-x-0 bottom-0 z-50 flex max-h-[78dvh] flex-col overflow-hidden rounded-t-[28px] border-t pb-[env(safe-area-inset-bottom)] xl:static xl:h-full xl:max-h-none xl:w-[340px] xl:shrink-0 xl:rounded-none xl:border-t-0 xl:border-l xl:pb-0"
+      style={{ background: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
     >
       <div
         className="flex items-center justify-between border-b px-3 py-2.5"
@@ -89,8 +92,9 @@ export const RightPanel: React.FC<Props> = ({
         </div>
         <button
           onClick={onClose}
-          className="rounded p-1 transition hover:opacity-75"
+          className="flex h-10 w-10 items-center justify-center rounded-full transition hover:opacity-75"
           style={{ color: "var(--text-muted)" }}
+          aria-label="Close"
         >
           <X className="h-4 w-4" />
         </button>
@@ -123,9 +127,9 @@ export const RightPanel: React.FC<Props> = ({
                 </div>
                 <div
                   className="mt-0.5 font-serif-duet text-2xl font-semibold"
-                  style={{ color: snapshot.pendingCards.length > 0 ? "var(--warn)" : "var(--ok)" }}
+                  style={{ color: snapshot.pendingCards.filter(c => c.kind === "approval").length > 0 ? "var(--warn)" : "var(--ok)" }}
                 >
-                  {snapshot.pendingCards.length}
+                  {snapshot.pendingCards.filter(c => c.kind === "approval").length}
                 </div>
               </div>
             </div>
@@ -313,5 +317,6 @@ export const RightPanel: React.FC<Props> = ({
         )}
       </div>
     </aside>
+    </>
   );
 };

@@ -56,7 +56,7 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
             <DuetEmblem size={44} />
           </div>
           <h1 className="font-serif-duet mt-4 text-2xl font-semibold tracking-tight">
-            Unlock Joshette for T3
+            Unlock Zeus for T3
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
             Scan a QR code, enter an 8-character pairing code (dash optional), or paste your workspace
@@ -67,7 +67,7 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
         <form onSubmit={handleSubmit} className="mt-6 space-y-3.5">
           <div>
             <label
-              htmlFor="joshette-token-input"
+              htmlFor="zeus-token-input"
               className="mb-1.5 flex items-center gap-1.5 text-xs font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
@@ -82,7 +82,7 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
               }}
             >
               <input
-                id="joshette-token-input"
+                id="zeus-token-input"
                 type={show ? "text" : "password"}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}

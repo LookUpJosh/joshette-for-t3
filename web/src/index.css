@@ -3,22 +3,22 @@
 :root {
   color-scheme: light;
 
-  /* Vanilla Bean Scoop + Plum Crazy Purple Light Theme */
-  --bg-canvas: #faf3e6;
-  --bg-canvas-depth: #f5ecdc;
-  --bg-sidebar: #efe5d4;
-  --bg-surface: #fffbf4;
-  --bg-subtle: #f5ecdc;
-  --bg-elevated: #fffcf7;
-  --bg-user-bubble: #e5d4f6;
-  --border-user-bubble: rgba(107, 44, 166, 0.14);
+  /* Crisp White Canvas + Warm Vanilla-Cream Foreground + Plum Crazy Purple Light Theme */
+  --bg-canvas: #ffffff;
+  --bg-canvas-depth: #fcfcfb;
+  --bg-sidebar: #f7f4ee;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f2ede4;
+  --bg-elevated: #ffffff;
+  --bg-user-bubble: #e8d8f8;
+  --border-user-bubble: rgba(107, 44, 166, 0.12);
   --text-user-bubble: #1e1426;
-  --bg-assistant-card: #efe7d8;
-  --bg-drawer-active: #e6d9c4;
-  --code-inline-bg: rgba(30, 20, 38, 0.055);
+  --bg-assistant-card: #f5f1ea;
+  --bg-drawer-active: #ece6dc;
+  --code-inline-bg: rgba(30, 20, 38, 0.06);
 
   --border-subtle: rgba(30, 20, 38, 0.09);
-  --border-strong: rgba(30, 20, 38, 0.18);
+  --border-strong: rgba(30, 20, 38, 0.16);
 
   --text-primary: #1e1426;
   --text-secondary: #4e3f5a;
@@ -28,20 +28,26 @@
   --accent-hover: #5a2290;
   --accent-bright: #8e4ad4;
   --accent-solid: #6b2ca6;
-  --accent-fg: #faf3e6;
-  --accent-soft: #efe2fb;
+  --accent-fg: #ffffff;
+  --accent-soft: #f0e4fc;
 
   --orb-bg: #1e1426;
-  --orb-fg: #faf3e6;
+  --orb-fg: #ffffff;
 
-  --glass-bg: rgba(255, 251, 244, 0.8);
-  --glass-border: rgba(255, 251, 244, 0.92);
-  --glass-ring: rgba(30, 20, 38, 0.08);
-  --glass-shadow: 0 4px 20px rgba(30, 20, 38, 0.08), inset 0 1px 0 rgba(255, 253, 248, 0.9);
+  --glass-bg: rgba(252, 251, 249, 0.6);
+  --glass-border: rgba(255, 255, 255, 0.96);
+  --glass-ring: rgba(30, 20, 38, 0.18);
+  --glass-shadow: 0 6px 20px rgba(30, 20, 38, 0.07), inset 0 2px 2px rgba(255, 255, 255, 0.95), inset 0 -2px 3px rgba(255, 255, 255, 0.75), inset 3px 0 5px rgba(255, 255, 255, 0.4), inset -3px 0 5px rgba(255, 255, 255, 0.4);
+  --glass-flat: linear-gradient(180deg, #ffffff 0%, #f7f6f3 30%, #fbfaf8 100%);
+  --glass-shine: rgba(255, 255, 255, 0.85);
+  --nav-active: rgba(107, 44, 166, 0.1);
+  --alert: var(--accent);
+  --call-blob: #d8bff2;
+  --call-ink: #1e1426;
 
-  --composer-bg: rgba(255, 255, 255, 0.85);
-  --composer-border: rgba(30, 20, 38, 0.08);
-  --composer-focus-border: rgba(30, 20, 38, 0.13);
+  --composer-bg: rgba(255, 255, 255, 0.88);
+  --composer-border: rgba(30, 20, 38, 0.09);
+  --composer-focus-border: rgba(30, 20, 38, 0.15);
   --composer-shadow: 0 4px 18px rgba(30, 20, 38, 0.06), 0 1px 2px rgba(30, 20, 38, 0.04);
   --composer-focus-shadow: 0 6px 22px rgba(30, 20, 38, 0.09), 0 1px 2px rgba(30, 20, 38, 0.05);
 
@@ -59,19 +65,19 @@
   --voice-orb-shadow-idle: 0 4px 16px rgba(30, 20, 38, 0.06);
 
   /* Adaptive badge / chip tints */
-  --tint-plum-bg: #e5d4f6;
+  --tint-plum-bg: #e8d8f8;
   --tint-plum-fg: #6b2ca6;
-  --tint-plum-soft-bg: #efe2fb;
+  --tint-plum-soft-bg: #f0e4fc;
   --tint-plum-soft-fg: #6b2ca6;
-  --tint-rose-bg: #f4dce5;
+  --tint-rose-bg: #f5dde6;
   --tint-rose-fg: #9c3460;
-  --tint-blue-bg: #dee8fa;
+  --tint-blue-bg: #e1ebfc;
   --tint-blue-fg: #2e5eb8;
-  --tint-stone-bg: #e6d9c4;
+  --tint-stone-bg: #ede7dd;
   --tint-stone-fg: #4e3f5a;
-  --tint-sage-bg: #dff0e6;
+  --tint-sage-bg: #e1f2e8;
   --tint-sage-fg: #2e7d52;
-  --tint-amber-bg: #f5e6cc;
+  --tint-amber-bg: #f6e8d0;
   --tint-amber-fg: #9a6318;
   --tint-cyan-bg: #e6f5f7;
   --tint-cyan-fg: #0e7490;
@@ -95,7 +101,7 @@
     --bg-user-bubble: #2d1f40;
     --border-user-bubble: rgba(168, 100, 240, 0.28);
     --text-user-bubble: #f6f0fa;
-    --bg-assistant-card: rgba(235, 220, 255, 0.048);
+    --bg-assistant-card: rgba(235, 220, 255, 0.072);
     --bg-drawer-active: #2a2038;
     --code-inline-bg: rgba(235, 220, 255, 0.09);
 
@@ -116,10 +122,16 @@
     --orb-bg: #f5efe6;
     --orb-fg: #120e17;
 
-    --glass-bg: rgba(27, 21, 36, 0.78);
+    --glass-bg: rgba(32, 25, 42, 0.62);
     --glass-border: rgba(235, 220, 255, 0.12);
-    --glass-ring: rgba(235, 220, 255, 0.1);
-    --glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(235, 220, 255, 0.08);
+    --glass-ring: rgba(235, 220, 255, 0.2);
+    --glass-shadow: 0 8px 26px rgba(0, 0, 0, 0.42), inset 0 1.5px 1.5px rgba(235, 220, 255, 0.16), inset 0 -1.5px 2px rgba(235, 220, 255, 0.07);
+    --glass-flat: linear-gradient(180deg, #2a2235 0%, #1e1828 35%, #221b2d 100%);
+    --glass-shine: rgba(235, 220, 255, 0.16);
+    --nav-active: rgba(235, 220, 255, 0.13);
+    --alert: var(--accent);
+    --call-blob: #5a3a85;
+    --call-ink: #f6f0fa;
 
     --composer-bg: rgba(29, 23, 39, 0.86);
     --composer-border: rgba(235, 220, 255, 0.11);
@@ -173,7 +185,7 @@
   --bg-user-bubble: #2d1f40;
   --border-user-bubble: rgba(168, 100, 240, 0.28);
   --text-user-bubble: #f6f0fa;
-  --bg-assistant-card: rgba(235, 220, 255, 0.048);
+  --bg-assistant-card: rgba(235, 220, 255, 0.072);
   --bg-drawer-active: #2a2038;
   --code-inline-bg: rgba(235, 220, 255, 0.09);
 
@@ -194,10 +206,16 @@
   --orb-bg: #f5efe6;
   --orb-fg: #120e17;
 
-  --glass-bg: rgba(27, 21, 36, 0.78);
+  --glass-bg: rgba(32, 25, 42, 0.62);
   --glass-border: rgba(235, 220, 255, 0.12);
-  --glass-ring: rgba(235, 220, 255, 0.1);
-  --glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(235, 220, 255, 0.08);
+  --glass-ring: rgba(235, 220, 255, 0.2);
+  --glass-shadow: 0 8px 26px rgba(0, 0, 0, 0.42), inset 0 1.5px 1.5px rgba(235, 220, 255, 0.16), inset 0 -1.5px 2px rgba(235, 220, 255, 0.07);
+    --glass-flat: linear-gradient(180deg, #2a2235 0%, #1e1828 35%, #221b2d 100%);
+    --glass-shine: rgba(235, 220, 255, 0.16);
+    --nav-active: rgba(235, 220, 255, 0.13);
+    --alert: var(--accent);
+    --call-blob: #5a3a85;
+    --call-ink: #f6f0fa;
 
   --composer-bg: rgba(29, 23, 39, 0.86);
   --composer-border: rgba(235, 220, 255, 0.11);
@@ -251,8 +269,11 @@ html,
 body,
 #root {
   height: 100%;
+  height: var(--app-height, 100dvh);
   margin: 0;
   padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: linear-gradient(180deg, var(--bg-canvas) 0%, var(--bg-canvas-depth) 100%);
   background-color: var(--bg-canvas);
   color: var(--text-primary);
@@ -282,24 +303,205 @@ body,
 /* Frosted Warm Vanilla Glass Chrome */
 .duet-glass {
   background: var(--glass-bg);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  border: 1px solid var(--glass-ring);
+  backdrop-filter: blur(5px) saturate(170%);
+  -webkit-backdrop-filter: blur(5px) saturate(170%);
+  border: 0.5px solid var(--glass-ring);
   box-shadow: var(--glass-shadow);
 }
 
+/* Glass over plain canvas. Nothing scrolls behind it, so it needs no live blur. */
+.duet-glass-flat {
+  background: var(--glass-flat);
+  border: 0.5px solid var(--glass-ring);
+  box-shadow: var(--glass-shadow);
+}
+
+/* The lens: clear in the middle, strongly blurred at the rim, where real glass bends most. */
+.duet-lens {
+  position: relative;
+  isolation: isolate;
+  border: 0.5px solid var(--glass-ring);
+  box-shadow: var(--glass-shadow);
+}
+.duet-lens::before,
+.duet-lens::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.duet-lens::before {
+  background: color-mix(in srgb, var(--glass-bg) 45%, transparent);
+  backdrop-filter: blur(2.5px) saturate(180%);
+  -webkit-backdrop-filter: blur(2.5px) saturate(180%);
+}
+.duet-lens::after {
+  background: radial-gradient(58% 26% at 50% 15%, var(--glass-shine), transparent 100%);
+  backdrop-filter: blur(10px) saturate(190%) brightness(1.04);
+  -webkit-backdrop-filter: blur(10px) saturate(190%) brightness(1.04);
+  -webkit-mask-image: radial-gradient(closest-side, transparent 48%, #000 82%);
+  mask-image: radial-gradient(closest-side, transparent 48%, #000 82%);
+}
+
+/* With the Zeus mark inside, more frost keeps it readable. */
+.duet-lens:has(svg)::before {
+  background: var(--glass-bg);
+  backdrop-filter: blur(6px) saturate(170%);
+  -webkit-backdrop-filter: blur(6px) saturate(170%);
+}
+
+/* Chat dissolves under the status bar. */
+.duet-top-fade {
+  height: calc(max(0.75rem, env(safe-area-inset-top)) + 3.6rem);
+  background: linear-gradient(to bottom, var(--bg-canvas) 0%, color-mix(in srgb, var(--bg-canvas) 78%, transparent) 38%, transparent 100%);
+}
+.duet-top-fade::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 45% 0;
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent);
+  mask-image: linear-gradient(to bottom, #000 40%, transparent);
+}
+
+/* Room for the phone navigation; the keyboard takes its place while typing. */
+:root {
+  --nav-bottom: max(12px, calc(env(safe-area-inset-bottom) - 6px));
+  --nav-space: 0px;
+}
+@media (max-width: 1023px) {
+  :root:not([data-keyboard]) {
+    --nav-space: 70px;
+  }
+}
+:root[data-keyboard] {
+  --nav-bottom: 8px;
+}
+:root[data-keyboard] .duet-nav {
+  display: none;
+}
+
+.duet-bubble {
+  border-radius: 21px;
+  padding: 11px 15px;
+}
+.duet-user-bubble {
+  font-size: 16.5px;
+  line-height: 1.4;
+}
+.duet-prose.duet-bubble {
+  font-size: 16.5px;
+  line-height: 1.42;
+}
+
+/* Small waveform in front of spoken words */
+.duet-spoken > p:first-child::before,
+div.duet-spoken-text::before {
+  content: "";
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  background: currentColor;
+  opacity: 0.8;
+  -webkit-mask: var(--spoken-icon) center / contain no-repeat;
+  mask: var(--spoken-icon) center / contain no-repeat;
+}
+:root {
+  --spoken-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M2 12v.01M7 9v6M12 3v18M17 9v6M22 12v.01'/%3E%3C/svg%3E");
+}
+
+.duet-chevron {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  vertical-align: -4px;
+  border-radius: 999px;
+  color: var(--text-primary);
+  background: var(--nav-active);
+}
+/* A finger-sized target around the small chevron */
+.duet-chevron::after {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+.duet-chevron svg {
+  transition: rotate 180ms ease-out;
+}
+.duet-detail {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+.duet-detail :is(h1, h2, h3, strong) {
+  color: inherit;
+}
+
+.duet-thread-hook {
+  width: 11px;
+  height: 13px;
+  margin: 9px 1px 0 2px;
+  flex-shrink: 0;
+  border: solid var(--border-strong);
+  border-width: 1.8px 0 0 1.8px;
+  border-top-left-radius: 10px;
+}
+
+.duet-suggest {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 17px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 15.5px;
+  font-weight: 500;
+  box-shadow: 0 2px 6px rgba(30, 20, 38, 0.05);
+  transition: scale 150ms ease-out;
+}
+.duet-suggest:active {
+  scale: 0.97;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .duet-glass,
+  .duet-lens {
+    background: var(--bg-surface);
+  }
+}
+
 .duet-composer-pill {
-  background: var(--composer-bg);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  border: 1px solid var(--composer-border);
-  box-shadow: var(--composer-shadow);
+  background: var(--glass-flat);
+  border: 0.5px solid var(--glass-ring);
+  box-shadow: var(--glass-shadow);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .duet-composer-pill:focus-within {
   border-color: var(--composer-focus-border);
-  box-shadow: var(--composer-focus-shadow);
 }
 
 .duet-composer-input {
@@ -421,6 +623,8 @@ body,
   background: var(--code-inline-bg);
   padding: 0.125rem 0.375rem;
   border-radius: 0.375rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .duet-prose pre {
@@ -430,13 +634,24 @@ body,
   border: 1px solid var(--border-subtle);
   border-radius: 0.85rem;
   padding: 0.85rem 1rem;
+  max-width: 100%;
   overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   margin: 0.75em 0;
 }
 
 .duet-prose pre code {
   background: transparent;
   padding: 0;
+  white-space: inherit;
+}
+
+.duet-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.75rem;
 }
 
 .duet-prose blockquote {
@@ -450,10 +665,15 @@ body,
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }
 
 .duet-prose table {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
   margin: 0.75em 0;
   font-size: 0.875rem;
@@ -464,6 +684,7 @@ body,
   border: 1px solid var(--border-subtle);
   padding: 0.45rem 0.65rem;
   text-align: left;
+  overflow-wrap: break-word;
 }
 
 .duet-prose th {
@@ -537,5 +758,48 @@ body,
   transform-box: fill-box;
   transform-origin: center;
   animation: duet-emblem-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes duet-typing-bounce {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0) scale(0.88);
+    opacity: 0.35;
+  }
+  30% {
+    transform: translateY(-3.5px) scale(1.08);
+    opacity: 1;
+  }
+}
+
+.duet-typing-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--text-secondary);
+  animation: duet-typing-bounce 1.25s ease-in-out infinite;
+}
+
+.duet-typing-dot:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.duet-typing-dot:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes duet-thinking-pulse {
+  0%,
+  100% {
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.duet-thinking-subtitle {
+  animation: duet-thinking-pulse 1.8s ease-in-out infinite;
 }
 

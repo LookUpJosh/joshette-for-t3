@@ -64,12 +64,25 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     void load(false);
   }, [threadId, view]);
 
-  // Auto-poll live transcript while session is running
+  // Auto-poll live transcript while session is running (pauses when tab is hidden)
   useEffect(() => {
     const s = (thread?.status || "").toLowerCase();
     const active = s === "running" || s === "working" || s === "in_progress";
-    const timer = setInterval(() => void load(true), active ? 2500 : 8000);
-    return () => clearInterval(timer);
+    const intervalMs = active ? 2500 : 15000;
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void load(true);
+    }, intervalMs);
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void load(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [threadId, view, thread?.status]);
 
   useEffect(() => {

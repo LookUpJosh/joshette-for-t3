@@ -252,6 +252,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       return;
     }
     activeSseClients += 1;
+    duet.setActiveSseClients(activeSseClients);
 
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-store");
@@ -274,6 +275,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
 
     req.on("close", () => {
       activeSseClients = Math.max(0, activeSseClients - 1);
+      duet.setActiveSseClients(activeSseClients);
       clearInterval(heartbeat);
       duet.events.off("event", onEvent);
     });

@@ -50,7 +50,7 @@ function createDefaultState(): PersistedDuetState {
       morningBriefTime: "08:30",
       lastMorningBriefDate: null,
       proactiveCheckInEnabled: true,
-      proactiveCheckInIntervalMin: 15,
+      proactiveCheckInIntervalMin: 30,
       sessionWatchIntervalSec: 4,
       notifyOnSessionComplete: true,
       notifyOnSessionError: true,
@@ -256,7 +256,7 @@ export class DuetStore {
       } catch (err) {
         console.error("[DuetStore] Failed to persist state:", err);
       }
-    }, 100);
+    }, 350);
   }
 
   flush(): void {
@@ -380,13 +380,18 @@ export class DuetStore {
     return full;
   }
 
-  updateMessage(channelId: string, messageId: string, patch: Partial<DuetMessage>): DuetMessage | null {
+  updateMessage(
+    channelId: string,
+    messageId: string,
+    patch: Partial<DuetMessage>,
+    skipPersist = false,
+  ): DuetMessage | null {
     const list = this.state.messagesByChannel[channelId];
     if (!list) return null;
     const msg = list.find((m) => m.id === messageId);
     if (!msg) return null;
     Object.assign(msg, patch, { updatedAt: nowIso() });
-    this.scheduleSave();
+    if (!skipPersist) this.scheduleSave();
     return msg;
   }
 

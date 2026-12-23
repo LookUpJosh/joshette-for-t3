@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { DuetStore, uid } from "../store/db.js";
@@ -23,6 +24,7 @@ import type {
   T3Thread,
   T3TimelineItem,
 } from "../types.js";
+import { CoordinatorContextManager } from "./contextBuilder.js";
 
 const TERMINAL_STATUSES = new Set(["idle", "completed", "failed", "cancelled", "interrupted", "error"]);
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
@@ -40,17 +42,33 @@ export interface SseEvent {
   payload: unknown;
 }
 
+function formatLocalDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export class DuetService {
   readonly events = new EventEmitter();
   private client: T3McpClient | null = null;
   private connectionError: string | null = null;
   private httpsUrl: string | null = null;
   private watchTimer: NodeJS.Timeout | null = null;
+  private watchStopped = false;
   private syncInFlight = false;
   private coordinatorBusy = false;
   private voiceCoordinatorBusy = false;
   private voiceCoordinatorEnsurePromise: Promise<string> | null = null;
   private coordinatorHighWaterPos = new Map<string, number>();
+  private contextManager = new CoordinatorContextManager();
+  private voiceReasoningEnsuredFor = new Set<string>();
+
+  // Efficiency & SSE state
+  private activeSseClients = 0;
+  private lastSnapshotHash = "";
+  private lastProjectsSyncAtMs = 0;
+  private lastScheduledTasksSyncAtMs = 0;
 
   // Live T3 cache
   private projects: T3Project[] = [];
@@ -66,11 +84,22 @@ export class DuetService {
   private seenPendingRequestIds = new Set<string>();
   private hasInitialSync = false;
   private lastCheckInAtMs = Date.now();
+  private lastCheckInFingerprint = "";
   private voiceStreamAbortGen = 0;
 
   constructor(readonly store: DuetStore) {}
 
+  setActiveSseClients(count: number): void {
+    const prev = this.activeSseClients;
+    this.activeSseClients = Math.max(0, count);
+    // If transitioning from headless idle (0 clients) to active UI (1+ clients), wake up watch loop promptly
+    if (prev === 0 && this.activeSseClients > 0 && !this.watchStopped && this.client) {
+      this.scheduleNextTick(350);
+    }
+  }
+
   async start(): Promise<void> {
+    this.watchStopped = false;
     void this.detectTailscaleHttpsUrl();
     const saved = this.store.getState().connection;
     if (saved) {
@@ -108,8 +137,9 @@ export class DuetService {
   }
 
   stop(): void {
+    this.watchStopped = true;
     if (this.watchTimer) {
-      clearInterval(this.watchTimer);
+      clearTimeout(this.watchTimer);
       this.watchTimer = null;
     }
     void this.client?.close();
@@ -120,11 +150,31 @@ export class DuetService {
     this.events.emit("event", event);
   }
 
-  private emitSnapshot(): void {
-    this.emit({ type: "snapshot", payload: this.getSnapshot() });
+  private emitMessage(msg: DuetMessage): void {
+    if (this.activeSseClients === 0) return;
+    this.emit({ type: "message", payload: msg });
+  }
+
+  private emitSnapshot(force = false): void {
+    if (this.activeSseClients === 0) {
+      this.lastSnapshotHash = "";
+      return;
+    }
+    const snap = this.getSnapshot();
+    const stablePayload = JSON.stringify({
+      ...snap,
+      t3: { ...snap.t3, lastSyncedAt: null },
+    });
+    const hash = crypto.createHash("sha1").update(stablePayload).digest("base64");
+    if (!force && hash === this.lastSnapshotHash) {
+      return;
+    }
+    this.lastSnapshotHash = hash;
+    this.emit({ type: "snapshot", payload: snap });
   }
 
   private emitToast(title: string, body?: string, tone: "info" | "success" | "warning" | "error" = "info"): void {
+    if (this.activeSseClients === 0) return;
     this.emit({ type: "toast", payload: { title, body, tone, id: uid("toast") } });
   }
 
@@ -141,11 +191,11 @@ export class DuetService {
       this.attachClient(conn);
       await this.syncFromT3(true);
       this.emitToast("Connected to T3 Code", `Attached locally at ${conn.origin}`, "success");
-      this.emitSnapshot();
+      this.emitSnapshot(true);
       return true;
     } catch (err) {
       this.connectionError = err instanceof Error ? err.message : String(err);
-      this.emitSnapshot();
+      this.emitSnapshot(true);
       return false;
     }
   }
@@ -156,7 +206,7 @@ export class DuetService {
     this.attachClient(conn);
     await this.syncFromT3(true);
     this.emitToast("Connected to remote T3 Code", `Attached to ${conn.origin}`, "success");
-    this.emitSnapshot();
+    this.emitSnapshot(true);
   }
 
   async disconnect(): Promise<void> {
@@ -171,19 +221,54 @@ export class DuetService {
     this.linkedEnvironments = [];
     this.connectionError = null;
     this.hasInitialSync = false;
-    this.emitSnapshot();
+    this.lastProjectsSyncAtMs = 0;
+    this.lastScheduledTasksSyncAtMs = 0;
+    this.lastSnapshotHash = "";
+    this.voiceReasoningEnsuredFor.clear();
+    const settings = this.store.getState().settings;
+    if (settings.coordinatorThreadId) this.contextManager.resetThread(settings.coordinatorThreadId);
+    if (settings.voiceCoordinatorThreadId) this.contextManager.resetThread(settings.voiceCoordinatorThreadId);
+    this.emitSnapshot(true);
+  }
+
+  private computeNextWatchIntervalMs(): number {
+    if (this.activeSseClients === 0) {
+      return 30_000;
+    }
+    const baseMs = Math.max(2500, (this.store.getState().settings.sessionWatchIntervalSec || 4) * 1000);
+    const hasActiveWork =
+      this.coordinatorBusy ||
+      this.voiceCoordinatorBusy ||
+      this.pendingRequests.length > 0 ||
+      this.threads.some((t) => RUNNING_STATUSES.has(t.status.toLowerCase()) || t.hasPendingRequest);
+    if (hasActiveWork) return baseMs;
+    // UI open, workspace idle: ease polling to ~12s (3× less MCP traffic, still super snappy)
+    return Math.max(10_000, Math.min(15_000, baseMs * 3));
+  }
+
+  private scheduleNextTick(overrideMs?: number): void {
+    if (this.watchStopped) return;
+    if (this.watchTimer) {
+      clearTimeout(this.watchTimer);
+      this.watchTimer = null;
+    }
+    const delayMs = overrideMs ?? this.computeNextWatchIntervalMs();
+    this.watchTimer = setTimeout(() => {
+      this.watchTimer = null;
+      void this.tick().finally(() => {
+        this.scheduleNextTick();
+      });
+    }, delayMs);
   }
 
   private startWatchLoop(): void {
-    if (this.watchTimer) clearInterval(this.watchTimer);
-    const intervalMs = Math.max(2500, (this.store.getState().settings.sessionWatchIntervalSec || 4) * 1000);
-    this.watchTimer = setInterval(() => {
-      void this.tick();
-    }, intervalMs);
+    this.scheduleNextTick();
   }
 
   private async tick(): Promise<void> {
     if (!this.client) return;
+    // Avoid contending with an actively streaming live voice turn
+    if (this.voiceCoordinatorBusy) return;
     try {
       await this.syncFromT3(false);
       await this.checkScheduledProactiveJobs();
@@ -191,7 +276,7 @@ export class DuetService {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg !== this.connectionError) {
         this.connectionError = msg;
-        this.emitSnapshot();
+        this.emitSnapshot(true);
       }
     }
   }
@@ -201,10 +286,29 @@ export class DuetService {
     this.syncInFlight = true;
     try {
       const client = this.client;
-      const [projects, threads] = await Promise.all([
-        client.listProjects(),
-        client.listThreads({ allProjects: true, limit: 80 }),
-      ]);
+      const nowMs = Date.now();
+      const shouldRefreshProjects =
+        includeStaticMetadata || this.projects.length === 0 || nowMs - this.lastProjectsSyncAtMs > 30_000;
+
+      let projects = this.projects;
+      let threads: T3Thread[];
+      if (shouldRefreshProjects) {
+        const [freshProjects, freshThreads] = await Promise.all([
+          client.listProjects(),
+          client.listThreads({ allProjects: true, limit: 80 }),
+        ]);
+        projects = freshProjects;
+        threads = freshThreads;
+        this.lastProjectsSyncAtMs = nowMs;
+      } else {
+        threads = await client.listThreads({ allProjects: true, limit: 80 });
+        // If any thread references a brand-new project not in cache, refresh projects right away
+        const cachedIds = new Set(projects.map((p) => p.id));
+        if (threads.some((t) => t.projectId && !cachedIds.has(t.projectId))) {
+          projects = await client.listProjects();
+          this.lastProjectsSyncAtMs = nowMs;
+        }
+      }
 
       const projectMap = new Map(projects.map((p) => [p.id, p]));
       for (const t of threads) {
@@ -238,8 +342,8 @@ export class DuetService {
         }
       }
 
-      // Refresh scheduled tasks periodically (every full sync or every ~20s)
-      if (includeStaticMetadata || !this.lastSyncedAt || Date.now() - Date.parse(this.lastSyncedAt) > 15_000) {
+      // Refresh scheduled tasks on full sync or every ~60s (tracked independently of lastSyncedAt)
+      if (includeStaticMetadata || nowMs - this.lastScheduledTasksSyncAtMs > 60_000) {
         const allTasks: T3ScheduledTask[] = [];
         const seen = new Set<string>();
         const taskPromises = [
@@ -256,6 +360,7 @@ export class DuetService {
           }
         }
         this.scheduledTasks = allTasks;
+        this.lastScheduledTasksSyncAtMs = nowMs;
       }
 
       // Check pending user questions on threads that are waiting/needs_input or active
@@ -300,7 +405,7 @@ export class DuetService {
       this.connectionError = null;
 
       this.detectProactiveEvents(threads, pendingRequests);
-      this.emitSnapshot();
+      this.emitSnapshot(false);
     } finally {
       this.syncInFlight = false;
     }
@@ -455,9 +560,9 @@ export class DuetService {
     const settings = this.store.getState().settings;
     const now = new Date();
 
-    // Daily Morning Brief check
+    // Daily Morning Brief check (use local calendar date to match local getHours/getMinutes)
     if (settings.morningBriefEnabled && settings.morningBriefTime) {
-      const today = now.toISOString().slice(0, 10);
+      const today = formatLocalDate(now);
       if (settings.lastMorningBriefDate !== today) {
         const [hh, mm] = settings.morningBriefTime.split(":").map(Number);
         if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
@@ -472,20 +577,38 @@ export class DuetService {
       }
     }
 
-    // Periodic Proactive Check-in (lightweight: only runs if there are active/waiting threads)
+    // Periodic Proactive Check-in:
+    // Only burn an LLM turn when a UI client is connected AND active/waiting threads actually changed
+    // since the last check-in (eliminates idle/overnight/duplicate token burn).
     if (settings.proactiveCheckInEnabled && settings.proactiveCheckInIntervalMin > 0) {
       const elapsedMin = (Date.now() - this.lastCheckInAtMs) / 60_000;
       if (elapsedMin >= settings.proactiveCheckInIntervalMin) {
         this.lastCheckInAtMs = Date.now();
-        const activeCount = this.threads.filter(
+        const activeThreads = this.threads.filter(
           (t) =>
             t.threadId !== settings.coordinatorThreadId &&
             t.threadId !== settings.voiceCoordinatorThreadId &&
             (RUNNING_STATUSES.has(t.status.toLowerCase()) || t.hasPendingRequest),
-        ).length;
-        if (activeCount > 0) {
-          void this.runProactiveCheckIn().catch((err) => console.warn("[Duet] Proactive check-in failed:", err));
+        );
+        if (activeThreads.length === 0) {
+          this.lastCheckInFingerprint = "";
+          return;
         }
+        if (this.activeSseClients === 0) {
+          return;
+        }
+        const fingerprint = activeThreads
+          .map(
+            (t) =>
+              `${t.threadId}:${t.status}:${t.latestRunId ?? ""}:${t.itemCount ?? 0}:${t.pendingRequestCount ?? 0}`,
+          )
+          .sort()
+          .join("|");
+        if (fingerprint === this.lastCheckInFingerprint) {
+          return;
+        }
+        this.lastCheckInFingerprint = fingerprint;
+        void this.runProactiveCheckIn().catch((err) => console.warn("[Duet] Proactive check-in failed:", err));
       }
     }
   }
@@ -609,6 +732,7 @@ export class DuetService {
     });
     const coordId = this.store.getState().settings.coordinatorThreadId;
     if (coordId) {
+      this.contextManager.resetThread(coordId);
       await this.client.configureThread(coordId, {
         instanceId: providerInstanceId,
         ...(cap?.provider ? { provider: cap.provider } : {}),
@@ -616,10 +740,13 @@ export class DuetService {
       });
       await this.syncFromT3(false);
     }
-    this.emitSnapshot();
+    this.emitSnapshot(true);
   }
 
   async bindCoordinatorThread(threadId: string | null): Promise<void> {
+    const prevCoordId = this.store.getState().settings.coordinatorThreadId;
+    if (prevCoordId) this.contextManager.resetThread(prevCoordId);
+    if (threadId) this.contextManager.resetThread(threadId);
     this.store.updateSettings({ coordinatorThreadId: threadId });
     if (threadId) {
       const t = this.threads.find((x) => x.threadId === threadId);
@@ -631,7 +758,7 @@ export class DuetService {
         });
       }
     }
-    this.emitSnapshot();
+    this.emitSnapshot(true);
   }
 
   // ============================================================
@@ -737,6 +864,42 @@ export class DuetService {
     };
   }
 
+  private async ensureVoiceLowReasoning(
+    threadId: string,
+    providerInstanceId?: string | null,
+    model?: string | null,
+  ): Promise<void> {
+    if (!this.client || this.voiceReasoningEnsuredFor.has(threadId)) return;
+    this.voiceReasoningEnsuredFor.add(threadId);
+    const settings = this.store.getState().settings;
+    const targetModel = model ?? settings.voiceCoordinatorModel;
+    const targetInstanceId = providerInstanceId ?? settings.voiceCoordinatorProviderInstanceId;
+    if (!targetModel) return;
+
+    const cap =
+      (targetInstanceId
+        ? this.capabilities.find(
+            (c) => c.instanceId === targetInstanceId && c.models.some((m) => m.slug === targetModel),
+          )
+        : undefined) ?? this.capabilities.find((c) => c.models.some((m) => m.slug === targetModel));
+    if (!cap) return;
+    const modelDef = cap.models.find((m) => m.slug === targetModel);
+    const options = buildLowReasoningOptions(modelDef);
+    if (!options) return;
+
+    try {
+      await this.client.configureThread(threadId, {
+        instanceId: cap.instanceId,
+        provider: cap.provider,
+        model: targetModel,
+        options,
+      });
+    } catch (err) {
+      // Non-fatal: voice still works even if provider ignores reasoning options
+      console.warn("[Joshette] Failed to apply low-reasoning options on voice thread:", err);
+    }
+  }
+
   async ensureVoiceCoordinatorThread(): Promise<string> {
     if (!this.client) throw new Error("Not connected to T3 Code. Connect in Settings first.");
     if (this.voiceCoordinatorEnsurePromise) return this.voiceCoordinatorEnsurePromise;
@@ -754,9 +917,17 @@ export class DuetService {
       const savedVoiceId = settings.voiceCoordinatorThreadId;
       if (savedVoiceId && savedVoiceId !== mainCoordId) {
         const existing = this.threads.find((t) => t.threadId === savedVoiceId);
-        if (existing) return existing.threadId;
+        if (existing) {
+          await this.ensureVoiceLowReasoning(existing.threadId, existing.providerInstanceId, existing.model);
+          return existing.threadId;
+        }
         try {
           await client.readThread(savedVoiceId, { limit: 1 });
+          await this.ensureVoiceLowReasoning(
+            savedVoiceId,
+            settings.voiceCoordinatorProviderInstanceId,
+            settings.voiceCoordinatorModel,
+          );
           return savedVoiceId;
         } catch {
           // Thread no longer exists; recreate below
@@ -773,7 +944,12 @@ export class DuetService {
             existingByTitle.providerInstanceId ?? settings.voiceCoordinatorProviderInstanceId ?? null,
           voiceCoordinatorModel: existingByTitle.model ?? settings.voiceCoordinatorModel ?? null,
         });
-        this.emitSnapshot();
+        await this.ensureVoiceLowReasoning(
+          existingByTitle.threadId,
+          existingByTitle.providerInstanceId,
+          existingByTitle.model,
+        );
+        this.emitSnapshot(true);
         return existingByTitle.threadId;
       }
 
@@ -799,13 +975,14 @@ export class DuetService {
         interactionMode: "default",
       });
 
+      this.voiceReasoningEnsuredFor.add(launched.threadId);
       this.store.updateSettings({
         voiceCoordinatorThreadId: launched.threadId,
         voiceCoordinatorProviderInstanceId:
           picked?.instanceId ?? settings.voiceCoordinatorProviderInstanceId ?? null,
         voiceCoordinatorModel: picked?.model ?? settings.voiceCoordinatorModel ?? null,
       });
-      this.emitSnapshot();
+      this.emitSnapshot(true);
       void this.syncFromT3(false).catch(() => {});
       return launched.threadId;
     };
@@ -835,6 +1012,8 @@ export class DuetService {
 
     const voiceCoordId = this.store.getState().settings.voiceCoordinatorThreadId;
     if (voiceCoordId) {
+      this.contextManager.resetThread(voiceCoordId);
+      this.voiceReasoningEnsuredFor.add(voiceCoordId);
       await this.client.configureThread(voiceCoordId, {
         instanceId: providerInstanceId,
         ...(cap?.provider ? { provider: cap.provider } : {}),
@@ -843,7 +1022,7 @@ export class DuetService {
       });
       await this.syncFromT3(false);
     }
-    this.emitSnapshot();
+    this.emitSnapshot(true);
   }
 
   async prewarmVoiceSession(): Promise<DuetWorkspaceSnapshot> {
@@ -856,152 +1035,6 @@ export class DuetService {
       }
     }
     return this.getSnapshot();
-  }
-
-  private buildCoordinatorEnvelope(channelId: string, userMessage: string, extraDirective?: string): string {
-    const state = this.store.getState();
-    const channel = state.channels.find((c) => c.id === channelId) ?? state.channels[0];
-    const coordId = state.settings.coordinatorThreadId;
-    const voiceCoordId = state.settings.voiceCoordinatorThreadId;
-
-    const liveThreads = this.threads
-      .filter((t) => t.threadId !== coordId && t.threadId !== voiceCoordId)
-      .slice(0, 15)
-      .map(
-        (t) =>
-          `- [${t.status}] "${t.title}" (id: ${t.threadId}, project: ${t.projectTitle ?? t.projectId ?? "scratch"}, model: ${t.model ?? "default"}${t.hasPendingRequest ? ", NEEDS INPUT" : ""}${t.link ? `, link: ${t.link}` : ""})`,
-      );
-
-    const projectLines = this.projects
-      .slice(0, 15)
-      .map((p) => `- ${p.title} (id: ${p.id}, root: ${p.workspaceRoot})`);
-
-    const memoryLines = state.memories
-      .slice(0, 12)
-      .map((m) => `- [${m.category}] ${m.content}`);
-
-    const ruleLines = state.rules
-      .filter((r) => r.enabled)
-      .map((r) => `- (${r.mode}) ${r.name}: ${r.description}`);
-
-    const recentMsgs = (state.messagesByChannel[channelId] ?? [])
-      .slice(-6)
-      .map((m) => `${m.role === "user" ? "User" : "Joshette"}: ${m.content.slice(0, 300)}`);
-
-    return [
-      `[JOSHETTE FOR T3 — CHIEF OF STAFF CONTEXT]`,
-      `You are Joshette, the user's proactive AI chief of staff orchestrating their T3 Code workspace.`,
-      `Channel: ${channel.id === "everything" ? "Everything (main feed)" : `#${channel.name}`}${channel.description ? ` — ${channel.description}` : ""}`,
-      channel.linkedProjectId ? `Channel linked T3 Project ID: ${channel.linkedProjectId}` : "",
-      channel.systemInstructions ? `Channel instructions: ${channel.systemInstructions}` : "",
-      ``,
-      `Available T3 Projects (${this.projects.length}):`,
-      projectLines.length > 0 ? projectLines.join("\n") : "- (none discovered yet)",
-      ``,
-      `Recent T3 Code Sessions (${this.threads.filter((t) => t.threadId !== coordId && t.threadId !== voiceCoordId).length} total):`,
-      liveThreads.length > 0 ? liveThreads.join("\n") : "- (no other sessions)",
-      ``,
-      `Unified Joshette Memory:`,
-      memoryLines.length > 0 ? memoryLines.join("\n") : "- (empty)",
-      ``,
-      `Active Standing Rules:`,
-      ruleLines.length > 0 ? ruleLines.join("\n") : "- (none)",
-      ``,
-      `Capabilities & Formatting:`,
-      `- You have native T3 Code MCP tools (t3_project_list, t3_thread_launch, t3_thread_list, t3_thread_read, t3_thread_send, t3_thread_interrupt, t3_thread_configure, t3_pending_request, schedule_task, orchestrator_capabilities, etc.). Use them directly whenever the user asks you to inspect, launch, steer, or coordinate T3 Code sessions!`,
-      `- Respect Standing Rules marked "always_ask": instead of executing that action silently, emit a Recommendation Card block so the user can approve with 1 click:`,
-      "```duet-approval",
-      '{"title":"Short action title","recommendation":"Why you recommend this","actionType":"launch_session|send_message|interrupt_session|schedule_task","summary":"What will happen","payload":{"threadId":"...","projectId":"...","title":"...","message":"..."}}',
-      "```",
-      `- Whenever you create a substantial document, morning brief, plan, digest, or interactive HTML dashboard, wrap it in a Make Artifact block so it appears in the Make tab and sidebar:`,
-      "```duet-artifact",
-      '{"title":"Artifact Title","type":"brief|doc|plan|digest|dashboard|html","summary":"One-line summary"}',
-      "---",
-      "<full markdown or standalone HTML content>",
-      "```",
-      `- If the user shares a durable preference or workflow rule to remember, you may also emit:`,
-      "```duet-memory",
-      '{"category":"preference|project|workflow|fact","content":"Concise memory item"}',
-      "```",
-      `- Emoji Reactions: You can naturally react to the user's latest message with a fitting emoji (e.g. 👍, 👀, ✅, ⚡, 🔥, 💜) when acknowledging quick updates, photos, or status messages by emitting:`,
-      "```duet-react",
-      '{"emoji":"👍"}',
-      "```",
-      `  If a quick emoji acknowledgment is all that's needed (no text reply required), emit ONLY the \`\`\`duet-react block and no extra text!`,
-      `- Be concise, proactive, and always reference T3 threads cleanly by title and link when relevant.`,
-      extraDirective ? `\nAdditional Directive:\n${extraDirective}` : "",
-      recentMsgs.length > 0 ? `\nRecent messages in this channel:\n${recentMsgs.join("\n")}` : "",
-      `\n[USER MESSAGE]\n${userMessage}`,
-    ]
-      .filter(Boolean)
-      .join("\n");
-  }
-
-  private buildVoiceCoordinatorEnvelope(
-    channelId: string,
-    userMessage: string,
-    extraDirective?: string,
-    excludeMessageIds?: Set<string>,
-  ): string {
-    const state = this.store.getState();
-    const channel = state.channels.find((c) => c.id === channelId) ?? state.channels[0];
-    const coordId = state.settings.coordinatorThreadId;
-    const voiceCoordId = state.settings.voiceCoordinatorThreadId;
-
-    const otherThreads = this.threads.filter((t) => t.threadId !== coordId && t.threadId !== voiceCoordId);
-    const prioritizedThreads = [
-      ...otherThreads.filter((t) => RUNNING_STATUSES.has(t.status.toLowerCase()) || t.hasPendingRequest),
-      ...otherThreads.filter((t) => !RUNNING_STATUSES.has(t.status.toLowerCase()) && !t.hasPendingRequest).slice(0, 4),
-    ].slice(0, 8);
-
-    const threadLines = prioritizedThreads.map(
-      (t) =>
-        `- [${t.status}] "${t.title}" (id: ${t.threadId}, ${t.projectTitle ?? "scratch"}${t.hasPendingRequest ? ", NEEDS INPUT" : ""})`,
-    );
-
-    const projectLines = this.projects
-      .slice(0, 10)
-      .map((p) => `- ${p.title} (id: ${p.id}, root: ${p.workspaceRoot})`);
-
-    const memoryLines = state.memories
-      .slice(0, 6)
-      .map((m) => `- ${m.content}`);
-
-    const activeRules = state.rules
-      .filter((r) => r.enabled)
-      .slice(0, 4)
-      .map((r) => `- (${r.mode}) ${r.name}`);
-
-    const recentMsgs = (state.messagesByChannel[channelId] ?? [])
-      .filter(
-        (m) =>
-          m.source !== "proactive" &&
-          (!excludeMessageIds || !excludeMessageIds.has(m.id)) &&
-          Boolean(m.content?.trim()),
-      )
-      .slice(-6)
-      .map((m) => `${m.role === "user" ? "User" : "Joshette"}: ${m.content.slice(0, 240)}`);
-
-    return [
-      `[JOSHETTE LIVE VOICE MODE]`,
-      `You are Joshette, the user's warm, sharp AI chief of staff on a live voice call.`,
-      `Joshette's own app code lives in project claude-duet-replica (thread "Build Claude Duet for T3 Code", id 368c5546-1aae-4572-be01-d0aebb2191a8).`,
-      `User speech comes from phone dictation, so naturally infer minor homophones (e.g. "Joshette" heard as "Josh at"/"Josette"/"Josh", "Claude Duet" heard as "Claudet"/"Claudette") without getting derailed.`,
-      `Reply immediately in 1-3 crisp, natural spoken sentences of plain English (unless asked for detail).`,
-      `No markdown, bullets, tables, raw paths, or code blocks in spoken text.`,
-      `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, t3_thread_list, t3_project_list, etc.). Use them whenever the user asks you to inspect, build, launch, or steer work in a project or session.`,
-      `Channel: ${channel.id === "everything" ? "Main" : `#${channel.name}`}${channel.linkedProjectId ? ` (project ${channel.linkedProjectId})` : ""}`,
-      channel.systemInstructions ? `Channel note: ${channel.systemInstructions}` : "",
-      projectLines.length > 0 ? `Projects:\n${projectLines.join("\n")}` : "",
-      threadLines.length > 0 ? `Active/Recent Sessions:\n${threadLines.join("\n")}` : "",
-      memoryLines.length > 0 ? `Memory:\n${memoryLines.join("\n")}` : "",
-      activeRules.length > 0 ? `Rules:\n${activeRules.join("\n")}` : "",
-      extraDirective ? `Note: ${extraDirective}` : "",
-      recentMsgs.length > 0 ? `Recent channel history (text + voice):\n${recentMsgs.join("\n")}` : "",
-      `[SPOKEN BY USER]\n${userMessage}`,
-    ]
-      .filter(Boolean)
-      .join("\n");
   }
 
   saveUpload(params: { name: string; mimeType: string; buffer: Buffer }): DuetAttachment {
@@ -1044,8 +1077,6 @@ export class DuetService {
         attachments: userAttachments,
         deliveryStatus: "delivered",
       });
-      // Emit immediately so the UI shows "Delivered" right away
-      this.emitSnapshot();
     }
 
     const assistantMsg = this.store.addMessage({
@@ -1056,7 +1087,6 @@ export class DuetService {
       streaming: true,
       activities: [{ id: uid("act"), label: "Getting ready", status: "running" }],
     });
-    this.emitSnapshot();
 
     if (isVoice) {
       this.voiceCoordinatorBusy = true;
@@ -1065,6 +1095,8 @@ export class DuetService {
     } else {
       this.coordinatorBusy = true;
     }
+    // Single snapshot updates user/assistant bubbles + coordinator.busy flag together
+    this.emitSnapshot(true);
 
     const myVoiceAbortGen = this.voiceStreamAbortGen;
 
@@ -1073,10 +1105,10 @@ export class DuetService {
         ? await this.ensureVoiceCoordinatorThread()
         : await this.ensureCoordinatorThread();
 
-      // Transition latest user message from "Delivered" -> "• Seen" as Joshette picks it up
+      // Transition latest user message from "Delivered" -> "• Seen" via lightweight message SSE
       if (userMsg) {
-        this.store.updateMessage(channelId, userMsg.id, { deliveryStatus: "seen" });
-        this.emitSnapshot();
+        const seenMsg = this.store.updateMessage(channelId, userMsg.id, { deliveryStatus: "seen" });
+        if (seenMsg) this.emitMessage(seenMsg);
       }
 
       // Page all the way to the true tail of the coordinator thread so threads with 50+ items
@@ -1106,16 +1138,21 @@ export class DuetService {
       const uploadNotes: string[] = [];
 
       if (userAttachments && userAttachments.length > 0) {
-        this.store.updateMessage(channelId, assistantMsg.id, {
-          activities: [
-            {
-              id: uid("act"),
-              label: `Uploading ${userAttachments.length} attachment${userAttachments.length === 1 ? "" : "s"}…`,
-              status: "running",
-            },
-          ],
-        });
-        this.emitSnapshot();
+        const uploadingMsg = this.store.updateMessage(
+          channelId,
+          assistantMsg.id,
+          {
+            activities: [
+              {
+                id: uid("act"),
+                label: `Uploading ${userAttachments.length} attachment${userAttachments.length === 1 ? "" : "s"}…`,
+                status: "running",
+              },
+            ],
+          },
+          true,
+        );
+        if (uploadingMsg) this.emitMessage(uploadingMsg);
 
         for (const att of userAttachments) {
           const stored = this.store.findUpload(att.id);
@@ -1156,16 +1193,50 @@ export class DuetService {
       const combinedDirective =
         [params.extraDirective, attachmentContext].filter(Boolean).join("\n\n") || undefined;
       const excludeIds = new Set<string>([assistantMsg.id, ...(userMsg ? [userMsg.id] : [])]);
-      const envelope = isVoice
-        ? this.buildVoiceCoordinatorEnvelope(channelId, promptBody, combinedDirective, excludeIds)
-        : this.buildCoordinatorEnvelope(channelId, promptBody, combinedDirective);
+
+      const state = this.store.getState();
+      const channel = state.channels.find((c) => c.id === channelId) ?? state.channels[0];
+      const built = this.contextManager.buildEnvelope({
+        mode: isVoice ? "voice" : "chat",
+        coordId,
+        channel,
+        userMessage: promptBody,
+        extraDirective: combinedDirective,
+        projects: this.projects,
+        threads: this.threads,
+        memories: state.memories,
+        rules: state.rules,
+        channelMessages: state.messagesByChannel[channelId] ?? [],
+        excludeMessageIds: excludeIds,
+        coordThreadId: state.settings.coordinatorThreadId,
+        voiceCoordThreadId: state.settings.voiceCoordinatorThreadId,
+        existingThreadItemCount: baselineMaxPos,
+        hasAttachments: uploadedForT3.length > 0,
+      });
 
       let sendRes: Record<string, unknown>;
-      if (uploadedForT3.length > 0) {
-        sendRes = await this.client.sendThreadAttachments(coordId, uploadedForT3, envelope);
-      } else {
-        sendRes = await this.client.sendMessage(coordId, envelope, { clientRequestId: uid("duetreq") });
+      try {
+        if (uploadedForT3.length > 0) {
+          sendRes = await this.client.sendThreadAttachments(coordId, uploadedForT3, built.message);
+        } else {
+          sendRes = await this.client.sendMessage(coordId, built.message, {
+            clientRequestId: uid("duetreq"),
+            ...(built.freshContext ? { freshContext: true } : {}),
+          });
+        }
+      } catch (sendErr) {
+        // If sending failed (especially on bootstrap/rollover), reset context state so next turn re-bootstraps cleanly
+        if (built.isBootstrap) {
+          this.contextManager.resetThread(coordId);
+        }
+        throw sendErr;
       }
+
+      this.contextManager.markTurnMessagesHandled(
+        coordId,
+        channelId,
+        [userMsg?.id ?? "", assistantMsg.id].filter(Boolean),
+      );
       const sentRunId = typeof sendRes.runId === "string" && sendRes.runId ? sendRes.runId : null;
 
       // Live incremental sentence streamer for voice turns
@@ -1228,16 +1299,24 @@ export class DuetService {
       let pollCount = 0;
       let lastPreviewText = "";
       let lastActivitySig = "";
+      let lastStreamEmitAtMs = 0;
       const startedAt = Date.now();
       const maxWaitMs = 5 * 60 * 1000;
-      const pollMs = isVoice ? 100 : 1100;
 
       while (Date.now() - startedAt < maxWaitMs) {
         if (isVoiceAborted()) {
           voiceStreamClosed = true;
           break;
         }
-        await sleep(pollCount === 0 && isVoice ? 80 : pollMs);
+        // Adaptive voice polling: 220ms while waiting for first token/tools, 110ms once text is streaming
+        const waitMs = isVoice
+          ? pollCount === 0
+            ? 140
+            : finalText
+              ? 110
+              : 220
+          : 1100;
+        await sleep(waitMs);
         if (isVoiceAborted()) {
           voiceStreamClosed = true;
           break;
@@ -1274,15 +1353,27 @@ export class DuetService {
 
         const preview = stripStructuredBlocksForPreview(finalText);
         const actSig = activities.map((a) => `${a.id}:${a.status}:${a.label}`).join("|");
-        if (preview !== lastPreviewText || actSig !== lastActivitySig) {
+        const actChanged = actSig !== lastActivitySig;
+        if (preview !== lastPreviewText || actChanged) {
+          const nowMs = Date.now();
+          const shouldEmitPreview = actChanged || nowMs - lastStreamEmitAtMs >= 200;
           lastPreviewText = preview;
           lastActivitySig = actSig;
-          this.store.updateMessage(channelId, assistantMsg.id, {
-            content: preview,
-            activities,
-            streaming: true,
-          });
-          this.emitSnapshot();
+          // Skip disk persistence on transient streaming deltas; final state always persists
+          const streamingMsg = this.store.updateMessage(
+            channelId,
+            assistantMsg.id,
+            {
+              content: preview,
+              activities,
+              streaming: true,
+            },
+            true,
+          );
+          if (streamingMsg && shouldEmitPreview) {
+            lastStreamEmitAtMs = nowMs;
+            this.emitMessage(streamingMsg);
+          }
         }
 
         const isTerminal = TERMINAL_STATUSES.has(status);
@@ -1313,11 +1404,11 @@ export class DuetService {
             activities: doneActivities,
             streaming: false,
           });
-          this.emitSnapshot();
+          this.emitSnapshot(true);
           return updated ?? assistantMsg;
         }
         this.store.removeMessage(channelId, assistantMsg.id);
-        this.emitSnapshot();
+        this.emitSnapshot(true);
         return userMsg ?? assistantMsg;
       }
 
@@ -1329,7 +1420,7 @@ export class DuetService {
       if (parsed.reactions.length > 0 && !parsed.cleanText && parsed.cards.length === 0) {
         if (isVoice) emitVoiceSentence("", true);
         this.store.removeMessage(channelId, assistantMsg.id);
-        this.emitSnapshot();
+        this.emitSnapshot(true);
         void this.syncFromT3(false).catch(() => {});
         return userMsg ?? assistantMsg;
       }
@@ -1372,7 +1463,7 @@ export class DuetService {
       });
 
       // Emit final reply immediately so chat feed updates cleanly with zero sync delay
-      this.emitSnapshot();
+      this.emitSnapshot(true);
       if (isVoice) {
         void this.syncFromT3(false).catch(() => {});
       } else {
@@ -1399,7 +1490,7 @@ export class DuetService {
         streaming: false,
         activities: [{ id: uid("act"), label: "Coordinator turn failed", status: "error", detail: errMsg }],
       });
-      this.emitSnapshot();
+      this.emitSnapshot(true);
       return updated ?? assistantMsg;
     } finally {
       if (isVoice) {
@@ -1409,7 +1500,7 @@ export class DuetService {
       } else {
         this.coordinatorBusy = false;
       }
-      this.emitSnapshot();
+      this.emitSnapshot(true);
     }
   }
 
@@ -1808,7 +1899,7 @@ export class DuetService {
     this.store.updateMessage("everything", msg.id, {
       cards: [briefCard, ...existingCards],
     });
-    this.store.updateSettings({ lastMorningBriefDate: new Date().toISOString().slice(0, 10) });
+    this.store.updateSettings({ lastMorningBriefDate: formatLocalDate(new Date()) });
 
     // Also mirror into #morning-brief if it exists
     if (this.store.getState().channels.some((c) => c.id === "ch_morning_brief")) {

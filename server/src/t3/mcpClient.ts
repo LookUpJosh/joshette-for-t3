@@ -552,13 +552,13 @@ export class T3McpClient {
   async sendMessage(
     threadId: string,
     message: string,
-    opts: { freshSession?: boolean; environmentId?: string; clientRequestId?: string } = {},
+    opts: { freshContext?: boolean; freshSession?: boolean; environmentId?: string; clientRequestId?: string } = {},
   ): Promise<Record<string, unknown>> {
     const args: Record<string, unknown> = {
       threadId,
       message,
     };
-    if (opts.freshSession) args.freshSession = true;
+    if (opts.freshContext || opts.freshSession) args.freshContext = true;
     if (opts.environmentId) args.environmentId = opts.environmentId;
     if (opts.clientRequestId) args.clientRequestId = opts.clientRequestId;
     return this.callTool<Record<string, unknown>>("t3_thread_send", args, 30_000);

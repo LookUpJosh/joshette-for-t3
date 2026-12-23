@@ -18,6 +18,24 @@
  *      genuine user speech or interrupt keywords ("wait", "stop", "actually", "hold on", etc.).
  */
 
+/**
+ * iOS 27.0/27.1 crackles ALL page audio, on every playback path, while an echo-cancelled mic
+ * track is live (https://bugs.webkit.org/show_bug.cgi?id=326286, reported fixed in 27.2).
+ * Safari reports the real version in `Version/`; home-screen apps and other iOS browsers can omit
+ * it while the OS token stays frozen at 18_x, so an unidentifiable version counts as affected.
+ */
+export function micCracklesPlayback(userAgent: string, isIOS: boolean): boolean {
+  if (!isIOS) return false;
+  const safari = /Version\/(\d+)\.(\d+)/.exec(userAgent);
+  const os = / OS (\d+)_(\d+)/.exec(userAgent);
+  const match = safari ?? os;
+  if (!match) return true;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (major === 27) return minor < 2;
+  return !safari && major === 18 && minor >= 6;
+}
+
 export interface VadFrameInput {
   micRms: number;
   ttsRms: number;

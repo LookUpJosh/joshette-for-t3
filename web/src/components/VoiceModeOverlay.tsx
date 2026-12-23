@@ -23,6 +23,7 @@ import { api } from "../api";
 import {
   EchoCancelledBargeInMonitor,
   evaluateTranscriptBargeIn,
+  micCracklesPlayback,
   requestEchoCancelledMicStream,
   stripEchoFromTranscript,
 } from "../bargeIn";
@@ -30,9 +31,18 @@ import { sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
 import { DuetEmblem } from "./DuetEmblem";
 
 const BARGE_IN_STORAGE_KEY = "joshette.voice.bargeIn";
+/** Separate opt-in, so an "on" saved before the iOS 27 crackle bug doesn't re-enable it. */
+const BARGE_IN_CRACKLE_OPT_IN_KEY = "zeus.voice.bargeIn.allowCrackle";
 
 function loadBargeInPreference(): boolean {
   if (typeof window === "undefined") return true;
+  if (MIC_CRACKLES_PLAYBACK) {
+    try {
+      return window.localStorage.getItem(BARGE_IN_CRACKLE_OPT_IN_KEY) === "true";
+    } catch {
+      return false;
+    }
+  }
   try {
     const raw = window.localStorage.getItem(BARGE_IN_STORAGE_KEY);
     if (raw === "false") return false;
@@ -305,6 +315,9 @@ const isIOS =
   (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 
+const MIC_CRACKLES_PLAYBACK =
+  typeof navigator !== "undefined" && micCracklesPlayback(navigator.userAgent, isIOS);
+
 export const VoiceModeOverlay: React.FC<Props> = ({
   open,
   channel,
@@ -418,7 +431,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     setBargeInEnabled((prev) => {
       const next = !prev;
       try {
-        window.localStorage.setItem(BARGE_IN_STORAGE_KEY, next ? "true" : "false");
+        window.localStorage.setItem(
+          MIC_CRACKLES_PLAYBACK ? BARGE_IN_CRACKLE_OPT_IN_KEY : BARGE_IN_STORAGE_KEY,
+          next ? "true" : "false",
+        );
       } catch {
         // ignore storage errors
       }
@@ -1754,6 +1770,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                   {bargeInEnabled && autoListen ? "On" : "Off"}
                 </button>
               </div>
+              {MIC_CRACKLES_PLAYBACK && (
+                <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  Makes speech crackle on iOS 27.0 and 27.1. Tap the orb to interrupt instead.
+                </p>
+              )}
             </div>
 
             {enabledCapabilities.length > 0 && (

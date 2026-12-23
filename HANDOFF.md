@@ -6,10 +6,12 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Voice 16.7** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. It is built from the commit that contains this file. The version shows in voice settings (the empty circle at the top during a call). Close and reopen the app to load a new build.
 
-`main` is well ahead of `origin/main`. **Nothing has been pushed; the user has not decided on that.**
+**Git:** everything is committed on local `main`, which is 26 commits ahead of `origin/main` counting this file's latest update. **Nothing has been pushed; the user has not decided on that.** The work below is in `afd3638`, except talk-over and speaker routing, which are in `36bd258`.
 
-| Since 16.2 | Where |
+| What shipped | Where |
 |---|---|
+| Talk-over (barge-in) works again: the echo filter now learns equally fast at all sample rates (16.2). The user confirmed it; headset, USB and car routes were only simulated | `bargeIn.ts`, `echoModel.ts` |
+| Less lag: shorter spoken replies, and short answers no longer wait for the longer "unfinished sentence" pause | `contextBuilder.ts`, `turnPause.ts` |
 | Voice model is Sonnet 5.5 (saved setting; chat stays on Opus 5.6). About 6.4 s → 5.0 s per turn | `pickFastVoiceModel` in `service.ts` |
 | A refused fresh-context send is retried on the existing session; raw errors are never spoken | `service.ts`, `T3McpError.refused` in `mcpClient.ts` |
 | Pictures can be added during a call and go with the next thing said | `FeedView.tsx`, `callAttachmentsRef` in `App.tsx` |
@@ -43,13 +45,20 @@ The old code used the short number, which put the nav pill's bottom at 736, exac
 
 Confirmed by the user: talk-over works on the loudspeaker.
 
-## Unfinished
+## Open loops
 
 - **Bluetooth car speaker: parked by the user.** Code exists and passed simulation, but was never proven in the car. Do not work on it unless asked.
 - **Model questions: working, no partial code.** Questions from T3 sessions show as answerable cards in chat, tasks and the session view (`QuestionForm.tsx`, covered by `questions.test.mjs`).
 - **Phone alerts: working code, no partial code.** Web Push for finished, failed and waiting sessions (`server/src/duet/push.ts`, `web/public/push-worker.js`, covered by `session-updates.test.mjs`). Two devices are registered and Apple's push service accepted the latest alert for both, but the last alert has no receipt from the phone, so whether it was shown is unconfirmed. If alerts arrive twice, one registration may be an old install. Keep the existing push key; the user chose not to replace it.
 - **Voice step 2, not started:** check-ins while long work runs, staying available during lookups, and announcing finished work only in gaps. Ask before starting.
+- **Push to GitHub:** waiting for the user's decision.
 - **Open question:** should the SAML account be excluded from automatic account switching?
+
+## Next steps
+
+1. Get the user's iPhone result for the items under "Not confirmed". For the gap, compare it with the `screen-*` lines in the voice log. If it is back, fix that first.
+2. If it holds, remove `reportViewport` and check whether any sheet stops short of the bottom.
+3. Ask the user which comes next: voice step 2, the listening-test choice, or pushing to GitHub. Start none of them unasked.
 
 ## Build, test, deploy
 

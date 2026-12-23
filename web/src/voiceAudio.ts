@@ -105,6 +105,13 @@ interface ActiveStreamSession {
   };
 }
 
+/** Fade applied to each chunk's edges so a non-zero first/last sample can't click. */
+const EDGE_FADE_SEC = 0.006;
+/** Fade applied to everything audible when playback is cut short (barge-in, mute, close). */
+const STOP_FADE_SEC = 0.012;
+/** Slack for scheduling calls to reach the audio thread before the time they refer to. */
+const SCHEDULE_MARGIN_SEC = 0.02;
+
 /**
  * Web Audio API neural voice player built specifically for rock-solid
  * iOS Safari & desktop playback:
@@ -116,10 +123,14 @@ interface ActiveStreamSession {
  * - Subtle synthesized earcon chimes for listening/sending transitions
  * - Zero silent hangs (never relies on broken async iOS speechSynthesis)
  */
-export class JoshetteVoicePlayer {
+export class ZeusVoicePlayer {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
-  private activeSource: AudioBufferSourceNode | null = null;
+  /** Per-session output gain: stays at 1 until stop() ramps it to 0. */
+  private bus: GainNode | null = null;
+  private sources = new Set<AudioBufferSourceNode>();
+  /** Context time at which the last scheduled chunk ends. */
+  private nextStartTime = 0;
   private activeStream: ActiveStreamSession | null = null;
   private levelRaf: number | null = null;
   private abortCtrl: AbortController | null = null;
@@ -132,7 +143,9 @@ export class JoshetteVoicePlayer {
     if (!this.ctx || this.ctx.state === "closed") {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+      // The default "interactive" hint uses the smallest hardware buffer, which underruns (crackles)
+      // when the barge-in mic graph shares this context. Speech doesn't need that latency.
+      this.ctx = new AudioCtx({ latencyHint: "playback" });
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.72;
@@ -245,16 +258,44 @@ export class JoshetteVoicePlayer {
       this.abortCtrl.abort();
       this.abortCtrl = null;
     }
-    if (this.activeSource) {
+    this.fadeOutBus();
+  }
+
+  /**
+   * Earliest time automation can safely start. `currentTime` lags the audio thread by up to one
+   * hardware buffer, so a ramp anchored at `currentTime` could already be over: a hard cut.
+   */
+  private safeStartTime(ctx: AudioContext): number {
+    return ctx.currentTime + (ctx.baseLatency || 0.01) + SCHEDULE_MARGIN_SEC;
+  }
+
+  private openBus(ctx: AudioContext): GainNode {
+    const bus = ctx.createGain();
+    bus.connect(this.analyser ?? ctx.destination);
+    this.bus = bus;
+    this.nextStartTime = 0;
+    return bus;
+  }
+
+  /** Ramp the current session to silence, then stop every playing or queued chunk. */
+  private fadeOutBus(): void {
+    const { bus, ctx } = this;
+    const sources = [...this.sources];
+    this.bus = null;
+    this.sources.clear();
+    if (!bus || !ctx) return;
+    const from = this.safeStartTime(ctx);
+    const end = from + STOP_FADE_SEC;
+    bus.gain.setValueAtTime(1, from);
+    bus.gain.linearRampToValueAtTime(0, end);
+    for (const source of sources) {
       try {
-        this.activeSource.onended = null;
-        this.activeSource.stop();
-        this.activeSource.disconnect();
+        source.stop(end);
       } catch {
         // ignore
       }
-      this.activeSource = null;
     }
+    window.setTimeout(() => bus.disconnect(), (end - ctx.currentTime) * 1000 + 200);
   }
 
   private decodeAudio(ctx: AudioContext, raw: ArrayBuffer): Promise<AudioBuffer> {
@@ -276,66 +317,79 @@ export class JoshetteVoicePlayer {
     });
   }
 
-  private playBuffer(
-    ctx: AudioContext,
-    audioBuffer: AudioBuffer,
-    token: number,
-    onLevel?: (level: number) => void,
-  ): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (this.runToken !== token) {
-        resolve();
-        return;
+  /** Report live output amplitude for the whole session (orb pulsing + barge-in echo rejection). */
+  private startLevelPump(token: number, onLevel?: (level: number) => void): void {
+    this.stopLevelPump();
+    const analyser = this.analyser;
+    if (!analyser) return;
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const pump = () => {
+      if (this.runToken !== token) return;
+      analyser.getByteTimeDomainData(bins);
+      let sumSq = 0;
+      for (let i = 0; i < bins.length; i++) {
+        const v = (bins[i] - 128) / 128;
+        sumSq += v * v;
       }
+      const rms = Math.sqrt(sumSq / bins.length);
+      this.latestOutputRms = rms;
+      onLevel?.(Math.min(1, rms * 3.8));
+      this.levelRaf = requestAnimationFrame(pump);
+    };
+    this.levelRaf = requestAnimationFrame(pump);
+  }
+
+  /**
+   * Queue a chunk directly after the previous one on the context timeline.
+   * Resolves when the chunk finishes playing or is stopped.
+   */
+  private scheduleBuffer(ctx: AudioContext, bus: GainNode, audioBuffer: AudioBuffer): Promise<void> {
+    return new Promise((resolve) => {
+      const startAt = Math.max(this.nextStartTime, this.safeStartTime(ctx));
+      const endAt = startAt + audioBuffer.duration;
+      const fade = Math.min(EDGE_FADE_SEC, audioBuffer.duration / 2);
+
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
-      const target = this.analyser ?? ctx.destination;
-      source.connect(target);
-      this.activeSource = source;
-
-      if (this.analyser) {
-        const analyser = this.analyser;
-        const bins = new Uint8Array(analyser.frequencyBinCount);
-        const pump = () => {
-          if (this.runToken !== token || this.activeSource !== source) return;
-          analyser.getByteTimeDomainData(bins);
-          let sumSq = 0;
-          for (let i = 0; i < bins.length; i++) {
-            const v = (bins[i] - 128) / 128;
-            sumSq += v * v;
-          }
-          const rms = Math.sqrt(sumSq / bins.length);
-          this.latestOutputRms = rms;
-          onLevel?.(Math.min(1, rms * 3.8));
-          this.levelRaf = requestAnimationFrame(pump);
-        };
-        this.stopLevelPump();
-        this.levelRaf = requestAnimationFrame(pump);
-      }
+      const edge = ctx.createGain();
+      edge.gain.setValueAtTime(0, startAt);
+      edge.gain.linearRampToValueAtTime(1, startAt + fade);
+      edge.gain.setValueAtTime(1, endAt - fade);
+      edge.gain.linearRampToValueAtTime(0, endAt);
+      source.connect(edge);
+      edge.connect(bus);
 
       source.onended = () => {
-        if (this.activeSource === source) {
-          this.activeSource = null;
-        }
-        this.stopLevelPump();
-        onLevel?.(0);
-        try {
-          source.disconnect();
-        } catch {
-          // ignore
-        }
+        this.sources.delete(source);
+        source.disconnect();
+        edge.disconnect();
         resolve();
       };
-
-      try {
-        source.start(0);
-      } catch (err) {
-        this.activeSource = null;
-        this.stopLevelPump();
-        onLevel?.(0);
-        reject(err);
-      }
+      source.start(startAt);
+      this.sources.add(source);
+      this.nextStartTime = endAt;
     });
+  }
+
+  /**
+   * Gapless chunk queue for one playback session. Each chunk is scheduled while its predecessor is
+   * still playing (one ahead, so prefetching stays bounded); `onAudible` fires when it is heard.
+   */
+  private createChunkQueue(ctx: AudioContext, token: number, onLevel?: (level: number) => void) {
+    const bus = this.openBus(ctx);
+    let lastStarted: Promise<void> = Promise.resolve();
+    let lastEnded: Promise<void> = Promise.resolve();
+    this.startLevelPump(token, onLevel);
+    return {
+      ready: () => lastStarted,
+      drained: () => lastEnded,
+      add: (audioBuffer: AudioBuffer, onAudible: () => void) => {
+        lastStarted = lastEnded.then(() => {
+          if (this.runToken === token) onAudible();
+        });
+        lastEnded = this.scheduleBuffer(ctx, bus, audioBuffer);
+      },
+    };
   }
 
   async speak(
@@ -384,6 +438,7 @@ export class JoshetteVoicePlayer {
     const rate = opts?.rate ?? 1.04;
 
     let blocked = false;
+    const queue = this.createChunkQueue(ctx, token, opts?.onLevel);
     try {
       const PREFETCH_AHEAD = 3;
       const decodedPromises: Array<Promise<AudioBuffer> | undefined> = new Array(chunks.length);
@@ -423,6 +478,7 @@ export class JoshetteVoicePlayer {
 
         const decoded = await decodedPromises[i]!;
         decodedPromises[i] = undefined;
+        await queue.ready();
         if (this.runToken !== token) break;
 
         if ((ctx.state as AudioContextState) !== "running") {
@@ -438,10 +494,12 @@ export class JoshetteVoicePlayer {
           started = true;
           opts?.onStart?.();
         }
-        opts?.onChunk?.(chunks[i], i, chunks.length);
-        await this.playBuffer(ctx, decoded, token, opts?.onLevel);
+        queue.add(decoded, () => opts?.onChunk?.(chunks[i], i, chunks.length));
       }
+      await queue.drained();
     } catch (err) {
+      // Let the sentence that is already playing finish before reporting a later one's failure
+      await queue.drained();
       if (this.runToken === token && !(err instanceof DOMException && err.name === "AbortError")) {
         opts?.onError?.(err instanceof Error ? err.message : "Could not play voice audio.");
       }
@@ -551,6 +609,7 @@ export class JoshetteVoicePlayer {
     let nextSeq = 0;
     let started = false;
     let blocked = false;
+    const queue = this.createChunkQueue(ctx, token, opts.onLevel);
 
     const waitForUpdate = () =>
       new Promise<void>((resolve) => {
@@ -594,6 +653,7 @@ export class JoshetteVoicePlayer {
         }
 
         const decoded = await slot.decodedPromise;
+        await queue.ready();
         if (this.runToken !== token || this.activeStream !== session) break;
 
         if ((ctx.state as AudioContextState) !== "running") {
@@ -609,14 +669,15 @@ export class JoshetteVoicePlayer {
           started = true;
           opts.onStart?.();
         }
-        opts.onChunk?.(slot.text);
-        await this.playBuffer(ctx, decoded, token, opts.onLevel);
+        queue.add(decoded, () => opts.onChunk?.(slot.text));
 
         if (session.finalSeq !== null && nextSeq > session.finalSeq) {
           break;
         }
       }
+      await queue.drained();
     } catch (err) {
+      await queue.drained();
       if (this.runToken === token && !(err instanceof DOMException && err.name === "AbortError")) {
         opts.onError?.(err instanceof Error ? err.message : "Could not play voice audio.");
       }
@@ -636,4 +697,4 @@ export class JoshetteVoicePlayer {
   }
 }
 
-export const sharedVoicePlayer = new JoshetteVoicePlayer();
+export const sharedVoicePlayer = new ZeusVoicePlayer();

@@ -1,10 +1,11 @@
 {
-  "name": "joshette-for-t3",
-  "version": "0.2.0",
+  "name": "zeus-for-t3",
+  "version": "0.3.0",
   "private": true,
-  "description": "Joshette for T3 — an independent, open-source proactive AI chief-of-staff workspace that attaches natively to T3 Code.",
+  "description": "Zeus for T3 — an independent, open-source proactive AI Master Chief of Staff workspace that attaches natively to T3 Code.",
   "type": "module",
   "scripts": {
+    "test:sessions": "tsx --test scripts/session-updates.test.mjs scripts/questions.test.mjs",
     "dev": "concurrently -n server,web -c magenta,cyan \"npm run dev:server\" \"npm run dev:web\"",
     "dev:server": "tsx watch server/src/index.ts",
     "dev:web": "vite --config web/vite.config.ts",
@@ -21,12 +22,14 @@
   "dependencies": {
     "express": "^5.1.0",
     "lucide-react": "^0.511.0",
+    "mpg123-decoder": "^1.0.3",
     "msedge-tts": "^2.1.1",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",
@@ -35,6 +38,7 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
+    "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^4.4.1",
     "concurrently": "^9.1.2",
     "tailwindcss": "^4.1.4",

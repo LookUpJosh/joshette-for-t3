@@ -76,6 +76,7 @@ export interface T3TimelineItem {
 }
 
 export interface T3PendingQuestionOption {
+  value?: string;
   label: string;
   description?: string;
 }
@@ -85,6 +86,8 @@ export interface T3PendingQuestion {
   header?: string;
   question: string;
   multiSelect?: boolean;
+  required?: boolean;
+  allowCustomAnswer?: boolean;
   options?: T3PendingQuestionOption[];
 }
 
@@ -199,6 +202,8 @@ export interface DuetCard {
   recommendation?: string;
   threadId?: string;
   threadLink?: string;
+  prUrl?: string;
+  prNumber?: number;
   projectId?: string;
   projectTitle?: string;
   artifactId?: string;
@@ -235,8 +240,16 @@ export interface DuetMessage {
   content: string;
   attachments?: DuetAttachment[];
   deliveryStatus?: "delivered" | "seen";
+  /** Sender's id, so a retried send is stored once. */
+  clientId?: string;
   reactions?: string[];
   streaming?: boolean;
+  /** The turn failed, stopped, timed out or came back empty; content says why. */
+  failed?: boolean;
+  /** Written detail behind a short spoken line. Shown in the chat, never read aloud. */
+  detail?: string;
+  /** Short replies the user can send with one tap. */
+  suggestions?: string[];
   source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
   activities?: DuetToolActivity[];
   cards?: DuetCard[];
@@ -277,6 +290,26 @@ export interface DuetMemoryItem {
   createdAt: string;
 }
 
+export type DuetLoopStatus = "open" | "waiting" | "done";
+export type DuetLoopPriority = "high" | "normal" | "low";
+export type DuetLoopOwner = "user" | "zeus" | "t3_session";
+
+export interface DuetLoop {
+  id: string;
+  title: string;
+  notes?: string;
+  status: DuetLoopStatus;
+  priority: DuetLoopPriority;
+  owner: DuetLoopOwner;
+  dueAt?: string;
+  threadId?: string;
+  projectId?: string;
+  source?: "chat" | "voice" | "manual" | "proactive";
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
 export interface DuetSettings {
   theme: "system" | "light" | "dark";
   userInitials?: string;
@@ -287,16 +320,25 @@ export interface DuetSettings {
   morningBriefEnabled: boolean;
   morningBriefTime: string; // "08:30" (24h HH:MM)
   lastMorningBriefDate: string | null; // YYYY-MM-DD
+  eodWrapEnabled?: boolean;
+  eodWrapTime?: string; // "18:00" (24h HH:MM)
+  lastEodWrapDate?: string | null; // YYYY-MM-DD
   proactiveCheckInEnabled: boolean;
-  proactiveCheckInIntervalMin: number; // e.g., 15
+  proactiveCheckInIntervalMin: number; // e.g., 30
   sessionWatchIntervalSec: number; // e.g., 4
   notifyOnSessionComplete: boolean;
   notifyOnSessionError: boolean;
   notifyOnNeedsInput: boolean;
+  notifyOnPrChecks?: boolean;
+  browserNotifications?: boolean;
   autoApproveReadOnly: boolean;
   voiceId?: string;
   voiceRate?: number;
   voiceAutoListen?: boolean;
+  /** Silence after a finished thought before a call sends it. Unfinished phrases wait longer. */
+  voicePauseMs?: number;
+  /** Voice the sentences after the first in groups of up to three. */
+  voiceGrouping?: boolean;
   voiceCoordinatorThreadId?: string | null;
   voiceCoordinatorProviderInstanceId?: string | null;
   voiceCoordinatorModel?: string | null;
@@ -332,6 +374,7 @@ export interface DuetWorkspaceSnapshot {
   artifacts: MakeArtifact[];
   rules: StandingRule[];
   memories: DuetMemoryItem[];
+  loops: DuetLoop[];
   pendingCards: DuetCard[];
   t3: {
     projects: T3Project[];

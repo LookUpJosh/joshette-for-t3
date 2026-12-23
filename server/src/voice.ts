@@ -49,7 +49,7 @@ export function getVoiceConfig() {
     defaultVoiceId: DEFAULT_VOICE_ID,
     whisperEnabled: hasGroq || hasOpenAI,
     ttsProvider:
-      hasOpenAI && (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai"
+      hasOpenAI && (process.env.ZEUS_TTS_PROVIDER || process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai"
         ? "openai"
         : "neural",
   };
@@ -105,6 +105,23 @@ export function prepareTextForSpeech(raw: string): string {
   return text.slice(0, 2400).trim();
 }
 
+/** Two in the second chunk: three can take longer to voice than the short opening sentence lasts. */
+export const groupLimit = (chunkIndex: number) => (chunkIndex <= 1 ? 2 : 3);
+const MAX_GROUP_CHARS = 220;
+export const fitsGroup = (held: string[], next: string, limit: number) =>
+  held.length < limit && held.join(" ").length + 1 + next.length <= MAX_GROUP_CHARS;
+
+/** The first sentence stays alone so speech starts at once. The rest are voiced two or three at a time. */
+export function groupSentences(sentences: string[]): string[] {
+  const groups: string[][] = [];
+  sentences.forEach((s, i) => {
+    const last = groups.at(-1);
+    if (i > 1 && last && fitsGroup(last, s, groupLimit(groups.length - 1))) last.push(s);
+    else groups.push([s]);
+  });
+  return groups.map((g) => g.join(" "));
+}
+
 function escapeXml(str: string): string {
   return str
     .replace(/&/g, "&amp;")
@@ -154,11 +171,14 @@ interface WarmEdgeEntry {
 const warmEdgeClients = new Map<string, WarmEdgeEntry>();
 const WARM_TTL_MS = 45_000;
 
-function evictWarmClient(voice: string, expected?: MsEdgeTTS): void {
-  const existing = warmEdgeClients.get(voice);
+/** Edge answers a new sentence after 0.1 to 2 s at random, so openings race two connections. */
+const socketKey = (voice: string, lane: number) => (lane ? `${voice}#${lane}` : voice);
+
+function evictWarmClient(key: string, expected?: MsEdgeTTS): void {
+  const existing = warmEdgeClients.get(key);
   if (!existing) return;
   if (expected && existing.tts !== expected) return;
-  warmEdgeClients.delete(voice);
+  warmEdgeClients.delete(key);
   try {
     existing.tts.close();
   } catch {
@@ -166,20 +186,21 @@ function evictWarmClient(voice: string, expected?: MsEdgeTTS): void {
   }
 }
 
-async function getWarmEdgeClient(voice: string): Promise<MsEdgeTTS> {
+async function getWarmEdgeClient(voice: string, lane = 0): Promise<MsEdgeTTS> {
+  const key = socketKey(voice, lane);
   const now = Date.now();
-  const existing = warmEdgeClients.get(voice);
+  const existing = warmEdgeClients.get(key);
   if (existing) {
     if (now - existing.lastUsedMs < WARM_TTL_MS) {
       existing.lastUsedMs = now;
       await existing.ready;
       return existing.tts;
     }
-    evictWarmClient(voice, existing.tts);
+    evictWarmClient(key, existing.tts);
   }
 
-  // Keep pool compact (max 3 warm voice sockets)
-  while (warmEdgeClients.size >= 3) {
+  // Keep pool compact (max 4 warm voice sockets)
+  while (warmEdgeClients.size >= 4) {
     const oldestKey = warmEdgeClients.keys().next().value;
     if (oldestKey) evictWarmClient(oldestKey);
     else break;
@@ -187,12 +208,12 @@ async function getWarmEdgeClient(voice: string): Promise<MsEdgeTTS> {
 
   const tts = new MsEdgeTTS({ connectionTimeoutMs: 8000, synthesisTimeoutMs: 18000 });
   const ready = tts
-    .setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
+    .setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3)
     .catch((err) => {
-      evictWarmClient(voice, tts);
+      evictWarmClient(key, tts);
       throw err;
     });
-  warmEdgeClients.set(voice, { tts, ready, lastUsedMs: now });
+  warmEdgeClients.set(key, { tts, ready, lastUsedMs: now });
   await ready;
   return tts;
 }
@@ -203,13 +224,15 @@ async function getWarmEdgeClient(voice: string): Promise<MsEdgeTTS> {
  */
 export function warmVoiceTts(voiceId?: string): void {
   const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
-  if (openaiKey && (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai") {
+  if (openaiKey && (process.env.ZEUS_TTS_PROVIDER || process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai") {
     return;
   }
   const voice = resolveVoiceId(voiceId) ?? DEFAULT_VOICE_ID;
-  void getWarmEdgeClient(voice).catch(() => {
-    // best-effort pre-warm; synthesizeSpeech handles retries
-  });
+  for (const lane of [0, 1]) {
+    void getWarmEdgeClient(voice, lane).catch(() => {
+      // best-effort pre-warm; synthesizeSpeech handles retries
+    });
+  }
 }
 
 async function runEdgeTtsOnce(tts: MsEdgeTTS, cleanText: string, rateNum: number): Promise<Buffer> {
@@ -243,10 +266,14 @@ async function runEdgeTtsOnce(tts: MsEdgeTTS, cleanText: string, rateNum: number
   return buffer;
 }
 
+const pendingTts = new Map<string, Promise<{ buffer: Buffer; mimeType: string }>>();
+
+/** `race` asks twice and keeps the faster answer. Use it only where the user is waiting in silence. */
 export async function synthesizeSpeech(params: {
   text: string;
   voiceId?: string;
   rate?: number;
+  race?: boolean;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   const cleanText = prepareTextForSpeech(params.text);
   if (!cleanText) {
@@ -257,15 +284,29 @@ export async function synthesizeSpeech(params: {
   const rateNum = typeof params.rate === "number" && Number.isFinite(params.rate) ? params.rate : 1.04;
   const provider =
     (process.env.OPENAI_API_KEY || "").trim() &&
-    (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai"
+    (process.env.ZEUS_TTS_PROVIDER || process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai"
       ? "openai"
       : "neural";
 
   const cacheKey = `${provider}|${voice}|${rateNum.toFixed(2)}|${cleanText}`;
   const cached = getCachedTts(cacheKey);
   if (cached) return cached;
+  // The server starts a sentence before the phone asks for it; join that work instead of repeating it.
+  const pending = pendingTts.get(cacheKey);
+  if (pending) return pending;
+  const work = renderSpeech(provider, voice, rateNum, cleanText, cacheKey, params.race);
+  pendingTts.set(cacheKey, work);
+  try {
+    return await work;
+  } finally {
+    pendingTts.delete(cacheKey);
+  }
+}
 
-  // Optional OpenAI TTS if explicitly enabled via JOSHETTE_TTS_PROVIDER=openai
+async function renderSpeech(provider: string, voice: string, rateNum: number, cleanText: string, cacheKey: string,
+  race?: boolean): Promise<{ buffer: Buffer; mimeType: string }> {
+
+  // Optional OpenAI TTS if explicitly enabled via ZEUS_TTS_PROVIDER=openai
   const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
   if (provider === "openai" && openaiKey) {
     const openaiVoice = voice.includes("Andrew") || voice.includes("Brian") ? "onyx" : "nova";
@@ -276,7 +317,7 @@ export async function synthesizeSpeech(params: {
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        model: process.env.JOSHETTE_OPENAI_TTS_MODEL || "gpt-4o-mini-tts",
+        model: process.env.ZEUS_OPENAI_TTS_MODEL || process.env.JOSHETTE_OPENAI_TTS_MODEL || "gpt-4o-mini-tts",
         voice: openaiVoice,
         input: cleanText,
         response_format: "mp3",
@@ -293,22 +334,26 @@ export async function synthesizeSpeech(params: {
   }
 
   // Default: free, studio-quality Microsoft Edge Neural TTS over a warm persistent WebSocket
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let tts: MsEdgeTTS | undefined;
-    try {
-      tts = await getWarmEdgeClient(voice);
-      const buffer = await runEdgeTtsOnce(tts, cleanText, rateNum);
-      const out = { buffer, mimeType: "audio/mpeg" };
-      putCachedTts(cacheKey, out);
-      return out;
-    } catch (err) {
-      lastErr = err;
-      if (tts) evictWarmClient(voice, tts);
-      else evictWarmClient(voice);
+  const run = async (lane: number) => {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let tts: MsEdgeTTS | undefined;
+      try {
+        tts = await getWarmEdgeClient(voice, lane);
+        return await runEdgeTtsOnce(tts, cleanText, rateNum);
+      } catch (err) {
+        lastErr = err;
+        evictWarmClient(socketKey(voice, lane), tts);
+      }
     }
-  }
-  throw lastErr instanceof Error ? lastErr : new Error("Neural TTS failed");
+    throw lastErr instanceof Error ? lastErr : new Error("Neural TTS failed");
+  };
+  const buffer = race
+    ? await Promise.any([run(0), run(1)]).catch((err: AggregateError) => { throw err.errors[0]; })
+    : await run(0);
+  const out = { buffer, mimeType: "audio/mpeg" };
+  putCachedTts(cacheKey, out);
+  return out;
 }
 
 /**
@@ -341,8 +386,8 @@ export async function transcribeAudio(params: {
     ? "https://api.groq.com/openai/v1/audio/transcriptions"
     : "https://api.openai.com/v1/audio/transcriptions";
   const model = groqKey
-    ? process.env.JOSHETTE_WHISPER_MODEL || "whisper-large-v3-turbo"
-    : process.env.JOSHETTE_WHISPER_MODEL || "whisper-1";
+    ? process.env.ZEUS_WHISPER_MODEL || process.env.JOSHETTE_WHISPER_MODEL || "whisper-large-v3-turbo"
+    : process.env.ZEUS_WHISPER_MODEL || process.env.JOSHETTE_WHISPER_MODEL || "whisper-1";
   form.append("model", model);
   form.append("language", "en");
 

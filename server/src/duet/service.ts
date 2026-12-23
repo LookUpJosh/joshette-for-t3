@@ -6,6 +6,7 @@ import { DuetStore, uid } from "../store/db.js";
 import { T3McpClient } from "../t3/mcpClient.js";
 import { autoConnectLocalT3, connectRemoteT3, type T3McpAccessLevel } from "../t3/oauth.js";
 import { prepareTextForSpeech, warmVoiceTts } from "../voice.js";
+import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
   DuetApprovalAction,
   DuetAttachment,
@@ -464,6 +465,7 @@ export class DuetService {
     if (this.hasInitialSync) {
       for (const t of threads) {
         if (t.threadId === coordId || t.threadId === voiceCoordId) continue;
+        if (isInternalThreadTitle(t.title)) continue;
         const prev = this.prevThreadStates.get(t.threadId);
         const curStatus = t.status.toLowerCase();
         if (prev) {
@@ -588,6 +590,7 @@ export class DuetService {
           (t) =>
             t.threadId !== settings.coordinatorThreadId &&
             t.threadId !== settings.voiceCoordinatorThreadId &&
+            (!isInternalThreadTitle(t.title) || t.hasPendingRequest) &&
             (RUNNING_STATUSES.has(t.status.toLowerCase()) || t.hasPendingRequest),
         );
         if (activeThreads.length === 0) {
@@ -2109,7 +2112,12 @@ export class DuetService {
       settings: state.settings,
       groups: state.groups,
       channels: state.channels,
-      messagesByChannel: state.messagesByChannel,
+      messagesByChannel: Object.fromEntries(
+        Object.entries(state.messagesByChannel).map(([id, msgs]) => [
+          id,
+          msgs.some(isInternalSessionEvent) ? msgs.filter((m) => !isInternalSessionEvent(m)) : msgs,
+        ]),
+      ),
       artifacts: state.artifacts,
       rules: state.rules,
       memories: state.memories,

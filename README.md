@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="./web/public/icon-512.png" alt="Joshette for T3 Logo" width="128" height="128" style="border-radius: 28px;" />
+  <img src="./web/public/icon-512.png" alt="Zeus for T3 Logo" width="128" height="128" style="border-radius: 28px;" />
 </p>
 
-<h1 align="center">Joshette for T3</h1>
+<h1 align="center">Zeus for T3</h1>
 
 <p align="center">
-  <strong>An independent, open-source proactive AI chief-of-staff workspace built natively for T3 Code.</strong>
+  <strong>An independent, open-source proactive AI Master Chief of Staff workspace built natively for T3 Code.</strong>
 </p>
 
 <p align="center">
-  Orchestrate parallel coding sessions across every AI provider configured in your T3 Code instance — with a warm mobile-first PWA, photo &amp; file attachments, proactive session radar, approval rules, and hardened security by default.
+  Orchestrate parallel coding sessions across every AI provider configured in your T3 Code instance — with a warm mobile-first PWA, live voice mode, open loops &amp; commitments tracking, PR/CI watchtower, morning &amp; end-of-day briefs, and hardened security by default.
 </p>
 
 ---
@@ -18,7 +18,7 @@
 
 The fastest way to get running is to hand this repo to your coding agent (**T3 Code**, **Codex**, **Cursor**, **Antigravity**, or **Claude Code**) inside your own project workspace and paste:
 
-> Clone `https://github.com/LookUpJosh/joshette-for-t3.git` and follow `AGENTS.md` to install, build, start Joshette for T3 attached to my T3 Code instance (with Tailscale HTTPS if available), and link my current repo as a dedicated project channel.
+> Clone `https://github.com/LookUpJosh/joshette-for-t3.git` and follow `AGENTS.md` to install, build, start Zeus for T3 attached to my T3 Code instance (with Tailscale HTTPS if available), and link my current repo as a dedicated project channel.
 
 This repository includes [`AGENTS.md`](./AGENTS.md), [`CLAUDE.md`](./CLAUDE.md), and machine-readable setup/status scripts (`npm run setup -- --json`, `npm run status -- --json`) so any AI agent can configure everything deterministically without compromising security.
 
@@ -27,20 +27,20 @@ This repository includes [`AGENTS.md`](./AGENTS.md), [`CLAUDE.md`](./CLAUDE.md),
 ## Features
 
 - **Native T3 Code Attachment (Local & Remote):** Auto-discovers your local T3 Code server and pairs via PKCE OAuth (`S256`), or pairs with a remote T3 Code instance over Tailscale / T3 Connect using an origin URL and pairing code.
-- **Dedicated Chief-of-Staff Coordinator:** Runs inside a live T3 Code coordinator thread (`"Joshette Chief of Staff"`), inheriting T3 Code's native MCP orchestration tools with live provider & model switching.
-- **Everything Feed & Channels:** Continuous chief-of-staff feed plus project-linked channels organized in a clean slide-out drawer, with photo & file attachments, live tool activity pills, and voice dictation.
-- **Proactive Session Radar & Action Cards:** Monitors all T3 Code threads in real time, surfacing completion/failure cards, interactive **T3 Pending Question** cards (`t3_pending_request`), and **Approval** cards (`Allow once`, `Always allow → Standing Rule`, `Deny`).
-- **Tasks & T3 Queue:** Pending approvals, live/completed T3 sessions with filter & interrupt controls, daily **Morning Brief**, and native **T3 Scheduled Tasks**.
-- **Make Studio:** Living Markdown briefs & sandboxed HTML dashboards that Joshette can draft or you can edit and pin to your sidebar.
+- **Dedicated Master Chief-of-Staff Coordinator:** Runs inside a live T3 Code coordinator thread (`"Zeus Chief of Staff"`), inheriting T3 Code's native MCP orchestration tools with live provider & model switching, plus a low-latency voice thread (`"Zeus Live Voice"`) for hands-free voice conversations.
+- **Everything Feed & Channels:** Continuous chief-of-staff feed plus project-linked channels organized in a clean slide-out drawer, with photo & file attachments, live tool activity pills, and streaming neural voice.
+- **Executive Session & PR/CI Watchtower:** Monitors all T3 Code threads and linked PRs in real time, extracting actual session outcomes on completion, alerting on failing CI checks / green checks / merges, and surfacing interactive **T3 Pending Question** (`t3_pending_request`) and **Approval** cards (`Allow once`, `Always allow → Standing Rule`, `Deny`).
+- **Open Loops, Tasks & Scheduled Routines:** Track commitments across chat, voice, and delegated sessions alongside pending approvals, live/completed T3 sessions, daily **Morning Brief**, **End-of-Day Executive Wrap-Up**, and native **T3 Scheduled Tasks**.
+- **Make Studio:** Living Markdown briefs & sandboxed HTML dashboards that Zeus can draft or you can edit and pin to your sidebar.
 - **Deep Session Inspector & `Ctrl/Cmd+K` Command Palette:** Inspect messages or tool activity in any T3 thread, switch models mid-thread, send follow-ups, interrupt runs, and jump anywhere instantly.
 
 ---
 
 ## Security Architecture
 
-Because Joshette attaches directly to T3 Code with orchestration capabilities, it ships with defense-in-depth protections enabled out of the box:
+Because Zeus attaches directly to T3 Code with orchestration capabilities, it ships with defense-in-depth protections enabled out of the box:
 
-- **Workspace Access Token & Signed `HttpOnly` Sessions:** Every `/api/*` endpoint (including `/api/events`, `/api/snapshot`, `/api/chat`, `/api/uploads/*`, and `/api/t3/*`) requires authentication. A 256-bit workspace token is auto-generated on first boot in `.duet-data/auth.json` (`0600` owner-only permissions) or supplied via `JOSHETTE_AUTH_TOKEN`. Unlocking sets a 30-day HMAC-SHA256 signed `HttpOnly; SameSite=Strict` cookie (`Secure` over HTTPS).
+- **Workspace Access Token & Signed `HttpOnly` Sessions:** Every `/api/*` endpoint (including `/api/events`, `/api/snapshot`, `/api/chat`, `/api/uploads/*`, and `/api/t3/*`) requires authentication. A 256-bit workspace token is auto-generated on first boot in `.duet-data/auth.json` (`0600` owner-only permissions) or supplied via `ZEUS_AUTH_TOKEN`. Unlocking sets a 30-day HMAC-SHA256 signed `HttpOnly; SameSite=Lax` cookie (`Secure` over HTTPS).
 - **Instant Token Rotation & Remote Device Revocation:** Rotate your workspace token anytime from **Settings → T3 & Security** to immediately invalidate all sessions on other devices.
 - **Zero Wildcard CORS + DNS Rebinding Protection:** Wildcard CORS is disabled. Every request validates the `Host` header (blocking DNS rebinding) and blocks unauthorized cross-origin `Origin` headers with `403 Forbidden`, preventing drive-by browser CSRF/RCE attacks against localhost.
 - **Brute-Force & Abuse Rate Limiting:** Sliding-window rate limits protect `/api/auth/login` (8 failed attempts per 15 min per IP), `/api/uploads`, general API endpoints, and concurrent SSE streams.
@@ -67,10 +67,10 @@ npm start
 ```
 
 1. Open **http://127.0.0.1:4310** in your browser.
-2. Copy your auto-generated `accessToken` from `.duet-data/auth.json` (or set `JOSHETTE_AUTH_TOKEN` before starting) and enter it once on the **Unlock Joshette** screen.
+2. Copy your auto-generated `accessToken` from `.duet-data/auth.json` (or set `ZEUS_AUTH_TOKEN` before starting) and enter it once on the **Unlock Zeus for T3** screen.
 3. Verify everything anytime with `npm run status`.
 
-On Windows, you can also double-click `start-duet.cmd` after building to start Joshette in loopback-only mode and open the browser automatically.
+On Windows, you can also double-click `start-duet.cmd` after building to start Zeus in loopback-only mode and open the browser automatically.
 
 ### Development Mode (Hot Reload)
 
@@ -86,26 +86,26 @@ npm run dev
 ## Connecting to T3 Code
 
 ### 1. Automatic Local Pairing (Default)
-When T3 Code is running on the same machine, Joshette automatically:
+When T3 Code is running on the same machine, Zeus automatically:
 1. Reads `~/.t3/userdata/server-runtime.json` (respects `T3CODE_HOME` if set) to discover the running local T3 Code server.
-2. Runs `t3 auth pairing create --ttl 5m --label "Joshette for T3" --json` (respects `T3CODE_CLI_PATH` if set).
+2. Runs `t3 auth pairing create --ttl 5m --label "Zeus for T3" --json` (respects `T3CODE_CLI_PATH` if set).
 3. Completes T3 Code's 4-step PKCE (`S256`) OAuth exchange (`/oauth/mcp/register` → `/oauth/mcp/decision` → `/oauth/mcp/token`) to obtain a 30-day Bearer token.
 
 Your connection token and workspace state are stored locally in `.duet-data/` (`state.json` and `auth.json`, both gitignored with owner-only `0600` permissions on POSIX).
 
 ### 2. Remote / Tailscale Pairing
-To attach Joshette to a T3 Code server running on another machine:
+To attach Zeus to a T3 Code server running on another machine:
 1. On the remote host running T3 Code, generate a pairing code:
    ```bash
-   t3 auth pairing create --ttl 5m --label "Joshette for T3"
+   t3 auth pairing create --ttl 5m --label "Zeus for T3"
    ```
-2. In Joshette, open **Settings → T3 & Security → Attach to Remote T3 Code Server**, paste the remote origin URL (e.g. `https://<host>.ts.net`) and the pairing code, and click **Pair Remote Server**.
+2. In Zeus, open **Settings → T3 & Security → Attach to Remote T3 Code Server**, paste the remote origin URL (e.g. `https://<host>.ts.net`) and the pairing code, and click **Pair Remote Server**.
 
 ---
 
-## Using Joshette on Your Phone (Recommended: Tailscale HTTPS)
+## Using Zeus on Your Phone (Recommended: Tailscale HTTPS)
 
-Keep Joshette bound safely to localhost (`npm start`) and publish it exclusively to your private tailnet over HTTPS:
+Keep Zeus bound safely to localhost (`npm start`) and publish it exclusively to your private tailnet over HTTPS:
 
 ```bash
 tailscale serve --bg 4310
@@ -127,12 +127,12 @@ Point your phone camera at the single-use 5-minute QR code (or type the 8-charac
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `JOSHETTE_AUTH_TOKEN` | Auto-generated in `.duet-data/auth.json` | Fixed workspace access token (min 16 characters) |
-| `JOSHETTE_PORT` / `PORT` | `4310` | HTTP port for the daemon & UI |
-| `JOSHETTE_HOST` | `127.0.0.1` (`0.0.0.0` with `--lan`) | Bind address |
-| `JOSHETTE_DATA_DIR` | `./.duet-data` | Directory where local state, auth, and uploads are stored |
-| `JOSHETTE_ALLOWED_HOSTS` | Loopback, LAN, `*.ts.net` | Comma-separated extra hostnames allowed by the DNS-rebinding guard |
-| `JOSHETTE_ALLOWED_ORIGINS` | Same-origin (+ Vite dev) | Comma-separated extra browser origins allowed for CORS |
+| `ZEUS_AUTH_TOKEN` | Auto-generated in `.duet-data/auth.json` | Fixed workspace access token (min 16 characters; `JOSHETTE_AUTH_TOKEN` also supported) |
+| `ZEUS_PORT` / `PORT` | `4310` | HTTP port for the daemon & UI |
+| `ZEUS_HOST` | `127.0.0.1` (`0.0.0.0` with `--lan`) | Bind address |
+| `ZEUS_DATA_DIR` | `./.duet-data` | Directory where local state, auth, and uploads are stored |
+| `ZEUS_ALLOWED_HOSTS` | Loopback, LAN, `*.ts.net` | Comma-separated extra hostnames allowed by the DNS-rebinding guard |
+| `ZEUS_ALLOWED_ORIGINS` | Same-origin (+ Vite dev) | Comma-separated extra browser origins allowed for CORS |
 | `T3CODE_HOME` | `~/.t3` | Custom T3 Code data directory for auto-discovery |
 | `T3CODE_CLI_PATH` | Auto-detected `t3` binary | Explicit path to the T3 Code CLI |
 
@@ -140,4 +140,4 @@ Point your phone camera at the single-use 5-minute QR code (or type the 8-charac
 
 ## Disclaimer
 
-Joshette for T3 is an independent, community-built open-source project. It is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or any other third-party AI provider. All product names, logos, and trademarks are the property of their respective owners.
+Zeus for T3 is an independent, community-built open-source project. It is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or any other third-party AI provider. All product names, logos, and trademarks are the property of their respective owners.

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Joshette for T3 — Cross-platform Zero-Friction Setup Script
+ * Zeus for T3 — Cross-platform Zero-Friction Setup Script
  *
  * Designed for both humans (`npm run setup`) and AI coding agents (`npm run setup -- --json`).
  * Safe, idempotent, and security-first:
@@ -28,10 +28,10 @@ const SKIP_INSTALL = args.has("--skip-install");
 const ENABLE_TAILSCALE = args.has("--tailscale");
 const PRINT_TOKEN = args.has("--print-token");
 
-const PORT = Number(process.env.JOSHETTE_PORT || process.env.DUET_PORT || process.env.PORT || 4310);
+const PORT = Number(process.env.ZEUS_PORT || process.env.JOSHETTE_PORT || process.env.DUET_PORT || process.env.PORT || 4310);
 const DATA_DIR = path.resolve(
   repoRoot,
-  process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR || ".duet-data",
+  process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR || ".duet-data",
 );
 const AUTH_PATH = path.join(DATA_DIR, "auth.json");
 const T3_HOME = process.env.T3CODE_HOME || path.join(os.homedir(), ".t3");
@@ -146,21 +146,23 @@ function detectOrConfigureTailscale() {
 
 async function main() {
   const nodeVersion = checkNodeVersion();
-  log(`[Joshette Setup] Node.js v${nodeVersion} OK`);
+  log(`[Zeus Setup] Node.js v${nodeVersion} OK`);
 
   const hasNodeModules = fs.existsSync(path.join(repoRoot, "node_modules"));
   if (!SKIP_INSTALL && !hasNodeModules) {
-    log("[Joshette Setup] Installing npm dependencies...");
+    log("[Zeus Setup] Installing npm dependencies...");
     runNpm(["install"]);
   }
 
   if (!SKIP_BUILD) {
-    log("[Joshette Setup] Building frontend and server bundles...");
+    log("[Zeus Setup] Building frontend and server bundles...");
     runNpm(["run", "build"]);
   }
 
   const auth = ensureAuthFile();
-  const envManaged = Boolean((process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim());
+  const envManaged = Boolean(
+    (process.env.ZEUS_AUTH_TOKEN || process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim(),
+  );
   const t3 = await detectLocalT3();
   const tailscale = detectOrConfigureTailscale();
 
@@ -178,16 +180,16 @@ async function main() {
     authEnvManaged: envManaged,
     authFileCreated: auth.created,
     authFilePath: AUTH_PATH,
-    ...(PRINT_TOKEN ? { accessToken: envManaged ? "(managed by JOSHETTE_AUTH_TOKEN)" : auth.accessToken } : {}),
+    ...(PRINT_TOKEN ? { accessToken: envManaged ? "(managed by ZEUS_AUTH_TOKEN)" : auth.accessToken } : {}),
     nextSteps: [
-      `Start Joshette locally (loopback-only): npm start`,
+      `Start Zeus locally (loopback-only): npm start`,
       tailscale.httpsUrl
         ? `Open on phone via Tailscale HTTPS: ${tailscale.httpsUrl}`
         : tailscale.installed
           ? `Optional phone HTTPS via Tailscale: tailscale serve --bg ${PORT}`
           : `Open locally: ${localUrl}`,
       envManaged
-        ? `Unlock using your JOSHETTE_AUTH_TOKEN environment variable.`
+        ? `Unlock using your ZEUS_AUTH_TOKEN environment variable.`
         : `Unlock once per device using accessToken from ${AUTH_PATH}`,
     ],
   };
@@ -199,7 +201,7 @@ async function main() {
 
   log("");
   log("============================================================");
-  log("  Joshette for T3 — Setup Complete");
+  log("  Zeus for T3 — Setup Complete");
   log("============================================================");
   log(`  Local URL:        ${localUrl}`);
   if (tailscale.httpsUrl) {
@@ -230,7 +232,7 @@ main().catch((err) => {
   if (JSON_MODE) {
     console.log(JSON.stringify({ ok: false, error: message }, null, 2));
   } else {
-    console.error(`[Joshette Setup] Error: ${message}`);
+    console.error(`[Zeus Setup] Error: ${message}`);
   }
   process.exit(1);
 });

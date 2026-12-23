@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Joshette for T3 — Health & Configuration Status Doctor
+ * Zeus for T3 — Health & Configuration Status Doctor
  * Supports `--json` for AI agents to verify a running installation cleanly.
  */
 
@@ -13,22 +13,22 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const JSON_MODE = process.argv.includes("--json");
-const PORT = Number(process.env.JOSHETTE_PORT || process.env.DUET_PORT || process.env.PORT || 4310);
+const PORT = Number(process.env.ZEUS_PORT || process.env.JOSHETTE_PORT || process.env.DUET_PORT || process.env.PORT || 4310);
 const DATA_DIR = path.resolve(
   repoRoot,
-  process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR || ".duet-data",
+  process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR || ".duet-data",
 );
 const AUTH_PATH = path.join(DATA_DIR, "auth.json");
 const T3_HOME = process.env.T3CODE_HOME || path.join(os.homedir(), ".t3");
 
-async function checkJoshette() {
+async function checkZeus() {
   const base = `http://127.0.0.1:${PORT}`;
   try {
     const healthRes = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(2500) });
     if (!healthRes.ok) return { running: false, healthOk: false, t3Connected: null, projects: null, threads: null };
 
     // If local auth token exists, verify authenticated snapshot too
-    let token = (process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim();
+    let token = (process.env.ZEUS_AUTH_TOKEN || process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim();
     if (!token && fs.existsSync(AUTH_PATH)) {
       try {
         token = JSON.parse(fs.readFileSync(AUTH_PATH, "utf8")).accessToken || "";
@@ -52,6 +52,7 @@ async function checkJoshette() {
       projects: Array.isArray(snap.t3?.projects) ? snap.t3.projects.length : 0,
       threads: Array.isArray(snap.t3?.threads) ? snap.t3.threads.length : 0,
       channels: Array.isArray(snap.channels) ? snap.channels.length : 0,
+      loops: Array.isArray(snap.loops) ? snap.loops.filter((l) => l.status !== "done").length : 0,
       httpsUrl: snap.httpsUrl ?? null,
     };
   } catch {
@@ -74,7 +75,7 @@ function checkTailscaleHttps() {
 }
 
 async function main() {
-  const status = await checkJoshette();
+  const status = await checkZeus();
   const tailscaleHttpsUrl = status.httpsUrl || checkTailscaleHttps();
   const built =
     fs.existsSync(path.join(repoRoot, "dist/server/index.js")) &&
@@ -96,12 +97,12 @@ async function main() {
     process.exit(report.ok ? 0 : 1);
   }
 
-  console.log(`Joshette for T3 Status:`);
+  console.log(`Zeus for T3 Status:`);
   console.log(`  Built:            ${built ? "Yes" : "No (run 'npm run setup')"}`);
   console.log(`  Server Running:   ${status.running ? `Yes (${report.localUrl})` : "No (run 'npm start')"}`);
   console.log(`  T3 Attached:      ${status.t3Connected === true ? `Yes (${status.t3Origin})` : status.t3Connected === false ? "Not yet" : "Unknown"}`);
   if (status.projects !== null) {
-    console.log(`  Workspace:        ${status.projects} T3 projects, ${status.threads} sessions, ${status.channels} channels`);
+    console.log(`  Workspace:        ${status.projects} T3 projects, ${status.threads} sessions, ${status.channels} channels, ${status.loops ?? 0} open loops`);
   }
   console.log(`  Tailscale HTTPS:  ${tailscaleHttpsUrl || "Not configured"}`);
   console.log(`  Auth File:        ${report.authFileExists ? AUTH_PATH : "Not initialized"}`);
@@ -113,7 +114,7 @@ main().catch((err) => {
   if (JSON_MODE) {
     console.log(JSON.stringify({ ok: false, error: message }, null, 2));
   } else {
-    console.error(`[Joshette Status] Error: ${message}`);
+    console.error(`[Zeus Status] Error: ${message}`);
   }
   process.exit(1);
 });

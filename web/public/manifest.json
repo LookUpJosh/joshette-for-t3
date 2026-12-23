@@ -1,11 +1,11 @@
 {
-  "name": "Joshette for T3",
-  "short_name": "Joshette",
-  "description": "Independent proactive AI chief-of-staff workspace for T3 Code",
+  "name": "Zeus for T3",
+  "short_name": "Zeus",
+  "description": "Proactive AI Master Chief of Staff workspace for T3 Code",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FAF3E6",
-  "theme_color": "#FAF3E6",
+  "background_color": "#FFFFFF",
+  "theme_color": "#FFFFFF",
   "icons": [
     {
       "src": "/icon-192.png?v=3",

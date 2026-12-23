@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-See [AGENTS.md](./AGENTS.md) for the complete automated setup, verification, security rules, and repo-linking playbook for **Joshette for T3**.
+See [AGENTS.md](./AGENTS.md) for the complete automated setup, verification, security rules, and repo-linking playbook for **Zeus for T3**.
 
 Quick start for agents:
 1. Run `npm run setup -- --json`

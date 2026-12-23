@@ -1,6 +1,6 @@
 # AGENTS.md — Automated Setup Guide for AI Coding Agents
 
-If a user gives you this repository and asks you to set up **Joshette for T3** for them (and optionally link their own project repository), follow these exact steps. This playbook works on **Windows, macOS, and Linux**.
+If a user gives you this repository and asks you to set up **Zeus for T3** for them (and optionally link their own project repository), follow these exact steps. This playbook works on **Windows, macOS, and Linux**.
 
 ---
 
@@ -8,7 +8,7 @@ If a user gives you this repository and asks you to set up **Joshette for T3** f
 
 1. **Never commit runtime secrets or state:** `.duet-data/` (which contains `auth.json`, `state.json`, and `uploads/`) is gitignored and must **never** be committed or copied into tracked files.
 2. **Keep the server loopback-only (`127.0.0.1`) by default:** Do **not** start with `--lan` unless the user explicitly asks for Wi-Fi LAN exposure without Tailscale. For mobile access, always prefer `tailscale serve --bg 4310` proxying `127.0.0.1:4310`.
-3. **Never disable authentication or security headers:** Joshette holds a T3 Code MCP OAuth token; keep `AuthManager` and the `Origin`/`Host` guards intact.
+3. **Never disable authentication or security headers:** Zeus holds a T3 Code MCP OAuth token; keep `AuthManager` and the `Origin`/`Host` guards intact.
 4. **Never echo the user's `accessToken` into git commits, READMEs, or public logs.**
 
 ---
@@ -36,13 +36,13 @@ tailscale serve --bg 4310
 
 ---
 
-## Step 2 — Start Joshette as a Detached Background Service
+## Step 2 — Start Zeus as a Detached Background Service
 
-Always start Joshette detached so it stays alive after your agent command exits (bound safely to `127.0.0.1:4310`):
+Always start Zeus detached so it stays alive after your agent command exits (bound safely to `127.0.0.1:4310`):
 
 - **macOS / Linux:**
   ```bash
-  nohup node dist/server/index.js > /tmp/joshette-for-t3.log 2>&1 &
+  nohup node dist/server/index.js > /tmp/zeus-for-t3.log 2>&1 &
   ```
 - **Windows (PowerShell — survives outside sandbox Job Objects):**
   ```powershell
@@ -71,7 +71,7 @@ Confirm:
 
 ## Step 4 — Optional: Link the User's Own Project Repository as a Channel
 
-If the user asked you to set Joshette up **for their own repo** (e.g., `/path/to/their-repo`):
+If the user asked you to set Zeus up **for their own repo** (e.g., `/path/to/their-repo`):
 
 1. Read the local workspace `accessToken` from `.duet-data/auth.json` inside your command (do not print it to public logs).
 2. Query `GET http://127.0.0.1:4310/api/snapshot` with `Authorization: Bearer <accessToken>` to inspect `t3.projects`.

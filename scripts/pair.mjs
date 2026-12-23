@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Generate a short-lived, single-use mobile pairing QR code + 8-char code
- * for Joshette for T3 without exposing your permanent workspace access token.
+ * for Zeus for T3 without exposing your permanent workspace access token.
  *
  * Usage:
  *   npm run pair
@@ -22,7 +22,7 @@ function getArg(name) {
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-const port = Number(getArg("--port") || process.env.PORT || 4310);
+const port = Number(getArg("--port") || process.env.ZEUS_PORT || process.env.JOSHETTE_PORT || process.env.PORT || 4310);
 const outPath = getArg("--out");
 const ttlArg = getArg("--ttl");
 const ttlSec = ttlArg ? Number(ttlArg) : 300;
@@ -44,11 +44,11 @@ function detectTailscaleHttpsUrl() {
 }
 
 function readLocalAccessToken() {
-  const envToken = (process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim();
+  const envToken = (process.env.ZEUS_AUTH_TOKEN || process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim();
   if (envToken) return envToken;
   const authPath = path.join(ROOT, ".duet-data", "auth.json");
   if (!fs.existsSync(authPath)) {
-    throw new Error(`No auth file found at ${authPath}. Start Joshette first (npm run setup).`);
+    throw new Error(`No auth file found at ${authPath}. Start Zeus first (npm run setup).`);
   }
   const parsed = JSON.parse(fs.readFileSync(authPath, "utf8"));
   if (!parsed?.accessToken) {
@@ -72,7 +72,7 @@ async function main() {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Pairing request failed (${res.status}). Is Joshette running on port ${port}?`);
+    throw new Error(data.error || `Pairing request failed (${res.status}). Is Zeus running on port ${port}?`);
   }
 
   if (outPath) {
@@ -106,7 +106,7 @@ async function main() {
     return;
   }
 
-  console.log(`\nJoshette for T3 — One-Time Phone Pairing (expires in ${Math.round(data.ttlSec / 60)} min, single-use)\n`);
+  console.log(`\nZeus for T3 — One-Time Phone Pairing (expires in ${Math.round(data.ttlSec / 60)} min, single-use)\n`);
   console.log(`  URL:           ${baseUrl}`);
   console.log(`  One-Time Code: ${data.code}`);
   if (outPath) {

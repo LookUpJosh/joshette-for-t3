@@ -6,7 +6,7 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Voice 16.7** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. It is built from the commit that contains this file. The version shows in voice settings (the empty circle at the top during a call). Close and reopen the app to load a new build.
 
-**Git:** everything is committed on local `main`, which is 26 commits ahead of `origin/main` counting this file's latest update. **Nothing has been pushed; the user has not decided on that.** The work below is in `afd3638`, except talk-over and speaker routing, which are in `36bd258`.
+**Git:** everything is pushed to GitHub on branch `main`. The final code commit is `bdbd1a2709f8434331af9cdd42437a1a92d74d80`; only updates to this file come after it. The repo is public, and each new push needs the user's approval. The work below is in `afd3638`, except talk-over and speaker routing, which are in `36bd258`.
 
 | What shipped | Where |
 |---|---|
@@ -51,14 +51,32 @@ Confirmed by the user: talk-over works on the loudspeaker.
 - **Model questions: working, no partial code.** Questions from T3 sessions show as answerable cards in chat, tasks and the session view (`QuestionForm.tsx`, covered by `questions.test.mjs`).
 - **Phone alerts: working code, no partial code.** Web Push for finished, failed and waiting sessions (`server/src/duet/push.ts`, `web/public/push-worker.js`, covered by `session-updates.test.mjs`). Two devices are registered and Apple's push service accepted the latest alert for both, but the last alert has no receipt from the phone, so whether it was shown is unconfirmed. If alerts arrive twice, one registration may be an old install. Keep the existing push key; the user chose not to replace it.
 - **Voice step 2, not started:** check-ins while long work runs, staying available during lookups, and announcing finished work only in gaps. Ask before starting.
-- **Push to GitHub:** waiting for the user's decision.
 - **Open question:** should the SAML account be excluded from automatic account switching?
 
 ## Next steps
 
+### First build task: always-moving top icon
+
+Requested by the user; not started. The small icon at the top middle of the app should move gently all the time, including when no call is on. The reference is the Claude Duet iPhone app, as the user described it. How that app builds it is unknown.
+
+- **Today:** `DuetEmblem` (`web/src/components/DuetEmblem.tsx`), used in the `App.tsx` header at size 40, is a still purple circle with a resistor zigzag. It only breathes in the `thinking` and `active` states. The sidebar and sign-in screens use the same component.
+- **Line: keep the resistor zigzag** (the user's decision, 2026-12-23). Do not replace it with a brush wave. It crosses the middle and sticks out past both sides of the blob. It can have a slightly hand-drawn, varying thickness, as long as it still reads clearly as the zigzag.
+- **Blob:** slightly uneven and hand-drawn-looking, instead of a perfect circle.
+- **Button:** round clear glass with a thin dark edge, a little bigger than the menu button, with a soft glow near the bottom. The glass stays still; only the drawing inside moves. Chat text fades and blurs as it scrolls behind it.
+- **Motion:** slow and small. Starting points, not measurements: 4 to 8 second eased loops, 2 to 5% size change, slight turn or drift.
+  - Blob outline: about 6 to 8 points that drift in and out.
+  - Zigzag: peak heights rise and fall slowly and slightly out of step, with rounded joins. Avoid sliding the peaks sideways quickly, since sharp corners can look jittery.
+  - Run size, rotation and color on loops of different lengths, so it does not visibly repeat and has no jump at the seam.
+- **States:** it is not driven by the voice. Keep `thinking` and `active` distinguishable from idle.
+- **Stillness:** hold still when Reduce Motion is on, and pause when the app is in the background.
+- **Colors:** the user asked earlier to keep Zeus's original colors, so default to the purple, not the reference's terracotta.
+- **Check:** smoothness and battery-friendliness on the iPhone, where it is always visible.
+
+### Also
+
 1. Get the user's iPhone result for the items under "Not confirmed". For the gap, compare it with the `screen-*` lines in the voice log. If it is back, fix that first.
 2. If it holds, remove `reportViewport` and check whether any sheet stops short of the bottom.
-3. Ask the user which comes next: voice step 2, the listening-test choice, or pushing to GitHub. Start none of them unasked.
+3. After that, ask the user which comes next: voice step 2 or the listening-test choice. Start neither unasked.
 
 ## Build, test, deploy
 

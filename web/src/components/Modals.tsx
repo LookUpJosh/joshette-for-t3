@@ -38,6 +38,7 @@ import type {
 import type { PairingPayload } from "../api";
 import type { ThemePreference } from "../theme";
 import { sharedVoicePlayer } from "../voiceAudio";
+import { DEFAULT_VOICE_ID, VOICE_OPTIONS } from "../voices";
 import { AppearanceControl } from "./AppearanceControl";
 import type { ActiveNav } from "./Sidebar";
 
@@ -1359,7 +1360,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       void sharedVoicePlayer.speak(
                         "Hey! I'm Joshette. Tap the waveform button anytime and we can talk hands-free.",
                         {
-                          voiceId: snapshot.settings.voiceId || "en-US-AvaMultilingualNeural",
+                          voiceId: snapshot.settings.voiceId || DEFAULT_VOICE_ID,
                           rate: snapshot.settings.voiceRate ?? 1.04,
                         },
                       );
@@ -1376,10 +1377,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
-                    value={snapshot.settings.voiceId || "en-US-AvaMultilingualNeural"}
-                    onChange={(e) =>
-                      runAction("voice-id", () => onUpdateSettings({ voiceId: e.target.value }))
-                    }
+                    value={snapshot.settings.voiceId || DEFAULT_VOICE_ID}
+                    onChange={(e) => {
+                      const voiceId = e.target.value;
+                      sharedVoicePlayer.stop();
+                      runAction("voice-id", () => onUpdateSettings({ voiceId }));
+                    }}
                     className="rounded-xl border px-3 py-2 text-xs outline-none"
                     style={{
                       background: "var(--bg-elevated)",
@@ -1387,13 +1390,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       color: "var(--text-primary)",
                     }}
                   >
-                    <option value="en-US-AvaMultilingualNeural">Ava (US — Warm &amp; natural)</option>
-                    <option value="en-US-EmmaMultilingualNeural">Emma (US — Bright &amp; conversational)</option>
-                    <option value="en-US-JennyNeural">Jenny (US — Crisp &amp; upbeat)</option>
-                    <option value="en-US-AriaNeural">Aria (US — Clear &amp; articulate)</option>
-                    <option value="en-GB-SoniaNeural">Sonia (UK — Warm British)</option>
-                    <option value="en-US-AndrewMultilingualNeural">Andrew (US — Calm &amp; warm)</option>
-                    <option value="en-US-BrianMultilingualNeural">Brian (US — Deep &amp; reassuring)</option>
+                    {VOICE_OPTIONS.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} ({v.accent} — {v.style})
+                      </option>
+                    ))}
                   </select>
                   <select
                     value={String(snapshot.settings.voiceRate ?? 1.04)}

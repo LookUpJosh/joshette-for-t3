@@ -8,64 +8,37 @@ export interface VoiceOption {
   gender: "female" | "male";
 }
 
-export const DEFAULT_VOICE_ID = "en-US-JennyNeural";
+export const DEFAULT_VOICE_ID = "en-US-BrianNeural";
+
+// The free Edge endpoint throttles "Multilingual" voices to 3-9s per sentence and often drops the
+// connection; the standard voice of the same name answers in well under a second.
+const REPLACED_VOICE_IDS: Record<string, string> = {
+  "en-US-BrianMultilingualNeural": "en-US-BrianNeural",
+  "en-US-AvaMultilingualNeural": "en-US-AvaNeural",
+  "en-US-EmmaMultilingualNeural": "en-US-EmmaNeural",
+};
 
 export const VOICE_CATALOG: VoiceOption[] = [
-  {
-    id: "en-US-JennyNeural",
-    name: "Jenny",
-    accent: "US",
-    style: "Fast, crisp & natural (recommended)",
-    gender: "female",
-  },
-  {
-    id: "en-US-AriaNeural",
-    name: "Aria",
-    accent: "US",
-    style: "Fast, clear & articulate",
-    gender: "female",
-  },
-  {
-    id: "en-GB-SoniaNeural",
-    name: "Sonia",
-    accent: "UK",
-    style: "Fast, warm British",
-    gender: "female",
-  },
-  {
-    id: "en-US-GuyNeural",
-    name: "Guy",
-    accent: "US",
-    style: "Fast, calm & natural",
-    gender: "male",
-  },
-  {
-    id: "en-US-AvaMultilingualNeural",
-    name: "Ava",
-    accent: "US",
-    style: "Warm & expressive (slower)",
-    gender: "female",
-  },
-  {
-    id: "en-US-EmmaMultilingualNeural",
-    name: "Emma",
-    accent: "US",
-    style: "Bright & conversational",
-    gender: "female",
-  },
-  {
-    id: "en-US-BrianMultilingualNeural",
-    name: "Brian",
-    accent: "US",
-    style: "Deep & reassuring",
-    gender: "male",
-  },
+  { id: "en-US-BrianNeural", name: "Brian", accent: "US", style: "Deep & reassuring (recommended)", gender: "male" },
+  { id: "en-US-JennyNeural", name: "Jenny", accent: "US", style: "Crisp & natural", gender: "female" },
+  { id: "en-US-AriaNeural", name: "Aria", accent: "US", style: "Clear & articulate", gender: "female" },
+  { id: "en-GB-SoniaNeural", name: "Sonia", accent: "UK", style: "Warm British", gender: "female" },
+  { id: "en-US-GuyNeural", name: "Guy", accent: "US", style: "Calm & natural", gender: "male" },
+  { id: "en-US-AvaNeural", name: "Ava", accent: "US", style: "Warm & expressive", gender: "female" },
+  { id: "en-US-EmmaNeural", name: "Emma", accent: "US", style: "Bright & conversational", gender: "female" },
 ];
 
 const ALLOWED_VOICE_IDS = new Set(VOICE_CATALOG.map((v) => v.id));
 
 export function isValidVoiceId(voiceId: string | undefined | null): voiceId is string {
   return typeof voiceId === "string" && ALLOWED_VOICE_IDS.has(voiceId);
+}
+
+/** Canonical id for a requested or saved voice; undefined when unknown. */
+export function resolveVoiceId(voiceId: unknown): string | undefined {
+  if (typeof voiceId !== "string") return undefined;
+  const id = REPLACED_VOICE_IDS[voiceId] ?? voiceId;
+  return isValidVoiceId(id) ? id : undefined;
 }
 
 export function getVoiceConfig() {
@@ -233,7 +206,7 @@ export function warmVoiceTts(voiceId?: string): void {
   if (openaiKey && (process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai") {
     return;
   }
-  const voice = isValidVoiceId(voiceId) ? voiceId : DEFAULT_VOICE_ID;
+  const voice = resolveVoiceId(voiceId) ?? DEFAULT_VOICE_ID;
   void getWarmEdgeClient(voice).catch(() => {
     // best-effort pre-warm; synthesizeSpeech handles retries
   });
@@ -280,7 +253,7 @@ export async function synthesizeSpeech(params: {
     throw new Error("Nothing speakable in text.");
   }
 
-  const voice = isValidVoiceId(params.voiceId) ? params.voiceId : DEFAULT_VOICE_ID;
+  const voice = resolveVoiceId(params.voiceId) ?? DEFAULT_VOICE_ID;
   const rateNum = typeof params.rate === "number" && Number.isFinite(params.rate) ? params.rate : 1.04;
   const provider =
     (process.env.OPENAI_API_KEY || "").trim() &&

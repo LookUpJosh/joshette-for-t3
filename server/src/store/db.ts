@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DEFAULT_VOICE_ID, resolveVoiceId } from "../voice.js";
 import type {
   DuetAttachment,
   DuetCard,
@@ -56,7 +57,7 @@ function createDefaultState(): PersistedDuetState {
       notifyOnSessionError: true,
       notifyOnNeedsInput: true,
       autoApproveReadOnly: true,
-      voiceId: "en-US-JennyNeural",
+      voiceId: DEFAULT_VOICE_ID,
       voiceRate: 1.04,
       voiceAutoListen: true,
       voiceCoordinatorThreadId: null,
@@ -219,7 +220,11 @@ export class DuetStore {
         return {
           ...defaults,
           ...parsed,
-          settings: { ...defaults.settings, ...(parsed.settings ?? {}) },
+          settings: {
+            ...defaults.settings,
+            ...(parsed.settings ?? {}),
+            voiceId: resolveVoiceId(parsed.settings?.voiceId) ?? DEFAULT_VOICE_ID,
+          },
           groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
           channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
           messagesByChannel: parsed.messagesByChannel ?? defaults.messagesByChannel,

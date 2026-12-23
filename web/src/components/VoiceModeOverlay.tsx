@@ -28,6 +28,7 @@ import {
   stripEchoFromTranscript,
 } from "../bargeIn";
 import { sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
+import { DEFAULT_VOICE_ID, VOICE_OPTIONS, type VoiceOption } from "../voices";
 import { DuetEmblem } from "./DuetEmblem";
 
 const BARGE_IN_STORAGE_KEY = "joshette.voice.bargeIn";
@@ -50,14 +51,6 @@ function loadBargeInPreference(): boolean {
     // ignore storage errors
   }
   return true;
-}
-
-interface VoiceOption {
-  id: string;
-  name: string;
-  accent: string;
-  style: string;
-  gender: "female" | "male";
 }
 
 type VoicePhase =
@@ -84,16 +77,6 @@ interface Props {
   onUpdateSettings: (patch: Partial<DuetSettings>) => Promise<void>;
   onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
 }
-
-const FALLBACK_VOICES: VoiceOption[] = [
-  { id: "en-US-JennyNeural", name: "Jenny", accent: "US", style: "Fast, crisp & natural (recommended)", gender: "female" },
-  { id: "en-US-AriaNeural", name: "Aria", accent: "US", style: "Fast, clear & articulate", gender: "female" },
-  { id: "en-GB-SoniaNeural", name: "Sonia", accent: "UK", style: "Fast, warm British", gender: "female" },
-  { id: "en-US-GuyNeural", name: "Guy", accent: "US", style: "Fast, calm & natural", gender: "male" },
-  { id: "en-US-AvaMultilingualNeural", name: "Ava", accent: "US", style: "Warm & expressive (slower)", gender: "female" },
-  { id: "en-US-EmmaMultilingualNeural", name: "Emma", accent: "US", style: "Bright & conversational", gender: "female" },
-  { id: "en-US-BrianMultilingualNeural", name: "Brian", accent: "US", style: "Deep & reassuring", gender: "male" },
-];
 
 const CONTINUATION_WORDS = new Set([
   "and",
@@ -338,7 +321,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   // Captions are strictly opt-in and off by default; user's own transcript is never displayed
   const [showCaptions, setShowCaptions] = useState(false);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
-  const [voices, setVoices] = useState<VoiceOption[]>(FALLBACK_VOICES);
+  const [voices, setVoices] = useState<VoiceOption[]>(VOICE_OPTIONS);
   const [whisperAvailable, setWhisperAvailable] = useState(false);
   const [useWhisperMode, setUseWhisperMode] = useState(false);
   const [bargeInEnabled, setBargeInEnabled] = useState<boolean>(loadBargeInPreference);
@@ -346,7 +329,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [savingVoiceModel, setSavingVoiceModel] = useState(false);
 
-  const selectedVoiceId = settings.voiceId || "en-US-JennyNeural";
+  // Applies the picked voice immediately, before the save round-trip updates `settings`
+  const [pendingVoiceId, setPendingVoiceId] = useState<string | null>(null);
+  const voiceSwitchRef = useRef(0);
+  const resumeAfterPreviewRef = useRef(false);
+  const selectedVoiceId = pendingVoiceId ?? settings.voiceId ?? DEFAULT_VOICE_ID;
   const selectedRate = settings.voiceRate ?? 1.04;
   const autoListen = settings.voiceAutoListen ?? true;
 
@@ -1564,21 +1551,63 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
   const handlePreviewVoice = async (voice: VoiceOption) => {
     sharedVoicePlayer.unlock();
-    setPreviewingVoiceId(voice.id);
-    await onUpdateSettings({ voiceId: voice.id });
-    if (phase === "listening") {
+    const switchId = ++voiceSwitchRef.current;
+    const isLatest = () => voiceSwitchRef.current === switchId;
+
+    // Stop whatever is active; a reply still being thought about just arrives in the new voice
+    if (phase === "speaking") {
+      if (activeStreamMessageIdRef.current) {
+        interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
+      }
+      const wasGenerating = streamStillGeneratingRef.current;
+      activeStreamMessageIdRef.current = null;
+      waitingForReplyRef.current = false;
+      streamStillGeneratingRef.current = false;
+      if (wasGenerating) void onInterrupt(true).catch(() => {});
+    }
+    if (phase === "speaking" || phase === "listening") {
+      resumeAfterPreviewRef.current = true;
       stopAllCapture();
+      setSpokenCaption("");
       setPhase("muted");
     }
-    await sharedVoicePlayer.speak(`Hey, I'm ${voice.name}. Ready whenever you are.`, {
-      voiceId: voice.id,
-      rate: selectedRate,
-      onLevel: (lvl) => setAudioLevel(lvl),
-      onEnd: () => {
+    sharedVoicePlayer.stop();
+    setError(null);
+    setPendingVoiceId(voice.id);
+    setPreviewingVoiceId(voice.id);
+
+    try {
+      await onUpdateSettings({ voiceId: voice.id });
+    } catch (err) {
+      if (isLatest()) {
+        setPendingVoiceId(null);
         setPreviewingVoiceId(null);
-        setAudioLevel(0);
-      },
-    });
+        setError(err instanceof Error ? err.message : "Couldn't save the voice.");
+      }
+      return;
+    }
+    if (!isLatest()) return;
+    setPendingVoiceId(null);
+
+    let finished = false;
+    // Skip the preview if the conversation moved on while saving
+    if (openRef.current && (phaseRef.current === "muted" || phaseRef.current === "thinking")) {
+      await sharedVoicePlayer.speak(`Hey, I'm ${voice.name}. Ready whenever you are.`, {
+        voiceId: voice.id,
+        rate: selectedRate,
+        onLevel: (lvl) => setAudioLevel(lvl),
+        onEnd: () => {
+          finished = true;
+        },
+      });
+      if (!isLatest()) return;
+    }
+    setPreviewingVoiceId(null);
+    const resume = resumeAfterPreviewRef.current;
+    resumeAfterPreviewRef.current = false;
+    if (finished && resume && openRef.current && phaseRef.current === "muted" && autoListenRef.current) {
+      startListening(!isIOS);
+    }
   };
 
   if (!open) return null;
@@ -1666,7 +1695,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
-                Voice · {selectedVoice?.name || "Ava"}
+                Voice · {selectedVoice?.name || "Brian"}
               </span>
               <div className="flex items-center gap-1">
                 {[0.92, 1.04, 1.18].map((r) => (
@@ -1772,7 +1801,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
               </div>
               {MIC_CRACKLES_PLAYBACK && (
                 <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Makes speech crackle on iOS 27.0 and 27.1. Tap the orb to interrupt instead.
+                  Turn this on to talk over Zeus. On iOS 27.0 and 27.1 it makes speech crackle (fixed in
+                  27.2); if you hear that, turn it off and tap the orb to interrupt.
                 </p>
               )}
             </div>

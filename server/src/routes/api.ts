@@ -14,7 +14,7 @@ import {
 } from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
 import type { DuetAttachment, DuetSettings, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
-import { getVoiceConfig, isValidVoiceId, synthesizeSpeech, transcribeAudio } from "../voice.js";
+import { getVoiceConfig, resolveVoiceId, synthesizeSpeech, transcribeAudio, warmVoiceTts } from "../voice.js";
 
 const MAX_SSE_CLIENTS = 32;
 const VALID_ARTIFACT_TYPES = new Set<MakeArtifactType>(["doc", "brief", "plan", "digest", "html"]);
@@ -71,7 +71,8 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
   if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
   if (typeof clean.autoApproveReadOnly === "boolean") out.autoApproveReadOnly = clean.autoApproveReadOnly;
-  if (isValidVoiceId(clean.voiceId)) out.voiceId = clean.voiceId;
+  const voiceId = resolveVoiceId(clean.voiceId);
+  if (voiceId) out.voiceId = voiceId;
   if (typeof clean.voiceRate === "number" && Number.isFinite(clean.voiceRate)) {
     out.voiceRate = Math.min(1.4, Math.max(0.75, Math.round(clean.voiceRate * 100) / 100));
   }
@@ -253,6 +254,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }
     activeSseClients += 1;
     duet.setActiveSseClients(activeSseClients);
+    console.log(`[Zeus for T3] Client connected: ${req.headers["user-agent"] ?? "unknown"}`);
 
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-store");
@@ -340,6 +342,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     wrap(async (req, res) => {
       const patch = pickSettingsPatch(req.body);
       duet.store.updateSettings(patch);
+      // Each voice has its own warm Edge socket; open the new one before the first sentence needs it
+      if (patch.voiceId) warmVoiceTts(patch.voiceId);
       res.json(duet.getSnapshot());
     }),
   );
@@ -822,7 +826,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       return;
     }
     const settings = duet.getSnapshot().settings;
-    const chosenVoice = typeof voiceId === "string" && isValidVoiceId(voiceId) ? voiceId : settings.voiceId;
+    const chosenVoice = resolveVoiceId(voiceId) ?? settings.voiceId;
     const chosenRate =
       typeof rate === "number" && Number.isFinite(rate) ? rate : settings.voiceRate ?? 1.04;
 

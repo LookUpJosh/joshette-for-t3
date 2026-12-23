@@ -98,7 +98,11 @@ export const api = {
       body: JSON.stringify({ threadId }),
     }),
 
-  interruptCoordinator: () => req<{ ok: boolean }>("/api/coordinator/interrupt", { method: "POST" }),
+  interruptCoordinator: (target?: "auto" | "text" | "voice") =>
+    req<{ ok: boolean }>("/api/coordinator/interrupt", {
+      method: "POST",
+      body: JSON.stringify(target ? { target } : {}),
+    }),
 
   uploadFile: async (file: File): Promise<DuetAttachment> => {
     const dataBase64 = await readFileAsDataUrl(file);
@@ -285,6 +289,14 @@ export const api = {
       whisperEnabled: boolean;
       ttsProvider: "neural" | "openai";
     }>("/api/voice/config"),
+
+  voiceWarm: () => req<DuetWorkspaceSnapshot>("/api/voice/warm", { method: "POST" }),
+
+  configureVoiceModel: (providerInstanceId: string, model: string) =>
+    req<DuetWorkspaceSnapshot>("/api/voice/model", {
+      method: "POST",
+      body: JSON.stringify({ providerInstanceId, model }),
+    }),
 
   voiceSpeak: async (
     text: string,

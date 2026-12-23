@@ -12,7 +12,13 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import type { DuetChannel, DuetMessage, DuetSettings } from "../../../server/src/types";
+import type {
+  DuetChannel,
+  DuetMessage,
+  DuetSettings,
+  DuetWorkspaceSnapshot,
+  T3ProviderCapability,
+} from "../../../server/src/types";
 import { api } from "../api";
 import { sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
 import { DuetEmblem } from "./DuetEmblem";
@@ -40,11 +46,14 @@ interface Props {
   messages: DuetMessage[];
   settings: DuetSettings;
   coordinatorBusy: boolean;
+  voiceCoordinator?: DuetWorkspaceSnapshot["voiceCoordinator"];
+  capabilities?: T3ProviderCapability[];
   connected: boolean;
   onClose: () => void;
   onSendVoice: (text: string) => Promise<void>;
   onInterrupt: () => Promise<void>;
   onUpdateSettings: (patch: Partial<DuetSettings>) => Promise<void>;
+  onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
 }
 
 const FALLBACK_VOICES: VoiceOption[] = [
@@ -62,9 +71,15 @@ const CONTINUATION_WORDS = new Set([
   "but",
   "so",
   "or",
+  "nor",
+  "yet",
   "like",
   "because",
   "cause",
+  "since",
+  "unless",
+  "although",
+  "though",
   "to",
   "with",
   "for",
@@ -72,26 +87,105 @@ const CONTINUATION_WORDS = new Set([
   "in",
   "on",
   "at",
+  "by",
   "the",
   "a",
   "an",
   "that",
   "which",
+  "who",
+  "whom",
+  "whose",
+  "what",
+  "why",
+  "how",
   "when",
   "where",
+  "while",
   "if",
   "then",
   "than",
   "as",
   "into",
+  "onto",
   "from",
   "about",
+  "over",
+  "under",
+  "through",
+  "between",
+  "after",
+  "before",
+  "without",
+  "still",
   "just",
+  "also",
+  "even",
+  "only",
+  "already",
+  "really",
+  "very",
+  "maybe",
+  "probably",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "being",
+  "have",
+  "has",
+  "had",
+  "do",
+  "does",
+  "did",
+  "will",
+  "would",
+  "could",
+  "should",
+  "can",
+  "may",
+  "might",
+  "must",
+  "not",
+  "it's",
+  "there's",
+  "that's",
+  "what's",
+  "who's",
+  "here's",
+  "i'm",
+  "you're",
+  "we're",
+  "they're",
+  "don't",
+  "doesn't",
+  "didn't",
+  "won't",
+  "can't",
+  "my",
+  "your",
+  "our",
+  "their",
+  "his",
+  "her",
+  "its",
+  "this",
+  "these",
+  "those",
+  "some",
+  "any",
+  "every",
+  "each",
+  "more",
+  "most",
   "um",
   "uh",
   "umm",
   "uhh",
   "hmm",
+  "er",
   "well",
   "actually",
   "basically",
@@ -99,25 +193,90 @@ const CONTINUATION_WORDS = new Set([
   "kind",
 ]);
 
-function computeSilenceTimeoutMs(transcript: string, isFinal: boolean): number {
+const STANDALONE_SHORT_UTTERANCES = new Set([
+  "hi",
+  "hey",
+  "hello",
+  "yo",
+  "yes",
+  "yeah",
+  "yep",
+  "yup",
+  "no",
+  "nope",
+  "nah",
+  "stop",
+  "cancel",
+  "wait",
+  "hold on",
+  "thanks",
+  "thank you",
+  "thx",
+  "okay",
+  "ok",
+  "got it",
+  "sounds good",
+  "cool",
+  "great",
+  "awesome",
+  "perfect",
+  "nice",
+  "bye",
+  "goodbye",
+  "see ya",
+  "never mind",
+  "nevermind",
+  "continue",
+  "go ahead",
+  "keep going",
+  "repeat that",
+  "say again",
+  "hey joshette",
+  "hi joshette",
+  "hello joshette",
+  "morning",
+  "good morning",
+]);
+
+function isLikelyIncompleteUtterance(transcript: string): boolean {
   const trimmed = transcript.trim();
-  if (!trimmed) return 1100;
+  if (!trimmed) return false;
 
   if (/[,…]$|\.\.\.$/.test(trimmed)) {
-    return 1650;
+    return true;
   }
 
   const lastWordMatch = trimmed.match(/([a-zA-Z']+)[.?!,;:\s]*$/);
   const lastWord = lastWordMatch ? lastWordMatch[1].toLowerCase() : "";
   if (lastWord && CONTINUATION_WORDS.has(lastWord)) {
-    return 1650;
+    return true;
+  }
+
+  const normalized = trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase();
+  const words = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
+  if (words.length <= 3) {
+    if (STANDALONE_SHORT_UTTERANCES.has(normalized)) return false;
+    // Allow brief explicit questions with 2-3 words (e.g. "How's it going?")
+    if (words.length >= 2 && /\?$/.test(trimmed)) return false;
+    return true;
+  }
+
+  return false;
+}
+
+function computeSilenceTimeoutMs(transcript: string, isFinal: boolean): number {
+  const trimmed = transcript.trim();
+  if (!trimmed) return 1050;
+
+  if (isLikelyIncompleteUtterance(trimmed)) {
+    return 1800;
   }
 
   if (isFinal && /[.?!]$/.test(trimmed)) {
     return 850;
   }
 
-  return 1100;
+  return 1000;
 }
 
 const isIOS =
@@ -130,11 +289,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   channel,
   messages,
   settings,
+  voiceCoordinator,
+  capabilities = [],
   connected,
   onClose,
   onSendVoice,
   onInterrupt,
   onUpdateSettings,
+  onSelectVoiceModel,
 }) => {
   const [phase, setPhase] = useState<VoicePhase>("muted");
   const [spokenCaption, setSpokenCaption] = useState("");
@@ -147,6 +309,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const [useWhisperMode, setUseWhisperMode] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
+  const [savingVoiceModel, setSavingVoiceModel] = useState(false);
 
   const selectedVoiceId = settings.voiceId || "en-US-JennyNeural";
   const selectedRate = settings.voiceRate ?? 1.04;
@@ -156,6 +319,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     () => voices.find((v) => v.id === selectedVoiceId) ?? voices[0],
     [voices, selectedVoiceId],
   );
+
+  const enabledCapabilities = useMemo(() => {
+    const enabled = capabilities.filter((c) => c.enabled !== false && c.models.length > 0);
+    return enabled.length > 0 ? enabled : capabilities.filter((c) => c.models.length > 0);
+  }, [capabilities]);
+
+  const activeVoiceModelKey =
+    voiceCoordinator?.providerInstanceId && voiceCoordinator?.model
+      ? `${voiceCoordinator.providerInstanceId}::${voiceCoordinator.model}`
+      : "";
 
   // Live refs avoid stale closures inside SpeechRecognition / Web Audio callbacks
   const messagesRef = useRef(messages);
@@ -175,6 +348,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
   const recognitionRef = useRef<any>(null);
   const transcriptRef = useRef("");
+  const committedPrefixRef = useRef("");
+  const incompleteResumesRef = useRef(0);
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const emptyRestartsRef = useRef(0);
@@ -209,7 +384,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       .catch(() => {
         // fallback catalog already loaded
       });
-  }, [open]);
+    if (connected) {
+      void api.voiceWarm().catch(() => {
+        // best-effort prewarm of fast voice thread + TTS WebSocket
+      });
+    }
+  }, [open, connected]);
 
   const clearTimers = useCallback(() => {
     if (silenceTimerRef.current !== null) {
@@ -321,6 +501,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       submittingRef.current = true;
       stopAllCapture();
       transcriptRef.current = "";
+      committedPrefixRef.current = "";
+      incompleteResumesRef.current = 0;
       emptyRestartsRef.current = 0;
       setSpokenCaption("");
       setError(null);
@@ -434,7 +616,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   }, [stopAllCapture, stopAudioMeter, submitSpokenText]);
 
   const startListening = useCallback(
-    (playChime = true) => {
+    (playChime = true, preserveTranscript = false) => {
       if (!openRef.current) return;
       if (!connected) {
         setError("Connect Joshette to T3 Code first.");
@@ -457,12 +639,30 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         return;
       }
 
-      stopAllCapture();
-      sharedVoicePlayer.stop();
-      transcriptRef.current = "";
-      setError(null);
-      setPhase("listening");
-      if (playChime) sharedVoicePlayer.playEarcon("listen");
+      if (preserveTranscript) {
+        // Keep the accumulated prefix & active silence timer intact while seamlessly reopening mic on iOS
+        const prevRec = recognitionRef.current;
+        recognitionRef.current = null;
+        if (prevRec) {
+          prevRec.onresult = null;
+          prevRec.onerror = null;
+          prevRec.onend = null;
+          try {
+            prevRec.abort();
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        stopAllCapture();
+        sharedVoicePlayer.stop();
+        transcriptRef.current = "";
+        committedPrefixRef.current = "";
+        incompleteResumesRef.current = 0;
+        setError(null);
+        setPhase("listening");
+        if (playChime) sharedVoicePlayer.playEarcon("listen");
+      }
 
       const rec = new SpeechRecognitionCtor();
       rec.lang = "en-US";
@@ -482,11 +682,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             lastIsFinal = Boolean(ev.results[i].isFinal);
           }
         }
-        const cleaned = full.replace(/\s+/g, " ").trim();
-        if (!cleaned) return;
+        const sessionText = full.replace(/\s+/g, " ").trim();
+        if (!sessionText) return;
+        const prefix = committedPrefixRef.current.trim();
+        const combined = prefix ? `${prefix} ${sessionText}` : sessionText;
         hadSpeech = true;
         emptyRestartsRef.current = 0;
-        transcriptRef.current = cleaned;
+        transcriptRef.current = combined;
 
         if (isIOS) {
           setAudioLevel(0.52);
@@ -497,7 +699,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
         if (autoListenRef.current) {
           if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-          const delayMs = computeSilenceTimeoutMs(cleaned, lastIsFinal);
+          const delayMs = computeSilenceTimeoutMs(combined, lastIsFinal);
           silenceTimerRef.current = window.setTimeout(() => {
             const pending = transcriptRef.current.trim();
             if (pending && openRef.current && phaseRef.current === "listening") {
@@ -525,7 +727,32 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       rec.onend = () => {
         if (!openRef.current || phaseRef.current !== "listening") return;
         const pending = transcriptRef.current.trim();
-        if (pending && hadSpeech) {
+        if (pending && (hadSpeech || committedPrefixRef.current)) {
+          // On iOS Safari (continuous=false), recognition often ends early after a brief mid-thought pause
+          // on a 1-3 word fragment like "There's still". Seamlessly keep listening once while the
+          // extended silence timer runs, so the user can finish their sentence without getting clipped.
+          if (
+            autoListenRef.current &&
+            isLikelyIncompleteUtterance(pending) &&
+            incompleteResumesRef.current < 1
+          ) {
+            committedPrefixRef.current = pending;
+            incompleteResumesRef.current += 1;
+            if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = window.setTimeout(() => {
+              const finalPending = transcriptRef.current.trim();
+              if (finalPending && openRef.current && phaseRef.current === "listening") {
+                void submitSpokenText(finalPending);
+              }
+            }, 1350);
+            restartTimerRef.current = window.setTimeout(() => {
+              if (openRef.current && phaseRef.current === "listening") {
+                startListening(false, true);
+              }
+            }, 100);
+            return;
+          }
+
           if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
           void submitSpokenText(pending);
           return;
@@ -546,9 +773,15 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       recognitionRef.current = rec;
       try {
         rec.start();
-        void startDesktopMicMeter();
+        if (!preserveTranscript) {
+          void startDesktopMicMeter();
+        }
       } catch {
-        setPhase("muted");
+        if (preserveTranscript && transcriptRef.current.trim()) {
+          // Fallback: if browser refuses silent resume, let the silence timer submit cleanly
+        } else {
+          setPhase("muted");
+        }
       }
     },
     [
@@ -1040,6 +1273,67 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                 {autoListen ? "On" : "Tap-to-talk"}
               </button>
             </div>
+
+            {enabledCapabilities.length > 0 && (
+              <div
+                className="space-y-1.5 border-t pt-2.5 text-xs"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center justify-between">
+                  <span style={{ color: "var(--text-secondary)" }}>Voice model</span>
+                  <span
+                    className="max-w-[170px] truncate text-[11px] font-medium"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    {savingVoiceModel
+                      ? "Switching…"
+                      : voiceCoordinator?.modelLabel || voiceCoordinator?.model || "Auto (Fast)"}
+                  </span>
+                </div>
+                {onSelectVoiceModel && (
+                  <select
+                    value={activeVoiceModelKey}
+                    disabled={savingVoiceModel}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const sep = val.indexOf("::");
+                      if (sep <= 0) return;
+                      const instanceId = val.slice(0, sep);
+                      const model = val.slice(sep + 2);
+                      setSavingVoiceModel(true);
+                      setError(null);
+                      void onSelectVoiceModel(instanceId, model)
+                        .catch((err) => {
+                          setError(err instanceof Error ? err.message : "Failed to switch voice model");
+                        })
+                        .finally(() => {
+                          setSavingVoiceModel(false);
+                        });
+                    }}
+                    className="w-full rounded-xl border px-2.5 py-1.5 text-xs focus:outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                    aria-label="Fast voice model"
+                  >
+                    {enabledCapabilities.map((cap) => (
+                      <optgroup key={cap.instanceId} label={cap.label || cap.instanceId}>
+                        {cap.models.map((m) => (
+                          <option
+                            key={`${cap.instanceId}::${m.slug}`}
+                            value={`${cap.instanceId}::${m.slug}`}
+                          >
+                            {m.name || m.slug}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
 
             {whisperAvailable && (
               <div className="flex items-center justify-between text-xs">

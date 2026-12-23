@@ -871,17 +871,23 @@ export const App: React.FC = () => {
           channel={activeChannel}
           messages={snapshot.messagesByChannel[activeChannel.id] ?? []}
           settings={snapshot.settings}
-          coordinatorBusy={snapshot.coordinator.busy}
+          coordinatorBusy={snapshot.voiceCoordinator?.busy ?? snapshot.coordinator.busy}
+          voiceCoordinator={snapshot.voiceCoordinator}
+          capabilities={snapshot.t3.capabilities}
           connected={snapshot.connected}
           onClose={() => setVoiceModeOpen(false)}
           onSendVoice={async (text) => {
             await api.sendChat(activeChannel.id, text, "voice");
           }}
           onInterrupt={async () => {
-            await api.interruptCoordinator();
+            await api.interruptCoordinator("voice");
           }}
           onUpdateSettings={async (patch) => {
             const next = await api.updateSettings(patch);
+            setSnapshot(next);
+          }}
+          onSelectVoiceModel={async (providerInstanceId, model) => {
+            const next = await api.configureVoiceModel(providerInstanceId, model);
             setSnapshot(next);
           }}
         />

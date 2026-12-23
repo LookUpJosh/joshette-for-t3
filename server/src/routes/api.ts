@@ -76,6 +76,12 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
     out.voiceRate = Math.min(1.4, Math.max(0.75, Math.round(clean.voiceRate * 100) / 100));
   }
   if (typeof clean.voiceAutoListen === "boolean") out.voiceAutoListen = clean.voiceAutoListen;
+  if (typeof clean.voiceCoordinatorProviderInstanceId === "string" || clean.voiceCoordinatorProviderInstanceId === null) {
+    out.voiceCoordinatorProviderInstanceId = clean.voiceCoordinatorProviderInstanceId;
+  }
+  if (typeof clean.voiceCoordinatorModel === "string" || clean.voiceCoordinatorModel === null) {
+    out.voiceCoordinatorModel = clean.voiceCoordinatorModel;
+  }
   return out;
 }
 
@@ -362,8 +368,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
 
   router.post(
     "/coordinator/interrupt",
-    wrap(async (_req, res) => {
-      await duet.interruptCoordinator();
+    wrap(async (req, res) => {
+      const target = (req.body as { target?: unknown } | undefined)?.target;
+      const safeTarget = target === "voice" || target === "text" ? target : "auto";
+      await duet.interruptCoordinator(safeTarget);
       res.json({ ok: true });
     }),
   );
@@ -776,6 +784,29 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.get("/voice/config", (_req, res) => {
     res.json(getVoiceConfig());
   });
+
+  router.post(
+    "/voice/model",
+    wrap(async (req, res) => {
+      const { providerInstanceId, model } = (req.body ?? {}) as {
+        providerInstanceId?: unknown;
+        model?: unknown;
+      };
+      if (typeof providerInstanceId !== "string" || !providerInstanceId || typeof model !== "string" || !model) {
+        throw new Error("providerInstanceId and model are required");
+      }
+      await duet.configureVoiceCoordinatorModel(providerInstanceId, model);
+      res.json(duet.getSnapshot());
+    }),
+  );
+
+  router.post(
+    "/voice/warm",
+    wrap(async (_req, res) => {
+      const snapshot = await duet.prewarmVoiceSession();
+      res.json(snapshot);
+    }),
+  );
 
   const handleVoiceTts = wrap(async (req, res) => {
     const { text, voiceId, rate } = (req.body ?? {}) as {

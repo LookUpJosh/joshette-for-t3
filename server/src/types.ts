@@ -106,10 +106,16 @@ export interface T3ProviderCapability {
   instanceId: string;
   label?: string;
   status?: string;
+  enabled?: boolean;
   models: Array<{
     slug: string;
     name?: string;
     supportsThinking?: boolean;
+    options?: Array<{
+      id: string;
+      values?: unknown[];
+      default?: unknown;
+    }>;
   }>;
 }
 
@@ -291,6 +297,9 @@ export interface DuetSettings {
   voiceId?: string;
   voiceRate?: number;
   voiceAutoListen?: boolean;
+  voiceCoordinatorThreadId?: string | null;
+  voiceCoordinatorProviderInstanceId?: string | null;
+  voiceCoordinatorModel?: string | null;
 }
 
 export interface DuetWorkspaceSnapshot {
@@ -305,6 +314,15 @@ export interface DuetWorkspaceSnapshot {
     providerInstanceId: string | null;
     model: string | null;
     link: string | null;
+    busy: boolean;
+  };
+  voiceCoordinator?: {
+    threadId: string | null;
+    title: string | null;
+    status: string;
+    providerInstanceId: string | null;
+    model: string | null;
+    modelLabel?: string | null;
     busy: boolean;
   };
   settings: DuetSettings;

@@ -652,6 +652,10 @@ export class T3McpClient {
     const rawProviders = (res.providers ?? res.instances ?? []) as Array<Record<string, unknown>>;
     return rawProviders.map((p) => {
       const rawModels = (p.models ?? []) as Array<Record<string, unknown> | string>;
+      const constraints = Array.isArray(p.constraints) ? p.constraints.map((c) => String(c)) : [];
+      const isDisabled =
+        p.canRunChildTask === false ||
+        constraints.some((c) => /disabled/i.test(c));
       return {
         provider: String(p.driverKind ?? p.provider ?? p.kind ?? "unknown"),
         instanceId: String(p.providerInstanceId ?? p.instanceId ?? p.id ?? p.driverKind ?? "unknown"),
@@ -664,6 +668,7 @@ export class T3McpClient {
                 ? p.name
                 : String(p.providerInstanceId ?? p.driverKind ?? "Provider"),
         status: typeof p.status === "string" ? p.status : undefined,
+        enabled: !isDisabled,
         models: rawModels.map((m) =>
           typeof m === "string"
             ? { slug: m, name: m }
@@ -671,6 +676,15 @@ export class T3McpClient {
                 slug: String(m.id ?? m.slug ?? m.model ?? ""),
                 name: typeof m.label === "string" ? m.label : typeof m.name === "string" ? m.name : String(m.id ?? m.slug ?? ""),
                 supportsThinking: Array.isArray(m.options) && m.options.some((o: any) => /effort|think|reason/i.test(String(o?.id ?? ""))),
+                options: Array.isArray(m.options)
+                  ? m.options
+                      .filter((o: any) => o && typeof o.id === "string")
+                      .map((o: any) => ({
+                        id: String(o.id),
+                        values: Array.isArray(o.values) ? o.values : undefined,
+                        default: o.default,
+                      }))
+                  : undefined,
               },
         ),
       };

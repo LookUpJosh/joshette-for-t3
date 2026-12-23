@@ -59,6 +59,9 @@ function createDefaultState(): PersistedDuetState {
       voiceId: "en-US-JennyNeural",
       voiceRate: 1.04,
       voiceAutoListen: true,
+      voiceCoordinatorThreadId: null,
+      voiceCoordinatorProviderInstanceId: null,
+      voiceCoordinatorModel: null,
     },
     groups: [
       { id: "grp_workflows", name: "Workflows", collapsed: false, order: 0 },

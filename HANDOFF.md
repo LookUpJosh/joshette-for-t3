@@ -55,7 +55,17 @@ Confirmed by the user: talk-over works on the loudspeaker.
 
 ## Next steps
 
-### First build task: always-moving top icon
+### First: the end of Zeus's latest reply is hidden behind the message box
+
+Reported by the user; not started. On the iPhone the chat stops short, and the user has to drag it up to see the end of the message. Seen 2026-12-23 at 5:47 PM, in the main chat, keyboard closed, not on a call.
+
+- **Evidence:** two user screenshots, kept off GitHub; Zeus will give them to the next session. Before dragging, only the tops of the suggested reply buttons show above the message box. After dragging, they are fully visible with room to spare. So there is enough bottom space; the chat just does not scroll all the way.
+- **Likely cause, from reading `FeedView.tsx`, not reproduced:** the auto-scroll effect runs only when the message count, last message's content, activity count or `inCall` changes. The suggested reply buttons depend on `onSuggest`, which is only passed when `!sending`, so they can appear after that scroll and add height that nothing follows. The resize observer in `messageBox.ts` watches the message box and composer, not the chat content.
+- **Also check:** during the smooth scroll, `handleScroll` can see more than 140 px remaining and set `isNearBottomRef` to false, which would block later follow-up scrolls.
+- **Suggested direction:** follow changes in the chat content's height (for example a `ResizeObserver` on the list content) while the user is at the bottom, and only let a real user scroll turn following off. Never pull the user down if they have scrolled up to read.
+- **Done when:** the whole reply, its Listen/Copy row and the reply buttons are visible above the message box without dragging, for short and long replies, cards and pictures that load late, on reopening the app, and in a call. Check the session view for the same problem. Add a regression test, and have the user confirm on the iPhone.
+
+### Then: always-moving top icon
 
 Requested by the user; not started. The small icon at the top middle of the app should move gently all the time, including when no call is on. The reference is the Claude Duet iPhone app, as the user described it. How that app builds it is unknown.
 

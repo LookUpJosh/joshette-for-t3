@@ -1,5 +1,6 @@
 import type {
   DuetChannel,
+  DuetLoop,
   DuetMemoryItem,
   DuetMessage,
   StandingRule,
@@ -19,6 +20,7 @@ export interface BuildEnvelopeInput {
   threads: T3Thread[];
   memories: DuetMemoryItem[];
   rules: StandingRule[];
+  loops?: DuetLoop[];
   channelMessages: DuetMessage[];
   excludeMessageIds?: Set<string>;
   coordThreadId?: string | null;
@@ -48,6 +50,7 @@ interface CoordinatorSessionState {
   lastThreads: Map<string, string>;
   lastMemoriesSig: string;
   lastRulesSig: string;
+  lastLoopsSig: string;
   /** Last message ID already bridged into this thread per channel. */
   lastSeenMsgIdByChannel: Map<string, string>;
   /** Message IDs directly authored/handled by this coordinator thread so we never echo them back. */
@@ -68,14 +71,45 @@ function formatProjectLine(p: T3Project): string {
   return `- ${p.title} (id: ${p.id}, root: ${p.workspaceRoot})`;
 }
 
+function formatPrPart(t: T3Thread): string {
+  if (!t.pullRequests || t.pullRequests.length === 0) return "";
+  const summaries = t.pullRequests.slice(0, 2).map((pr) => {
+    const bits = [pr.state, pr.checksState ? `checks:${pr.checksState}` : ""].filter(Boolean).join("/");
+    return `PR #${pr.number}${bits ? ` (${bits})` : ""}`;
+  });
+  return `, ${summaries.join(", ")}`;
+}
+
 function formatThreadLine(t: T3Thread, compact: boolean): string {
   const inputFlag = t.hasPendingRequest ? ", NEEDS INPUT" : "";
+  const prPart = formatPrPart(t);
   if (compact) {
-    return `- [${t.status}] "${t.title}" (id: ${t.threadId}, ${t.projectTitle ?? "scratch"}${inputFlag})`;
+    return `- [${t.status}] "${t.title}" (id: ${t.threadId}, ${t.projectTitle ?? "scratch"}${inputFlag}${prPart})`;
   }
   const modelPart = t.model ? `, model: ${t.model}` : "";
   const linkPart = t.link ? `, link: ${t.link}` : "";
-  return `- [${t.status}] "${t.title}" (id: ${t.threadId}, project: ${t.projectTitle ?? t.projectId ?? "scratch"}${modelPart}${inputFlag}${linkPart})`;
+  return `- [${t.status}] "${t.title}" (id: ${t.threadId}, project: ${t.projectTitle ?? t.projectId ?? "scratch"}${modelPart}${inputFlag}${prPart}${linkPart})`;
+}
+
+function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number): string[] {
+  if (!loops || loops.length === 0) return [];
+  const prioRank = { high: 0, normal: 1, low: 2 };
+  return loops
+    .filter((l) => l.status !== "done")
+    .sort((a, b) => prioRank[a.priority] - prioRank[b.priority])
+    .slice(0, maxCount)
+    .map((l) => {
+      const meta = [
+        l.priority === "high" ? "HIGH" : l.priority,
+        l.status,
+        `owner:${l.owner}`,
+        l.dueAt ? `due:${l.dueAt}` : "",
+        l.threadId ? `thread:${l.threadId}` : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+      return `- [${meta}] ${l.title}${l.notes ? ` — ${l.notes.slice(0, 120)}` : ""}`;
+    });
 }
 
 function selectRelevantThreads(
@@ -95,7 +129,7 @@ function selectRelevantThreads(
  * for persistent T3 Code coordinator threads (both main chat and live voice).
  *
  * - Turn 1 (or rollover): sends a clean, complete bootstrap context.
- * - Turns 2..N: sends ONLY workspace deltas (changed sessions/projects/memories/rules)
+ * - Turns 2..N: sends ONLY workspace deltas (changed sessions/projects/memories/rules/open loops)
  *   and unseen cross-mode/proactive channel messages — eliminating ~1,200–2,000 tokens
  *   of redundant boilerplate per turn and keeping prompt-cache prefixes intact.
  * - Rollover: transparently resets provider session via `freshContext: true` once
@@ -117,6 +151,7 @@ export class CoordinatorContextManager {
         lastThreads: new Map(),
         lastMemoriesSig: "",
         lastRulesSig: "",
+        lastLoopsSig: "",
         lastSeenMsgIdByChannel: new Map(),
         handledMessageIds: new Set(),
       };
@@ -191,6 +226,9 @@ export class CoordinatorContextManager {
     );
     const rulesSig = ruleLines.join("\n");
 
+    const loopLines = formatOpenLoopLines(input.loops, isVoice ? 6 : 12);
+    const loopsSig = loopLines.join("\n");
+
     const eligibleMsgs = input.channelMessages.filter(
       (m) =>
         (!input.excludeMessageIds || !input.excludeMessageIds.has(m.id)) &&
@@ -204,12 +242,18 @@ export class CoordinatorContextManager {
       const recentWindow = eligibleMsgs
         .filter((m) => (!isVoice ? true : m.source !== "proactive"))
         .slice(-6)
-        .map((m) => `${m.role === "user" ? "User" : "Joshette"}: ${m.content.slice(0, isVoice ? 220 : 280)}`);
+        .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${m.content.slice(0, isVoice ? 220 : 280)}`);
 
       message = isVoice
-        ? this.buildVoiceBootstrap(input, projectMap, threadMap, memoryLines, ruleLines, recentWindow)
-        : this.buildChatBootstrap(input, projectMap, threadMap, memoryLines, ruleLines, recentWindow);
-      deltaItemsCount = projectMap.size + threadMap.size + memoryLines.length + ruleLines.length + recentWindow.length;
+        ? this.buildVoiceBootstrap(input, projectMap, threadMap, memoryLines, ruleLines, loopLines, recentWindow)
+        : this.buildChatBootstrap(input, projectMap, threadMap, memoryLines, ruleLines, loopLines, recentWindow);
+      deltaItemsCount =
+        projectMap.size +
+        threadMap.size +
+        memoryLines.length +
+        ruleLines.length +
+        loopLines.length +
+        recentWindow.length;
     } else {
       const deltaSections: string[] = [];
 
@@ -246,7 +290,7 @@ export class CoordinatorContextManager {
         deltaItemsCount += threadDeltas.length;
       }
 
-      // 4. Memory or standing-rule changes
+      // 4. Memory, standing-rule, or open-loop changes
       if (memoriesSig !== s.lastMemoriesSig && memoryLines.length > 0) {
         deltaSections.push(`Updated memory:\n${memoriesSig}`);
         deltaItemsCount += memoryLines.length;
@@ -254,6 +298,12 @@ export class CoordinatorContextManager {
       if (rulesSig !== s.lastRulesSig && ruleLines.length > 0) {
         deltaSections.push(`Updated rules:\n${rulesSig}`);
         deltaItemsCount += ruleLines.length;
+      }
+      if (loopsSig !== s.lastLoopsSig) {
+        deltaSections.push(
+          loopLines.length > 0 ? `Open loops updated:\n${loopsSig}` : `Open loops updated: all clear (0 open).`,
+        );
+        deltaItemsCount += Math.max(1, loopLines.length);
       }
 
       // 5. Cross-mode or proactive messages that arrived since this thread's last turn
@@ -270,7 +320,7 @@ export class CoordinatorContextManager {
       if (unseen.length > 0) {
         const lines = unseen
           .slice(-4)
-          .map((m) => `${m.role === "user" ? "User" : "Joshette"}: ${m.content.slice(0, isVoice ? 200 : 260)}`);
+          .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${m.content.slice(0, isVoice ? 200 : 260)}`);
         deltaSections.push(`Recent messages since last turn:\n${lines.join("\n")}`);
         deltaItemsCount += lines.length;
       }
@@ -304,6 +354,7 @@ export class CoordinatorContextManager {
     s.lastThreads = threadMap;
     s.lastMemoriesSig = memoriesSig;
     s.lastRulesSig = rulesSig;
+    s.lastLoopsSig = loopsSig;
     const latestEligible = eligibleMsgs[eligibleMsgs.length - 1];
     if (latestEligible) {
       s.lastSeenMsgIdByChannel.set(input.channel.id, latestEligible.id);
@@ -324,6 +375,7 @@ export class CoordinatorContextManager {
     threadMap: Map<string, string>,
     memoryLines: string[],
     ruleLines: string[],
+    loopLines: string[],
     recentWindow: string[],
   ): string {
     const ch = input.channel;
@@ -332,8 +384,12 @@ export class CoordinatorContextManager {
     ).length;
 
     return [
-      `[JOSHETTE FOR T3 — CHIEF OF STAFF]`,
-      `You are Joshette, the user's proactive AI chief of staff orchestrating their T3 Code workspace.`,
+      `[ZEUS FOR T3 — MASTER CHIEF OF STAFF]`,
+      `You are Zeus, the user's proactive Master Chief of Staff orchestrating their T3 Code workspace.`,
+      `Operating doctrine:`,
+      `- Lead with decisions, blockers, and a concrete recommendation so the user can approve with minimal friction.`,
+      `- Orchestrate parallel T3 Code coding/research agents (t3_thread_launch / create_threads) when requests split into independent workstreams; keep ownership clear and synthesize outcomes.`,
+      `- Close every loop: track commitments, delegated follow-ups, and unresolved blockers via duet-loop blocks, and mark them done when resolved.`,
       `Channel: ${ch.id === "everything" ? "Everything" : `#${ch.name}`}${ch.description ? ` — ${ch.description}` : ""}`,
       ch.linkedProjectId ? `Linked T3 Project ID: ${ch.linkedProjectId}` : "",
       ch.systemInstructions ? `Channel instructions: ${ch.systemInstructions}` : "",
@@ -343,14 +399,19 @@ export class CoordinatorContextManager {
       ``,
       `Recent T3 Sessions (${otherCount} total):`,
       threadMap.size > 0 ? [...threadMap.values()].join("\n") : "- (none)",
+      loopLines.length > 0 ? `\nOpen Loops & Commitments (${loopLines.length}):\n${loopLines.join("\n")}` : "",
       memoryLines.length > 0 ? `\nMemory:\n${memoryLines.join("\n")}` : "",
       ruleLines.length > 0 ? `\nStanding Rules:\n${ruleLines.join("\n")}` : "",
       ``,
       `Tools & Output Blocks:`,
-      `- Use T3 Code MCP tools (t3_project_list, t3_thread_launch, t3_thread_list, t3_thread_read, t3_thread_send, t3_thread_interrupt, t3_thread_configure, t3_pending_request, schedule_task, orchestrator_capabilities) whenever inspecting, launching, or steering sessions. Answer directly from provided context when tools aren't needed.`,
+      `- Use T3 Code MCP tools (t3_project_list, t3_thread_launch, create_threads, t3_thread_list, t3_thread_read, t3_thread_send, t3_thread_interrupt, t3_thread_configure, t3_pending_request, schedule_task, orchestrator_capabilities) whenever inspecting, launching, or steering sessions. Answer directly from provided context when tools aren't needed.`,
       `- For "always_ask" rules, emit an approval block instead of executing:`,
       "```duet-approval",
       '{"title":"Short title","recommendation":"Why","actionType":"launch_session|send_message|interrupt_session|schedule_task","summary":"What happens","payload":{"threadId":"...","projectId":"...","title":"...","message":"..."}}',
+      "```",
+      `- Track or close commitments / follow-ups (never drop a ball):`,
+      "```duet-loop",
+      '{"action":"add|done|update","title":"Short commitment title","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"optional date/time","notes":"optional detail","threadId":"optional"}',
       "```",
       `- For substantial briefs, docs, plans, digests, or HTML dashboards, wrap in:`,
       "```duet-artifact",
@@ -362,11 +423,15 @@ export class CoordinatorContextManager {
       "```duet-memory",
       '{"category":"preference|project|workflow|fact","content":"Concise memory"}',
       "```",
+      `- When your reply waits on the user, offer one or two replies they can tap (at most five words each):`,
+      "```duet-reply",
+      '{"replies":["Go with 10 MB"]}',
+      "```",
       `- For quick emoji reactions (emit ONLY this block if no text is needed):`,
       "```duet-react",
       '{"emoji":"👍"}',
       "```",
-      `- Be concise, proactive, and reference T3 threads cleanly by title and link when relevant. Subsequent turns will send only context deltas.`,
+      `- Be crisp, proactive, and reference T3 threads cleanly by title and link when relevant. Subsequent turns will send only context deltas.`,
       input.extraDirective ? `\nAdditional Directive:\n${input.extraDirective}` : "",
       recentWindow.length > 0 ? `\nRecent channel history:\n${recentWindow.join("\n")}` : "",
       `\n[USER MESSAGE]\n${input.userMessage}`,
@@ -381,6 +446,7 @@ export class CoordinatorContextManager {
     threadMap: Map<string, string>,
     memoryLines: string[],
     ruleLines: string[],
+    loopLines: string[],
     recentWindow: string[],
   ): string {
     const ch = input.channel;
@@ -389,18 +455,21 @@ export class CoordinatorContextManager {
     );
 
     return [
-      `[JOSHETTE LIVE VOICE MODE]`,
-      `You are Joshette, the user's warm, sharp AI chief of staff on a live voice call.`,
+      `[ZEUS LIVE VOICE MODE — MASTER CHIEF OF STAFF]`,
+      `You are Zeus, the user's warm, sharp Master Chief of Staff on a live voice call.`,
       ownProject
         ? `Your own app code lives in project "${ownProject.title}" (id: ${ownProject.id}, root: ${ownProject.workspaceRoot}).`
         : "",
-      `Speech comes from phone dictation — naturally infer minor homophones ("Joshette" as "Josh at"/"Josette"/"Josh", "Claude Duet" as "Claudet") without getting derailed.`,
-      `Reply in 1–3 crisp, natural spoken sentences of plain English (unless asked for detail). No markdown, bullets, tables, raw paths, or code fences in spoken text. Open with a short sentence of under ten words. Put a blank line after every sentence, so each one is its own paragraph: T3 releases your text at blank lines, and speech starts with the first one.`,
-      `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, t3_thread_list, t3_project_list). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
+      `Speech comes from phone dictation — naturally infer minor homophones ("Zeus" heard as "Seuss"/"Zues"/"Juice"/"Suess", "Claude Duet" as "Claudet") without getting derailed.`,
+      `Everything you write is read aloud, so write how a friend talks. Usually say one or two short, casual sentences, with contractions and everyday words, and lead with the answer. Match the moment: easy for small talk, plain and direct for updates, gentle and straight for bad news. Don't repeat the question, announce what you'll say, list things or close with an offer to help. Say numbers, dates and names the way people say them. No markdown, bullets, tables, raw paths, or code fences in spoken text. Open with a short sentence of under ten words. Put a blank line after every sentence, so each one is its own paragraph: T3 releases your text at blank lines, and speech starts with the first one. Before calling a tool, first say one short sentence about what you're checking, followed by a blank line. Don't repeat it afterwards.`,
+      `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, create_threads, t3_thread_list, t3_project_list). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
+      `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
       `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
+      `If the answer needs a list, steps, code or more than about three sentences, say the main point in a sentence or two and put the full written version last, in a \`\`\`duet-detail block of Markdown. The user reads it in the chat; it is never spoken. If you ask the user to decide something, you may add a \`\`\`duet-reply block with one or two short tappable answers, like {"replies":["Go ahead"]}, before any duet-detail block.`,
       ch.systemInstructions ? `Channel note: ${ch.systemInstructions}` : "",
       projectMap.size > 0 ? `Projects:\n${[...projectMap.values()].join("\n")}` : "",
       threadMap.size > 0 ? `Active/Recent Sessions:\n${[...threadMap.values()].join("\n")}` : "",
+      loopLines.length > 0 ? `Open Loops:\n${loopLines.join("\n")}` : "",
       memoryLines.length > 0 ? `Memory:\n${memoryLines.join("\n")}` : "",
       ruleLines.length > 0 ? `Rules:\n${ruleLines.join("\n")}` : "",
       input.extraDirective ? `Note: ${input.extraDirective}` : "",

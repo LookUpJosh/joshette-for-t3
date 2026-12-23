@@ -1,3 +1,4 @@
+import { renderVoicePcm } from "../voicePcm.js";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import QRCode from "qrcode";
 import type { DuetService, SseEvent } from "../duet/service.js";
@@ -14,10 +15,11 @@ import {
 } from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
 import type { DuetAttachment, DuetSettings, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
-import { getVoiceConfig, resolveVoiceId, synthesizeSpeech, transcribeAudio, warmVoiceTts } from "../voice.js";
+import { COMPARE_LABELS, VoiceCompare } from "../voiceCompare.js";
+import { DEFAULT_VOICE_ID, getVoiceConfig, resolveVoiceId, synthesizeSpeech, transcribeAudio, warmVoiceTts } from "../voice.js";
 
 const MAX_SSE_CLIENTS = 32;
-const VALID_ARTIFACT_TYPES = new Set<MakeArtifactType>(["doc", "brief", "plan", "digest", "html"]);
+const VALID_ARTIFACT_TYPES = new Set<MakeArtifactType>(["doc", "brief", "plan", "digest", "dashboard", "html"]);
 const VALID_RULE_MODES = new Set<StandingRule["mode"]>(["auto_allow", "always_ask"]);
 const VALID_RULE_ACTIONS = new Set<StandingRule["actionType"]>([
   "launch_session",
@@ -29,6 +31,9 @@ const VALID_RULE_ACTIONS = new Set<StandingRule["actionType"]>([
   "any",
 ]);
 const VALID_MEMORY_CATEGORIES = new Set(["preference", "project", "workflow", "fact"]);
+const VALID_LOOP_STATUSES = new Set(["open", "waiting", "done"]);
+const VALID_LOOP_PRIORITIES = new Set(["high", "normal", "low"]);
+const VALID_LOOP_OWNERS = new Set(["user", "zeus", "t3_session"]);
 const VALID_ACCESS_LEVELS = new Set<T3McpAccessLevel>([
   "read-only",
   "approval-required",
@@ -58,6 +63,10 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.morningBriefTime === "string" && /^\d{2}:\d{2}$/.test(clean.morningBriefTime)) {
     out.morningBriefTime = clean.morningBriefTime;
   }
+  if (typeof clean.eodWrapEnabled === "boolean") out.eodWrapEnabled = clean.eodWrapEnabled;
+  if (typeof clean.eodWrapTime === "string" && /^\d{2}:\d{2}$/.test(clean.eodWrapTime)) {
+    out.eodWrapTime = clean.eodWrapTime;
+  }
   if (typeof clean.proactiveCheckInEnabled === "boolean") {
     out.proactiveCheckInEnabled = clean.proactiveCheckInEnabled;
   }
@@ -70,12 +79,18 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.notifyOnSessionComplete === "boolean") out.notifyOnSessionComplete = clean.notifyOnSessionComplete;
   if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
   if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
+  if (typeof clean.notifyOnPrChecks === "boolean") out.notifyOnPrChecks = clean.notifyOnPrChecks;
+  if (typeof clean.browserNotifications === "boolean") out.browserNotifications = clean.browserNotifications;
   if (typeof clean.autoApproveReadOnly === "boolean") out.autoApproveReadOnly = clean.autoApproveReadOnly;
   const voiceId = resolveVoiceId(clean.voiceId);
   if (voiceId) out.voiceId = voiceId;
   if (typeof clean.voiceRate === "number" && Number.isFinite(clean.voiceRate)) {
     out.voiceRate = Math.min(1.4, Math.max(0.75, Math.round(clean.voiceRate * 100) / 100));
   }
+  if (typeof clean.voicePauseMs === "number" && Number.isFinite(clean.voicePauseMs)) {
+    out.voicePauseMs = Math.min(4000, Math.max(800, Math.round(clean.voicePauseMs)));
+  }
+  if (typeof clean.voiceGrouping === "boolean") out.voiceGrouping = clean.voiceGrouping;
   if (typeof clean.voiceAutoListen === "boolean") out.voiceAutoListen = clean.voiceAutoListen;
   if (typeof clean.voiceCoordinatorProviderInstanceId === "string" || clean.voiceCoordinatorProviderInstanceId === null) {
     out.voiceCoordinatorProviderInstanceId = clean.voiceCoordinatorProviderInstanceId;
@@ -123,6 +138,13 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         res.status(400).json({ error: sanitizeErrorMessage(err) });
       });
     };
+
+  // Turns run in the background. Report an immediate refusal (busy, disconnected) to the
+  // sender, and never let a later one become an unhandled rejection, which ends the process.
+  const startTurn = async (turn: Promise<unknown>) => {
+    turn.catch((err) => console.warn("[Zeus for T3] Turn failed:", sanitizeErrorMessage(err)));
+    await Promise.race([turn, new Promise((resolve) => setImmediate(resolve))]);
+  };
 
   // Global lightweight API rate limiter
   router.use((req: Request, res: Response, next: NextFunction) => {
@@ -240,11 +262,37 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     "/auth/rotate",
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
+      duet.push.remove();
       const newToken = auth.rotateToken();
       auth.issueSessionCookie(req, res);
       res.json({ token: newToken });
     }),
   );
+
+  router.get("/push/key", (_req, res) => res.json({ key: duet.push.publicKey }));
+  router.post("/push/status", (req, res) => {
+    res.json(duet.push.status(req.body?.endpoint));
+  });
+  router.post("/push/displayed", (req, res) => {
+    duet.push.acknowledge(req.body?.id);
+    res.json({ ok: true });
+  });
+  router.post("/push/test", wrap(async (req, res) => {
+    res.json(await duet.push.test(req.body?.endpoint));
+  }));
+  router.post("/push", (req, res) => {
+    try {
+      duet.push.subscribe(req.body);
+      res.json(duet.push.status(req.body.endpoint));
+    } catch {
+      res.status(400).json({ error: "Could not register this push subscription." });
+    }
+  });
+  router.delete("/push", (req, res) => {
+    if (!req.body?.endpoint || typeof req.body.endpoint !== "string") return res.sendStatus(400);
+    duet.push.remove(req.body.endpoint);
+    res.json({ ok: true });
+  });
 
   // Live SSE stream for real-time updates
   router.get("/events", (req, res) => {
@@ -447,7 +495,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/chat",
     wrap(async (req, res) => {
-      const { channelId, content, source, attachments } = (req.body ?? {}) as {
+      const { channelId, content, source, attachments, clientId } = (req.body ?? {}) as {
+        clientId?: unknown;
         channelId?: string;
         content?: string;
         source?: "chat" | "voice";
@@ -477,12 +526,18 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         throw new Error("Message content or at least one attachment is required");
       }
       // Run asynchronously so the UI immediately receives streaming SSE updates
-      void duet.sendChatMessage({
+      const id = typeof clientId === "string" && clientId ? clientId.slice(0, 64) : undefined;
+      if (id && duet.hasClientMessage(id)) {
+        res.json({ accepted: true });
+        return;
+      }
+      await startTurn(duet.sendChatMessage({
+        clientId: id,
         channelId: typeof channelId === "string" && channelId ? channelId : "everything",
         content: cleanContent,
         source: source === "voice" ? "voice" : "chat",
         attachments: verifiedAttachments.length > 0 ? verifiedAttachments : undefined,
-      });
+      }));
       res.json({ accepted: true });
     }),
   );
@@ -490,7 +545,15 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/proactive/morning-brief",
     wrap(async (_req, res) => {
-      void duet.runMorningBrief();
+      await startTurn(duet.runMorningBrief());
+      res.json({ accepted: true });
+    }),
+  );
+
+  router.post(
+    "/proactive/eod-wrap",
+    wrap(async (_req, res) => {
+      await startTurn(duet.runEndOfDayWrapUp());
       res.json({ accepted: true });
     }),
   );
@@ -498,7 +561,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/proactive/checkin",
     wrap(async (_req, res) => {
-      void duet.runProactiveCheckIn();
+      await startTurn(duet.runProactiveCheckIn());
       res.json({ accepted: true });
     }),
   );
@@ -700,10 +763,70 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  // Open Loops & Commitments (Master Chief of Staff ledger)
+  router.post(
+    "/loops",
+    wrap(async (req, res) => {
+      const body = stripDangerousKeys<Record<string, unknown>>(req.body);
+      const title = typeof body.title === "string" ? body.title.trim() : "";
+      if (!title) throw new Error("Loop title is required");
+      const status =
+        typeof body.status === "string" && VALID_LOOP_STATUSES.has(body.status)
+          ? (body.status as "open" | "waiting" | "done")
+          : "open";
+      const priority =
+        typeof body.priority === "string" && VALID_LOOP_PRIORITIES.has(body.priority)
+          ? (body.priority as "high" | "normal" | "low")
+          : "normal";
+      const owner =
+        typeof body.owner === "string" && VALID_LOOP_OWNERS.has(body.owner)
+          ? (body.owner as "user" | "zeus" | "t3_session")
+          : "user";
+      const loop = duet.store.addLoop({
+        title: title.slice(0, 200),
+        notes: typeof body.notes === "string" ? body.notes.slice(0, 800) : undefined,
+        status,
+        priority,
+        owner,
+        dueAt: typeof body.dueAt === "string" ? body.dueAt.trim().slice(0, 80) : undefined,
+        threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 120) : undefined,
+        projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 120) : undefined,
+        source: "manual",
+      });
+      res.json({ loop, snapshot: duet.getSnapshot() });
+    }),
+  );
+
+  router.patch(
+    "/loops/:id",
+    wrap(async (req, res) => {
+      const body = stripDangerousKeys<Record<string, unknown>>(req.body);
+      const patch: Record<string, unknown> = {};
+      if (typeof body.title === "string" && body.title.trim()) patch.title = body.title.trim().slice(0, 200);
+      if (typeof body.notes === "string") patch.notes = body.notes.slice(0, 800);
+      if (typeof body.status === "string" && VALID_LOOP_STATUSES.has(body.status)) patch.status = body.status;
+      if (typeof body.priority === "string" && VALID_LOOP_PRIORITIES.has(body.priority)) patch.priority = body.priority;
+      if (typeof body.owner === "string" && VALID_LOOP_OWNERS.has(body.owner)) patch.owner = body.owner;
+      if (typeof body.dueAt === "string") patch.dueAt = body.dueAt.trim().slice(0, 80) || undefined;
+      const loop = duet.store.updateLoop(String(req.params.id), patch);
+      if (!loop) throw new Error("Loop not found");
+      res.json({ loop, snapshot: duet.getSnapshot() });
+    }),
+  );
+
+  router.delete(
+    "/loops/:id",
+    wrap(async (req, res) => {
+      duet.store.deleteLoop(String(req.params.id));
+      res.json(duet.getSnapshot());
+    }),
+  );
+
   // Direct T3 Code Sessions API
   router.get(
     "/t3/threads/:threadId",
     wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
       const view = req.query.view === "activity" ? "activity" : "messages";
       const detail = await duet.getThreadDetail(String(req.params.threadId), view);
       res.json(detail);
@@ -721,9 +844,40 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/t3/threads/:threadId/send",
     wrap(async (req, res) => {
-      const { message, freshSession } = (req.body ?? {}) as { message?: string; freshSession?: boolean };
-      if (typeof message !== "string" || !message.trim()) throw new Error("Message is required");
-      const result = await duet.sendToSession(String(req.params.threadId), message.trim().slice(0, 64_000), Boolean(freshSession));
+      const { message, freshSession, attachments } = (req.body ?? {}) as {
+        message?: string;
+        freshSession?: boolean;
+        attachments?: Array<{ id?: string }>;
+      };
+      const cleanMessage = typeof message === "string" ? message.trim().slice(0, 64_000) : "";
+
+      const verifiedAttachments: DuetAttachment[] = [];
+      if (Array.isArray(attachments)) {
+        for (const item of attachments.slice(0, 8)) {
+          if (!item || typeof item.id !== "string") continue;
+          const stored = duet.findUpload(item.id);
+          if (!stored) continue;
+          verifiedAttachments.push({
+            id: item.id,
+            type: stored.type,
+            name: stored.name,
+            mimeType: stored.mimeType,
+            sizeBytes: stored.sizeBytes,
+            url: `/api/uploads/${encodeURIComponent(item.id)}/${encodeURIComponent(stored.name)}`,
+          });
+        }
+      }
+
+      if (!cleanMessage && verifiedAttachments.length === 0) {
+        throw new Error("Message or at least one attachment is required");
+      }
+
+      const result = await duet.sendToSession(
+        String(req.params.threadId),
+        cleanMessage,
+        Boolean(freshSession),
+        verifiedAttachments.length > 0 ? verifiedAttachments : undefined,
+      );
       res.json({ result });
     }),
   );
@@ -815,7 +969,17 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  router.post(
+    "/voice/event",
+    wrap(async (req, res) => {
+      const clean = (v: unknown, max: number) => String(v ?? "").replace(/[^\x20-\x7e]/g, " ").slice(0, max);
+      duet.logVoiceEvent(clean(req.body?.event, 40), clean(req.body?.detail, 300));
+      res.json({ ok: true });
+    }),
+  );
+
   const handleVoiceTts = wrap(async (req, res) => {
+    const startedAt = Date.now();
     const { text, voiceId, rate } = (req.body ?? {}) as {
       text?: unknown;
       voiceId?: unknown;
@@ -836,11 +1000,45 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       rate: chosenRate,
     });
 
-    res.setHeader("Content-Type", mimeType);
-    res.setHeader("Content-Length", String(buffer.length));
+    const hz = req.body?.playbackHz;
+    const pcm = hz === 44100 || hz === 48000
+      ? await renderVoicePcm(buffer, hz, req.body?.compact === true).catch(() => null) : null;
+    res.setHeader("Content-Type", pcm ? "application/octet-stream" : mimeType);
+    res.setHeader("Content-Length", String((pcm ?? buffer).length));
     res.setHeader("Cache-Control", "no-store");
-    res.send(buffer);
+    res.setHeader("X-Voice-Ms", String(Date.now() - startedAt));
+    res.send(pcm ?? buffer);
   });
+
+  const compare = new VoiceCompare(duet.store.dataDir);
+  const compareLabel = (v: unknown) => COMPARE_LABELS.find((l) => l === v);
+  const prepareCompare = () => compare.prepare((clip) => synthesizeSpeech({ ...clip, voiceId: DEFAULT_VOICE_ID }));
+  router.get("/voice/compare", wrap(async (_req, res) => {
+    // The page waits for this, so play buttons appear only once every clip is ready.
+    if (!compare.view().pick) await prepareCompare().catch(() => {});
+    res.json(compare.view());
+  }));
+  router.get("/voice/compare/:line/:label", wrap(async (req, res) => {
+    const line = Number(req.params.line), label = compareLabel(req.params.label);
+    if (!label || !compare.view().lines[line]) { res.status(404).json({ error: "Unknown clip" }); return; }
+    res.setHeader("Cache-Control", "no-store");
+    res.json(compare.clip(line, label));
+  }));
+  router.post("/voice/compare", wrap(async (req, res) => {
+    const label = compareLabel(req.body?.pick);
+    if (req.body?.reset === true) compare.reset();
+    else if (label) {
+      compare.pick(label);
+      duet.logVoiceEvent("listening-test", `picked ${label}`);
+    } else { res.status(400).json({ error: "Pick A, B or C" }); return; }
+    res.json(compare.view());
+  }));
+  router.post("/voice/compare/use", wrap(async (_req, res) => {
+    const patch = compare.settings();
+    if (!patch) { res.status(400).json({ error: "Pick A, B or C first" }); return; }
+    duet.store.updateSettings(patch);
+    res.json({ snapshot: duet.getSnapshot() });
+  }));
 
   router.post("/voice/speak", handleVoiceTts);
   router.post("/voice/tts", handleVoiceTts);

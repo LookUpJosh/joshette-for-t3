@@ -308,6 +308,7 @@ export class T3McpClient {
   }
 
   async listThreads(opts: {
+    activeWithSubagents?: boolean;
     projectId?: string;
     allProjects?: boolean;
     limit?: number;
@@ -323,11 +324,26 @@ export class T3McpClient {
     }
     if (opts.environmentId) args.environmentId = opts.environmentId;
 
-    const res = await this.callTool<{
-      threads?: Array<Record<string, unknown>>;
-    }>("t3_thread_list", args);
-
-    return (res.threads ?? []).map((t) => normalizeThread(t));
+    const threads = new Map<string, T3Thread>();
+    if (opts.activeWithSubagents) {
+      args.includeSubagents = true;
+      args.statuses = ["preparing", "queued", "starting", "running", "waiting"];
+    }
+    const cursors = new Set<number>();
+    for (;;) {
+      const page = await this.callTool<{
+        threads?: Array<Record<string, unknown>>;
+        nextCursor?: number | null;
+      }>("t3_thread_list", args);
+      for (const raw of page.threads ?? []) {
+        const t = normalizeThread(raw);
+        threads.set(t.threadId, t);
+      }
+      if (!opts.activeWithSubagents || !page.nextCursor || cursors.has(page.nextCursor)) break;
+      cursors.add(page.nextCursor);
+      args.cursor = page.nextCursor;
+    }
+    return [...threads.values()];
   }
 
   async readThread(
@@ -600,33 +616,26 @@ export class T3McpClient {
   }
 
   async listPendingRequests(threadId: string, environmentId?: string): Promise<T3PendingRequest[]> {
-    try {
-      const res = await this.callTool<Record<string, unknown>>("t3_pending_request", {
-        action: "list",
-        threadId,
-        ...(environmentId ? { environmentId } : {}),
+    const route = { threadId, ...(environmentId ? { environmentId } : {}) };
+    const res = await this.callTool<Record<string, unknown>>("t3_pending_request", { action: "list", ...route });
+    const list = res.requestIds ?? res.requests ?? res.pendingRequests ?? res.items;
+    if (!Array.isArray(list)) throw Error("Unexpected T3 request list");
+    const requests: T3PendingRequest[] = [];
+    const seen = new Set<string>();
+    for (const entry of list) {
+      if (entry?.kind && !["user_input", "question"].includes(entry.kind)) continue;
+      const requestId = typeof entry === "string" ? entry : entry?.requestId ?? entry?.id;
+      if (typeof requestId !== "string" || !requestId || seen.has(requestId)) continue;
+      seen.add(requestId);
+      const raw = await this.callTool<Record<string, unknown>>("t3_pending_request", {
+        action: "read", ...route, requestId,
       });
-      const list = (res.requests ?? res.pendingRequests ?? res.items ?? []) as Array<Record<string, unknown>>;
-      const detailed: T3PendingRequest[] = [];
-      for (const entry of list) {
-        const requestId = String(entry.requestId ?? entry.id ?? "");
-        if (!requestId) continue;
-        try {
-          const full = await this.callTool<Record<string, unknown>>("t3_pending_request", {
-            action: "read",
-            threadId,
-            requestId,
-            ...(environmentId ? { environmentId } : {}),
-          });
-          detailed.push(normalizePendingRequest(threadId, requestId, full));
-        } catch {
-          detailed.push(normalizePendingRequest(threadId, requestId, entry));
-        }
-      }
-      return detailed;
-    } catch {
-      return [];
+      const req = normalizePendingRequest(threadId, requestId, raw);
+      if (!["question", "user_input"].includes(req.kind ?? "")) continue;
+      if (!req.questions?.length) throw Error("Incomplete T3 question");
+      requests.push(req);
     }
+    return requests;
   }
 
   async respondPendingRequest(
@@ -635,13 +644,15 @@ export class T3McpClient {
     answers: Record<string, unknown>,
     environmentId?: string,
   ): Promise<unknown> {
-    return this.callTool("t3_pending_request", {
+    const result = await this.callTool<{ sequence?: unknown }>("t3_pending_request", {
       action: "respond",
       threadId,
       requestId,
       answers,
       ...(environmentId ? { environmentId } : {}),
-    });
+    }, 30_000, false);
+    if (result?.sequence == null) throw Error("T3 did not confirm the request response.");
+    return { sequence: result.sequence };
   }
 
   async getCapabilities(search?: string, environmentId?: string): Promise<T3ProviderCapability[]> {
@@ -938,24 +949,33 @@ function normalizePendingRequest(
   raw: Record<string, unknown>,
 ): T3PendingRequest {
   const requestObj = (raw.request ?? raw) as Record<string, unknown>;
+  if ((requestObj.requestId && requestObj.requestId !== requestId) ||
+      (requestObj.threadId && requestObj.threadId !== threadId)) throw Error("Mismatched T3 request");
   const rawQuestions = (requestObj.questions ?? raw.questions ?? []) as Array<Record<string, unknown>>;
   const questions: T3PendingQuestion[] = rawQuestions.map((q, idx) => ({
     id: String(q.id ?? q.header ?? `q-${idx}`),
     header: typeof q.header === "string" ? q.header : undefined,
     question: String(q.question ?? q.prompt ?? q.text ?? "Question"),
     multiSelect: Boolean(q.multiSelect ?? q.multi_select),
+    allowCustomAnswer: q.allowCustomAnswer !== false,
+    required: q.required !== false,
     options: Array.isArray(q.options)
       ? (q.options as Array<Record<string, unknown> | string>).map((opt) =>
           typeof opt === "string"
             ? { label: opt }
             : {
                 label: String(opt.label ?? opt.value ?? ""),
+                value: typeof opt.value === "string" ? opt.value : undefined,
                 description: typeof opt.description === "string" ? opt.description : undefined,
               },
         )
       : undefined,
   }));
 
+  if (rawQuestions.some(q => q.isSecret || q.secret || q.type === "password")) {
+    // Credential entry belongs in T3's private prompt. Never forward its contents.
+    return { requestId, threadId, kind: "secret" };
+  }
   return {
     requestId,
     threadId,
@@ -969,7 +989,6 @@ function normalizePendingRequest(
         ? requestObj.message
         : questions[0]?.question || "A T3 Code session paused to ask you a question.",
     questions: questions.length > 0 ? questions : undefined,
-    raw,
-    createdAt: typeof requestObj.createdAt === "string" ? requestObj.createdAt : new Date().toISOString(),
+    createdAt: typeof requestObj.createdAt === "string" ? requestObj.createdAt : undefined,
   };
 }

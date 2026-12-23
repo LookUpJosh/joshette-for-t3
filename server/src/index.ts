@@ -13,9 +13,9 @@ import {
 import { DuetStore } from "./store/db.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.JOSHETTE_PORT || process.env.DUET_PORT || process.env.PORT || 4310);
+const PORT = Number(process.env.ZEUS_PORT || process.env.JOSHETTE_PORT || process.env.DUET_PORT || process.env.PORT || 4310);
 const LAN_FLAG = process.argv.includes("--lan");
-const HOST = process.env.JOSHETTE_HOST || process.env.DUET_HOST || (LAN_FLAG ? "0.0.0.0" : "127.0.0.1");
+const HOST = process.env.ZEUS_HOST || process.env.JOSHETTE_HOST || process.env.DUET_HOST || (LAN_FLAG ? "0.0.0.0" : "127.0.0.1");
 
 function getNetworkUrls(port: number): Array<{ label: string; url: string }> {
   const urls: Array<{ label: string; url: string }> = [
@@ -37,9 +37,10 @@ function getNetworkUrls(port: number): Array<{ label: string; url: string }> {
 }
 
 async function main() {
-  const dataDir = process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR;
+  const dataDir = process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR;
   const store = new DuetStore(dataDir);
   const auth = new AuthManager(dataDir);
+  store.logVoiceEvent("server-start", "");
   const duet = new DuetService(store);
 
   const app = express();
@@ -79,19 +80,19 @@ async function main() {
 
   const server = app.listen(PORT, HOST, () => {
     if (HOST === "0.0.0.0") {
-      console.log(`[Joshette for T3] Daemon listening on all interfaces (port ${PORT}):`);
+      console.log(`[Zeus for T3] Daemon listening on all interfaces (port ${PORT}):`);
       for (const entry of getNetworkUrls(PORT)) {
         console.log(`  - ${entry.label}: ${entry.url}`);
       }
       console.log(
-        `[Joshette for T3] Tip: For maximum security with Tailscale Serve (tailscale serve --bg ${PORT}), run without --lan so port ${PORT} stays loopback-only.`,
+        `[Zeus for T3] Tip: For maximum security with Tailscale Serve (tailscale serve --bg ${PORT}), run without --lan so port ${PORT} stays loopback-only.`,
       );
     } else {
-      console.log(`[Joshette for T3] Daemon listening at http://${HOST}:${PORT} (loopback-only)`);
+      console.log(`[Zeus for T3] Daemon listening at http://${HOST}:${PORT} (loopback-only)`);
     }
     const tokenHint = `${auth.getActiveToken().slice(0, 6)}...`;
     console.log(
-      `[Joshette for T3] Workspace authentication ENABLED (token prefix: ${tokenHint}, stored in .duet-data/auth.json)`,
+      `[Zeus for T3] Workspace authentication ENABLED (token prefix: ${tokenHint}, stored in .duet-data/auth.json)`,
     );
   });
 
@@ -99,10 +100,10 @@ async function main() {
   const snap = duet.getSnapshot();
   if (snap.connected) {
     console.log(
-      `[Joshette for T3] Attached to T3 Code at ${snap.connection?.origin} (${snap.t3.projects.length} projects, ${snap.t3.threads.length} sessions)`,
+      `[Zeus for T3] Attached to T3 Code at ${snap.connection?.origin} (${snap.t3.projects.length} projects, ${snap.t3.threads.length} sessions)`,
     );
   } else {
-    console.log(`[Joshette for T3] Waiting for T3 Code connection (${snap.connectionError ?? "not connected"})`);
+    console.log(`[Zeus for T3] Waiting for T3 Code connection (${snap.connectionError ?? "not connected"})`);
   }
 
   const shutdown = () => {
@@ -114,6 +115,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("[Joshette for T3] Fatal error:", err);
+  console.error("[Zeus for T3] Fatal error:", err);
   process.exit(1);
 });

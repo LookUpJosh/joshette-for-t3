@@ -3,7 +3,8 @@ import type { NextFunction, Request, Response } from "express";
 import fs from "node:fs";
 import path from "node:path";
 
-const SESSION_COOKIE_NAME = "joshette_session";
+const SESSION_COOKIE_NAME = "zeus_session";
+const LEGACY_SESSION_COOKIE_NAME = "joshette_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MIN_TOKEN_LENGTH = 16;
 
@@ -112,9 +113,9 @@ export class AuthManager {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.authPath = path.join(dir, "auth.json");
 
-    const envRaw = (process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim();
+    const envRaw = (process.env.ZEUS_AUTH_TOKEN || process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim();
     if (envRaw && envRaw.length < MIN_TOKEN_LENGTH) {
-      throw new Error(`JOSHETTE_AUTH_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters long.`);
+      throw new Error(`ZEUS_AUTH_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters long.`);
     }
     this.envToken = envRaw || null;
     this.state = this.loadOrCreate();
@@ -269,22 +270,24 @@ export class AuthManager {
   }
 
   clearSessionCookie(req: Request, res: Response): void {
-    const parts = [
-      `${SESSION_COOKIE_NAME}=`,
-      "Path=/",
-      "HttpOnly",
-      "SameSite=Lax",
-      "Max-Age=0",
-    ];
-    if (isHttpsRequest(req)) {
-      parts.push("Secure");
-    }
-    res.setHeader("Set-Cookie", parts.join("; "));
+    const secure = isHttpsRequest(req);
+    const buildClear = (name: string) => {
+      const parts = [
+        `${name}=`,
+        "Path=/",
+        "HttpOnly",
+        "SameSite=Lax",
+        "Max-Age=0",
+      ];
+      if (secure) parts.push("Secure");
+      return parts.join("; ");
+    };
+    res.setHeader("Set-Cookie", [buildClear(SESSION_COOKIE_NAME), buildClear(LEGACY_SESSION_COOKIE_NAME)]);
   }
 
   verifySessionCookie(req: Request): boolean {
     const cookies = parseCookies(req.headers.cookie);
-    const raw = cookies[SESSION_COOKIE_NAME];
+    const raw = cookies[SESSION_COOKIE_NAME] || cookies[LEGACY_SESSION_COOKIE_NAME];
     if (!raw) return false;
     const dot = raw.indexOf(".");
     if (dot <= 0) return false;
@@ -319,7 +322,7 @@ export class AuthManager {
 
   rotateToken(): string {
     if (this.envToken) {
-      throw new Error("Access token is managed by JOSHETTE_AUTH_TOKEN environment variable.");
+      throw new Error("Access token is managed by ZEUS_AUTH_TOKEN environment variable.");
     }
     const nextToken = crypto.randomBytes(24).toString("base64url");
     this.state = {
@@ -405,13 +408,13 @@ function isAllowedHostHeader(hostHeader: string | undefined, extraHosts: Set<str
 
 export function createHostAndOriginGuard() {
   const extraHosts = new Set(
-    (process.env.JOSHETTE_ALLOWED_HOSTS || process.env.DUET_ALLOWED_HOSTS || "")
+    (process.env.ZEUS_ALLOWED_HOSTS || process.env.JOSHETTE_ALLOWED_HOSTS || process.env.DUET_ALLOWED_HOSTS || "")
       .split(",")
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
   );
   const extraOrigins = new Set(
-    (process.env.JOSHETTE_ALLOWED_ORIGINS || process.env.DUET_ALLOWED_ORIGINS || "")
+    (process.env.ZEUS_ALLOWED_ORIGINS || process.env.JOSHETTE_ALLOWED_ORIGINS || process.env.DUET_ALLOWED_ORIGINS || "")
       .split(",")
       .map((s) => s.trim().toLowerCase().replace(/\/+$/, ""))
       .filter(Boolean),

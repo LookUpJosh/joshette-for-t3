@@ -7,6 +7,7 @@ import type {
   DuetCard,
   DuetChannel,
   DuetChannelGroup,
+  DuetLoop,
   DuetMemoryItem,
   DuetMessage,
   DuetSettings,
@@ -16,6 +17,12 @@ import type {
 } from "../types.js";
 
 export interface PersistedDuetState {
+  recoveries?: Record<string, import("../duet/recovery.js").Recovery>;
+  watch?: {
+    at: string;
+    threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
+  };
+  push?: import("../duet/push.js").PushState;
   version: 1;
   connection: T3ConnectionConfig | null;
   settings: DuetSettings;
@@ -25,6 +32,7 @@ export interface PersistedDuetState {
   artifacts: MakeArtifact[];
   rules: StandingRule[];
   memories: DuetMemoryItem[];
+  loops: DuetLoop[];
 }
 
 function nowIso(): string {
@@ -50,16 +58,23 @@ function createDefaultState(): PersistedDuetState {
       morningBriefEnabled: true,
       morningBriefTime: "08:30",
       lastMorningBriefDate: null,
+      eodWrapEnabled: false,
+      eodWrapTime: "18:00",
+      lastEodWrapDate: null,
       proactiveCheckInEnabled: true,
       proactiveCheckInIntervalMin: 30,
       sessionWatchIntervalSec: 4,
       notifyOnSessionComplete: true,
       notifyOnSessionError: true,
       notifyOnNeedsInput: true,
+      notifyOnPrChecks: true,
+      browserNotifications: true,
       autoApproveReadOnly: true,
       voiceId: DEFAULT_VOICE_ID,
       voiceRate: 1.04,
       voiceAutoListen: true,
+      voicePauseMs: 1500,
+      voiceGrouping: false,
       voiceCoordinatorThreadId: null,
       voiceCoordinatorProviderInstanceId: null,
       voiceCoordinatorModel: null,
@@ -125,7 +140,7 @@ function createDefaultState(): PersistedDuetState {
           role: "assistant",
           source: "proactive",
           content:
-            "Welcome to **Joshette for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on chief of staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), summarize what's running across your projects, run a **Morning Brief**, or draft a living brief in **Make**.",
+            "Welcome to **Zeus for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on Master Chief of Staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), track open loops and PR checks, run a **Morning Brief**, or draft a living brief in **Make**.",
           createdAt: now,
         },
       ],
@@ -136,23 +151,24 @@ function createDefaultState(): PersistedDuetState {
     artifacts: [
       {
         id: "art_welcome_playbook",
-        title: "Joshette for T3 — Orchestration Playbook",
+        title: "Zeus for T3 — Orchestration Playbook",
         type: "doc",
-        summary: "Quick reference for orchestrating T3 Code sessions, standing rules, and morning briefs.",
+        summary: "Quick reference for orchestrating T3 Code sessions, open loops, standing rules, and executive briefs.",
         pinnedToSidebar: true,
         createdAt: now,
         updatedAt: now,
-        content: `# Joshette for T3 — Orchestration Playbook
+        content: `# Zeus for T3 — Orchestration Playbook
 
-Welcome to your **Make** workspace. Living artifacts created during conversations (Morning Briefs, architecture docs, session digests, interactive HTML dashboards) live here and can be pinned to your sidebar.
+Welcome to your **Make** workspace. Living artifacts created during conversations (Morning Briefs, EOD Wrap-Ups, architecture docs, session digests, interactive HTML dashboards) live here and can be pinned to your sidebar.
 
-## What Joshette Can Orchestrate in T3 Code
+## What Zeus Can Orchestrate in T3 Code
 
 - **Launch Parallel Sessions:** Spin up new top-level T3 Code threads in any project or isolated git worktree, choosing the best provider & model per job.
 - **Steer Active Sessions:** Send follow-up prompts, switch models mid-thread, or interrupt stalled runs.
-- **Proactive Session Radar:** Joshette watches all T3 Code threads in the background and posts updates in **Everything** when runs finish, fail, or pause for input.
+- **Executive Session & PR Radar:** Zeus watches all T3 Code threads and PR checks in the background, posting outcome briefings in **Everything** when runs finish, fail, pause for input, or change CI status.
+- **Open Loops & Commitments:** Track follow-ups across chat, voice, and delegated coding sessions so no ball is ever dropped.
 - **Approval Cards & Standing Rules:** High-impact actions surface interactive cards (*Allow once*, *Always allow*, *Deny*) governed by **Settings → Rules**.
-- **Morning Brief & Scheduled Routines:** Trigger a Morning Brief anytime or schedule recurring T3 Code tasks from the **Tasks** tab.
+- **Morning Brief, EOD Wrap-Up & Scheduled Routines:** Trigger briefs anytime or schedule recurring T3 Code tasks from the **Tasks** tab.
 `,
       },
     ],
@@ -170,7 +186,7 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
       {
         id: "rule_launch_ask",
         name: "Confirm before launching full-access sessions",
-        description: "Ask with a Recommendation Card before Joshette launches a new T3 Code session unless explicitly requested.",
+        description: "Ask with a Recommendation Card before Zeus launches a new T3 Code session unless explicitly requested.",
         actionType: "launch_session",
         mode: "always_ask",
         enabled: false,
@@ -179,7 +195,7 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
       {
         id: "rule_interrupt_ask",
         name: "Ask before stopping running sessions",
-        description: "Always confirm before Joshette interrupts an active coding agent turn.",
+        description: "Always confirm before Zeus interrupts an active coding agent turn.",
         actionType: "interrupt_session",
         mode: "always_ask",
         enabled: true,
@@ -195,11 +211,12 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
         createdAt: now,
       },
     ],
+    loops: [],
   };
 }
 
 export class DuetStore {
-  private readonly dataDir: string;
+  readonly dataDir: string;
   private readonly statePath: string;
   private state: PersistedDuetState;
   private saveTimer: NodeJS.Timeout | null = null;
@@ -231,10 +248,11 @@ export class DuetStore {
           artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
           rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
           memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
+          loops: Array.isArray(parsed.loops) ? parsed.loops : defaults.loops,
         };
       }
     } catch (err) {
-      console.warn("[JoshetteStore] Failed to load state.json, starting fresh:", err);
+      console.warn("[ZeusStore] Failed to load state.json, starting fresh:", err);
     }
     const fresh = createDefaultState();
     this.writeNow(fresh);
@@ -252,7 +270,7 @@ export class DuetStore {
     }
   }
 
-  private scheduleSave(): void {
+  scheduleSave(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
@@ -362,6 +380,18 @@ export class DuetStore {
   }
 
   // Messages & Cards
+  /** Small local log for diagnosing playback. Holds events and measurements, never speech. */
+  logVoiceEvent(event: string, detail: string): void {
+    const file = path.join(this.dataDir, "voice-events.log");
+    try {
+      if (fs.existsSync(file) && fs.statSync(file).size > 256_000) fs.renameSync(file, file + ".old");
+      fs.appendFileSync(file, `${nowIso()} ${event} ${detail}\n`, { mode: 0o600 });
+    } catch (err) {
+      // Diagnostics must never break a reply.
+      console.warn("[Zeus] Could not write the voice log:", err);
+    }
+  }
+
   addMessage(msg: Omit<DuetMessage, "id" | "createdAt"> & { id?: string; createdAt?: string }, incrementUnread = false): DuetMessage {
     const full: DuetMessage = {
       ...msg,
@@ -374,7 +404,9 @@ export class DuetStore {
     this.state.messagesByChannel[full.channelId].push(full);
     // Keep last 250 messages per channel
     if (this.state.messagesByChannel[full.channelId].length > 250) {
-      this.state.messagesByChannel[full.channelId] = this.state.messagesByChannel[full.channelId].slice(-250);
+      const list = this.state.messagesByChannel[full.channelId];
+      this.state.messagesByChannel[full.channelId] = list.filter((m, index) =>
+        index >= list.length - 250 || m.cards?.some(c => c.kind === "t3_question" && c.status === "pending"));
     }
     const ch = this.state.channels.find((c) => c.id === full.channelId);
     if (ch) {
@@ -446,10 +478,10 @@ export class DuetStore {
     return null;
   }
 
-  findCardByRequestId(requestId: string): DuetCard | null {
+  findCardByRequestId(threadId: string, requestId: string): DuetCard | null {
     for (const messages of Object.values(this.state.messagesByChannel)) {
       for (const message of messages) {
-        const card = message.cards?.find((c) => c.requestId === requestId);
+        const card = message.cards?.find((c) => c.kind === "t3_question" && c.threadId === threadId && c.requestId === requestId);
         if (card) return card;
       }
     }
@@ -554,6 +586,92 @@ export class DuetStore {
     const before = this.state.memories.length;
     this.state.memories = this.state.memories.filter((m) => m.id !== id);
     if (this.state.memories.length !== before) {
+      this.scheduleSave();
+      return true;
+    }
+    return false;
+  }
+
+  // Chief-of-Staff Open Loops & Commitments
+  addLoop(
+    input: Omit<DuetLoop, "id" | "createdAt" | "updatedAt" | "status" | "priority" | "owner"> & {
+      status?: DuetLoop["status"];
+      priority?: DuetLoop["priority"];
+      owner?: DuetLoop["owner"];
+    },
+  ): DuetLoop {
+    const cleanTitle = input.title.trim().slice(0, 200);
+    // Avoid duplicate open loops with identical normalized titles
+    const existing = this.state.loops.find(
+      (l) => l.status !== "done" && l.title.trim().toLowerCase() === cleanTitle.toLowerCase(),
+    );
+    if (existing) {
+      const updated = this.updateLoop(existing.id, {
+        notes: input.notes ?? existing.notes,
+        priority: input.priority ?? existing.priority,
+        owner: input.owner ?? existing.owner,
+        dueAt: input.dueAt ?? existing.dueAt,
+        threadId: input.threadId ?? existing.threadId,
+        projectId: input.projectId ?? existing.projectId,
+        status: input.status ?? existing.status,
+      });
+      return updated ?? existing;
+    }
+
+    const now = nowIso();
+    const loop: DuetLoop = {
+      id: uid("loop"),
+      title: cleanTitle,
+      notes: input.notes?.trim() ? input.notes.trim().slice(0, 800) : undefined,
+      status: input.status ?? "open",
+      priority: input.priority ?? "normal",
+      owner: input.owner ?? "user",
+      dueAt: input.dueAt?.trim() || undefined,
+      threadId: input.threadId || undefined,
+      projectId: input.projectId || undefined,
+      source: input.source ?? "manual",
+      createdAt: now,
+      updatedAt: now,
+      completedAt: input.status === "done" ? now : undefined,
+    };
+    this.state.loops.unshift(loop);
+    // Keep total stored loops bounded (keep all open/waiting + last 40 done)
+    const active = this.state.loops.filter((l) => l.status !== "done");
+    const done = this.state.loops.filter((l) => l.status === "done").slice(0, 40);
+    this.state.loops = [...active, ...done];
+    this.scheduleSave();
+    return loop;
+  }
+
+  updateLoop(id: string, patch: Partial<Omit<DuetLoop, "id" | "createdAt">>): DuetLoop | null {
+    const loop = this.state.loops.find((l) => l.id === id);
+    if (!loop) return null;
+    const prevStatus = loop.status;
+    Object.assign(loop, patch, { updatedAt: nowIso() });
+    if (patch.status === "done" && prevStatus !== "done") {
+      loop.completedAt = nowIso();
+    } else if (patch.status && patch.status !== "done") {
+      loop.completedAt = undefined;
+    }
+    this.scheduleSave();
+    return loop;
+  }
+
+  findLoopByTitle(query: string): DuetLoop | null {
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    const open = this.state.loops.filter((l) => l.status !== "done");
+    return (
+      open.find((l) => l.title.toLowerCase() === q) ??
+      open.find((l) => l.title.toLowerCase().includes(q) || q.includes(l.title.toLowerCase())) ??
+      null
+    );
+  }
+
+  deleteLoop(id: string): boolean {
+    const before = this.state.loops.length;
+    this.state.loops = this.state.loops.filter((l) => l.id !== id);
+    if (this.state.loops.length !== before) {
       this.scheduleSave();
       return true;
     }

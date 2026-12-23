@@ -1,3 +1,6 @@
+import { recoverCap } from "./recovery.js";
+import { describeTurnProblem, findTurnError } from "./turnOutcome.js";
+import { SessionPush } from "./push.js";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -5,12 +8,14 @@ import fs from "node:fs";
 import { DuetStore, uid } from "../store/db.js";
 import { T3McpClient } from "../t3/mcpClient.js";
 import { autoConnectLocalT3, connectRemoteT3, type T3McpAccessLevel } from "../t3/oauth.js";
-import { prepareTextForSpeech, warmVoiceTts } from "../voice.js";
+import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoiceTts } from "../voice.js";
+import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
   DuetApprovalAction,
   DuetAttachment,
   DuetCard,
+  DuetLoop,
   DuetMessage,
   DuetToolActivity,
   DuetWorkspaceSnapshot,
@@ -81,14 +86,15 @@ export class DuetService {
   private lastSyncedAt: string | null = null;
 
   // Previous snapshot for proactive transition detection
-  private prevThreadStates = new Map<string, { status: string; latestRunId: string | null; itemCount: number }>();
-  private seenPendingRequestIds = new Set<string>();
+  readonly push: SessionPush;
+  private prevPrStates = new Map<string, { state: string; checksState: string }>();
+  private answering = new Set<string>();
   private hasInitialSync = false;
   private lastCheckInAtMs = Date.now();
   private lastCheckInFingerprint = "";
   private voiceStreamAbortGen = 0;
 
-  constructor(readonly store: DuetStore) {}
+  constructor(readonly store: DuetStore) { this.push = new SessionPush(store); }
 
   setActiveSseClients(count: number): void {
     const prev = this.activeSseClients;
@@ -108,7 +114,7 @@ export class DuetService {
       try {
         await this.syncFromT3(true);
       } catch (err) {
-        console.warn("[Joshette] Saved T3 connection failed, attempting auto-reconnect:", err);
+        console.warn("[Zeus] Saved T3 connection failed, attempting auto-reconnect:", err);
         if (saved.mode === "local") {
           await this.tryAutoConnectLocal();
         } else {
@@ -233,7 +239,11 @@ export class DuetService {
   }
 
   private computeNextWatchIntervalMs(): number {
-    if (this.activeSseClients === 0) {
+    const settings = this.store.getState().settings;
+    if (settings.notifyOnNeedsInput && (this.activeSseClients || this.store.getState().push?.devices.length)) {
+      return Math.max(2500, Math.min(5000, settings.sessionWatchIntervalSec * 1000));
+    }
+    if (this.activeSseClients === 0 && !this.store.getState().push?.devices.length) {
       return 30_000;
     }
     const baseMs = Math.max(2500, (this.store.getState().settings.sessionWatchIntervalSec || 4) * 1000);
@@ -268,11 +278,9 @@ export class DuetService {
 
   private async tick(): Promise<void> {
     if (!this.client) return;
-    // Avoid contending with an actively streaming live voice turn
-    if (this.voiceCoordinatorBusy) return;
     try {
       await this.syncFromT3(false);
-      await this.checkScheduledProactiveJobs();
+      if (!this.voiceCoordinatorBusy) await this.checkScheduledProactiveJobs();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg !== this.connectionError) {
@@ -364,34 +372,53 @@ export class DuetService {
         this.lastScheduledTasksSyncAtMs = nowMs;
       }
 
-      // Check pending user questions on threads that are waiting/needs_input or active
-      const candidateThreads = threads
-        .filter((t) => {
-          const s = t.status.toLowerCase();
-          return (
-            s.includes("wait") ||
-            s.includes("input") ||
-            s.includes("approval") ||
-            s.includes("question") ||
-            RUNNING_STATUSES.has(s)
-          );
-        })
-        .slice(0, 12);
+      // Search the active set independently from the recent-session window:
+      // older and delegated threads can wait for input without a recent edit.
+      const active = await client.listThreads({ allProjects: true, limit: 100, activeWithSubagents: true })
+        .catch(() => [] as T3Thread[]);
+      const questionThreads = new Map(threads.map(t => [t.threadId, t]));
+      for (const t of active) {
+        if (!questionThreads.has(t.threadId)) {
+          t.projectTitle = projectMap.get(t.projectId ?? "")?.title;
+          questionThreads.set(t.threadId, t);
+        }
+      }
 
-      const pendingBatches = await Promise.all(
-        candidateThreads.map(async (t) => {
-          const reqs = await client.listPendingRequests(t.threadId);
-          return reqs.map((r) => ({
-            ...r,
-            threadTitle: t.title,
-            projectTitle: t.projectTitle,
-          }));
-        }),
-      );
-      const pendingRequests = pendingBatches.flat();
+      // A successful empty list resolves a request. A failed read or an omitted
+      // thread does not. Recheck persisted cards even after a restart.
+      const ids = new Set([...questionThreads.values()].filter(t => !TERMINAL_STATUSES.has(t.status.toLowerCase()) && t.status !== "rolled_back").map(t => t.threadId));
+      for (const card of this.store.getAllPendingCards()) {
+        if (card.kind === "t3_question" && card.threadId) ids.add(card.threadId);
+      }
+      for (const req of this.pendingRequests) ids.add(req.threadId);
+      const checked = new Set<string>();
+      const fresh: T3PendingRequest[] = [];
+      const candidates = [...ids];
+      for (let i = 0; i < candidates.length; i += 6) {
+        await Promise.all(candidates.slice(i, i + 6).map(async threadId => {
+          const t = questionThreads.get(threadId);
+          try {
+            const requests = await client.listPendingRequests(threadId);
+            checked.add(threadId);
+            for (const req of requests) {
+              fresh.push({ ...req, threadTitle: t?.title, projectTitle: t?.projectTitle });
+            }
+          } catch {
+            // Preserve pending state on transient MCP failures. Retry next tick.
+          }
+        }));
+      }
+      if (client !== this.client) return;
+      const pendingRequests = [
+        ...fresh.filter(r => this.store.findCardByRequestId(r.threadId, r.requestId)?.status !== "resolved"),
+        ...this.pendingRequests.filter(r => !checked.has(r.threadId)),
+      ];
       const pendingByThread = new Map<string, number>();
       for (const req of pendingRequests) {
         pendingByThread.set(req.threadId, (pendingByThread.get(req.threadId) ?? 0) + 1);
+      }
+      for (const t of active) {
+        if (pendingByThread.has(t.threadId) && !threads.some(item => item.threadId === t.threadId)) threads.push(t);
       }
       for (const t of threads) {
         const cnt = pendingByThread.get(t.threadId) ?? 0;
@@ -405,23 +432,28 @@ export class DuetService {
       this.lastSyncedAt = new Date().toISOString();
       this.connectionError = null;
 
-      this.detectProactiveEvents(threads, pendingRequests);
+      await this.detectProactiveEvents(threads, pendingRequests, checked);
       this.emitSnapshot(false);
     } finally {
       this.syncInFlight = false;
     }
   }
 
-  private detectProactiveEvents(threads: T3Thread[], pendingRequests: T3PendingRequest[]): void {
+  private async detectProactiveEvents(threads: T3Thread[], pendingRequests: T3PendingRequest[], checked = new Set(threads.map(t => t.threadId))): Promise<void> {
     const settings = this.store.getState().settings;
     const coordId = settings.coordinatorThreadId;
     const voiceCoordId = settings.voiceCoordinatorThreadId;
 
+    let newQuestion = false;
     // Surface new T3 pending question requests as interactive Duet cards
     for (const req of pendingRequests) {
-      if (this.seenPendingRequestIds.has(req.requestId)) continue;
-      this.seenPendingRequestIds.add(req.requestId);
-      if (this.store.findCardByRequestId(req.requestId)) continue;
+      const existing = this.store.findCardByRequestId(req.threadId, req.requestId);
+      if (existing) {
+        if (existing.status === "pending" && JSON.stringify(existing.questions) !== JSON.stringify(req.questions)) {
+          this.store.updateCard(existing.id, { questions: req.questions });
+        }
+        continue;
+      }
       if (!settings.notifyOnNeedsInput) continue;
 
       const thread = threads.find((t) => t.threadId === req.threadId);
@@ -450,82 +482,259 @@ export class DuetService {
         },
         true,
       );
-      this.emitToast("T3 Session Needs Input", req.threadTitle || req.threadId, "warning");
+      // Keep question text, request ids, thread names and answers off lock screens.
+      const notice = { title: "T3 question", body: "Open Zeus to answer a pending question.",
+        id: card.id, questionId: card.id, threadId: "", failed: false };
+      newQuestion = true;
+      this.push.enqueue(notice);
+      this.emit({ type: "toast", payload: { ...notice, session: true, tone: "warning" } });
     }
 
-    // Mark resolved T3 question cards if they disappeared from active pendingRequests
-    const activeReqIds = new Set(pendingRequests.map((r) => r.requestId));
     for (const card of this.store.getAllPendingCards()) {
-      if (card.kind === "t3_question" && card.requestId && !activeReqIds.has(card.requestId)) {
-        this.store.updateCard(card.id, { status: "resolved", resolvedAt: new Date().toISOString() });
+      if (card.kind !== "t3_question" || !card.threadId || !card.requestId || !checked.has(card.threadId)) continue;
+      if (!pendingRequests.some(r => r.threadId === card.threadId && r.requestId === card.requestId)) {
+        this.closeQuestion(card.threadId, card.requestId);
       }
     }
+    if (newQuestion) {
+      this.emitSnapshot();
+      void this.push.drain();
+    }
+    await this.watchOutcomes(threads, new Set(pendingRequests.map(r => r.threadId)));
+    void this.push.drain();
 
-    // Track thread status transitions (skip initial sync so we don't spam historical state)
+    // Track thread status & PR/CI transitions (skip initial sync so we don't spam historical state)
     if (this.hasInitialSync) {
       for (const t of threads) {
         if (t.threadId === coordId || t.threadId === voiceCoordId) continue;
         if (isInternalThreadTitle(t.title)) continue;
-        const prev = this.prevThreadStates.get(t.threadId);
-        const curStatus = t.status.toLowerCase();
-        if (prev) {
-          const wasRunning = RUNNING_STATUSES.has(prev.status.toLowerCase());
-          const nowFailed = curStatus === "failed" || curStatus === "error";
-          const nowDone = TERMINAL_STATUSES.has(curStatus) && !nowFailed;
+        // PR & CI Watchtower (0 LLM tokens)
+        if (settings.notifyOnPrChecks !== false && t.pullRequests?.length) {
+          for (const pr of t.pullRequests) {
+            if (!pr.number) continue;
+            const key = `${t.threadId}#${pr.number}`;
+            const curPrState = (pr.state || "").toLowerCase();
+            const curChecks = (pr.checksState || "").toLowerCase();
+            const prevPr = this.prevPrStates.get(key);
+            if (prevPr) {
+              const checksFailed =
+                (curChecks === "failing" || curChecks === "failure" || curChecks === "error") &&
+                prevPr.checksState !== curChecks;
+              const checksPassed =
+                (curChecks === "passing" || curChecks === "success") &&
+                prevPr.checksState !== curChecks &&
+                prevPr.checksState !== "";
+              const mergedNow = curPrState === "merged" && prevPr.state !== "merged";
 
-          if (wasRunning && nowDone && settings.notifyOnSessionComplete) {
-            const card: DuetCard = {
-              id: uid("card"),
-              kind: "session_event",
-              title: `Finished: ${t.title}`,
-              subtitle: [t.projectTitle, t.providerInstanceId, t.model].filter(Boolean).join(" · "),
-              body: `Session completed its run and is now **${t.status}**.`,
-              status: "completed",
-              threadId: t.threadId,
-              threadLink: t.link,
-              projectId: t.projectId ?? undefined,
-              projectTitle: t.projectTitle,
-              createdAt: new Date().toISOString(),
-            };
-            this.postSessionEvent(t, `**${t.title}** finished running in T3 Code.`, card);
-            this.emitToast("Session Completed", t.title, "success");
-          } else if (wasRunning && nowFailed && settings.notifyOnSessionError) {
-            const card: DuetCard = {
-              id: uid("card"),
-              kind: "session_event",
-              title: `Attention: ${t.title} stopped with ${t.status}`,
-              subtitle: [t.projectTitle, t.providerInstanceId, t.model].filter(Boolean).join(" · "),
-              body: `The T3 Code run ended in **${t.status}**. Open the session inspector or ask Duet to diagnose and retry.`,
-              status: "failed",
-              threadId: t.threadId,
-              threadLink: t.link,
-              projectId: t.projectId ?? undefined,
-              projectTitle: t.projectTitle,
-              createdAt: new Date().toISOString(),
-            };
-            this.postSessionEvent(t, `**${t.title}** ran into an issue (${t.status}).`, card);
-            this.emitToast("Session Needs Attention", t.title, "error");
+              if (checksFailed) {
+                const card: DuetCard = {
+                  id: uid("card"),
+                  kind: "session_event",
+                  title: `PR #${pr.number} checks failed`,
+                  subtitle: [t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
+                  body: `CI checks on PR #${pr.number} flipped to ${pr.checksState}. Tap Diagnose & Fix to have Zeus investigate and patch it.`,
+                  status: "failed",
+                  threadId: t.threadId,
+                  threadLink: t.link,
+                  prUrl: pr.url,
+                  prNumber: pr.number,
+                  projectId: t.projectId ?? undefined,
+                  projectTitle: t.projectTitle,
+                  createdAt: new Date().toISOString(),
+                };
+                this.postSessionEvent(t, `**PR #${pr.number}** (${pr.title || t.title}) has failing CI checks.`, card, true);
+                this.emitToast(`PR #${pr.number} Checks Failed`, pr.title || t.title, "error");
+              } else if (checksPassed) {
+                const card: DuetCard = {
+                  id: uid("card"),
+                  kind: "session_event",
+                  title: `PR #${pr.number} checks passing`,
+                  subtitle: [t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
+                  body: `All checks on PR #${pr.number} are now green and ready for review or merge.`,
+                  status: "completed",
+                  threadId: t.threadId,
+                  threadLink: t.link,
+                  prUrl: pr.url,
+                  prNumber: pr.number,
+                  projectId: t.projectId ?? undefined,
+                  projectTitle: t.projectTitle,
+                  createdAt: new Date().toISOString(),
+                };
+                this.postSessionEvent(t, `**PR #${pr.number}** (${pr.title || t.title}) checks are green.`, card, true);
+                this.emitToast(`PR #${pr.number} Green`, pr.title || t.title, "success");
+              } else if (mergedNow) {
+                const card: DuetCard = {
+                  id: uid("card"),
+                  kind: "session_event",
+                  title: `PR #${pr.number} merged`,
+                  subtitle: [t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
+                  body: `Pull request #${pr.number} has been merged.`,
+                  status: "completed",
+                  threadId: t.threadId,
+                  threadLink: t.link,
+                  prUrl: pr.url,
+                  prNumber: pr.number,
+                  projectId: t.projectId ?? undefined,
+                  projectTitle: t.projectTitle,
+                  createdAt: new Date().toISOString(),
+                };
+                this.postSessionEvent(t, `**PR #${pr.number}** (${pr.title || t.title}) was merged.`, card, true);
+                this.emitToast(`PR #${pr.number} Merged`, pr.title || t.title, "success");
+              }
+            }
+            this.prevPrStates.set(key, { state: curPrState, checksState: curChecks });
           }
         }
-        this.prevThreadStates.set(t.threadId, {
-          status: t.status,
-          latestRunId: t.latestRunId ?? null,
-          itemCount: t.itemCount ?? 0,
-        });
       }
     } else {
       for (const t of threads) {
-        this.prevThreadStates.set(t.threadId, {
-          status: t.status,
-          latestRunId: t.latestRunId ?? null,
-          itemCount: t.itemCount ?? 0,
-        });
+        if (t.pullRequests?.length) {
+          for (const pr of t.pullRequests) {
+            if (!pr.number) continue;
+            this.prevPrStates.set(`${t.threadId}#${pr.number}`, {
+              state: (pr.state || "").toLowerCase(),
+              checksState: (pr.checksState || "").toLowerCase(),
+            });
+          }
+        }
       }
       this.hasInitialSync = true;
     }
   }
 
-  private postSessionEvent(thread: T3Thread, text: string, card: DuetCard): void {
+  private async watchOutcomes(threads: T3Thread[], pending: Set<string>): Promise<void> {
+    const state = this.store.getState();
+    const now = new Date().toISOString();
+    let dirty = !state.watch;
+    const initial = !state.watch;
+    const watch = state.watch ??= { at: now, threads: {} };
+    const since = Date.parse(watch.at);
+    for (const t of threads) {
+      const key = "thread:" + t.threadId;
+      const prev = watch.threads[key];
+      const status = t.status.toLowerCase();
+      const run = t.latestRunId ?? null;
+      const count = t.itemCount ?? 0;
+      const next = { status, run: run ?? prev?.run ?? null, count, handled: prev?.handled };
+      if (prev && prev.status === status && prev.run === next.run && prev.count === count && !prev.attempts) continue;
+
+      dirty = true;
+      // A terminal poll may be the only observation of a short run.
+      const changed = prev
+        ? !TERMINAL_STATUSES.has(prev.status) || (run ? run !== prev.run : count > prev.count && !prev.run)
+        : !initial && Date.parse(t.createdAt ?? "") >= since && (run || status !== "idle" || count > 0);
+      const failed = !["completed", "idle"].includes(status);
+      const enabled = () => failed ? state.settings.notifyOnSessionError : state.settings.notifyOnSessionComplete;
+      const terminal = TERMINAL_STATUSES.has(status);
+      if ((changed || prev?.attempts) && terminal && (!run || prev?.handled !== run) &&
+          t.threadId !== state.settings.coordinatorThreadId && t.threadId !== state.settings.voiceCoordinatorThreadId &&
+          !isInternalThreadTitle(t.title)) {
+        const client = this.client;
+        const recovery = client && status === "failed" && !pending.has(t.threadId)
+          ? await recoverCap(client, t, state.recoveries ??= {}, () => this.store.flush(),
+              () => this.client === client).catch(() => undefined)
+          : undefined;
+        if (recovery?.resumed) {
+          watch.threads[key] = { ...next, handled: run ?? undefined };
+          if (enabled()) {
+            const card: DuetCard = {
+              id: uid("card"), kind: "session_event", title: "Model switched: " + t.title,
+              subtitle: t.projectTitle, body: recovery.notice, status: "running",
+              threadId: t.threadId, threadLink: t.link, projectId: t.projectId ?? undefined,
+              projectTitle: t.projectTitle, createdAt: new Date().toISOString(),
+            };
+            this.postSessionEvent(t, "**" + t.title + "** " + recovery.notice +
+              (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), card);
+            this.push.enqueue({ id: card.id, title: card.title, body: recovery.notice, threadId: t.threadId, failed: true });
+            this.emit({ type: "toast", payload: { id: card.id, title: card.title, body: recovery.notice, session: true, tone: "info" } });
+          }
+          this.store.flush();
+          continue;
+        }
+        const snippet = recovery ? recovery.notice.replace(". ", ". Next: ") :
+          enabled() ? await this.fetchThreadOutcomeSnippet(t) : null;
+        if (enabled() && !snippet && (prev?.attempts ?? 0) < 2) {
+          watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
+          continue;
+        }
+        for (const loop of state.loops) {
+          if (loop.threadId === t.threadId && loop.status === "waiting") {
+            this.store.updateLoop(loop.id, { status: "open", owner: "user", ...(failed ? { priority: "high" } : {}) });
+          }
+        }
+        if (enabled()) this.postThreadOutcomeEvent(t, failed, snippet);
+      }
+      if (terminal && run) next.handled = run;
+      watch.threads[key] = next;
+    }
+    if (dirty) {
+      watch.at = now;
+      this.store.scheduleSave();
+    }
+  }
+
+  private async fetchThreadOutcomeSnippet(t: T3Thread): Promise<string | null> {
+    if (!this.client) return null;
+    try {
+      const res = await this.client.readThreadFromPosition(t.threadId, {
+        view: "messages", afterPosition: Math.max(0, (t.itemCount ?? 0) - 100),
+        pageLimit: 100, maxPages: 25, maxCharsPerItem: 20000,
+      });
+      const run = t.latestRunId;
+      const items = res.items.filter(it => run ? it.runId === run : !it.runId);
+      const lastUser = items.findLastIndex(it => it.role === "user" || it.kind === "user_message");
+      const reply = items.slice(lastUser + 1).findLast(it =>
+        (it.role === "assistant" || it.kind === "assistant_message") && it.text?.trim() && it.status !== "streaming");
+      return reply?.text?.replace(/```[\s\S]*?```/g, " ")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*#`]/g, "").trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private postThreadOutcomeEvent(t: T3Thread, isFailed: boolean, snippet: string | null): void {
+    const action = snippet?.match(/(?:^|\n|\. )\s*(?:[-\u2022]\s*)?(?:next(?: steps?| action)?|first step(?: for [^:\n]+)?)\s*[:\u2014-]\s*([^\n]+)/i);
+    const summary = (action ? snippet?.replace(action[0], action[0].startsWith(".") ? "." : "") : snippet)
+      ?.replace(/\s+/g, " ").trim().slice(0, 480)
+      || (snippet ? "See the requested next step." : "No final reply was available.");
+    const next = action?.[1]?.slice(0, 180)
+      || (isFailed ? "Inspect the stopped run before retrying." : "Review the result in T3 Code.");
+    const body = summary + "\nNext: " + next;
+    const primaryPr = t.pullRequests?.[0];
+    const prBadge = primaryPr
+      ? `PR #${primaryPr.number}${primaryPr.checksState ? ` (${primaryPr.checksState})` : ""}`
+      : "";
+
+    const subtitle = [t.projectTitle, t.model, prBadge].filter(Boolean).join(" · ");
+
+    const card: DuetCard = {
+      id: uid("card"),
+      kind: "session_event",
+      title: isFailed ? `Attention: ${t.title} stopped (${t.status})` : `Finished: ${t.title}`,
+      subtitle,
+      body,
+      status: isFailed ? "failed" : "completed",
+      threadId: t.threadId,
+      threadLink: t.link,
+      prUrl: primaryPr?.url,
+      prNumber: primaryPr?.number,
+      projectId: t.projectId ?? undefined,
+      projectTitle: t.projectTitle,
+      createdAt: new Date().toISOString(),
+    };
+
+    const feedText = isFailed
+      ? `**${t.title}** ran into an issue (${t.status}).`
+      : `**${t.title}** finished in T3 Code.`;
+    this.postSessionEvent(t, feedText + "\n\n" + body + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), card);
+    const title = isFailed ? "Session stopped (" + t.status + ")" : "Session completed";
+    const notice = t.title.slice(0, 90) + ": " + summary.slice(0, 150) + "\nNext: " + next;
+    this.push.enqueue({ title, body: notice, id: card.id, threadId: t.threadId, failed: isFailed });
+    this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, tone: isFailed ? "error" : "success" } });
+    this.emitSnapshot(true);
+  }
+
+  private postSessionEvent(thread: T3Thread, text: string, card: DuetCard, mirrorPrWatch = false): void {
     this.store.addMessage(
       {
         channelId: "everything",
@@ -537,12 +746,15 @@ export class DuetService {
       true,
     );
 
+    const mirroredIds = new Set<string>(["everything"]);
+
     // Also mirror into any channel explicitly linked to this project
     if (thread.projectId) {
       const linked = this.store
         .getState()
-        .channels.filter((c) => c.id !== "everything" && c.linkedProjectId === thread.projectId);
+        .channels.filter((c) => !mirroredIds.has(c.id) && c.linkedProjectId === thread.projectId);
       for (const ch of linked) {
+        mirroredIds.add(ch.id);
         this.store.addMessage(
           {
             channelId: ch.id,
@@ -555,24 +767,53 @@ export class DuetService {
         );
       }
     }
+
+    // Mirror PR/CI alerts into #pr-watch if it exists
+    if (mirrorPrWatch && !mirroredIds.has("ch_pr_watch") && this.store.getState().channels.some((c) => c.id === "ch_pr_watch")) {
+      this.store.addMessage(
+        {
+          channelId: "ch_pr_watch",
+          role: "assistant",
+          source: "proactive",
+          content: text,
+          cards: [{ ...card, id: uid("card") }],
+        },
+        true,
+      );
+    }
   }
 
   private async checkScheduledProactiveJobs(): Promise<void> {
     if (this.coordinatorBusy) return;
     const settings = this.store.getState().settings;
     const now = new Date();
+    const today = formatLocalDate(now);
+    const nowMin = now.getHours() * 60 + now.getMinutes();
 
     // Daily Morning Brief check (use local calendar date to match local getHours/getMinutes)
     if (settings.morningBriefEnabled && settings.morningBriefTime) {
-      const today = formatLocalDate(now);
       if (settings.lastMorningBriefDate !== today) {
         const [hh, mm] = settings.morningBriefTime.split(":").map(Number);
         if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
           const targetMin = hh * 60 + mm;
-          const nowMin = now.getHours() * 60 + now.getMinutes();
           if (nowMin >= targetMin && nowMin <= targetMin + 15) {
             this.store.updateSettings({ lastMorningBriefDate: today });
-            void this.runMorningBrief().catch((err) => console.warn("[Duet] Scheduled morning brief failed:", err));
+            void this.runMorningBrief().catch((err) => console.warn("[Zeus] Scheduled morning brief failed:", err));
+            return;
+          }
+        }
+      }
+    }
+
+    // Daily End-of-Day Executive Wrap-Up check (optional, enabled in Settings)
+    if (settings.eodWrapEnabled && settings.eodWrapTime) {
+      if (settings.lastEodWrapDate !== today) {
+        const [hh, mm] = settings.eodWrapTime.split(":").map(Number);
+        if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
+          const targetMin = hh * 60 + mm;
+          if (nowMin >= targetMin && nowMin <= targetMin + 15) {
+            this.store.updateSettings({ lastEodWrapDate: today });
+            void this.runEndOfDayWrapUp().catch((err) => console.warn("[Zeus] Scheduled EOD wrap-up failed:", err));
             return;
           }
         }
@@ -611,7 +852,7 @@ export class DuetService {
           return;
         }
         this.lastCheckInFingerprint = fingerprint;
-        void this.runProactiveCheckIn().catch((err) => console.warn("[Duet] Proactive check-in failed:", err));
+        void this.runProactiveCheckIn().catch((err) => console.warn("[Zeus] Proactive check-in failed:", err));
       }
     }
   }
@@ -636,8 +877,13 @@ export class DuetService {
       }
     }
 
-    // Check if an existing "Duet Chief of Staff" thread already exists so we don't proliferate threads
-    const existingByTitle = this.threads.find((t) => t.title === "Duet Chief of Staff");
+    // Check if an existing coordinator thread already exists so we don't proliferate threads
+    const existingByTitle = this.threads.find(
+      (t) =>
+        t.title === "Zeus Chief of Staff" ||
+        t.title === "Joshette Chief of Staff" ||
+        t.title === "Duet Chief of Staff",
+    );
     if (existingByTitle) {
       this.store.updateSettings({
         coordinatorThreadId: existingByTitle.threadId,
@@ -709,7 +955,7 @@ export class DuetService {
       : undefined;
 
     const launched = await this.client.launchThread({
-      title: "Duet Chief of Staff",
+      title: "Zeus Chief of Staff",
       ...(settings.coordinatorProjectId ? { projectId: settings.coordinatorProjectId } : { scratch: true }),
       ...(modelSelection ? { modelSelection } : {}),
       runtimeMode: "full-access",
@@ -899,7 +1145,7 @@ export class DuetService {
       });
     } catch (err) {
       // Non-fatal: voice still works even if provider ignores reasoning options
-      console.warn("[Joshette] Failed to apply low-reasoning options on voice thread:", err);
+      console.warn("[Zeus] Failed to apply low-reasoning options on voice thread:", err);
     }
   }
 
@@ -938,7 +1184,8 @@ export class DuetService {
       }
 
       const existingByTitle = this.threads.find(
-        (t) => t.title === "Joshette Live Voice" && t.threadId !== mainCoordId,
+        (t) =>
+          (t.title === "Zeus Live Voice" || t.title === "Joshette Live Voice") && t.threadId !== mainCoordId,
       );
       if (existingByTitle) {
         this.store.updateSettings({
@@ -971,7 +1218,7 @@ export class DuetService {
         : undefined;
 
       const launched = await client.launchThread({
-        title: "Joshette Live Voice",
+        title: "Zeus Live Voice",
         ...(settings.coordinatorProjectId ? { projectId: settings.coordinatorProjectId } : { scratch: true }),
         ...(modelSelection ? { modelSelection } : {}),
         runtimeMode: "full-access",
@@ -1034,7 +1281,7 @@ export class DuetService {
       try {
         await this.ensureVoiceCoordinatorThread();
       } catch (err) {
-        console.warn("[Joshette] Voice coordinator prewarm failed:", err);
+        console.warn("[Zeus] Voice coordinator prewarm failed:", err);
       }
     }
     return this.getSnapshot();
@@ -1048,6 +1295,17 @@ export class DuetService {
     return this.store.findUpload(id);
   }
 
+  /** Replaceable in tests, which must not reach the speech service. */
+  speak = synthesizeSpeech;
+
+  logVoiceEvent(event: string, detail: string): void {
+    this.store.logVoiceEvent(event, detail);
+  }
+
+  hasClientMessage(clientId: string): boolean {
+    return Object.values(this.store.getState().messagesByChannel).some((list) => list.some((m) => m.clientId === clientId));
+  }
+
   async sendChatMessage(params: {
     channelId: string;
     content: string;
@@ -1055,16 +1313,17 @@ export class DuetService {
     source?: DuetMessage["source"];
     extraDirective?: string;
     skipUserEcho?: boolean;
+    clientId?: string;
   }): Promise<DuetMessage> {
     const isVoice = params.source === "voice";
     if (!this.client) {
-      throw new Error("Joshette is not connected to T3 Code yet. Open Settings or Plugins to connect.");
+      throw new Error("Zeus is not connected to T3 Code yet. Open Settings or Plugins to connect.");
     }
     if (isVoice ? this.voiceCoordinatorBusy : this.coordinatorBusy) {
       throw new Error(
         isVoice
-          ? "Joshette is currently finishing a voice reply. Wait a moment or tap Stop."
-          : "Joshette is currently finishing a turn. Wait a moment or tap Stop.",
+          ? "Zeus is currently finishing a voice reply. Wait a moment or tap Stop."
+          : "Zeus is currently finishing a turn. Wait a moment or tap Stop.",
       );
     }
 
@@ -1079,6 +1338,7 @@ export class DuetService {
         content: params.content,
         attachments: userAttachments,
         deliveryStatus: "delivered",
+        ...(params.clientId ? { clientId: params.clientId } : {}),
       });
     }
 
@@ -1174,7 +1434,7 @@ export class DuetService {
             att.t3AttachmentId = t3Att.id;
           } catch (uploadErr) {
             const reason = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
-            console.warn(`[Joshette for T3] Failed to upload attachment "${att.name}" to T3 Code: ${reason}`);
+            console.warn(`[Zeus for T3] Failed to upload attachment "${att.name}" to T3 Code: ${reason}`);
             uploadNotes.push(`Could not upload "${att.name}" to T3 Code (${reason}).`);
           }
         }
@@ -1206,10 +1466,11 @@ export class DuetService {
         userMessage: promptBody,
         extraDirective: combinedDirective,
         projects: this.projects,
-        threads: this.threads,
+        threads: this.threads.filter(t => !isInternalThreadTitle(t.title) || t.hasPendingRequest),
         memories: state.memories,
         rules: state.rules,
-        channelMessages: state.messagesByChannel[channelId] ?? [],
+        loops: state.loops,
+        channelMessages: (state.messagesByChannel[channelId] ?? []).filter(m => !isInternalSessionEvent(m)),
         excludeMessageIds: excludeIds,
         coordThreadId: state.settings.coordinatorThreadId,
         voiceCoordThreadId: state.settings.voiceCoordinatorThreadId,
@@ -1247,19 +1508,53 @@ export class DuetService {
       let voiceSeq = 0;
       let voiceStreamClosed = false;
       let lastVoiceRawText = "";
+      let voiceMessageIndex = 0;
       const emittedVoiceChunks: string[] = [];
 
       const isVoiceAborted = () => isVoice && this.voiceStreamAbortGen !== myVoiceAbortGen;
 
+      // Sentences waiting to be voiced together, and roughly when the phone runs out of speech.
+      let heldSentences: string[] = [];
+      let playsUntilMs = 0;
+      const grouping = this.store.getState().settings.voiceGrouping === true;
+
       const emitVoiceSentence = (text: string, isFinal: boolean) => {
         if (!isVoice || voiceStreamClosed) return;
+        const clean = text ? prepareTextForSpeech(text) : "";
+        if (clean) emittedVoiceChunks.push(clean);
+        if (!grouping || (voiceSeq === 0 && heldSentences.length === 0)) return sendVoiceChunk(clean, isFinal);
+        if (clean) {
+          if (heldSentences.length && !fitsGroup(heldSentences, clean, groupLimit(voiceSeq))) flushHeldSentences();
+          heldSentences.push(clean);
+        }
+        if (isFinal) {
+          const rest = heldSentences.join(" ");
+          heldSentences = [];
+          sendVoiceChunk(rest, true);
+        } else if (heldSentences.length >= groupLimit(voiceSeq)) flushHeldSentences();
+      };
+      const flushHeldSentences = () => {
+        if (!heldSentences.length) return;
+        const group = heldSentences.join(" ");
+        heldSentences = [];
+        sendVoiceChunk(group, false);
+      };
+
+      const sendVoiceChunk = (clean: string, isFinal: boolean) => {
+        if (voiceStreamClosed) return;
         if (isVoiceAborted()) {
           voiceStreamClosed = true;
           return;
         }
-        const clean = text ? prepareTextForSpeech(text) : "";
         if (!clean && !isFinal) return;
-        if (clean) emittedVoiceChunks.push(clean);
+        if (clean) {
+          playsUntilMs = Math.max(playsUntilMs, Date.now() + 900) + clean.length * 55;
+          // Start speech now. The phone's request for the same sentence joins it.
+          if (voiceSeq < 4) {
+            const { voiceId, voiceRate } = this.store.getState().settings;
+            void this.speak({ text: clean, voiceId, rate: voiceRate ?? 1.04, race: voiceSeq < 2 }).catch(() => {});
+          }
+        }
         if (isFinal) voiceStreamClosed = true;
         this.emit({
           type: "voice_sentence",
@@ -1303,6 +1598,10 @@ export class DuetService {
       let lastPreviewText = "";
       let lastActivitySig = "";
       let lastStreamEmitAtMs = 0;
+      let endStatus: string | null = null;
+      let threadStatus = "";
+      let turnItems: T3TimelineItem[] = [];
+      let turnInstance: string | null | undefined;
       const startedAt = Date.now();
       const maxWaitMs = 5 * 60 * 1000;
 
@@ -1341,11 +1640,35 @@ export class DuetService {
         if (extracted.assistantText) {
           finalText = extracted.assistantText;
           if (isVoice) {
+            // A turn can speak before a tool call and again after it. Finish each message, then start the next at 0.
+            for (; voiceMessageIndex < extracted.assistantTexts.length - 1; voiceMessageIndex++) {
+              const text = extracted.assistantTexts[voiceMessageIndex];
+              pumpVoiceSentences(text);
+              emitVoiceSentence(getStreamableVoicePrefix(text).slice(voiceSpokenOffset).trim(), false);
+              flushHeldSentences();
+              voiceSpokenOffset = 0;
+              lastVoiceRawText = "";
+              emittedVoiceChunks.length = 0;
+            }
             pumpVoiceSentences(finalText);
+            // A line before a tool call has nothing after it to mark its end. Speak it now, not after the tool.
+            if (extracted.assistantDone && !voiceStreamClosed) {
+              const text = getStreamableVoicePrefix(finalText);
+              emitVoiceSentence(text.slice(voiceSpokenOffset).trim(), false);
+              voiceSpokenOffset = Math.max(voiceSpokenOffset, text.length);
+              flushHeldSentences();
+            }
+            // Waiting for company must never leave a gap: a new group can take over two seconds to voice.
+            if (Date.now() > playsUntilMs - 3000) flushHeldSentences();
           }
         }
 
-        const status = snap.thread.status.toLowerCase();
+        // The thread's status can still describe an earlier turn; prefer this run's own record.
+        const run = sentRunId ? snap.runs?.find((r) => r.runId === sentRunId) : undefined;
+        threadStatus = snap.thread.status.toLowerCase();
+        const status = typeof run?.status === "string" ? run.status.toLowerCase() : threadStatus;
+        turnItems = scopedItems;
+        turnInstance = typeof run?.providerInstanceId === "string" ? run.providerInstanceId : snap.thread.providerInstanceId;
         if (RUNNING_STATUSES.has(status)) sawRunning = true;
 
         const preview = stripStructuredBlocksForPreview(finalText);
@@ -1373,8 +1696,8 @@ export class DuetService {
           }
         }
 
-        const isTerminal = TERMINAL_STATUSES.has(status);
-        if (isTerminal && (sawRunning || finalText.length > 0 || Date.now() - startedAt > 5000)) {
+        const isTerminal = TERMINAL_STATUSES.has(status) || status === "rolled_back";
+        if (isTerminal && (run || sawRunning || finalText.length > 0 || Date.now() - startedAt > 5000)) {
           const hasTruncatedAssistant = scopedItems.some(
             (it) =>
               it.textTruncated &&
@@ -1385,6 +1708,15 @@ export class DuetService {
             if (latestReply) {
               finalText = latestReply;
             }
+          }
+          endStatus = status;
+          // The error record can land just after the status does.
+          if (!["completed", "idle"].includes(status) && !findTurnError(turnItems)) {
+            await sleep(400);
+            const late = await this.client.readThreadFromPosition(coordId, {
+              view: "activity", afterPosition: baselineMaxPos, pageLimit: 100,
+            }).catch(() => null);
+            if (late) turnItems = late.items.filter((it) => !sentRunId || it.runId === sentRunId);
           }
           break;
         }
@@ -1410,11 +1742,22 @@ export class DuetService {
       }
 
       const targetUserMsgId = userMsg?.id ?? this.store.findLatestUserMessage(channelId)?.id ?? null;
-      const parsed = await this.processStructuredOutputs(channelId, finalText || "Done.", targetUserMsgId);
+      const parsed = await this.processStructuredOutputs(channelId, finalText, targetUserMsgId);
+      const reply = takeReplyBlocks(parsed.cleanText);
+      parsed.cleanText = reply.text;
+      const cap = this.capabilities.find((c) => c.instanceId === turnInstance);
+      const problem = describeTurnProblem({
+        status: endStatus,
+        threadStatus,
+        items: turnItems,
+        hasReply: Boolean(parsed.cleanText || parsed.cards.length || parsed.reactions.length || parsed.saved),
+        provider: cap?.provider === "claudeAgent" ? `Claude (${cap.label})` : cap?.label || turnInstance || "The model",
+        voice: isVoice,
+      });
 
       // Pure emoji reaction acknowledgment (e.g. only ```duet-react with no text/cards):
       // remove the placeholder assistant bubble so it renders cleanly like IMG_6433!
-      if (parsed.reactions.length > 0 && !parsed.cleanText && parsed.cards.length === 0) {
+      if (!problem && parsed.reactions.length > 0 && !parsed.cleanText && parsed.cards.length === 0) {
         if (isVoice) emitVoiceSentence("", true);
         this.store.removeMessage(channelId, assistantMsg.id);
         this.emitSnapshot(true);
@@ -1423,7 +1766,10 @@ export class DuetService {
       }
 
       const finalCleanContent =
-        parsed.cleanText || (parsed.cards.length > 0 ? "Prepared the following update:" : "Done.");
+        [
+          parsed.cleanText || (parsed.cards.length > 0 ? "Prepared the following update:" : parsed.saved ? "Saved." : ""),
+          problem,
+        ].filter(Boolean).join("\n\n");
 
       // Flush any remaining unspoken sentences/tail cleanly with zero duplication
       if (isVoice && !voiceStreamClosed && !isVoiceAborted()) {
@@ -1451,9 +1797,15 @@ export class DuetService {
         }
       }
 
-      const doneActivities = activities.map((a) => ({ ...a, status: "done" as const }));
+      const doneActivities = activities.map((a) => ({
+        ...a,
+        status: problem && a.status !== "done" ? ("error" as const) : ("done" as const),
+      }));
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
         content: finalCleanContent,
+        ...(problem ? { failed: true } : {}),
+        detail: reply.detail,
+        suggestions: reply.suggestions,
         activities: doneActivities,
         cards: parsed.cards.length > 0 ? parsed.cards : undefined,
         streaming: false,
@@ -1477,13 +1829,14 @@ export class DuetService {
             messageId: assistantMsg.id,
             channelId,
             seq: 9999,
-            text: "",
+            text: prepareTextForSpeech(`I couldn't finish that. ${errMsg}`).slice(0, 300),
             final: true,
           } satisfies VoiceSentencePayload,
         });
       }
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
         content: `I hit an issue talking to the T3 Code Coordinator Thread:\n\n> ${errMsg}`,
+        failed: true,
         streaming: false,
         activities: [{ id: uid("act"), label: "Coordinator turn failed", status: "error", detail: errMsg }],
       });
@@ -1575,7 +1928,7 @@ export class DuetService {
 
     await Promise.all(
       [...idsToInterrupt].map((id) =>
-        this.client!.interruptThread(id, silent ? "Voice barge-in interruption" : "Interrupted from Joshette UI").catch(
+        this.client!.interruptThread(id, silent ? "Voice barge-in interruption" : "Interrupted from Zeus UI").catch(
           () => {},
         ),
       ),
@@ -1583,7 +1936,7 @@ export class DuetService {
     if (voiceCoordId && idsToInterrupt.has(voiceCoordId)) this.voiceCoordinatorBusy = false;
     if (coordId && idsToInterrupt.has(coordId)) this.coordinatorBusy = false;
     if (!silent) {
-      this.emitToast("Joshette Stopped", "Coordinator turn interrupted.", "info");
+      this.emitToast("Zeus Stopped", "Coordinator turn interrupted.", "info");
     }
     this.emitSnapshot();
   }
@@ -1592,7 +1945,8 @@ export class DuetService {
     channelId: string,
     rawText: string,
     targetUserMsgId?: string | null,
-  ): Promise<{ cleanText: string; cards: DuetCard[]; reactions: string[] }> {
+  ): Promise<{ cleanText: string; cards: DuetCard[]; reactions: string[]; saved: boolean }> {
+    let saved = false;
     const cards: DuetCard[] = [];
     const reactions: string[] = [];
     let cleanText = rawText;
@@ -1666,9 +2020,97 @@ export class DuetService {
             category: mem.category || "fact",
             content: mem.content,
           });
+          saved = true;
         }
       } catch {
         // ignore
+      }
+      return "";
+    });
+
+    // 2b. Extract ```duet-loop blocks (Master Chief of Staff commitment & follow-up ledger)
+    const loopRegex = /```duet-loop\s*\r?\n([\s\S]*?)```/g;
+    cleanText = cleanText.replace(loopRegex, (_full, inner: string) => {
+      try {
+        const raw = JSON.parse(inner.trim()) as {
+          action?: string;
+          id?: string;
+          title?: string;
+          notes?: string;
+          status?: DuetLoop["status"];
+          priority?: DuetLoop["priority"];
+          owner?: DuetLoop["owner"];
+          dueAt?: string;
+          threadId?: string;
+          projectId?: string;
+        };
+        const action = (raw.action || "add").toLowerCase();
+        const priority: DuetLoop["priority"] =
+          raw.priority === "high" || raw.priority === "low" ? raw.priority : "normal";
+        const owner: DuetLoop["owner"] =
+          raw.owner === "zeus" || raw.owner === ("joshette" as string)
+            ? "zeus"
+            : raw.owner === "t3_session" || raw.owner === "user"
+              ? raw.owner
+              : raw.threadId
+                ? "t3_session"
+                : "user";
+
+        if (action === "done" || action === "close" || action === "complete") {
+          const target =
+            (raw.id ? this.store.getState().loops.find((l) => l.id === raw.id) : null) ??
+            (raw.title ? this.store.findLoopByTitle(raw.title) : null);
+          if (target) {
+            this.store.updateLoop(target.id, { status: "done" });
+            saved = true;
+          }
+        } else if (action === "update") {
+          const target =
+            (raw.id ? this.store.getState().loops.find((l) => l.id === raw.id) : null) ??
+            (raw.title ? this.store.findLoopByTitle(raw.title) : null);
+          if (target) {
+            this.store.updateLoop(target.id, {
+              ...(raw.title ? { title: raw.title.trim().slice(0, 200) } : {}),
+              ...(raw.notes !== undefined ? { notes: raw.notes } : {}),
+              ...(raw.status === "open" || raw.status === "waiting" || raw.status === "done"
+                ? { status: raw.status }
+                : {}),
+              ...(raw.priority ? { priority } : {}),
+              ...(raw.owner ? { owner } : {}),
+              ...(raw.dueAt !== undefined ? { dueAt: raw.dueAt } : {}),
+              ...(raw.threadId !== undefined ? { threadId: raw.threadId } : {}),
+            });
+            saved = true;
+          } else if (raw.title?.trim()) {
+            this.store.addLoop({
+              title: raw.title,
+              notes: raw.notes,
+              status: raw.status === "waiting" || raw.status === "done" ? raw.status : "open",
+              priority,
+              owner,
+              dueAt: raw.dueAt,
+              threadId: raw.threadId,
+              projectId: raw.projectId,
+              source: "chat",
+            });
+            saved = true;
+          }
+        } else if (raw.title?.trim()) {
+          this.store.addLoop({
+            title: raw.title,
+            notes: raw.notes,
+            status: raw.status === "waiting" || raw.status === "done" ? raw.status : raw.threadId ? "waiting" : "open",
+            priority,
+            owner,
+            dueAt: raw.dueAt,
+            threadId: raw.threadId,
+            projectId: raw.projectId,
+            source: "chat",
+          });
+          saved = true;
+        }
+      } catch {
+        // ignore malformed loop block
       }
       return "";
     });
@@ -1733,7 +2175,7 @@ export class DuetService {
       }
     }
 
-    return { cleanText: cleanText.trim(), cards, reactions };
+    return { cleanText: cleanText.trim(), cards, reactions, saved };
   }
 
   private findMatchingRule(action: DuetApprovalAction) {
@@ -1808,23 +2250,15 @@ export class DuetService {
     if (!found) throw new Error("Card not found");
     const { card } = found;
 
-    if (params.decision === "deny") {
-      this.store.updateCard(card.id, { status: "denied", resolvedAt: new Date().toISOString() });
-      this.emitSnapshot();
+    if (card.kind === "t3_question") {
+      if (params.decision !== "respond" || !card.threadId || !card.requestId) throw Error("Use Send answer for questions.");
+      await this.respondToPendingRequest(card.threadId, card.requestId, params.answers ?? {});
       return card;
     }
+    if (params.decision === "respond") throw Error("Approvals require an explicit approval decision.");
 
-    if (card.kind === "t3_question") {
-      if (!this.client) throw new Error("Not connected to T3 Code");
-      if (!card.threadId || !card.requestId) throw new Error("Missing threadId/requestId on T3 question card");
-      await this.client.respondPendingRequest(card.threadId, card.requestId, params.answers ?? {});
-      this.store.updateCard(card.id, {
-        status: "resolved",
-        resolvedAt: new Date().toISOString(),
-        body: `Answered and sent back to T3 Code session.`,
-      });
-      await this.syncFromT3(false);
-      this.emitToast("Sent answer to T3 session", card.title, "success");
+    if (params.decision === "deny") {
+      this.store.updateCard(card.id, { status: "denied", resolvedAt: new Date().toISOString() });
       this.emitSnapshot();
       return card;
     }
@@ -1867,12 +2301,14 @@ export class DuetService {
       month: "long",
       day: "numeric",
     });
+    const openLoopsCount = this.store.getState().loops.filter((l) => l.status !== "done").length;
 
     const prompt = `Prepare my **Morning Brief for ${today}**.
-1. Inspect my active, recently updated, and waiting T3 Code sessions across all projects (and check any linked PRs or scheduled tasks).
-2. Summarize:
-   - **Top Priorities & Decisions Waiting on Me** (anything paused, errored, or needing review)
+1. Inspect my active, recently updated, and waiting T3 Code sessions across all projects, plus any linked PRs/CI checks, scheduled tasks, and my open loops/commitments.
+2. Lead with the executive bottom line, then summarize:
+   - **Decisions & Blockers Waiting on Me** (paused sessions, failing PR checks, high-priority open loops)
    - **Active & Recent Session Progress** (with thread titles and links)
+   - **Open Loops & Commitments** (what's due or ready to close)
    - **Recommended Next Moves** (concrete suggestions I can kick off in T3 Code today)
 3. Also emit a \`\`\`duet-artifact block with type "brief" and title "Morning Brief — ${today}" so it's saved in my Make workspace.`;
 
@@ -1883,12 +2319,17 @@ export class DuetService {
       skipUserEcho: true,
     });
 
+    if (msg.failed) {
+      this.emitToast("Morning Brief failed", "See the reason in Everything.", "error");
+      return msg;
+    }
+
     // Tag with a morning_brief card for rich formatting
     const briefCard: DuetCard = {
       id: uid("card"),
       kind: "morning_brief",
       title: `Morning Brief — ${today}`,
-      subtitle: `${this.threads.length} sessions · ${this.projects.length} projects · ${this.pendingRequests.length} waiting`,
+      subtitle: `${this.threads.length} sessions · ${openLoopsCount} open loops · ${this.pendingRequests.length} waiting`,
       status: "info",
       createdAt: new Date().toISOString(),
     };
@@ -1917,10 +2358,72 @@ export class DuetService {
     return msg;
   }
 
+  async runEndOfDayWrapUp(): Promise<DuetMessage> {
+    if (!this.client) throw new Error("Not connected to T3 Code");
+    await this.syncFromT3(true);
+    const today = new Date().toLocaleDateString("en-US", {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+    });
+    const openLoopsCount = this.store.getState().loops.filter((l) => l.status !== "done").length;
+
+    const prompt = `Prepare my **End-of-Day Executive Wrap-Up for ${today}**.
+1. Review what shipped or progressed across my T3 Code sessions and PRs today, what is still running overnight, and my remaining open loops.
+2. Summarize cleanly:
+   - **Shipped & Completed Today** (concrete outcomes across sessions/PRs)
+   - **Still Running or Waiting Overnight** (anything that needs a quick decision before logging off)
+   - **Tomorrow's First Move** (the single highest-leverage thing to open first tomorrow morning)
+3. Close any open loops via \`\`\`duet-loop blocks if they were clearly completed, and emit a \`\`\`duet-artifact block with type "digest" and title "EOD Wrap-Up — ${today}".`;
+
+    const msg = await this.sendChatMessage({
+      channelId: "everything",
+      content: prompt,
+      source: "morning_brief",
+      skipUserEcho: true,
+    });
+
+    if (msg.failed) {
+      this.emitToast("EOD Wrap-Up failed", "See the reason in Everything.", "error");
+      return msg;
+    }
+
+    const wrapCard: DuetCard = {
+      id: uid("card"),
+      kind: "morning_brief",
+      title: `EOD Wrap-Up — ${today}`,
+      subtitle: `${this.threads.length} sessions · ${openLoopsCount} open loops · ${this.pendingRequests.length} waiting`,
+      status: "info",
+      createdAt: new Date().toISOString(),
+    };
+    const existingCards = msg.cards ?? [];
+    this.store.updateMessage("everything", msg.id, {
+      cards: [wrapCard, ...existingCards],
+    });
+    this.store.updateSettings({ lastEodWrapDate: formatLocalDate(new Date()) });
+
+    if (this.store.getState().channels.some((c) => c.id === "ch_morning_brief")) {
+      this.store.addMessage(
+        {
+          channelId: "ch_morning_brief",
+          role: "assistant",
+          source: "morning_brief",
+          content: msg.content,
+          cards: [wrapCard, ...existingCards],
+        },
+        true,
+      );
+    }
+
+    this.emitToast("EOD Wrap-Up Ready", today, "success");
+    this.emitSnapshot();
+    return msg;
+  }
+
   async runProactiveCheckIn(): Promise<DuetMessage> {
     if (!this.client) throw new Error("Not connected to T3 Code");
     await this.syncFromT3(false);
-    const prompt = `Run a quick proactive check-in across my T3 Code sessions. Highlight only what changed, what's currently running, anything stalled or waiting for input, and suggest the single highest-leverage next step. Keep it crisp and scannable.`;
+    const prompt = `Run a quick proactive check-in across my T3 Code sessions and open loops. Highlight only what changed, what's currently running, anything stalled or waiting for input, and suggest the single highest-leverage next step. Keep it crisp and scannable.`;
     return this.sendChatMessage({
       channelId: "everything",
       content: prompt,
@@ -1941,10 +2444,22 @@ export class DuetService {
   async getThreadDetail(threadId: string, view: "messages" | "activity" = "messages") {
     const client = this.requireClient();
     const [detail, pending] = await Promise.all([
-      client.readThread(threadId, { view, limit: 80 }),
+      client.readThreadFromPosition(threadId, {
+        view,
+        pageLimit: 100,
+        maxPages: 40,
+      }),
       client.listPendingRequests(threadId),
     ]);
-    return { ...detail, pendingRequests: pending };
+    const items = detail.items.length > 150 ? detail.items.slice(-150) : detail.items;
+    return {
+      thread: detail.thread,
+      items,
+      totalItems: detail.items.length,
+      latestPosition: detail.latestPosition,
+      runs: detail.runs,
+      pendingRequests: pending,
+    };
   }
 
   async launchSession(params: Parameters<T3McpClient["launchThread"]>[0]) {
@@ -1955,9 +2470,55 @@ export class DuetService {
     return res;
   }
 
-  async sendToSession(threadId: string, message: string, freshSession = false) {
+  async sendToSession(
+    threadId: string,
+    message: string,
+    freshSession = false,
+    attachments?: DuetAttachment[],
+  ) {
     const client = this.requireClient();
-    const res = await client.sendMessage(threadId, message, { freshSession });
+    const uploadedForT3: Array<{
+      id: string;
+      type: "image" | "file";
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+    }> = [];
+    const uploadNotes: string[] = [];
+
+    if (attachments && attachments.length > 0) {
+      for (const att of attachments.slice(0, 8)) {
+        const stored = this.store.findUpload(att.id);
+        if (!stored) {
+          uploadNotes.push(`Attachment "${att.name}" could not be found on disk.`);
+          continue;
+        }
+        try {
+          const buf = fs.readFileSync(stored.filePath);
+          const t3Att = await client.uploadAttachmentToT3(buf, {
+            type: stored.type,
+            name: stored.name,
+            mimeType: stored.mimeType,
+          });
+          uploadedForT3.push(t3Att);
+        } catch (uploadErr) {
+          const reason = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
+          console.warn(`[Zeus for T3] Failed to upload session attachment "${att.name}": ${reason}`);
+          uploadNotes.push(`Could not upload "${att.name}" (${reason}).`);
+        }
+      }
+      if (uploadedForT3.length === 0 && !message.trim()) {
+        throw new Error(uploadNotes[0] || "Failed to upload attachments to T3 Code");
+      }
+    }
+
+    let res: Record<string, unknown>;
+    if (uploadedForT3.length > 0) {
+      const combinedMessage = [message.trim(), ...uploadNotes].filter(Boolean).join("\n\n");
+      res = await client.sendThreadAttachments(threadId, uploadedForT3, combinedMessage || undefined);
+    } else {
+      res = await client.sendMessage(threadId, message, { freshSession });
+    }
     await this.syncFromT3(false);
     return res;
   }
@@ -1979,15 +2540,75 @@ export class DuetService {
     return res;
   }
 
+  private closeQuestion(threadId: string, requestId: string) {
+    const card = this.store.findCardByRequestId(threadId, requestId);
+    if (card?.status === "pending") {
+      this.push.cancelQuestion(card.id);
+      this.store.updateCard(card.id, { status: "resolved", resolvedAt: new Date().toISOString(),
+        body: "This request is no longer pending.", questions: undefined });
+    }
+    this.pendingRequests = this.pendingRequests.filter(r => r.threadId !== threadId || r.requestId !== requestId);
+    const thread = this.threads.find(t => t.threadId === threadId);
+    if (thread) {
+      thread.pendingRequestCount = this.pendingRequests.filter(r => r.threadId === threadId).length;
+      thread.hasPendingRequest = thread.pendingRequestCount > 0;
+    }
+  }
+
   async respondToPendingRequest(threadId: string, requestId: string, answers: Record<string, unknown>) {
     const client = this.requireClient();
-    const res = await client.respondPendingRequest(threadId, requestId, answers);
-    const matchingCard = this.store.findCardByRequestId(requestId);
-    if (matchingCard) {
-      this.store.updateCard(matchingCard.id, { status: "resolved", resolvedAt: new Date().toISOString() });
+    const key = JSON.stringify([threadId, requestId]);
+    const card = this.store.findCardByRequestId(threadId, requestId);
+    if (card && card.status !== "pending") throw Error("This question is already closed.");
+    if (this.answering.has(key)) throw Error("An answer is already being sent.");
+    this.answering.add(key);
+    try {
+      const check = async () => (await client.listPendingRequests(threadId)).find(r => r.requestId === requestId);
+      const current = await check().catch(() => { throw Error("Could not verify this request. Reconnect and try again."); });
+      if (!current) {
+        this.closeQuestion(threadId, requestId);
+        this.emitSnapshot(true);
+        throw Error("This question was answered elsewhere or closed.");
+      }
+      const questions = current.questions ?? [];
+      if (!questions.length || (card && JSON.stringify(card.questions) !== JSON.stringify(questions))) {
+        throw Error("Question changed. Refresh before answering.");
+      }
+      const payload: Record<string, unknown> = Object.create(null);
+      for (const q of questions) {
+        const value = answers[q.id];
+        const values = (Array.isArray(value) ? value : [value]).filter(v => v !== undefined && v !== "");
+        if (!values.length && q.required === false) continue;
+        if (!values.length || (!q.multiSelect && values.length !== 1) ||
+            values.some(v => typeof v !== "string" || !v.trim() ||
+              (q.allowCustomAnswer === false && !q.options?.some(o => (o.value ?? o.label) === v)))) {
+          throw Error("Complete each required question with a valid answer.");
+        }
+        payload[q.id] = q.multiSelect ? [...new Set(values)] : values[0];
+      }
+      if (!Object.keys(payload).length || Object.keys(answers).some(id => !questions.some(q => q.id === id))) {
+        throw Error("Answers do not match this request.");
+      }
+      if (client !== this.client || (card && card.status !== "pending")) throw Error("Request changed. Refresh before answering.");
+      try {
+        await client.respondPendingRequest(threadId, requestId, payload);
+      } catch {
+        // A timed-out write may already have succeeded. Never replay it automatically.
+        const remaining = await check().catch(() => null);
+        if (remaining === undefined) {
+          this.closeQuestion(threadId, requestId);
+          this.emitSnapshot(true);
+          throw Error("This request has closed. Check the thread for the result.");
+        }
+        throw Error("T3 did not confirm your answer. Check the thread before retrying.");
+      }
+      this.closeQuestion(threadId, requestId);
+      this.store.flush();
+      this.emitSnapshot(true);
+      return { sent: true };
+    } finally {
+      this.answering.delete(key);
     }
-    await this.syncFromT3(false);
-    return res;
   }
 
   async createScheduledTask(params: Parameters<T3McpClient["scheduleTask"]>[0]) {
@@ -2030,6 +2651,7 @@ export class DuetService {
     });
     const created = this.store.getState().artifacts.find((a) => !beforeIds.has(a.id));
     if (created) return created;
+    if (msg.failed) throw new Error(prepareTextForSpeech(msg.content));
     return this.store.createArtifact({
       title: params.title,
       type: params.type,
@@ -2093,7 +2715,7 @@ export class DuetService {
       httpsUrl: this.httpsUrl,
       coordinator: {
         threadId: state.settings.coordinatorThreadId,
-        title: coordThread?.title ?? (state.settings.coordinatorThreadId ? "Joshette Chief of Staff" : null),
+        title: coordThread?.title ?? (state.settings.coordinatorThreadId ? "Zeus Chief of Staff" : null),
         status: this.coordinatorBusy ? "running" : coordThread?.status ?? "uninitialized",
         providerInstanceId: coordThread?.providerInstanceId ?? state.settings.coordinatorProviderInstanceId,
         model: coordThread?.model ?? state.settings.coordinatorModel,
@@ -2102,7 +2724,7 @@ export class DuetService {
       },
       voiceCoordinator: {
         threadId: state.settings.voiceCoordinatorThreadId ?? null,
-        title: voiceCoordThread?.title ?? (state.settings.voiceCoordinatorThreadId ? "Joshette Live Voice" : null),
+        title: voiceCoordThread?.title ?? (state.settings.voiceCoordinatorThreadId ? "Zeus Live Voice" : null),
         status: this.voiceCoordinatorBusy ? "running" : voiceCoordThread?.status ?? "ready",
         providerInstanceId: activeVoiceInstanceId,
         model: activeVoiceModelSlug,
@@ -2121,10 +2743,11 @@ export class DuetService {
       artifacts: state.artifacts,
       rules: state.rules,
       memories: state.memories,
+      loops: state.loops,
       pendingCards: this.store.getAllPendingCards(),
       t3: {
         projects: this.projects,
-        threads: this.threads,
+        threads: this.threads.filter(t => !isInternalThreadTitle(t.title) || t.hasPendingRequest),
         pendingRequests: this.pendingRequests,
         capabilities: this.capabilities,
         scheduledTasks: this.scheduledTasks,
@@ -2174,10 +2797,14 @@ function sleep(ms: number): Promise<void> {
 
 function extractAssistantAndActivities(items: T3TimelineItem[]): {
   assistantText: string;
+  assistantTexts: string[];
+  /** Work has moved on past the latest message. */
+  assistantDone: boolean;
   activities: DuetToolActivity[];
 } {
   const activities: DuetToolActivity[] = [];
   const assistantChunks: string[] = [];
+  let assistantDone = false;
 
   for (const it of items) {
     const kind = (it.kind || it.type || "").toLowerCase();
@@ -2186,8 +2813,10 @@ function extractAssistantAndActivities(items: T3TimelineItem[]): {
     if (it.role === "assistant" || kind.includes("assistant") || kind.includes("plan")) {
       if (it.text && it.text.trim()) {
         assistantChunks.push(it.text);
+        assistantDone = it.status === "completed" && !it.textTruncated;
       }
     } else {
+      if (!kind.includes("checkpoint")) assistantDone = assistantChunks.length > 0;
       const label = it.title || it.toolName || it.kind || "Working in T3 Code";
       activities.push({
         id: it.itemId || uid("act"),
@@ -2200,6 +2829,8 @@ function extractAssistantAndActivities(items: T3TimelineItem[]): {
 
   return {
     assistantText: assistantChunks[assistantChunks.length - 1] ?? "",
+    assistantTexts: assistantChunks,
+    assistantDone,
     activities: activities.slice(-8),
   };
 }
@@ -2210,8 +2841,9 @@ function humanizeActivityLabel(raw: string): string {
 }
 
 function stripStructuredBlocksForPreview(text: string): string {
-  return text
-    .replace(/```duet-react[\s\S]*?(```|$)/g, "")
+  return beforeDetail(text)
+    .replace(/(^|\n)`{1,3}[a-z-]*$/, "")
+    .replace(/```duet-(react|loop|reply)[\s\S]*?(```|$)/g, "")
     .replace(/```duet-(artifact|approval|memory)[\s\S]*?(```|$)/g, "\n_Drafting structured card…_\n")
     .trim();
 }
@@ -2238,7 +2870,7 @@ const STREAM_ABBREVIATIONS = new Set([
  * so raw JSON or code is never emitted into live spoken TTS.
  */
 function getStreamableVoicePrefix(raw: string): string {
-  let text = raw.replace(/```[\s\S]*?```/g, " ");
+  let text = beforeDetail(raw).replace(/```[\s\S]*?```/g, " ");
   const unclosedFence = text.indexOf("```");
   if (unclosedFence >= 0) {
     text = text.slice(0, unclosedFence);

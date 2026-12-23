@@ -3,12 +3,11 @@ import type { DuetMessage } from "../types.js";
 /** Put this in a T3 thread title to keep the thread out of Zeus's feed and announcements. */
 export const INTERNAL_THREAD_MARKER = "[zeus-internal]";
 
-/** Test threads created before the marker existed. Exact titles only. */
-const INTERNAL_THREAD_TITLES = new Set(["zeus latency benchmark (temporary)"]);
-
 export function isInternalThreadTitle(title: string | null | undefined): boolean {
   const t = (title ?? "").trim().toLowerCase();
-  return t.startsWith(INTERNAL_THREAD_MARKER) || INTERNAL_THREAD_TITLES.has(t);
+  return t.startsWith(INTERNAL_THREAD_MARKER) ||
+    /^(?:zeus|joshette|duet) (?:voice )?latency benchmark(?: \(temporary\))?(?: #\d+)?$/.test(t) ||
+    /^(?:zeus|joshette|duet) .*\b(?:benchmark|test|check|probe)\b.*\(temporary\)(?: #\d+)?$/.test(t);
 }
 
 /**

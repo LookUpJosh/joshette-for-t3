@@ -59,7 +59,7 @@ export interface BargeInVadOptions {
   requiredSpeechMs?: number;
   /** Minimum absolute bandpass RMS to count as human speech. */
   minSpeechRms?: number;
-  /** Multiplier applied to TTS output envelope to reject residual speaker bleed. */
+  /** Starting guess for mic level / TTS level; replaced by the measured echo within a second. */
   echoBleedRatio?: number;
 }
 
@@ -72,7 +72,7 @@ export class BargeInVadDetector {
   private startedAtMs: number | null = null;
   private lastFrameMs: number | null = null;
   private ttsEnvelope = 0;
-  private noiseFloor = 0.008;
+  private noiseFloor = 0.004;
   private effectiveEchoRatio: number;
   private speechMs = 0;
   private triggered = false;
@@ -80,8 +80,8 @@ export class BargeInVadDetector {
   constructor(opts: BargeInVadOptions = {}) {
     const isIOS = Boolean(opts.isIOS);
     this.graceMs = opts.graceMs ?? (isIOS ? 400 : 280);
-    this.requiredSpeechMs = opts.requiredSpeechMs ?? (isIOS ? 300 : 230);
-    this.minSpeechRms = opts.minSpeechRms ?? (isIOS ? 0.036 : 0.028);
+    this.requiredSpeechMs = opts.requiredSpeechMs ?? (isIOS ? 240 : 200);
+    this.minSpeechRms = opts.minSpeechRms ?? (isIOS ? 0.016 : 0.014);
     this.baseEchoBleedRatio = opts.echoBleedRatio ?? (isIOS ? 0.28 : 0.2);
     this.effectiveEchoRatio = this.baseEchoBleedRatio;
   }
@@ -90,7 +90,7 @@ export class BargeInVadDetector {
     this.startedAtMs = null;
     this.lastFrameMs = null;
     this.ttsEnvelope = 0;
-    this.noiseFloor = 0.008;
+    this.noiseFloor = 0.004;
     this.effectiveEchoRatio = this.baseEchoBleedRatio;
     this.speechMs = 0;
     this.triggered = false;
@@ -114,50 +114,32 @@ export class BargeInVadDetector {
     const decay = Math.exp(-dt / 200);
     this.ttsEnvelope = Math.max(ttsRms, this.ttsEnvelope * decay);
 
-    const elapsed = nowMs - this.startedAtMs;
-    const inGrace = elapsed < this.graceMs;
+    const inGrace = nowMs - this.startedAtMs < this.graceMs;
 
-    // During onset grace period, let hardware AEC converge & auto-calibrate residual bleed ratio
-    if (inGrace) {
-      if (this.ttsEnvelope < 0.025) {
-        this.noiseFloor = Math.min(0.045, Math.max(0.004, this.noiseFloor * 0.85 + micRms * 0.15));
-      } else if (this.ttsEnvelope > 0.05) {
-        const observedRatio = micRms / this.ttsEnvelope;
-        // Only adapt upward modestly for residual speaker echo (never mask loud direct user voice)
-        if (observedRatio > this.effectiveEchoRatio && observedRatio < 0.55) {
-          this.effectiveEchoRatio = Math.min(
-            0.46,
-            this.effectiveEchoRatio * 0.75 + (observedRatio + 0.05) * 0.25,
-          );
-        }
-      }
-      return {
-        triggered: false,
-        isSpeechFrame: false,
-        threshold: this.minSpeechRms,
-        speechMs: 0,
-        ttsEnvelope: this.ttsEnvelope,
-        noiseFloor: this.noiseFloor,
-      };
+    // Noise floor follows the quietest recent mic level: drops fast, creeps up slowly, so the gaps
+    // between syllables (user's or Zeus's) keep it honest even while TTS is playing.
+    this.noiseFloor =
+      micRms < this.noiseFloor
+        ? Math.max(0.002, this.noiseFloor * 0.8 + micRms * 0.2)
+        : Math.min(0.045, this.noiseFloor * (1 + dt / 1200));
+
+    // Learn how much TTS actually leaks into the mic after echo cancellation, instead of assuming the
+    // worst case (which made ordinary talk-over inaudible to the detector). Frozen once speech starts
+    // accumulating so the user's own voice is never learned as echo.
+    if (this.ttsEnvelope > 0.05 && this.speechMs < 60) {
+      const target = Math.min(0.5, Math.max(0.04, (micRms / this.ttsEnvelope) * 1.6));
+      const tau = target > this.effectiveEchoRatio ? 60 : 500;
+      this.effectiveEchoRatio += (target - this.effectiveEchoRatio) * (1 - Math.exp(-dt / tau));
     }
 
-    const noiseThreshold = this.noiseFloor * 2.6 + (this.ttsEnvelope >= 0.02 ? 0.018 : 0.015);
+    const noiseThreshold = this.noiseFloor * 2.5 + 0.006;
     const echoThreshold =
-      this.ttsEnvelope >= 0.02 ? this.ttsEnvelope * this.effectiveEchoRatio + 0.02 : 0;
+      this.ttsEnvelope >= 0.02 ? this.ttsEnvelope * this.effectiveEchoRatio + 0.008 : 0;
     const threshold = Math.max(this.minSpeechRms, noiseThreshold, echoThreshold);
 
-    const isSpeechFrame = micRms > threshold;
-
-    if (isSpeechFrame) {
-      this.speechMs += dt;
-    } else {
-      // Decay slightly faster than accumulation to reject brief clicks/taps
-      this.speechMs = Math.max(0, this.speechMs - dt * 1.75);
-      // Gently track quiet ambient room noise when TTS isn't blasting
-      if (this.ttsEnvelope < 0.03 && micRms < this.noiseFloor * 1.8) {
-        this.noiseFloor = Math.min(0.045, Math.max(0.004, this.noiseFloor * 0.96 + micRms * 0.04));
-      }
-    }
+    const isSpeechFrame = !inGrace && micRms > threshold;
+    // Decay slower than accumulation: speech has gaps between syllables, clicks and taps don't add up
+    this.speechMs = isSpeechFrame ? this.speechMs + dt : Math.max(0, this.speechMs - dt * 0.6);
 
     if (!this.triggered && this.speechMs >= this.requiredSpeechMs) {
       this.triggered = true;

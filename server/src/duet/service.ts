@@ -1308,14 +1308,8 @@ export class DuetService {
           voiceStreamClosed = true;
           break;
         }
-        // Adaptive voice polling: 220ms while waiting for first token/tools, 110ms once text is streaming
-        const waitMs = isVoice
-          ? pollCount === 0
-            ? 140
-            : finalText
-              ? 110
-              : 220
-          : 1100;
+        // Voice polls fast (a read takes ~10ms) and eases off only during long silent tool work
+        const waitMs = !isVoice ? 1100 : finalText || Date.now() - startedAt < 20_000 ? 60 : 220;
         await sleep(waitMs);
         if (isVoiceAborted()) {
           voiceStreamClosed = true;

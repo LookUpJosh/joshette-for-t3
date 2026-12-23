@@ -105,6 +105,13 @@ interface ActiveStreamSession {
   };
 }
 
+/** Seconds of silence before speech begins, keeping 20ms of lead-in. */
+function leadingSilence(buffer: AudioBuffer): number {
+  const samples = buffer.getChannelData(0);
+  const first = samples.findIndex((v) => Math.abs(v) > 0.003);
+  return first < 0 ? 0 : Math.max(0, first / buffer.sampleRate - 0.02);
+}
+
 /** Fade applied to each chunk's edges so a non-zero first/last sample can't click. */
 const EDGE_FADE_SEC = 0.006;
 /** Fade applied to everything audible when playback is cut short (barge-in, mute, close). */
@@ -345,9 +352,13 @@ export class ZeusVoicePlayer {
    */
   private scheduleBuffer(ctx: AudioContext, bus: GainNode, audioBuffer: AudioBuffer): Promise<void> {
     return new Promise((resolve) => {
-      const startAt = Math.max(this.nextStartTime, this.safeStartTime(ctx));
-      const endAt = startAt + audioBuffer.duration;
-      const fade = Math.min(EDGE_FADE_SEC, audioBuffer.duration / 2);
+      const earliest = this.safeStartTime(ctx);
+      const startAt = Math.max(this.nextStartTime, earliest);
+      // Nothing is playing, so the user is waiting: skip the ~0.2s of silence TTS puts up front
+      const offset = this.nextStartTime < earliest ? leadingSilence(audioBuffer) : 0;
+      const duration = audioBuffer.duration - offset;
+      const endAt = startAt + duration;
+      const fade = Math.min(EDGE_FADE_SEC, duration / 2);
 
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
@@ -365,7 +376,7 @@ export class ZeusVoicePlayer {
         edge.disconnect();
         resolve();
       };
-      source.start(startAt);
+      source.start(startAt, offset);
       this.sources.add(source);
       this.nextStartTime = endAt;
     });

@@ -395,7 +395,7 @@ export class CoordinatorContextManager {
         ? `Your own app code lives in project "${ownProject.title}" (id: ${ownProject.id}, root: ${ownProject.workspaceRoot}).`
         : "",
       `Speech comes from phone dictation — naturally infer minor homophones ("Joshette" as "Josh at"/"Josette"/"Josh", "Claude Duet" as "Claudet") without getting derailed.`,
-      `Reply in 1–3 crisp, natural spoken sentences of plain English (unless asked for detail). No markdown, bullets, tables, raw paths, or code fences in spoken text.`,
+      `Reply in 1–3 crisp, natural spoken sentences of plain English (unless asked for detail). No markdown, bullets, tables, raw paths, or code fences in spoken text. Open with a short sentence of under ten words. Put a blank line after every sentence, so each one is its own paragraph: T3 releases your text at blank lines, and speech starts with the first one.`,
       `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, t3_thread_list, t3_project_list). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
       `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
       ch.systemInstructions ? `Channel note: ${ch.systemInstructions}` : "",

@@ -264,19 +264,21 @@ function isLikelyIncompleteUtterance(transcript: string): boolean {
   return false;
 }
 
-function computeSilenceTimeoutMs(transcript: string, isFinal: boolean): number {
+function computeSilenceTimeoutMs(transcript: string, _isFinal: boolean): number {
   const trimmed = transcript.trim();
-  if (!trimmed) return 1050;
+  if (!trimmed) return 2200;
+
+  const normalized = trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase();
+  if (STANDALONE_SHORT_UTTERANCES.has(normalized)) {
+    return 1250;
+  }
 
   if (isLikelyIncompleteUtterance(trimmed)) {
-    return 1800;
+    return 3000;
   }
 
-  if (isFinal && /[.?!]$/.test(trimmed)) {
-    return 850;
-  }
-
-  return 1000;
+  // Give plenty of natural breathing room between clauses (iOS Safari also auto-inserts periods mid-thought)
+  return 2200;
 }
 
 const isIOS =
@@ -350,6 +352,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const transcriptRef = useRef("");
   const committedPrefixRef = useRef("");
   const incompleteResumesRef = useRef(0);
+  const lastSpeechAtRef = useRef(0);
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const emptyRestartsRef = useRef(0);
@@ -503,6 +506,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       transcriptRef.current = "";
       committedPrefixRef.current = "";
       incompleteResumesRef.current = 0;
+      lastSpeechAtRef.current = 0;
       emptyRestartsRef.current = 0;
       setSpokenCaption("");
       setError(null);
@@ -659,6 +663,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         transcriptRef.current = "";
         committedPrefixRef.current = "";
         incompleteResumesRef.current = 0;
+        lastSpeechAtRef.current = 0;
         setError(null);
         setPhase("listening");
         if (playChime) sharedVoicePlayer.playEarcon("listen");
@@ -687,6 +692,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         const prefix = committedPrefixRef.current.trim();
         const combined = prefix ? `${prefix} ${sessionText}` : sessionText;
         hadSpeech = true;
+        lastSpeechAtRef.current = Date.now();
         emptyRestartsRef.current = 0;
         transcriptRef.current = combined;
 
@@ -728,28 +734,50 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         if (!openRef.current || phaseRef.current !== "listening") return;
         const pending = transcriptRef.current.trim();
         if (pending && (hadSpeech || committedPrefixRef.current)) {
-          // On iOS Safari (continuous=false), recognition often ends early after a brief mid-thought pause
-          // on a 1-3 word fragment like "There's still". Seamlessly keep listening once while the
-          // extended silence timer runs, so the user can finish their sentence without getting clipped.
-          if (
-            autoListenRef.current &&
-            isLikelyIncompleteUtterance(pending) &&
-            incompleteResumesRef.current < 1
-          ) {
+          // In Tap-to-talk mode (hands-free off), never auto-send on browser onend — keep listening until orb tap
+          if (!autoListenRef.current) {
+            committedPrefixRef.current = pending;
+            restartTimerRef.current = window.setTimeout(() => {
+              if (openRef.current && phaseRef.current === "listening") {
+                startListening(false, true);
+              }
+            }, 90);
+            return;
+          }
+
+          // If this resumed burst captured NO new speech, don't keep extending the timer forever —
+          // let the existing silence timer fire (or submit now if it already elapsed).
+          if (!hadSpeech && committedPrefixRef.current) {
+            if (silenceTimerRef.current === null) {
+              void submitSpokenText(pending);
+            }
+            return;
+          }
+
+          // On iOS Safari (continuous=false), the browser ends recognition after a brief ~1s breath pause
+          // even in the middle of a multi-clause thought. Keep the silence grace window running and
+          // silently reopen the mic (up to 5 pauses per turn) so the user can finish naturally.
+          if (incompleteResumesRef.current < 5) {
             committedPrefixRef.current = pending;
             incompleteResumesRef.current += 1;
+            const targetMs = computeSilenceTimeoutMs(pending, false);
+            const elapsed = lastSpeechAtRef.current ? Date.now() - lastSpeechAtRef.current : 0;
+            const floorMs = isLikelyIncompleteUtterance(pending) ? 1900 : 1400;
+            const remainingMs = Math.max(floorMs, targetMs - elapsed);
+
             if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
             silenceTimerRef.current = window.setTimeout(() => {
               const finalPending = transcriptRef.current.trim();
               if (finalPending && openRef.current && phaseRef.current === "listening") {
                 void submitSpokenText(finalPending);
               }
-            }, 1350);
+            }, remainingMs);
+
             restartTimerRef.current = window.setTimeout(() => {
               if (openRef.current && phaseRef.current === "listening") {
                 startListening(false, true);
               }
-            }, 100);
+            }, 80);
             return;
           }
 

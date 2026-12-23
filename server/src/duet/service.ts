@@ -687,32 +687,31 @@ export class DuetService {
 
     for (const cap of pool) {
       const primaryInstanceBonus = cap.instanceId === cap.provider ? 15 : 0;
+      const nativeClaudeBonus = cap.provider === "claudeAgent" ? 30 : 0;
       for (const modelDef of cap.models) {
         const slug = modelDef.slug.toLowerCase();
         const name = (modelDef.name || "").toLowerCase();
         let score = 100;
 
-        if (slug.includes("haiku")) {
-          if (slug.includes("5-5") || slug.includes("5.5")) score = 1060;
-          else if (slug.includes("4-5") || slug.includes("4.5")) score = 1030;
-          else score = 1000;
-        } else if (slug.includes("flash-lite") || slug.includes("flash_lite") || name.includes("flash lite")) {
-          score = 930;
-        } else if (slug.includes("flash") || name.includes("flash")) {
-          score = 910;
-        } else if (slug.includes("nano") || name.includes("nano")) {
-          score = 880;
-        } else if (slug.includes("mini") || name.includes("mini")) {
-          score = 860;
-        } else if (slug.includes("hydrogen") || slug.includes("helium") || slug.includes("lite") || slug.includes("fast")) {
-          score = 720;
+        if (slug.includes("opus")) {
+          if (slug.includes("5-5") || slug.includes("5.5")) score = 1100;
+          else if (slug.includes("5-6") || slug.includes("5.6")) score = 1080;
+          else score = 1040;
         } else if (slug.includes("sonnet")) {
-          score = 520;
-        } else if (slug.includes("opus") || slug.includes("pro") || slug.includes("xhigh")) {
-          score = 200;
+          if (slug.includes("5-6") || slug.includes("5.6")) score = 960;
+          else if (slug.includes("5-5") || slug.includes("5.5")) score = 940;
+          else score = 900;
+        } else if (slug.includes("neon") || slug.includes("astra")) {
+          score = 840;
+        } else if (slug.includes("flash") || name.includes("flash")) {
+          score = 720;
+        } else if (slug.includes("haiku")) {
+          score = 600;
+        } else if (slug.includes("mini") || slug.includes("nano")) {
+          score = 550;
         }
 
-        score += primaryInstanceBonus;
+        score += primaryInstanceBonus + (slug.includes("claude") ? nativeClaudeBonus : 0);
 
         if (!best || score > best.score) {
           best = {
@@ -960,9 +959,8 @@ export class DuetService {
     );
 
     const projectLines = this.projects
-      .slice(0, 8)
-      .map((p) => `${p.title} (${p.id})`)
-      .join(", ");
+      .slice(0, 10)
+      .map((p) => `- ${p.title} (id: ${p.id}, root: ${p.workspaceRoot})`);
 
     const memoryLines = state.memories
       .slice(0, 6)
@@ -985,13 +983,14 @@ export class DuetService {
 
     return [
       `[JOSHETTE LIVE VOICE MODE]`,
-      `You are Joshette, the user's warm, sharp AI chief of staff on a live voice call.`,
+      `You are Joshette (running inside the Joshette for T3 web/mobile app, whose own codebase lives in the claude-duet-replica project), the user's warm, sharp AI chief of staff on a live voice call.`,
+      `User speech comes from phone dictation, so naturally infer minor homophones (e.g. "Joshette" heard as "Josh at"/"Josette"/"Josh", "Claude Duet" heard as "Claudet"/"Claudette") without getting derailed.`,
       `Reply immediately in 1-3 crisp, natural spoken sentences of plain English (unless asked for detail).`,
       `No markdown, bullets, tables, raw paths, or code blocks in spoken text.`,
-      `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, t3_thread_list, t3_project_list, etc.), but ONLY invoke them if the user specifically asks to inspect, launch, or steer a session.`,
+      `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, t3_thread_list, t3_project_list, etc.). Use them whenever the user asks you to inspect, build, launch, or steer work in a project or session.`,
       `Channel: ${channel.id === "everything" ? "Main" : `#${channel.name}`}${channel.linkedProjectId ? ` (project ${channel.linkedProjectId})` : ""}`,
       channel.systemInstructions ? `Channel note: ${channel.systemInstructions}` : "",
-      projectLines ? `Projects: ${projectLines}` : "",
+      projectLines.length > 0 ? `Projects:\n${projectLines.join("\n")}` : "",
       threadLines.length > 0 ? `Active/Recent Sessions:\n${threadLines.join("\n")}` : "",
       memoryLines.length > 0 ? `Memory:\n${memoryLines.join("\n")}` : "",
       activeRules.length > 0 ? `Rules:\n${activeRules.join("\n")}` : "",

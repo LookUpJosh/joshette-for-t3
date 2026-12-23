@@ -1,23 +1,7 @@
-/**
- * Full-duplex echo-cancelled barge-in engine for Live Voice Mode.
- *
- * Combines two complementary layers so barge-in works cleanly on BOTH iPhone Safari and Desktop:
- * 1. Echo-cancelled acoustic double-talk VAD (`BargeInVadDetector` + `EchoCancelledBargeInMonitor`):
- *    - Requests `getUserMedia` with hardware `echoCancellation: true`, `noiseSuppression: true`,
- *      and `autoGainControl: true`.
- *    - Attaches to the already-unlocked Web Audio `AudioContext` (avoiding iOS Safari async
- *      suspended-context deadlocks) with a human-speech bandpass filter (260 Hz – 3400 Hz)
- *      and a zero-gain sink to `ctx.destination` (preventing iOS WebKit graph stalls).
- *    - Tracks the live TTS output envelope (with room-reverb decay), an adaptive ambient noise
- *      floor, and an onset echo-bleed calibration window (~380 ms on iOS) so Joshette's own
- *      voice does not false-trigger barge-in.
- *    - Requires sustained voice energy (~300 ms on iOS / ~240 ms on desktop) before interrupting.
- * 2. Transcript self-echo rejection (`evaluateTranscriptBargeIn` / `stripEchoFromTranscript`):
- *    - On desktop browsers where concurrent `SpeechRecognition` is supported alongside Web Audio,
- *      filters out echoed words from Joshette's recently spoken sentences and immediately detects
- *      genuine user speech or interrupt keywords ("wait", "stop", "actually", "hold on", etc.).
- */
+import { EchoPath, hopFor, SpectralTalkDetector, type ReferenceAt } from "./echoModel";
 
+// Use platform echo cancellation plus a playback-relative detector. Desktop
+// speech recognition also rejects transcripts that match recently spoken text.
 /**
  * iOS 27.0/27.1 crackles ALL page audio, on every playback path, while an echo-cancelled mic
  * track is live (https://bugs.webkit.org/show_bug.cgi?id=326286, reported fixed in 27.2).
@@ -33,6 +17,7 @@ export function micCracklesPlayback(userAgent: string, isIOS: boolean): boolean 
   const major = Number(match[1]);
   const minor = Number(match[2]);
   if (major === 27) return minor < 2;
+  if (major === 26) return minor >= 2;
   return !safari && major === 18 && minor >= 6;
 }
 
@@ -72,17 +57,21 @@ export class BargeInVadDetector {
   private startedAtMs: number | null = null;
   private lastFrameMs: number | null = null;
   private ttsEnvelope = 0;
+  private readonly reference: Array<{ at: number; rms: number; mic: number }> = [];
+  private echoFit: { lag: number; scale: number } | null = null;
+  private lastFit = 0;
   private noiseFloor = 0.004;
   private effectiveEchoRatio: number;
   private speechMs = 0;
   private triggered = false;
+  private heardOutput = false;
 
   constructor(opts: BargeInVadOptions = {}) {
     const isIOS = Boolean(opts.isIOS);
-    this.graceMs = opts.graceMs ?? (isIOS ? 400 : 280);
-    this.requiredSpeechMs = opts.requiredSpeechMs ?? (isIOS ? 240 : 200);
-    this.minSpeechRms = opts.minSpeechRms ?? (isIOS ? 0.016 : 0.014);
-    this.baseEchoBleedRatio = opts.echoBleedRatio ?? (isIOS ? 0.28 : 0.2);
+    this.graceMs = opts.graceMs ?? (isIOS ? 240 : 200);
+    this.requiredSpeechMs = opts.requiredSpeechMs ?? 140;
+    this.minSpeechRms = opts.minSpeechRms ?? 0.009;
+    this.baseEchoBleedRatio = opts.echoBleedRatio ?? 0.16;
     this.effectiveEchoRatio = this.baseEchoBleedRatio;
   }
 
@@ -90,14 +79,47 @@ export class BargeInVadDetector {
     this.startedAtMs = null;
     this.lastFrameMs = null;
     this.ttsEnvelope = 0;
+    this.reference.length = 0;
+    this.echoFit = null;
+    this.lastFit = 0;
     this.noiseFloor = 0.004;
     this.effectiveEchoRatio = this.baseEchoBleedRatio;
     this.speechMs = 0;
     this.triggered = false;
+    this.heardOutput = false;
   }
 
   getSpeechProgress(): number {
     return Math.min(1, this.speechMs / Math.max(1, this.requiredSpeechMs));
+  }
+
+  // Estimate the acoustic delay from recent envelopes, never from raw audio.
+  // Use the fit only for a strong correlation and freeze during speech.
+  private fitEcho() {
+    let best = 0.72;
+    this.echoFit = null;
+    const frames = this.reference;
+    for (let lag = 0; lag <= 12 && lag + 16 <= frames.length; lag++) {
+      let x = 0, y = 0, xx = 0, xy = 0, yy = 0;
+      const n = frames.length - lag;
+      for (let i = 0; i < n; i++) {
+        const a = frames[i].rms;
+        const b = frames[i + lag].mic;
+        x += a;
+        y += b;
+        xx += a * a;
+        xy += a * b;
+        yy += b * b;
+      }
+      const variance = xx - x * x / n;
+      const covariance = xy - x * y / n;
+      if (variance < 0.0002 * n || covariance <= 0) continue;
+      const correlation = covariance / Math.sqrt(variance * (yy - y * y / n));
+      if (correlation > best) {
+        best = correlation;
+        this.echoFit = { lag, scale: Math.min(0.5, covariance / variance) };
+      }
+    }
   }
 
   processFrame({ micRms, ttsRms, nowMs }: VadFrameInput): VadFrameResult {
@@ -110,34 +132,57 @@ export class BargeInVadDetector {
     const dt = Math.max(0, Math.min(80, rawDt));
     this.lastFrameMs = nowMs;
 
-    // Track TTS output with a ~200 ms exponential decay envelope to cover acoustic room echo delay
-    const decay = Math.exp(-dt / 200);
-    this.ttsEnvelope = Math.max(ttsRms, this.ttsEnvelope * decay);
-
-    const inGrace = nowMs - this.startedAtMs < this.graceMs;
-
-    // Noise floor follows the quietest recent mic level: drops fast, creeps up slowly, so the gaps
-    // between syllables (user's or Zeus's) keep it honest even while TTS is playing.
-    this.noiseFloor =
-      micRms < this.noiseFloor
-        ? Math.max(0.002, this.noiseFloor * 0.8 + micRms * 0.2)
-        : Math.min(0.045, this.noiseFloor * (1 + dt / 1200));
-
-    // Learn how much TTS actually leaks into the mic after echo cancellation, instead of assuming the
-    // worst case (which made ordinary talk-over inaudible to the detector). Frozen once speech starts
-    // accumulating so the user's own voice is never learned as echo.
-    if (this.ttsEnvelope > 0.05 && this.speechMs < 60) {
-      const target = Math.min(0.5, Math.max(0.04, (micRms / this.ttsEnvelope) * 1.6));
-      const tau = target > this.effectiveEchoRatio ? 60 : 500;
-      this.effectiveEchoRatio += (target - this.effectiveEchoRatio) * (1 - Math.exp(-dt / tau));
+    // Speaker-to-mic delay varies with the phone route. Hold the recent
+    // playback peaks across that delay, then decay through room reflections.
+    this.reference.push({ at: nowMs, rms: ttsRms, mic: micRms });
+    while (this.reference.length > 80 || this.reference[0].at < nowMs - 900) this.reference.shift();
+    this.ttsEnvelope *= Math.exp(-dt / 95);
+    for (const frame of this.reference) {
+      if (frame.at >= nowMs - 160) this.ttsEnvelope = Math.max(this.ttsEnvelope, frame.rms);
+    }
+    if (this.speechMs === 0 && nowMs - this.lastFit >= 100) {
+      this.lastFit = nowMs;
+      this.fitEcho();
     }
 
-    const noiseThreshold = this.noiseFloor * 2.5 + 0.006;
-    const echoThreshold =
-      this.ttsEnvelope >= 0.02 ? this.ttsEnvelope * this.effectiveEchoRatio + 0.008 : 0;
-    const threshold = Math.max(this.minSpeechRms, noiseThreshold, echoThreshold);
+    // A native reply can spend seconds fetching while the mic is already open.
+    // Calibrate at actual loudspeaker onset, once per reply.
+    if (!this.heardOutput && ttsRms >= 0.02) {
+      this.heardOutput = true;
+      if (!this.speechMs) this.startedAtMs = nowMs;
+    }
+    const inGrace = nowMs - this.startedAtMs < this.graceMs;
 
+    // Decide against the previous baseline. Updating the echo ratio first can
+    // absorb a new voice in 60 ms, before it ever reaches the hold time.
+    const noiseThreshold = this.noiseFloor * 2.2 + 0.003;
+    const fit = this.echoFit;
+    const reference = fit && this.reference.at(-1 - fit.lag);
+    const echoThreshold = fit && reference
+      ? reference.rms * fit.scale * 1.18 + 0.005
+      : this.ttsEnvelope >= 0.02 ? this.ttsEnvelope * this.effectiveEchoRatio + 0.004 : 0;
+    const threshold = Math.max(this.minSpeechRms, noiseThreshold, echoThreshold);
     const isSpeechFrame = !inGrace && micRms > threshold;
+
+    if (!isSpeechFrame && this.speechMs === 0) {
+      // Avoid learning sustained playback as room noise.
+      if (this.ttsEnvelope < 0.02 || micRms < this.noiseFloor) {
+        this.noiseFloor =
+          micRms < this.noiseFloor
+            ? Math.max(0.002, this.noiseFloor * 0.8 + micRms * 0.2)
+            : Math.min(0.045, this.noiseFloor * (1 + dt / 1200));
+      }
+
+      // Learn how much TTS actually leaks into the mic after echo cancellation, instead of assuming the
+      // worst case (which made ordinary talk-over inaudible to the detector). Frozen once speech starts
+      // accumulating so the user's own voice is never learned as echo.
+      if (this.ttsEnvelope > 0.05) {
+        const target = Math.min(0.5, Math.max(0.02, (micRms / this.ttsEnvelope) * 1.6));
+        const tau = target > this.effectiveEchoRatio ? 50 : 350;
+        this.effectiveEchoRatio += (target - this.effectiveEchoRatio) * (1 - Math.exp(-dt / tau));
+      }
+    }
+
     // Decay slower than accumulation: speech has gaps between syllables, clicks and taps don't add up
     this.speechMs = isSpeechFrame ? this.speechMs + dt : Math.max(0, this.speechMs - dt * 0.6);
 
@@ -181,7 +226,9 @@ const BARGE_IN_KEYWORDS = new Set([
   "nah",
   "hang",
   "excuse",
-  "joshette",
+  "zeus",
+  "seuss",
+  "zues",
   "hey",
   "sorry",
 ]);
@@ -342,7 +389,8 @@ export async function requestEchoCancelledMicStream(): Promise<MediaStream> {
         channelCount: 1,
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotAllowedError") throw error;
     try {
       return await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true },
@@ -353,13 +401,48 @@ export async function requestEchoCancelledMicStream(): Promise<MediaStream> {
   }
 }
 
+// Never silently switch talk-over to an unprocessed track: the loudspeaker
+// could then interrupt its own reply. Some browsers omit the settings field.
+export async function requestPlaybackMic(softwareEcho = false, deviceId?: string): Promise<MediaStream> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    // Use stable capture gain for the level detector. The optional WebKit
+    // workaround keeps the delayed echo model but bypasses OS voice processing.
+    audio: {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      echoCancellation: softwareEcho ? { exact: false } : true,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 1,
+    },
+  });
+  const track = stream.getAudioTracks()[0];
+  const actual = track?.getSettings?.().echoCancellation;
+  if (!track || (softwareEcho ? actual !== false : actual === false)) {
+    for (const item of stream.getTracks()) item.stop();
+    throw new Error("Echo cancellation unavailable.");
+  }
+  return stream;
+}
+
+export interface EchoReference {
+  path: EchoPath;
+  at: ReferenceAt;
+  settling: (time: number) => boolean;
+}
+
 export interface EchoCancelledMonitorCallbacks {
+  /** Required with the software echo filter: what Zeus is playing, on the audio context's clock. */
+  getEchoReference?: () => EchoReference;
   getAudioContext: () => AudioContext | null;
   ensureContextRunning: () => void;
   getTtsLevel: () => number;
-  onBargeIn: (info: { micRms: number; ttsRms: number }) => void;
+  onBargeIn: (info: { micRms: number; ttsRms: number; detail?: string }) => void;
+  onCaptureEnded?: () => void;
+  onFirstFrame?: () => void;
   onSpeechHint?: (elevated: boolean) => void;
 }
+
+const meterModules = new WeakMap<AudioContext, Promise<void>>();
 
 export class EchoCancelledBargeInMonitor {
   private readonly detector: BargeInVadDetector;
@@ -370,11 +453,30 @@ export class EchoCancelledBargeInMonitor {
   private analyserNode: AnalyserNode | null = null;
   private zeroGainNode: GainNode | null = null;
   private rafId: number | null = null;
+  private processor: AudioWorkletNode | null = null;
+  private lastLevel = 0;
+  private lastFrameAt = 0;
+  private watchdog: ReturnType<typeof setInterval> | null = null;
+  private captureInfo = "Opening mic";
+  private readonly softwareEcho: boolean;
+  private readonly deviceId?: string;
+  private spectral: SpectralTalkDetector | null = null;
+
+  /** What the software filter saw in a reply nobody interrupted. */
+  summary() { return this.spectral?.summary() ?? ""; }
+
+  diagnostics() {
+    return this.captureInfo +
+      (this.processor ? " / audio frames" : " / analyser") +
+      " / " + Math.round(20 * Math.log10(Math.max(0.00001, this.lastLevel))) + " dBFS";
+  }
   private runId = 0;
   private active = false;
   private elevated = false;
 
-  constructor(opts: BargeInVadOptions = {}) {
+  constructor(opts: BargeInVadOptions & { softwareEcho?: boolean; deviceId?: string } = {}) {
+    this.softwareEcho = !!opts.softwareEcho;
+    this.deviceId = opts.deviceId;
     this.detector = new BargeInVadDetector(opts);
   }
 
@@ -394,7 +496,7 @@ export class EchoCancelledBargeInMonitor {
 
     let stream: MediaStream;
     try {
-      stream = await requestEchoCancelledMicStream();
+      stream = await requestPlaybackMic(this.softwareEcho, this.deviceId);
     } catch {
       return false;
     }
@@ -440,6 +542,10 @@ export class EchoCancelledBargeInMonitor {
       analyser.connect(zeroGain);
       zeroGain.connect(ctx.destination);
 
+      const settings = stream.getAudioTracks()[0].getSettings?.();
+      const echo = this.softwareEcho ? "software echo" : settings?.echoCancellation ? "AEC on" : "AEC requested";
+      const agc = settings?.autoGainControl;
+      this.captureInfo = echo + " / mic AGC " + (agc == null ? "unknown" : agc ? "on" : "off");
       this.stream = stream;
       this.sourceNode = source;
       this.highpassNode = highpass;
@@ -447,7 +553,116 @@ export class EchoCancelledBargeInMonitor {
       this.analyserNode = analyser;
       this.zeroGainNode = zeroGain;
       this.active = true;
+      for (const track of stream.getAudioTracks()) {
+        track.addEventListener("ended", () => {
+          if (!this.active || this.runId !== myRunId) return;
+          this.stop();
+          cb.onCaptureEnded?.();
+        }, { once: true });
+      }
 
+      this.lastFrameAt = performance.now();
+      if (ctx.audioWorklet) {
+        this.watchdog = setInterval(() => {
+          if (!this.active || this.runId !== myRunId) return;
+          if (ctx.state !== "running") cb.ensureContextRunning();
+          if (performance.now() - this.lastFrameAt > 2000) {
+            this.stop();
+            cb.onCaptureEnded?.();
+          }
+        }, 750);
+      }
+
+      let first = true;
+      const processLevel = (micRms: number, nowMs: number) => {
+        if (!this.active || this.runId !== myRunId) return;
+        this.lastFrameAt = performance.now();
+        if (first) { first = false; cb.onFirstFrame?.(); }
+        this.lastLevel = micRms;
+        const ttsRms = cb.getTtsLevel();
+        const res = this.detector.processFrame({
+          micRms,
+          ttsRms,
+          nowMs,
+        });
+
+        const nextElevated = res.speechMs >= 70;
+        if (nextElevated !== this.elevated) {
+          this.elevated = nextElevated;
+          cb.onSpeechHint?.(nextElevated);
+        }
+
+        if (res.triggered) {
+          this.stop();
+          cb.onBargeIn({ micRms, ttsRms });
+          return;
+        }
+
+      };
+
+      // Prefer consecutive audio frames over display refresh. A busy React
+      // render or a slow animation frame must not discard short utterances.
+      if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+        try {
+          let module = meterModules.get(ctx);
+          if (!module) {
+            module = ctx.audioWorklet.addModule("/voice-meter.js?v=10");
+            meterModules.set(ctx, module);
+            module.catch(() => meterModules.delete(ctx));
+          }
+          await module;
+          if (!this.active || this.runId !== myRunId) return false;
+          const reference = this.softwareEcho ? cb.getEchoReference?.() : undefined;
+          const hop = hopFor(ctx.sampleRate);
+          const meter = new AudioWorkletNode(ctx, "zeus-voice-meter", { processorOptions: { hop: reference ? hop : 0 } });
+          this.processor = meter;
+          lowpass.disconnect(analyser);
+          analyser.disconnect();
+          if (reference) {
+            // Without platform echo cancellation, loudness cannot separate the user from Zeus.
+            const detector = this.spectral = new SpectralTalkDetector(reference.path);
+            const window = new Float32Array(hop * 2);
+            meter.port.onmessage = ({ data }) => {
+              if (!this.active || this.runId !== myRunId) return;
+              this.lastFrameAt = performance.now();
+              if (first) { first = false; cb.onFirstFrame?.(); }
+              const block = data.block as Float32Array;
+              window.copyWithin(0, hop);
+              window.set(block, hop);
+              let energy = 0;
+              for (let i = 0; i < hop; i++) energy += block[i] * block[i];
+              this.lastLevel = Math.sqrt(energy / hop);
+              const result = detector.process(window, ctx.sampleRate, data.time, reference.at, reference.settling(data.time));
+              this.elevated = result.speechMs >= 70;
+              if (!result.triggered) return;
+              this.spectral = null;
+              const { lag, gain, heard } = reference.path;
+              const detail = `lag ${lag ?? "none"} / echo ${Math.round(gain.reduce((a, b) => a + b, 0) / gain.length)} dB / ` +
+                `heard ${heard} / bands ${result.excessBands}`;
+              const micRms = this.lastLevel;
+              this.stop();
+              cb.onBargeIn({ micRms, ttsRms: cb.getTtsLevel(), detail });
+            };
+            highpass.disconnect();
+            source.disconnect();
+            source.connect(meter);
+            meter.connect(zeroGain);
+            return true;
+          }
+          meter.port.onmessage = ({ data }) => processLevel(data.rms, data.ms);
+          lowpass.connect(meter);
+          meter.connect(zeroGain);
+          return true;
+        } catch {
+          if (!this.active || this.runId !== myRunId) return false;
+          // Older WebKit and restricted contexts can still use the analyser.
+        }
+      }
+      if (this.softwareEcho) {
+        // The loudness detector hears unprocessed echo as the user and would cut replies short.
+        this.stop();
+        return false;
+      }
       const samples = new Float32Array(analyser.fftSize);
       const byteSamples = new Uint8Array(analyser.fftSize);
       const hasFloatTimeDomain = typeof analyser.getFloatTimeDomainData === "function";
@@ -470,28 +685,9 @@ export class EchoCancelledBargeInMonitor {
           }
         }
         const micRms = Math.sqrt(sumSq / samples.length);
-        const ttsRms = cb.getTtsLevel();
-        const res = this.detector.processFrame({
-          micRms,
-          ttsRms,
-          nowMs: performance.now(),
-        });
-
-        const nextElevated = res.speechMs >= 70;
-        if (nextElevated !== this.elevated) {
-          this.elevated = nextElevated;
-          cb.onSpeechHint?.(nextElevated);
-        }
-
-        if (res.triggered) {
-          this.stop();
-          cb.onBargeIn({ micRms, ttsRms });
-          return;
-        }
-
-        this.rafId = requestAnimationFrame(tick);
+        processLevel(micRms, performance.now());
+        if (this.active && this.runId === myRunId) this.rafId = requestAnimationFrame(tick);
       };
-
       this.rafId = requestAnimationFrame(tick);
       return true;
     } catch {
@@ -511,6 +707,15 @@ export class EchoCancelledBargeInMonitor {
       this.rafId = null;
     }
 
+    if (this.watchdog !== null) clearInterval(this.watchdog);
+    this.watchdog = null;
+    if (this.processor) {
+      this.processor.port.postMessage("stop");
+      this.processor.port.onmessage = null;
+      this.processor.port.close();
+      this.processor.disconnect();
+      this.processor = null;
+    }
     for (const node of [
       this.sourceNode,
       this.highpassNode,

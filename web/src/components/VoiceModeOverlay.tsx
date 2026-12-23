@@ -1,13 +1,13 @@
+import { ListeningTest } from "./ListeningTest";
+import { SpeakerTest } from "./SpeakerTest";
+import { DEFAULT_PAUSE_MS, PAUSE_CHOICES, remainingAfterReopen, saidMore, silenceFor, type Phrase } from "../turnPause";
+import { accessoryBypassed, hardwareRate, hintDuplex, isIOSDevice, loadOutputMode, loadVoiceToggle, saveOutputMode, saveVoiceToggle } from "../voiceOutput";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
-  Captions,
-  CaptionsOff,
   Check,
-  Loader2,
   Mic,
   MicOff,
-  PhoneOff,
-  SlidersHorizontal,
   Square,
   Volume2,
   X,
@@ -27,25 +27,31 @@ import {
   requestEchoCancelledMicStream,
   stripEchoFromTranscript,
 } from "../bargeIn";
-import { sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
+import { nativePreferred, sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
 import { DEFAULT_VOICE_ID, VOICE_OPTIONS, type VoiceOption } from "../voices";
-import { DuetEmblem } from "./DuetEmblem";
+import { CallIndicator, type CallStage } from "./CallIndicator";
 
-const BARGE_IN_STORAGE_KEY = "joshette.voice.bargeIn";
-/** Separate opt-in, so an "on" saved before the iOS 27 crackle bug doesn't re-enable it. */
+const BARGE_IN_STORAGE_KEY = "zeus.voice.bargeIn";
+const LEGACY_BARGE_IN_STORAGE_KEY = "joshette.voice.bargeIn";
+/** Preserve the device-specific preference from earlier iOS builds. */
 const BARGE_IN_CRACKLE_OPT_IN_KEY = "zeus.voice.bargeIn.allowCrackle";
 
 function loadBargeInPreference(): boolean {
   if (typeof window === "undefined") return true;
   if (MIC_CRACKLES_PLAYBACK) {
     try {
-      return window.localStorage.getItem(BARGE_IN_CRACKLE_OPT_IN_KEY) === "true";
+      const saved = window.localStorage.getItem(BARGE_IN_CRACKLE_OPT_IN_KEY)
+        ?? window.localStorage.getItem(BARGE_IN_STORAGE_KEY)
+        ?? window.localStorage.getItem(LEGACY_BARGE_IN_STORAGE_KEY);
+      return saved !== "false";
     } catch {
-      return false;
+      return true;
     }
   }
   try {
-    const raw = window.localStorage.getItem(BARGE_IN_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(BARGE_IN_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_BARGE_IN_STORAGE_KEY);
     if (raw === "false") return false;
   } catch {
     // ignore storage errors
@@ -64,6 +70,15 @@ type VoicePhase =
 
 interface Props {
   open: boolean;
+  /** Places in the chat for the indicator and the call buttons. Null while another view is showing. */
+  indicatorSlot: HTMLElement | null;
+  controlsSlot: HTMLElement | null;
+  /** Place in the top bar for a small version of both, used while another view is showing. */
+  miniSlot: HTMLElement | null;
+  settingsOpen: boolean;
+  onSettingsOpenChange: (open: boolean) => void;
+  /** Filled while the call is open: sends typed text as the user's turn. */
+  sendRef: React.MutableRefObject<((text: string) => Promise<void>) | null>;
   channel: DuetChannel;
   messages: DuetMessage[];
   settings: DuetSettings;
@@ -72,6 +87,7 @@ interface Props {
   capabilities?: T3ProviderCapability[];
   connected: boolean;
   onClose: () => void;
+  onSnapshot: (snapshot: DuetWorkspaceSnapshot) => void;
   onSendVoice: (text: string) => Promise<void>;
   onInterrupt: (silent?: boolean) => Promise<void>;
   onUpdateSettings: (patch: Partial<DuetSettings>) => Promise<void>;
@@ -243,9 +259,10 @@ const STANDALONE_SHORT_UTTERANCES = new Set([
   "keep going",
   "repeat that",
   "say again",
-  "hey joshette",
-  "hi joshette",
-  "hello joshette",
+  "hey zeus",
+  "hi zeus",
+  "hello zeus",
+  "zeus",
   "morning",
   "good morning",
 ]);
@@ -276,55 +293,65 @@ function isLikelyIncompleteUtterance(transcript: string): boolean {
   return false;
 }
 
-function computeSilenceTimeoutMs(transcript: string, _isFinal: boolean): number {
+function phraseKind(transcript: string): Phrase {
   const trimmed = transcript.trim();
-  if (!trimmed) return 2200;
-
-  const normalized = trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase();
-  if (STANDALONE_SHORT_UTTERANCES.has(normalized)) {
-    return 1250;
-  }
-
-  if (isLikelyIncompleteUtterance(trimmed)) {
-    return 3000;
-  }
-
-  // Give plenty of natural breathing room between clauses (iOS Safari also auto-inserts periods mid-thought)
-  return 2200;
+  if (!trimmed) return "empty";
+  if (STANDALONE_SHORT_UTTERANCES.has(trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase())) return "standalone";
+  return isLikelyIncompleteUtterance(trimmed) ? "unfinished" : "finished";
 }
 
-const isIOS =
-  typeof navigator !== "undefined" &&
-  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+const isIOS = isIOSDevice();
+const EARLY_MIC_DELAY_MS = 250;
+/** Time for iOS to leave the call route after the mic closes. */
+const ROUTE_SETTLE_MS = 600;
+/** Longest wait for a car to pick up its hands-free link once its own mic is open. */
+const CAR_LINK_MS = 2500;
 
 const MIC_CRACKLES_PLAYBACK =
   typeof navigator !== "undefined" && micCracklesPlayback(navigator.userAgent, isIOS);
 
 export const VoiceModeOverlay: React.FC<Props> = ({
   open,
+  indicatorSlot,
+  controlsSlot,
+  miniSlot,
+  settingsOpen: voicePickerOpen,
+  onSettingsOpenChange: setVoicePickerOpen,
+  sendRef,
   channel,
   messages,
   settings,
+  coordinatorBusy,
   voiceCoordinator,
   capabilities = [],
   connected,
   onClose,
+  onSnapshot,
   onSendVoice,
   onInterrupt,
   onUpdateSettings,
   onSelectVoiceModel,
 }) => {
   const [phase, setPhase] = useState<VoicePhase>("muted");
-  const [spokenCaption, setSpokenCaption] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // Captions are strictly opt-in and off by default; user's own transcript is never displayed
-  const [showCaptions, setShowCaptions] = useState(false);
-  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const [nativeMode, setNativeMode] = useState(nativePreferred);
+  const [softwareEcho, setSoftwareEcho] = useState(() => loadVoiceToggle("softwareEcho"));
+  const [earlyMic, setEarlyMic] = useState(() => loadVoiceToggle("earlyMic"));
+  const [outputMode, setOutputMode] = useState(loadOutputMode);
+  const [routeInfo, setRouteInfo] = useState("");
+  const [audioInfo, setAudioInfo] = useState("");
+  const [testing, setTesting] = useState(false);
+  const talkTestRef = useRef(false);
+  const [talkResult, setTalkResult] = useState("");
+  const [longTest, setLongTest] = useState<"on" | "off" | null>(null);
   const [voices, setVoices] = useState<VoiceOption[]>(VOICE_OPTIONS);
   const [whisperAvailable, setWhisperAvailable] = useState(false);
   const [useWhisperMode, setUseWhisperMode] = useState(false);
+  const [micUnavailable, setMicUnavailable] = useState(false);
   const [bargeInEnabled, setBargeInEnabled] = useState<boolean>(loadBargeInPreference);
+  /** iOS is playing on the phone instead of the connected car while the mic is open, so talk-over rests for this call. */
+  const [inCar, setInCar] = useState(false);
+  const talkOver = bargeInEnabled && !inCar;
   const [audioLevel, setAudioLevel] = useState(0);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [savingVoiceModel, setSavingVoiceModel] = useState(false);
@@ -336,6 +363,9 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const selectedVoiceId = pendingVoiceId ?? settings.voiceId ?? DEFAULT_VOICE_ID;
   const selectedRate = settings.voiceRate ?? 1.04;
   const autoListen = settings.voiceAutoListen ?? true;
+  const pauseMs = settings.voicePauseMs ?? DEFAULT_PAUSE_MS;
+  const pauseMsRef = useRef(pauseMs);
+  pauseMsRef.current = pauseMs;
 
   const selectedVoice = useMemo(
     () => voices.find((v) => v.id === selectedVoiceId) ?? voices[0],
@@ -357,12 +387,19 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   messagesRef.current = messages;
   const phaseRef = useRef<VoicePhase>(phase);
   phaseRef.current = phase;
+  const busyRef = useRef(coordinatorBusy);
+  busyRef.current = coordinatorBusy;
   const openRef = useRef(open);
   openRef.current = open;
   const autoListenRef = useRef(autoListen);
   autoListenRef.current = autoListen;
-  const bargeInEnabledRef = useRef(bargeInEnabled);
-  bargeInEnabledRef.current = bargeInEnabled;
+  sharedVoicePlayer.onEvent = api.voiceEvent;
+  sharedVoicePlayer.trackEcho = softwareEcho && talkOver;
+  // The native player goes to the earpiece while the mic is open, so these replies use the media stream.
+  sharedVoicePlayer.streamToSpeaker = isIOS && softwareEcho && talkOver && outputMode === "speaker";
+  const nativeReplies = nativeMode && !sharedVoicePlayer.streamToSpeaker;
+  const bargeInEnabledRef = useRef(talkOver);
+  bargeInEnabledRef.current = talkOver;
   const useWhisperModeRef = useRef(useWhisperMode);
   useWhisperModeRef.current = useWhisperMode;
   const voiceIdRef = useRef(selectedVoiceId);
@@ -467,11 +504,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   }, [clearIosWatchdog]);
 
   const stopBargeInWatch = useCallback(() => {
+    micLiveRef.current = false;
     if (bargeInRetryTimerRef.current !== null) {
       window.clearTimeout(bargeInRetryTimerRef.current);
       bargeInRetryTimerRef.current = null;
     }
     if (bargeInMonitorRef.current) {
+      const summary = bargeInMonitorRef.current.summary();
+      if (summary) api.voiceEvent("talk-over unused", summary);
       bargeInMonitorRef.current.stop();
       bargeInMonitorRef.current = null;
     }
@@ -547,6 +587,38 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     stopAudioMeter();
   }, [stopBargeInWatch, stopSpeechRecognition, stopAudioMeter]);
 
+  // Warm up the mic in parallel with synthesis. A cached first sentence
+  // otherwise starts before WebKit finishes switching audio routes.
+  const micReadyRef = useRef<(() => void) | null>(null);
+  /** The talk-over mic is open and the output is chosen, so speech can start at once. */
+  const micLiveRef = useRef(false);
+  /** The car's own mic. Opening it makes iOS play through the car over the hands-free link. */
+  const carMicRef = useRef<string | null>(null);
+  const micSwitchUntilRef = useRef(0);
+  const applyOutputRef = useRef<() => Promise<void>>(async () => {});
+  const submittedAtRef = useRef(0);
+  /** When the last word was recognised; 0 for typed or recorded turns. */
+  const speechEndedAtRef = useRef(0);
+  const waitForMicRoute = useCallback(() => {
+    if (!isIOS || !bargeInEnabledRef.current || micLiveRef.current) return undefined;
+    micReadyRef.current?.();
+    return new Promise<void>(resolve => {
+      const finish = () => {
+        window.clearTimeout(timer);
+        if (micReadyRef.current === finish) micReadyRef.current = null;
+        resolve();
+      };
+      // Changing to the car's mic takes longer, and speech must not start on the phone meanwhile.
+      const expire = () => {
+        const left = micSwitchUntilRef.current - performance.now();
+        if (left > 0) timer = window.setTimeout(expire, left);
+        else finish();
+      };
+      let timer = window.setTimeout(expire, 2000);
+      micReadyRef.current = finish;
+    });
+  }, []);
+
   // Sentence-pipelined Web Audio playback with real-time orb reactivity and iOS recovery
   const speakReply = useCallback(
     (replyText: string, onDone: () => void) => {
@@ -557,9 +629,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       currentChunkRef.current = "";
       setError(null);
       setPhase("speaking");
-      setSpokenCaption("");
 
-      void sharedVoicePlayer.speak(replyText, {
+      const play = nativeReplies ? sharedVoicePlayer.speakNative.bind(sharedVoicePlayer) : sharedVoicePlayer.speak.bind(sharedVoicePlayer);
+      void play(replyText, {
+        monitorMic: bargeInEnabledRef.current,
+        routeReady: waitForMicRoute(),
         voiceId: voiceIdRef.current,
         rate: voiceRateRef.current,
         onStart: () => {
@@ -576,7 +650,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           if (chunk.trim()) {
             spokenHistoryRef.current = [...spokenHistoryRef.current.slice(-5), chunk.trim()];
           }
-          setSpokenCaption(chunk);
         },
         onBlocked: () => {
           if (!openRef.current) return;
@@ -594,12 +667,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           if (!openRef.current) return;
           if (phaseRef.current === "tap_to_play" || bargeInTriggeredRef.current) return;
           setAudioLevel(0);
-          setSpokenCaption("");
           onDone();
         },
       });
     },
-    [stopBargeInWatch],
+    [stopBargeInWatch, nativeReplies, waitForMicRoute],
   );
 
   // Submit recognized speech immediately with instant "Thinking" transition + soft earcon
@@ -614,15 +686,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       bargeInEchoPrefixRef.current = "";
       postBargeInGraceRef.current = false;
       incompleteResumesRef.current = 0;
+      speechEndedAtRef.current = lastSpeechAtRef.current ? performance.now() - (Date.now() - lastSpeechAtRef.current) : 0;
       lastSpeechAtRef.current = 0;
       emptyRestartsRef.current = 0;
       iosHangRetriesRef.current = 0;
-      setSpokenCaption("");
       setError(null);
 
       // Immediate visual + subtle audio acknowledgment
       setPhase("thinking");
       sharedVoicePlayer.playEarcon("send");
+      submittedAtRef.current = performance.now();
 
       const lastVoiceAssistant = [...messagesRef.current]
         .reverse()
@@ -748,10 +821,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       let hadSpeech = Boolean(opts.initialTranscript?.trim());
       bargeInEchoPrefixRef.current = opts.echoPrefixToIgnore?.trim() || "";
 
-      const scheduleAutoSubmit = (combined: string, isFinal: boolean) => {
+      const scheduleAutoSubmit = (combined: string) => {
         if (!autoListenRef.current) return;
         if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-        let delayMs = computeSilenceTimeoutMs(combined, isFinal);
+        let delayMs = silenceFor(phraseKind(combined), pauseMsRef.current);
         // Right after a barge-in, give short starter words ("wait", "hold on", "hey") extra room
         // so the user can finish their full interrupting thought without getting cut off.
         if (postBargeInGraceRef.current) {
@@ -767,14 +840,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           if (pending && openRef.current && phaseRef.current === "listening") {
             void submitSpokenText(pending);
           }
-        }, delayMs);
+        }, Math.max(0, delayMs - (Date.now() - lastSpeechAtRef.current)));
       };
 
       if (opts.initialTranscript?.trim()) {
         transcriptRef.current = opts.initialTranscript.trim();
         lastSpeechAtRef.current = Date.now();
         emptyRestartsRef.current = 0;
-        scheduleAutoSubmit(transcriptRef.current, false);
+        scheduleAutoSubmit(transcriptRef.current);
       }
 
       rec.onaudiostart = () => {
@@ -792,12 +865,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         iosHangRetriesRef.current = 0;
         if (!openRef.current || phaseRef.current !== "listening") return;
         let full = "";
-        let lastIsFinal = false;
         for (let i = 0; i < ev.results.length; i++) {
           full += ev.results[i][0].transcript;
-          if (i === ev.results.length - 1) {
-            lastIsFinal = Boolean(ev.results[i].isFinal);
-          }
         }
         let sessionText = full.replace(/\s+/g, " ").trim();
         if (bargeInEchoPrefixRef.current && sessionText) {
@@ -808,7 +877,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         const prefix = committedPrefixRef.current.trim();
         const combined = prefix ? `${prefix} ${sessionText}` : sessionText;
         hadSpeech = true;
-        lastSpeechAtRef.current = Date.now();
+        if (!lastSpeechAtRef.current || saidMore(transcriptRef.current, combined)) lastSpeechAtRef.current = Date.now();
         emptyRestartsRef.current = 0;
         transcriptRef.current = combined;
 
@@ -819,7 +888,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           }, 200);
         }
 
-        scheduleAutoSubmit(combined, lastIsFinal);
+        scheduleAutoSubmit(combined);
       };
 
       rec.onerror = (ev: any) => {
@@ -871,10 +940,9 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             committedPrefixRef.current = pending;
             bargeInEchoPrefixRef.current = "";
             incompleteResumesRef.current += 1;
-            const targetMs = computeSilenceTimeoutMs(pending, false);
+            const targetMs = silenceFor(phraseKind(pending), pauseMsRef.current);
             const elapsed = lastSpeechAtRef.current ? Date.now() - lastSpeechAtRef.current : 0;
-            const floorMs = isLikelyIncompleteUtterance(pending) ? 1900 : 1400;
-            const remainingMs = Math.max(floorMs, targetMs - elapsed);
+            const remainingMs = remainingAfterReopen(targetMs, elapsed);
 
             if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
             silenceTimerRef.current = window.setTimeout(() => {
@@ -942,7 +1010,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     (playChime = true, preserveTranscript = false) => {
       if (!openRef.current) return;
       if (!connected) {
-        setError("Connect Joshette to T3 Code first.");
+        setError("Connect Zeus to T3 Code first.");
         setPhase("muted");
         return;
       }
@@ -1012,7 +1080,15 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         clearIosWatchdog();
         if (preserveTranscript && transcriptRef.current.trim()) {
           // Fallback: if browser refuses silent resume, let the silence timer submit cleanly
+        } else if (isIOS && postBargeInGraceRef.current && iosHangRetriesRef.current === 0) {
+          // WebKit may still be releasing the echo-cancelled track.
+          iosHangRetriesRef.current++;
+          recognitionRef.current = null;
+          restartTimerRef.current = window.setTimeout(() => {
+            if (openRef.current && phaseRef.current === "listening") startListeningRef.current(false, false);
+          }, 300);
         } else {
+          setError("Could not start listening. Tap the circle to retry.");
           setPhase("muted");
         }
       }
@@ -1054,6 +1130,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       // Immediately silence audio playback and cancel any prefetched/queued sentences
       sharedVoicePlayer.stop();
 
+      if (talkTestRef.current) {
+        talkTestRef.current = false;
+        stopBargeInWatch();
+        clearTimers();
+        setAudioLevel(0);
+        setTalkResult("Interruption detected. Playback stopped. Mic muted.");
+        setPhase("muted");
+        return;
+      }
+
       // If desktop already has a live SpeechRecognition capturing the user's speech, adopt it cleanly
       const adoptedRec = !isIOS ? (opts.adoptRec ?? bargeInRecRef.current) : null;
       if (adoptedRec && bargeInRecRef.current === adoptedRec) {
@@ -1070,12 +1156,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       }
 
       setAudioLevel(0);
-      setSpokenCaption("");
       setError(null);
       emptyRestartsRef.current = 0;
       incompleteResumesRef.current = 0;
       committedPrefixRef.current = "";
       transcriptRef.current = opts.initialTranscript?.trim() || "";
+      iosHangRetriesRef.current = 0;
       postBargeInGraceRef.current = true;
 
       if (adoptedRec && !useWhisperModeRef.current) {
@@ -1109,32 +1195,98 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   // Start full-duplex echo-cancelled barge-in watcher while Joshette is speaking
   const startBargeInWatch = useCallback(() => {
     stopBargeInWatch();
-    if (!openRef.current || phaseRef.current !== "speaking") return;
-    if (!bargeInEnabledRef.current || !autoListenRef.current) return;
+    if (!openRef.current || (phaseRef.current !== "speaking" && phaseRef.current !== "thinking")) return;
+    if (!bargeInEnabledRef.current) return;
     bargeInTriggeredRef.current = false;
 
-    // 1. Hardware echo-cancelled acoustic double-talk VAD (works on BOTH iPhone Safari & Desktop)
-    const monitor = new EchoCancelledBargeInMonitor({ isIOS });
+    const monitor = new EchoCancelledBargeInMonitor({ isIOS, softwareEcho, deviceId: carMicRef.current ?? undefined });
     bargeInMonitorRef.current = monitor;
+    setMicUnavailable(false);
+    // Before the first word: close the mic and leave the call route, so iOS plays this like music.
+    const releaseMic = () => {
+      carMicRef.current = null;
+      bargeInEnabledRef.current = false;
+      sharedVoicePlayer.streamToSpeaker = false;
+      setInCar(true);
+      micSwitchUntilRef.current = performance.now() + ROUTE_SETTLE_MS;
+      const ready = micReadyRef.current;
+      stopBargeInWatch();
+      window.setTimeout(() => ready?.(), ROUTE_SETTLE_MS);
+    };
+    const captureFailed = () => {
+      if (bargeInMonitorRef.current === monitor) {
+        if (carMicRef.current) {
+          // The car refused its mic, or has gone. Without a car, the phone's mic works again.
+          void accessoryBypassed(0).then(({ listed }) => {
+            if (bargeInMonitorRef.current !== monitor) return;
+            api.voiceEvent("route", listed ? "car mic unavailable, mic released" : "car gone, back to the phone");
+            carMicRef.current = null;
+            if (listed) releaseMic(); else startWatchRef.current();
+          });
+          return;
+        }
+        micReadyRef.current?.();
+        micLiveRef.current = false;
+        // Lost while thinking: the reply opens it again.
+        if (phaseRef.current === "thinking") bargeInMonitorRef.current = null;
+        else setMicUnavailable(true);
+      }
+    };
     void monitor.start({
+      onCaptureEnded: captureFailed,
+      onFirstFrame: () => {
+        if (bargeInMonitorRef.current !== monitor) return;
+        // Opening the mic can move iOS to the earpiece. Choose the output again before speech starts.
+        const routed = isIOS ? applyOutputRef.current().then(async () => {
+          let route = await accessoryBypassed(hardwareRate());
+          if (carMicRef.current) {
+            // The hands-free link takes a moment to take over the sound.
+            const until = performance.now() + CAR_LINK_MS;
+            micSwitchUntilRef.current = until + 200;
+            while (!route.playing && performance.now() < until && bargeInMonitorRef.current === monitor) {
+              await new Promise(resolve => window.setTimeout(resolve, 150));
+              route = await accessoryBypassed(0);
+            }
+            if (bargeInMonitorRef.current !== monitor) return;
+            api.voiceEvent("route", route.detail + (route.playing ? " / car mic, playing in the car" : " / car mic did not move the sound, mic released"));
+            if (route.playing) await applyOutputRef.current(); else releaseMic();
+            return;
+          }
+          if (bargeInMonitorRef.current !== monitor) return;
+          const next = !route.bypassed ? "" : route.carMic ? " / accessory bypassed, trying its mic" : " / accessory bypassed, mic released";
+          api.voiceEvent("route", route.detail + next);
+          if (!route.bypassed) return;
+          if (!route.carMic) return releaseMic();
+          carMicRef.current = route.carMic;
+          micSwitchUntilRef.current = performance.now() + CAR_LINK_MS;
+          startWatchRef.current();
+        }) : Promise.resolve();
+        void routed.finally(() => {
+          if (bargeInMonitorRef.current !== monitor) return;
+          micLiveRef.current = true;
+          micReadyRef.current?.();
+        });
+      },
       getAudioContext: () => sharedVoicePlayer.getAudioContext(),
       ensureContextRunning: () => sharedVoicePlayer.ensureRunning(),
       getTtsLevel: () => sharedVoicePlayer.getOutputLevel(),
-      onBargeIn: () => {
+      getEchoReference: () => sharedVoicePlayer.echoReference(),
+      onBargeIn: ({ detail }) => {
         if (!openRef.current || phaseRef.current !== "speaking") return;
+        api.voiceEvent("talk-over", detail ?? "system echo cancellation");
         const liveRec = !isIOS ? bargeInRecRef.current : null;
         triggerBargeIn({ adoptRec: liveRec });
       },
-    });
+    }).then(started => { if (!started) captureFailed(); });
 
     // 2. Desktop-only concurrent SpeechRecognition with self-echo filtering for instant, zero-lost-syllable handoff.
     //    NEVER started on iOS Safari alongside getUserMedia (WebKit Bug #179363).
-    if (!isIOS && SpeechRecognitionCtor && !useWhisperModeRef.current) {
+    if (!talkTestRef.current && !isIOS && SpeechRecognitionCtor && !useWhisperModeRef.current) {
       const launchDesktopBargeInRec = () => {
         if (!openRef.current || phaseRef.current !== "speaking" || bargeInTriggeredRef.current) {
           return;
         }
-        if (!bargeInEnabledRef.current || !autoListenRef.current) return;
+        if (!bargeInEnabledRef.current) return;
 
         const rec = new SpeechRecognitionCtor();
         rec.lang = "en-US";
@@ -1179,8 +1331,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             openRef.current &&
             phaseRef.current === "speaking" &&
             !bargeInTriggeredRef.current &&
-            bargeInEnabledRef.current &&
-            autoListenRef.current
+            bargeInEnabledRef.current
           ) {
             bargeInRetryTimerRef.current = window.setTimeout(launchDesktopBargeInRec, 180);
           }
@@ -1196,25 +1347,57 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
       launchDesktopBargeInRec();
     }
-  }, [SpeechRecognitionCtor, stopBargeInWatch, triggerBargeIn]);
+  }, [SpeechRecognitionCtor, stopBargeInWatch, triggerBargeIn, softwareEcho]);
 
-  // Keep full-duplex barge-in monitor synced with speaking phase and user toggle
+  // The parent supplies fresh callbacks on every SSE snapshot. Keep the
+  // calibrated mic alive until the speaking phase or the preference changes.
+  const startWatchRef = useRef(startBargeInWatch);
+  startWatchRef.current = startBargeInWatch;
+  const playbackOnly = testing || (phase === "speaking" && (!talkOver || longTest === "off"));
   useEffect(() => {
-    if (open && phase === "speaking" && bargeInEnabled && autoListen) {
-      startBargeInWatch();
-      return () => {
-        stopBargeInWatch();
-      };
-    }
-    stopBargeInWatch();
-    return undefined;
-  }, [open, phase, bargeInEnabled, autoListen, startBargeInWatch, stopBargeInWatch]);
+    if (open) return hintDuplex(outputMode === "handset", playbackOnly);
+  }, [open, outputMode, playbackOnly]);
+
+  // With "Open mic early", the mic opens while Zeus thinks, so the first word never waits for it. Only the software
+  // filter can do that: it ignores the room until Zeus is heard, where the loudness check would not.
+  const micWanted = open && talkOver && longTest !== "off" &&
+    (phase === "speaking" || (phase === "thinking" && isIOS && earlyMic && softwareEcho && !previewingVoiceId));
+  useEffect(() => {
+    if (!micWanted) return;
+    // Speech recognition needs a moment to release the mic first.
+    const timer = window.setTimeout(() => { if (!bargeInMonitorRef.current) startWatchRef.current(); }, phaseRef.current === "thinking" ? EARLY_MIC_DELAY_MS : 0);
+    return () => {
+      window.clearTimeout(timer);
+      stopBargeInWatch();
+    };
+  }, [micWanted, stopBargeInWatch, softwareEcho]);
+  useEffect(() => {
+    if (micWanted && phase === "speaking" && !bargeInMonitorRef.current) startWatchRef.current();
+  }, [micWanted, phase]);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    const apply = async () => {
+      const result = await sharedVoicePlayer.selectOutput(outputMode, nativeReplies);
+      if (live) setRouteInfo(result);
+    };
+    const changed = () => { sharedVoicePlayer.resetEcho(); void apply(); };
+    applyOutputRef.current = apply;
+    void apply();
+    navigator.mediaDevices?.addEventListener?.("devicechange", changed);
+    return () => {
+      live = false;
+      navigator.mediaDevices?.removeEventListener?.("devicechange", changed);
+    };
+  }, [open, outputMode, nativeReplies]);
 
   // Open / close lifecycle
   useEffect(() => {
     if (open) {
+      setInCar(false);
+      carMicRef.current = null;
       setError(null);
-      setSpokenCaption("");
       blockedReplyTextRef.current = null;
       blockedStreamMessageIdRef.current = null;
       activeStreamMessageIdRef.current = null;
@@ -1314,9 +1497,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       spokenHistoryRef.current = [];
       currentChunkRef.current = "";
       setError(null);
-      setSpokenCaption("");
 
+      const textAt = performance.now();
+      let heard = false;
       const startedStream = sharedVoicePlayer.beginStream(ev.messageId, {
+        native: nativeReplies,
+        monitorMic: bargeInEnabledRef.current,
+        routeReady: waitForMicRoute(),
         voiceId: voiceIdRef.current,
         rate: voiceRateRef.current,
         onStart: () => {
@@ -1329,11 +1516,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         },
         onChunk: (chunk) => {
           if (!openRef.current) return;
+          if (!heard) {
+            heard = true;
+            void sharedVoicePlayer.checkRoute();
+            const spoken = speechEndedAtRef.current;
+            api.voiceEvent("first-audio", (spoken ? `after you spoke ${((performance.now() - spoken) / 1000).toFixed(1)}s (pause ${((submittedAtRef.current - spoken) / 1000).toFixed(1)}s) / ` : "") + `text ${((textAt - submittedAtRef.current) / 1000).toFixed(1)}s / speech +${((performance.now() - textAt) / 1000).toFixed(1)}s / ${sharedVoicePlayer.firstWait()}`);
+          }
           currentChunkRef.current = chunk;
           if (chunk.trim()) {
             spokenHistoryRef.current = [...spokenHistoryRef.current.slice(-5), chunk.trim()];
           }
-          setSpokenCaption(chunk);
         },
         onBlocked: (fullTextSoFar) => {
           if (!openRef.current) return;
@@ -1357,7 +1549,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           waitingForReplyRef.current = false;
           streamStillGeneratingRef.current = false;
           setAudioLevel(0);
-          setSpokenCaption("");
           if (autoListenRef.current) {
             restartTimerRef.current = window.setTimeout(
               () => {
@@ -1374,6 +1565,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       });
 
       if (startedStream) {
+        // Start mic acquisition during the first TTS fetch, before audio begins.
+        setPhase("speaking");
         sharedVoicePlayer.pushStreamSentence(ev.messageId, ev.seq, ev.text, ev.final);
       } else {
         activeStreamMessageIdRef.current = null;
@@ -1381,7 +1574,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         streamStillGeneratingRef.current = false;
       }
     });
-  }, [open, startListening, stopBargeInWatch]);
+  }, [open, nativeReplies, startListening, stopBargeInWatch, waitForMicRoute]);
 
   // Fallback watcher: only fires if a voice reply completed without emitting live `voice_sentence` events
   useEffect(() => {
@@ -1428,15 +1621,32 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     });
   }, [messages, open, speakReply, startListening]);
 
+  const stopTalkTest = () => {
+    if (!talkTestRef.current) return false;
+    talkTestRef.current = false;
+    stopAllCapture();
+    sharedVoicePlayer.stop();
+    setTalkResult("Test stopped.");
+    setPhase("muted");
+    return true;
+  };
+
   // Center orb tap handler
   const handleOrbTap = () => {
     sharedVoicePlayer.unlock();
 
     if (phase === "tap_to_play" && blockedReplyTextRef.current) {
+      if (nativeMode) sharedVoicePlayer.primeNative();
       const text = blockedReplyTextRef.current;
       blockedStreamMessageIdRef.current = null;
       speakReply(text, () => {
         if (!openRef.current) return;
+        if (talkTestRef.current) {
+          talkTestRef.current = false;
+          setTalkResult("Test ended without interruption.");
+          setPhase("muted");
+          return;
+        }
         if (autoListenRef.current) {
           restartTimerRef.current = window.setTimeout(() => {
             if (openRef.current) startListening(false);
@@ -1449,6 +1659,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
 
     if (phase === "speaking") {
+      if (stopTalkTest()) return;
       if (activeStreamMessageIdRef.current) {
         interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
       }
@@ -1514,6 +1725,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
 
     if (phase === "speaking") {
+      if (stopTalkTest()) return;
       if (activeStreamMessageIdRef.current) {
         interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
       }
@@ -1555,6 +1767,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     const isLatest = () => voiceSwitchRef.current === switchId;
 
     // Stop whatever is active; a reply still being thought about just arrives in the new voice
+    stopTalkTest();
     if (phase === "speaking") {
       if (activeStreamMessageIdRef.current) {
         interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
@@ -1568,7 +1781,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     if (phase === "speaking" || phase === "listening") {
       resumeAfterPreviewRef.current = true;
       stopAllCapture();
-      setSpokenCaption("");
       setPhase("muted");
     }
     sharedVoicePlayer.stop();
@@ -1610,89 +1822,262 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
   };
 
+  useEffect(() => {
+    if (!open || !voicePickerOpen) return;
+    const update = () => {
+      const mic = bargeInMonitorRef.current?.isRunning()
+        ? bargeInMonitorRef.current.diagnostics()
+        : recognitionRef.current || mediaStreamRef.current ? "listening" : "off";
+      const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+      setAudioInfo(sharedVoicePlayer.diagnostics() + " / session " + (session?.type ?? "system") + " / mic " + mic);
+    };
+    update();
+    const timer = window.setInterval(update, 300);
+    return () => window.clearInterval(timer);
+  }, [open, voicePickerOpen]);
+
+  useEffect(() => {
+    if (phase !== "speaking" && phase !== "tap_to_play") setLongTest(null);
+    if (phase !== "speaking" && phase !== "tap_to_play" && talkTestRef.current) {
+      talkTestRef.current = false;
+      setTalkResult("");
+    }
+  }, [phase]);
+
+  const testTalkOver = (long = false) => {
+    stopAllCapture();
+    sharedVoicePlayer.unlock();
+    if (nativeMode) sharedVoicePlayer.primeNative();
+    talkTestRef.current = true;
+    setLongTest(long ? "on" : null);
+    const passage = "The first light of morning reaches the far side of the lake. A small boat moves slowly past the trees along the shore. The wind settles and the water becomes perfectly still. Listen for the spaces between the sentences and the sound of each word. ";
+    setTalkResult(long ? "Listen quietly. Change the test mic while the same passage repeats." :
+      'Wait for playback, then say "stop speaking" over the voice.');
+    speakReply(long ? passage.repeat(4).trim() :
+      "This is a microphone check. Please speak over me now. If you can still hear me, keep talking for another second. This is the end of the test.", () => {
+      talkTestRef.current = false;
+      setTalkResult(long ? "Playback check finished. Mic muted." :
+        "No interruption detected. Check mic access and the mic level above.");
+      setPhase("muted");
+    });
+  };
+
+  const testAudio = async (native: boolean) => {
+    stopAllCapture();
+    setPhase("muted");
+    setTalkResult("");
+    setTesting(true);
+    setError(null);
+    const text = "This is the first sentence of the audio test. Listen for clicks between sentences. The microphone stays off until the test ends.";
+    const opts = { voiceId: selectedVoiceId, rate: selectedRate,
+      onError: setError, onBlocked: () => setError("Playback blocked. Tap the test again.") };
+    try {
+      if (native) {
+        sharedVoicePlayer.primeNative();
+        await sharedVoicePlayer.speakNative(text, opts);
+      } else {
+        sharedVoicePlayer.unlock();
+        await sharedVoicePlayer.speak(text, opts);
+      }
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const sendTyped = async (text: string) => {
+    sharedVoicePlayer.unlock();
+    const from = phaseRef.current;
+    if (submittingRef.current || from === "thinking" || from === "transcribing") {
+      throw new Error("Zeus is still answering. Wait a moment, or tap Cancel.");
+    }
+    if (from === "speaking" || from === "tap_to_play") {
+      stopTalkTest();
+      if (activeStreamMessageIdRef.current) interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
+      const wasGenerating = streamStillGeneratingRef.current;
+      activeStreamMessageIdRef.current = null;
+      blockedStreamMessageIdRef.current = null;
+      blockedReplyTextRef.current = null;
+      waitingForReplyRef.current = false;
+      streamStillGeneratingRef.current = false;
+      stopAllCapture();
+      sharedVoicePlayer.stop();
+      setPhase("thinking");
+      if (wasGenerating) await onInterrupt(true).catch(() => {});
+    }
+    // The interrupted turn needs a moment to close before the server takes the next one.
+    for (let i = 0; busyRef.current && i < 30; i++) await new Promise((done) => window.setTimeout(done, 100));
+    if (!openRef.current) return;
+    // Someone who muted the mic gets a written answer, so a finished reply never reopens it.
+    if (from === "muted" || from === "recording") await onSendVoice(text);
+    else void submitSpokenText(text);
+  };
+  sendRef.current = open ? sendTyped : null;
+
   if (!open) return null;
 
-  const isActiveAudio = phase === "listening" || phase === "recording" || phase === "speaking";
-  const orbScale = isActiveAudio ? 1 + Math.min(0.14, audioLevel * 0.18) : 1;
-  const ringScale = isActiveAudio ? 1 + Math.min(0.28, 0.08 + audioLevel * 0.24) : 1;
+  const stage: CallStage =
+    phase === "recording" ? "listening"
+      : phase === "transcribing" ? "thinking"
+        : phase === "tap_to_play" ? "tap"
+          : phase;
+  const statusWord = { listening: "Listening", speaking: "Speaking", thinking: "Thinking", muted: "Mic off", tap: "Tap to play the reply" }[stage];
+  const capturing = phase === "listening" || phase === "recording";
+  const micLabel = phase === "thinking" ? "Cancel" : capturing ? "Mute" : phase === "speaking" ? "Interrupt and speak" : "Unmute";
 
-  const statusWord =
-    phase === "listening"
-      ? "Listening"
-      : phase === "recording"
-        ? "Recording"
-        : phase === "transcribing"
-          ? "Thinking"
-          : phase === "thinking"
-            ? "Thinking"
-            : phase === "speaking"
-              ? "Speaking"
-              : phase === "tap_to_play"
-                ? "Tap to play"
-                : "Muted";
+  // Words appear only when the mark alone would leave the user guessing.
+  const note = error
+    ? <span role="alert" style={{ color: "var(--err)" }}>{error}</span>
+    : phase === "speaking" && talkOver && micUnavailable
+      ? <span role="status">Talk-over mic unavailable. Tap the circle to interrupt.{" "}
+          <button type="button" className="underline" onClick={() => startWatchRef.current()}>Retry mic</button></span>
+      : outputMode === "handset" && !routeInfo.startsWith("Selected output") && routeInfo
+        ? <span role="status">{routeInfo}</span>
+        : stage === "muted" || stage === "tap" ? <span>{statusWord}</span> : null;
 
-  const isFilledPlum = phase === "speaking" || phase === "thinking" || phase === "tap_to_play";
+  const mark = (
+    <button type="button" onClick={handleOrbTap} className="pointer-events-auto block rounded-full" aria-label={statusWord}
+      title={phase === "speaking" ? "Tap to interrupt" : statusWord}>
+      <CallIndicator stage={stage} level={audioLevel} />
+    </button>
+  );
+  const buttons = (size: string) => (
+    <>
+      <button type="button" onClick={handleMicToggle} title={micLabel} aria-label={micLabel}
+        className={`duet-glass-flat pointer-events-auto flex ${size} shrink-0 items-center justify-center rounded-full transition active:scale-95`}
+        style={{ color: phase === "muted" ? "var(--alert)" : "var(--text-primary)" }}>
+        {phase === "thinking" ? <Square className="h-4 w-4 fill-current" />
+          : phase === "muted" ? <MicOff className="h-[22px] w-[22px]" strokeWidth={1.7} />
+            : <Mic className="h-[22px] w-[22px]" strokeWidth={1.7} />}
+      </button>
+      <button type="button" onClick={onClose} title="End call" aria-label="End call"
+        className={`duet-glass-flat pointer-events-auto flex ${size} shrink-0 items-center justify-center rounded-full transition active:scale-95`}
+        style={{ color: "var(--text-primary)" }}>
+        <X className="h-6 w-6" strokeWidth={1.7} />
+      </button>
+    </>
+  );
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden select-none"
-      style={{
-        backgroundColor: "var(--bg-canvas)",
-        color: "var(--text-primary)",
-        paddingTop: "max(1.25rem, env(safe-area-inset-top))",
-        paddingBottom: "max(2rem, env(safe-area-inset-bottom))",
-      }}
-    >
-      {/* Minimal Top Bar */}
-      <div className="mx-auto flex w-full max-w-lg items-center justify-between px-6">
-        <span
-          className="text-xs font-medium tracking-wide"
-          style={{ color: "var(--text-muted)" }}
-        >
-          {channel.id === "everything" ? "Joshette" : `#${channel.name}`}
-        </span>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowCaptions((v) => !v)}
-            className="flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95"
-            style={{
-              color: showCaptions ? "var(--accent)" : "var(--text-muted)",
-              backgroundColor: showCaptions ? "var(--accent-soft)" : "transparent",
-            }}
-            title={showCaptions ? "Hide captions" : "Show Joshette captions"}
-            aria-label="Toggle captions"
-          >
-            {showCaptions ? <Captions className="h-4 w-4" /> : <CaptionsOff className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setVoicePickerOpen((v) => !v)}
-            className="flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95"
-            style={{
-              color: voicePickerOpen ? "var(--accent)" : "var(--text-muted)",
-              backgroundColor: voicePickerOpen ? "var(--accent-soft)" : "transparent",
-            }}
-            title="Voice settings"
-            aria-label="Voice settings"
-          >
-            <SlidersHorizontal className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
+    <>
+      {indicatorSlot && createPortal(
+        <>
+          {mark}
+          <span role="status" className="sr-only">{statusWord}</span>
+          {note && <div className="pointer-events-auto max-w-[20rem] px-2 text-center text-[12.5px] leading-tight"
+            style={{ color: "var(--text-secondary)" }}>{note}</div>}
+        </>, indicatorSlot)}
+      {controlsSlot && createPortal(buttons("h-[54px] w-[54px]"), controlsSlot)}
+      {miniSlot && createPortal(<>{mark}{buttons("h-11 w-11")}</>, miniSlot)}
 
       {/* Subtle Voice Picker Popover */}
       {voicePickerOpen && (
-        <div className="fixed inset-x-0 top-16 z-20 mx-auto w-full max-w-sm px-6">
+        <div className="fixed inset-0 z-50 px-5" style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.75rem)" }}
+          onClick={(e) => { if (e.target === e.currentTarget) setVoicePickerOpen(false); }}>
           <div
-            className="space-y-3 rounded-2xl border p-4 shadow-lg"
+            role="dialog"
+            aria-label="Voice settings"
+            className="mx-auto max-w-sm max-h-[72dvh] overflow-y-auto space-y-3 rounded-2xl border p-4 shadow-lg"
             style={{
               backgroundColor: "var(--bg-surface)",
               borderColor: "var(--border-subtle)",
             }}
           >
+            <ListeningTest disabled={testing || !!previewingVoiceId || !["muted", "listening"].includes(phase)}
+              onStart={() => { stopAllCapture(); setPhase("muted"); }} onApplied={onSnapshot} />
+            <div className="space-y-1.5 border-b pb-3 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+              <div className="text-[13px] font-semibold">Pause before sending</div>
+              <div className="flex gap-1.5" role="group" aria-label="Pause before sending">
+                {PAUSE_CHOICES.map((ms) => (
+                  <button key={ms} type="button" aria-pressed={pauseMs === ms} className="min-h-11 flex-1 rounded-full border text-[13px] font-medium"
+                    style={{ background: pauseMs === ms ? "var(--accent-soft)" : "transparent", borderColor: pauseMs === ms ? "var(--accent)" : "var(--border-subtle)" }}
+                    onClick={() => void onUpdateSettings({ voicePauseMs: ms })}>{ms / 1000} s</button>
+                ))}
+              </div>
+              <p style={{ color: "var(--text-secondary)" }}>Choose longer if Zeus answers before you finish.</p>
+            </div>
+            <div className="space-y-2 text-xs">
+              <fieldset>
+                <legend className="mb-1 font-semibold">Audio output on this device</legend>
+                <div className="flex gap-2">
+                  {(["speaker", "handset"] as const).map(mode => (
+                    <button key={mode} type="button" aria-pressed={outputMode === mode}
+                      className="rounded-full border px-3 py-2"
+                      style={{ background: outputMode === mode ? "var(--accent-soft)" : "var(--bg-surface)" }}
+                      onClick={() => {
+                        setRouteInfo("Checking output...");
+                        saveOutputMode(mode);
+                        setOutputMode(mode);
+                        if (mode === outputMode) void sharedVoicePlayer.selectOutput(mode, nativeReplies).then(setRouteInfo);
+                      }}>{mode === "speaker" ? "Speakerphone" : "Earpiece / handset"}</button>
+                  ))}
+                </div>
+                <p role="status" className="mt-1">{routeInfo}</p>
+              </fieldset>
+              {isIOS && <div>
+                <label className="flex gap-2">
+                  <input type="checkbox" checked={softwareEcho} disabled={testing || phase === "speaking"}
+                    onChange={e => {
+                      const enabled = e.target.checked;
+                      setSoftwareEcho(enabled);
+                      saveVoiceToggle("softwareEcho", enabled);
+                    }} />
+                  Software echo filter
+                </label>
+                <p>Stops the crackle iOS adds while the mic is open. Zeus recognises its own voice instead.
+                  On loud volume you may need to speak up to interrupt.</p>
+                <label className="mt-2 flex gap-2">
+                  <input type="checkbox" checked={earlyMic} disabled={phase === "speaking" || phase === "thinking"}
+                    onChange={e => { setEarlyMic(e.target.checked); saveVoiceToggle("earlyMic", e.target.checked); }} />
+                  Open mic early (test)
+                </label>
+                <p>Replies can start slightly sooner. Turn it off if the voice moves to the earpiece.</p>
+              </div>}
+              {inCar && <p role="status">Sound is going to your car or accessory, so talk-over is paused for this call. Tap the circle to interrupt.</p>}
+              <div className="font-mono">Voice 16.2 / {nativeReplies ? "Native" : sharedVoicePlayer.streamToSpeaker ? "Loudspeaker stream" : "Web Audio"} / {audioInfo}</div>
+              <div className="flex gap-2">
+                {[false, true].map(native => (
+                  <button key={String(native)} className="rounded-full border px-3 py-2 disabled:opacity-40"
+                    disabled={testing || !!previewingVoiceId || !["muted", "listening"].includes(phase)}
+                    onClick={() => void testAudio(native)}>
+                    {native ? "B. Native" : "A. Web Audio"}
+                  </button>
+                ))}
+              </div>
+              <p>{testing ? "Playing test with mic off..." : "Both tests leave the mic muted. Tap the circle to listen again."}</p>
+              <button type="button" className="rounded-full border px-3 py-2 disabled:opacity-50"
+                disabled={!bargeInEnabled || testing || !!previewingVoiceId || !["listening", "muted"].includes(phase)}
+                onClick={() => testTalkOver()}>Test talk-over</button>
+              {longTest ? (
+                <div className="flex gap-2">
+                  <button type="button" className="rounded-full border px-3 py-2"
+                    onClick={() => setLongTest(longTest === "on" ? "off" : "on")}>
+                    {longTest === "on" ? "Mute test mic" : "Enable test mic"}
+                  </button>
+                  <button type="button" className="rounded-full border px-3 py-2" onClick={stopTalkTest}>Stop test</button>
+                </div>
+              ) : (
+                <button type="button" className="ml-2 rounded-full border px-3 py-2 disabled:opacity-50"
+                  disabled={!bargeInEnabled || testing || !!previewingVoiceId || !["muted", "listening"].includes(phase)}
+                  onClick={() => testTalkOver(true)}>Long playback test</button>
+              )}
+              <p role="status">{!bargeInEnabled ? "Enable Interrupt while speaking below." :
+                micUnavailable && longTest !== "off" && phase === "speaking" ? "Mic unavailable. Check microphone access." :
+                talkResult || "This test uses the mic locally and sends no message to T3."}</p>
+              {error && <p role="alert">{error}</p>}
+              {isIOS && <SpeakerTest voiceId={selectedVoiceId}
+                disabled={testing || !!previewingVoiceId || !["muted", "listening"].includes(phase)}
+                onStart={() => { stopAllCapture(); sharedVoicePlayer.stop(); setPhase("muted"); }} />}
+              <label className="flex gap-2">
+                <input type="checkbox" checked={nativeMode} disabled={testing || !["muted", "listening"].includes(phase)}
+                  onChange={e => {
+                    const native = e.target.checked;
+                    if (native) sharedVoicePlayer.primeNative();
+                    setNativeMode(native);
+                    saveVoiceToggle("native", native);
+                  }} />
+                Native replies{isIOS ? " (used when Interrupt while speaking is off)" : ""}
+              </label>
+            </div>
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
                 Voice · {selectedVoice?.name || "Brian"}
@@ -1706,7 +2091,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                     className="rounded-full px-2 py-0.5 text-[11px] font-medium transition"
                     style={{
                       background: Math.abs(selectedRate - r) < 0.04 ? "var(--accent)" : "var(--bg-subtle)",
-                      color: Math.abs(selectedRate - r) < 0.04 ? "#FAF3E6" : "var(--text-secondary)",
+                      color: Math.abs(selectedRate - r) < 0.04 ? "var(--accent-fg)" : "var(--text-secondary)",
                     }}
                   >
                     {r === 0.92 ? "0.9×" : r === 1.04 ? "1×" : "1.2×"}
@@ -1715,7 +2100,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setVoicePickerOpen(false)}
-                  className="ml-1 flex h-6 w-6 items-center justify-center rounded-full"
+                  className="ml-1 flex h-9 w-9 items-center justify-center rounded-full"
                   style={{ color: "var(--text-muted)" }}
                   aria-label="Close voice picker"
                 >
@@ -1788,21 +2173,19 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={toggleBargeIn}
-                  disabled={!autoListen}
                   className="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition disabled:opacity-45"
                   style={{
-                    background: bargeInEnabled && autoListen ? "var(--accent-solid)" : "var(--bg-subtle)",
-                    color: bargeInEnabled && autoListen ? "var(--accent-fg)" : "var(--text-secondary)",
+                    background: bargeInEnabled ? "var(--accent-solid)" : "var(--bg-subtle)",
+                    color: bargeInEnabled ? "var(--accent-fg)" : "var(--text-secondary)",
                   }}
                   aria-label="Toggle interrupt while speaking"
                 >
-                  {bargeInEnabled && autoListen ? "On" : "Off"}
+                  {bargeInEnabled ? "On" : "Off"}
                 </button>
               </div>
               {MIC_CRACKLES_PLAYBACK && (
                 <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Turn this on to talk over Zeus. On iOS 27.0 and 27.1 it makes speech crackle (fixed in
-                  27.2); if you hear that, turn it off and tap the orb to interrupt.
+                  If playback crackles, try the software echo filter or turn talk-over off and tap the circle to interrupt.
                 </p>
               )}
             </div>
@@ -1888,150 +2271,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Spacious Centerpiece Orb + Single Clean Status Word */}
-      <div className="mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center px-8 text-center">
-        <button
-          type="button"
-          onClick={handleOrbTap}
-          className="group relative flex h-48 w-48 items-center justify-center rounded-full focus:outline-none"
-          aria-label={statusWord}
-        >
-          {/* Single crisp outer hairline ring — no blur, no muddy glow */}
-          <span
-            className="pointer-events-none absolute inset-4 rounded-full transition-transform duration-150 ease-out"
-            style={{
-              border:
-                phase === "muted"
-                  ? "1px solid var(--border-subtle)"
-                  : phase === "recording"
-                    ? "1.5px solid #C43B5A"
-                    : "1.5px solid var(--voice-ring-border)",
-              transform: `scale(${ringScale.toFixed(3)})`,
-            }}
-          />
-
-          {/* Sharp Plum Crazy × Vanilla Bean Medallion */}
-          <div
-            className="relative flex h-36 w-36 items-center justify-center rounded-full transition-all duration-150 ease-out group-active:scale-95"
-            style={{
-              backgroundColor: isFilledPlum ? "var(--voice-orb-fill)" : "var(--bg-canvas)",
-              border: isFilledPlum
-                ? "2px solid var(--voice-orb-border)"
-                : phase === "muted"
-                  ? "1.5px solid var(--border-strong)"
-                  : phase === "recording"
-                    ? "2px solid #C43B5A"
-                    : "2px solid var(--voice-orb-border)",
-              boxShadow: isFilledPlum
-                ? "var(--voice-orb-shadow-active)"
-                : "var(--voice-orb-shadow-idle)",
-              transform: `scale(${orbScale.toFixed(3)})`,
-            }}
-          >
-            {phase === "transcribing" ? (
-              <Loader2 className="h-9 w-9 animate-spin" style={{ color: "var(--accent)" }} />
-            ) : phase === "tap_to_play" ? (
-              <Volume2 className="h-10 w-10" style={{ color: "var(--accent-fg)" }} />
-            ) : (
-              <DuetEmblem
-                size={72}
-                state={
-                  phase === "thinking"
-                    ? "thinking"
-                    : phase === "speaking" || phase === "listening" || phase === "recording"
-                      ? "active"
-                      : "idle"
-                }
-                strokeColor={isFilledPlum ? "var(--accent-fg)" : undefined}
-              />
-            )}
-          </div>
-        </button>
-
-        {/* Single Clean Status Word */}
-        <div
-          className="font-serif-duet mt-8 text-2xl font-medium tracking-tight"
-          style={{
-            color: phase === "muted" ? "var(--text-muted)" : "var(--text-primary)",
-          }}
-        >
-          {statusWord}
-        </div>
-
-        {/* Optional opt-in assistant caption only (user's own text is never shown) */}
-        {showCaptions && spokenCaption && (phase === "speaking" || phase === "tap_to_play") && (
-          <p
-            className="mt-5 max-w-xs text-sm leading-relaxed"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            {spokenCaption}
-          </p>
-        )}
-
-        {error && (
-          <p className="mt-5 max-w-xs text-xs" style={{ color: "var(--err)" }}>
-            {error}
-          </p>
-        )}
-      </div>
-
-      {/* Airy, Minimal Two-Button Bottom Dock */}
-      <div className="mx-auto flex w-full max-w-xs items-center justify-center gap-8 px-6">
-        <button
-          type="button"
-          onClick={handleMicToggle}
-          className="flex h-14 w-14 items-center justify-center rounded-full border transition active:scale-95"
-          style={{
-            backgroundColor:
-              phase === "listening" || phase === "recording"
-                ? "var(--accent-solid)"
-                : "var(--bg-surface)",
-            borderColor:
-              phase === "listening" || phase === "recording"
-                ? "var(--voice-orb-border)"
-                : "var(--border-strong)",
-            color:
-              phase === "listening" || phase === "recording"
-                ? "var(--accent-fg)"
-                : "var(--text-primary)",
-          }}
-          title={
-            phase === "thinking"
-              ? "Cancel"
-              : phase === "listening" || phase === "recording"
-                ? "Mute"
-                : phase === "speaking"
-                  ? "Interrupt and speak"
-                  : "Unmute"
-          }
-          aria-label={
-            phase === "thinking"
-              ? "Cancel"
-              : phase === "listening" || phase === "recording"
-                ? "Mute"
-                : "Unmute"
-          }
-        >
-          {phase === "thinking" ? (
-            <Square className="h-4 w-4 fill-current" />
-          ) : phase === "muted" ? (
-            <MicOff className="h-5 w-5" />
-          ) : (
-            <Mic className="h-5 w-5" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex h-14 w-14 items-center justify-center rounded-full text-white transition active:scale-95"
-          style={{ backgroundColor: "#C43B5A" }}
-          title="End call"
-          aria-label="End call"
-        >
-          <PhoneOff className="h-5 w-5" />
-        </button>
-      </div>
-    </div>
+    </>
   );
 };

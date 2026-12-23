@@ -1,4 +1,7 @@
+import { currentOutput, loadVoiceToggle, selectVoiceOutput, type OutputMode } from "./voiceOutput";
 import { api } from "./api";
+import { analyseClip, EchoPath, hopFor } from "./echoModel";
+import type { EchoReference } from "./bargeIn";
 
 /**
  * Split replies sentence-by-sentence so sentence 1 starts playing almost
@@ -79,9 +82,16 @@ export function subscribeVoiceSentence(fn: VoiceSentenceListener): () => void {
   };
 }
 
+interface NativeClip { raw: ArrayBuffer; reference: AudioBuffer | null; bands: Float32Array[] | null }
+
+/** Zeus's own audio on the context clock. Native clips estimate their start from the media clock. */
+interface EchoClip { start: number; rate: number; bands: Float32Array[]; clock?: number[] }
+
+export const nativePreferred = () => loadVoiceToggle("native");
+
 interface StreamSlot {
   text: string;
-  decodedPromise: Promise<AudioBuffer> | null;
+  decodedPromise: Promise<AudioBuffer | NativeClip> | null;
 }
 
 interface ActiveStreamSession {
@@ -91,11 +101,15 @@ interface ActiveStreamSession {
   voiceId?: string;
   rate: number;
   signal: AbortSignal;
+  native: boolean;
   slots: Map<number, StreamSlot>;
+  lanes: Promise<void>[];
   orderedTexts: Map<number, string>;
   finalSeq: number | null;
   notify: (() => void) | null;
   opts: {
+    monitorMic?: boolean;
+    routeReady?: Promise<void>;
     onStart?: () => void;
     onEnd?: () => void;
     onError?: (message: string) => void;
@@ -105,15 +119,41 @@ interface ActiveStreamSession {
   };
 }
 
-/** Seconds of silence before speech begins, keeping 20ms of lead-in. */
-function leadingSilence(buffer: AudioBuffer): number {
-  const samples = buffer.getChannelData(0);
-  const first = samples.findIndex((v) => Math.abs(v) > 0.003);
-  return first < 0 ? 0 : Math.max(0, first / buffer.sampleRate - 0.02);
+// Apply the envelope directly to the private decoded PCM. This makes both
+// endpoints exactly silent even when the audio thread starts a source late.
+const EDGE_FADE_SEC = 0.012;
+export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean) {
+  const rate = buffer.sampleRate;
+  const first = trimLead ? buffer.getChannelData(0).findIndex(v => Math.abs(v) > 0.003) : 0;
+  const offset = Math.max(0, first - Math.round(rate * 0.02));
+  const frames = buffer.length - offset;
+  const fade = Math.min(Math.round(rate * EDGE_FADE_SEC), Math.floor(frames / 2));
+  let peak = 0;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const pcm = buffer.getChannelData(c);
+    for (let i = 0; i < fade; i++) {
+      // Complementary raised cosines have zero slope at each end.
+      const gain = 0.5 - 0.5 * Math.cos(Math.PI * i / Math.max(1, fade - 1));
+      pcm[offset + i] *= gain;
+      pcm[pcm.length - 1 - i] *= gain;
+    }
+    for (let i = offset; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
+  }
+  // Leave headroom for intersample peaks. Never boost quiet sentences.
+  if (peak > 0.89) {
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      const pcm = buffer.getChannelData(c);
+      for (let i = offset; i < pcm.length; i++) pcm[i] *= 0.89 / peak;
+    }
+  }
+  return { offset, frames, fade };
 }
 
-/** Fade applied to each chunk's edges so a non-zero first/last sample can't click. */
-const EDGE_FADE_SEC = 0.006;
+function underruns(ctx: AudioContext | null) {
+  return (ctx as (AudioContext & { playbackStats?: { underrunEvents?: number } }) | null)
+    ?.playbackStats?.underrunEvents;
+}
+
 /** Fade applied to everything audible when playback is cut short (barge-in, mute, close). */
 const STOP_FADE_SEC = 0.012;
 /** Slack for scheduling calls to reach the audio thread before the time they refer to. */
@@ -130,6 +170,20 @@ const SCHEDULE_MARGIN_SEC = 0.02;
  * - Subtle synthesized earcon chimes for listening/sending transitions
  * - Zero silent hangs (never relies on broken async iOS speechSynthesis)
  */
+/** Sample rate from an MPEG Layer III frame, before browser resampling. */
+export function mp3Rate(data: ArrayBuffer): number | null {
+  const b = new Uint8Array(data);
+  for (let i = 0; i + 3 < Math.min(b.length, 8192); i++) {
+    if (b[i] !== 255 || (b[i+1] & 0xe6) !== 0xe2) continue;
+    const version = (b[i+1] >> 3) & 3;
+    const rate = [44100, 48000, 32000][(b[i+2] >> 2) & 3];
+    if (version !== 1 && rate && (b[i+2] >> 4) !== 15) {
+      return rate / (version === 3 ? 1 : version === 2 ? 2 : 4);
+    }
+  }
+  return null;
+}
+
 export class ZeusVoicePlayer {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
@@ -137,13 +191,309 @@ export class ZeusVoicePlayer {
   private bus: GainNode | null = null;
   private sources = new Set<AudioBufferSourceNode>();
   /** Context time at which the last scheduled chunk ends. */
-  private nextStartTime = 0;
+  private endFrame = 0;
+  private lastFade = 0;
+  private underrunBaseline?: number;
+  private chunkCount = 0;
   private activeStream: ActiveStreamSession | null = null;
   private levelRaf: number | null = null;
   private abortCtrl: AbortController | null = null;
   private runToken = 0;
   private speaking = false;
   private latestOutputRms = 0;
+  private native: HTMLAudioElement | null = null;
+  private nativeReference: AudioBuffer | null = null;
+  private pcm = false;
+  private inputHz: number | null = null;
+  private decodedHz = 0;
+  private maxGap = 0;
+  private route = "Idle";
+  /** Analyse outgoing speech so the software echo filter can recognise it in the mic. */
+  trackEcho = false;
+  /** Playback diagnostics: how each reply ended. */
+  onEvent: ((event: string, detail: string) => void) | null = null;
+  private startedAt = 0;
+  /** Where the wait before the first word went, in ms from the first sentence. */
+  private waits = { speech: 0, server: 0, mic: 0 };
+  firstWait() { return `voice ${this.waits.speech} ms (server ${this.waits.server}), mic ${this.waits.mic} ms`; }
+  private lastOutputs = "";
+  /**
+   * iOS sends page audio to the earpiece while an unprocessed mic is open, except audio rendered
+   * from a media stream, which stays on the loudspeaker (confirmed on an iPhone, Safari 27.0).
+   */
+  streamToSpeaker = false;
+  private speakerOut: { ctx: AudioContext; node: MediaStreamAudioDestinationNode; audio: HTMLAudioElement } | null = null;
+  private speakerOn = false;
+  private speakerPause: ReturnType<typeof setTimeout> | null = null;
+
+  private speakerElement(ctx: AudioContext) {
+    if (this.speakerOut?.ctx !== ctx) {
+      const node = ctx.createMediaStreamDestination(), audio = new Audio();
+      audio.srcObject = node.stream;
+      // A route change can pause the element mid-reply. Resume it, or fall back rather than go silent.
+      audio.addEventListener("pause", () => {
+        if (this.speakerOn) void audio.play().catch(() => this.useDirectOutput("paused"));
+      });
+      this.speakerOut = { ctx, node, audio };
+    }
+    return this.speakerOut!;
+  }
+
+  /** Loudspeaker and earpiece echo differ by some 25 dB: never carry one over to the other. */
+  private speakerPath(loud: boolean) {
+    if (this.echoIsLoud !== null && this.echoIsLoud !== loud) this.echoPaths.web.reset();
+    this.echoIsLoud = loud;
+  }
+  private echoIsLoud: boolean | null = null;
+
+  /** The element runs slightly behind the context. Closing the mic too soon would clip the last word. */
+  private speakerTail() {
+    return this.speakerOn ? new Promise<void>(resolve => setTimeout(resolve, 180)) : Promise.resolve();
+  }
+
+  private useDirectOutput(reason: string) {
+    if (!this.speakerOn || !this.ctx || !this.analyser) return;
+    this.speakerOn = false;
+    this.analyser.disconnect();
+    this.analyser.connect(this.ctx.destination);
+    if (reason) this.speakerPath(false);
+    if (reason) this.onEvent?.("output", "media stream " + reason + ", using direct output");
+  }
+
+  /** Call once the mic is live, just before the first sentence. */
+  private async startSpeaker(token: number, monitorMic?: boolean) {
+    const ctx = this.ctx, analyser = this.analyser;
+    if (!this.streamToSpeaker || !monitorMic || !ctx || !analyser || this.runToken !== token) return;
+    if (this.speakerPause) clearTimeout(this.speakerPause);
+    this.speakerPause = null;
+    try {
+      const { node, audio } = this.speakerElement(ctx);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([audio.play(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Timeout")), 1000); })]);
+      } finally { clearTimeout(timer); }
+      if (this.runToken !== token) { if (!this.speaking) audio.pause(); return; }
+      analyser.disconnect();
+      analyser.connect(node);
+      this.speakerOn = true;
+      this.speakerPath(true);
+    } catch (e) {
+      this.speakerOut?.audio.pause();
+      this.speakerPath(false);
+      this.onEvent?.("output", "media stream refused " + (e instanceof Error ? e.name : "") + ", using direct output");
+    }
+  }
+
+  /** Report where a loudspeaker reply is really going, and move it if iOS picked the earpiece. */
+  async checkRoute() {
+    if (!this.speakerOn || !this.speakerOut) return;
+    const audio = this.speakerOut.audio as HTMLAudioElement & { sinkId?: string; setSinkId?: (id: string) => Promise<void> };
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    try {
+      const { kind, external, speakerId } = await currentOutput();
+      let action = "";
+      const wanted = !external && kind === "earpiece" && speakerId ? speakerId : external ? "" : null;
+      if (wanted !== null && audio.setSinkId && (audio.sinkId ?? "") !== wanted) {
+        action = await audio.setSinkId(wanted).then(() => " / moved to " + (wanted ? "speaker" : "system"),
+          (e) => " / move refused " + (e instanceof Error ? e.name : ""));
+      }
+      this.onEvent?.("route", `system ${kind}${external ? " / headphones" : ""} / session ${session?.type ?? "unsupported"} / context ${this.ctx?.sampleRate}${action}`);
+    } catch { /* diagnostics only */ }
+  }
+
+  /** Let the element play out its own buffer, then release it so listening gets a clean session. */
+  private stopSpeaker() {
+    if (!this.speakerOn || this.speakerPause) return;
+    this.speakerPause = setTimeout(() => {
+      this.speakerPause = null;
+      this.useDirectOutput("");
+      this.speakerOut?.audio.pause();
+    }, 200);
+  }
+
+  private report(event: string) {
+    this.onEvent?.(event, `after ${((performance.now() - this.startedAt) / 1000).toFixed(1)}s / ${this.diagnostics()}`);
+  }
+
+  private echoClips: EchoClip[] = [];
+  private echoSettledAt = 0;
+  private echoPaths = { native: new EchoPath(), web: new EchoPath() };
+
+  /** Forget the learned echo after the audio route changes. */
+  resetEcho() {
+    // In place, so a mic that is already open follows the change.
+    this.echoPaths.native.reset();
+    this.echoPaths.web.reset();
+  }
+
+  echoReference(): EchoReference {
+    return {
+      path: this.route === "Native" ? this.echoPaths.native : this.echoPaths.web,
+      settling: (time) => time < this.echoSettledAt,
+      at: (time) => {
+        this.syncNativeClock();
+        let found: Float32Array | null = null;
+        for (const clip of this.echoClips) {
+          const bands = clip.bands[Math.round((time - clip.start) * clip.rate / hopFor(clip.rate)) - 1];
+          if (!bands) continue;
+          found = found ? found.map((v, i) => Math.max(v, bands[i])) : bands;
+        }
+        return found;
+      },
+    };
+  }
+
+  /** The media element has its own start latency. The median offset is steady to a few ms. */
+  private syncNativeClock() {
+    const clip = this.echoClips.at(-1), audio = this.native, ctx = this.ctx;
+    if (!clip?.clock || !audio || !ctx || audio.paused || audio.currentTime < 0.03) return;
+    clip.clock.push(ctx.currentTime - audio.currentTime);
+    if (clip.clock.length > 41) clip.clock.shift();
+    clip.start = [...clip.clock].sort((a, b) => a - b)[clip.clock.length >> 1];
+    // Echo of audio placed by the rough estimate must die away before judging.
+    if (clip.clock.length === 6) this.echoSettledAt = ctx.currentTime + 0.35;
+  }
+
+  diagnostics() {
+    const rate = this.inputHz ? this.inputHz + " Hz" : "unknown";
+    if (this.route === "Native") return "Native MP3 " + rate + " / system output";
+    const count = underruns(this.ctx);
+    const glitches = count == null || this.underrunBaseline == null ? "unavailable" : count - this.underrunBaseline;
+    return this.route + (this.speakerOn ? " loudspeaker" : "") + (this.pcm ? " PCM " : " MP3 ") + rate + " / decoded " + (this.decodedHz || "-") +
+      " / context " + (this.ctx?.sampleRate ?? "-") + " Hz / chunks " + this.chunkCount + " / max gap " + this.maxGap + " ms / underruns " + glitches;
+  }
+
+  async selectOutput(mode: OutputMode, native: boolean) {
+    const output = native ? (this.native ??= new Audio()) : this.ensureContext();
+    const sink = output as Parameters<typeof selectVoiceOutput>[1];
+    const before = sink?.sinkId ?? "";
+    const result = await selectVoiceOutput(mode, sink, (summary) => {
+      if (summary !== this.lastOutputs) this.onEvent?.("output", summary);
+      this.lastOutputs = summary;
+    });
+    // A different speaker has a different echo.
+    if ((sink?.sinkId ?? "") !== before) this.resetEcho();
+    return result;
+  }
+
+  primeNative() {
+    if (this.speaking || (this.native && !this.native.paused)) return;
+    const audio = this.native ??= new Audio();
+    // Unlock the same HTML media element on the initiating phone tap.
+    audio.src = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==";
+    void audio.play().catch(() => {});
+  }
+
+  async speakNative(text: string, opts: NonNullable<Parameters<ZeusVoicePlayer["speak"]>[1]>) {
+    this.stop();
+    const token = this.runToken;
+    const audio = this.native ??= new Audio();
+    const controller = this.abortCtrl = new AbortController();
+    const { signal } = controller;
+    this.speaking = true;
+    this.startedAt = performance.now();
+    this.route = "Native";
+    this.inputHz = null;
+    let blocked = false;
+    try {
+      // Native playback still needs the Web Audio mic graph for interruption.
+      if (opts.monitorMic) {
+        this.ensureContext();
+        this.ensureRunning();
+      }
+      else if (this.ctx?.state === "running") void this.ctx.suspend().catch(() => {});
+      const parts = text.match(/[\s\S]{1,2000}(?:\s|$)|[\s\S]{1,2000}/g) ?? [];
+      for (const [i, part] of parts.entries()) {
+        if (signal.aborted) return;
+        const raw = await api.voiceSpeak(part, { voiceId: opts.voiceId, rate: opts.rate, signal });
+        if (signal.aborted) return;
+        const clip = await this.prepareNativeClip(raw, opts.monitorMic);
+        if (signal.aborted) return;
+        if (i === 0 && opts.routeReady) await opts.routeReady;
+        if (signal.aborted) return;
+        await this.playNativeClip(clip, signal, () => {
+          opts.onStart?.();
+          opts.onChunk?.(part, i, parts.length);
+        });
+      }
+    } catch (e) {
+      if (signal.aborted) return;
+      if (e instanceof DOMException && e.name === "NotAllowedError") {
+        blocked = true;
+        opts.onBlocked?.();
+      } else opts.onError?.(e instanceof Error ? e.message : "Playback failed");
+    } finally {
+      if (this.runToken === token) {
+        this.report(blocked ? "blocked" : "finished");
+        this.speaking = false;
+        this.nativeReference = null;
+        audio.onplaying = audio.onerror = audio.onended = null;
+        if (!opts.monitorMic) this.ensureRunning();
+        if (!blocked) opts.onEnd?.();
+      }
+    }
+  }
+
+  /**
+   * Inspect a copy for echo comparison without routing the native player
+   * through a MediaElementSource or changing the playback sample rate.
+   */
+  private async prepareNativeClip(raw: ArrayBuffer, monitorMic?: boolean): Promise<NativeClip> {
+    const reference = monitorMic && this.ctx ? await this.decodeAudio(this.ctx, raw).catch(() => null) : null;
+    this.inputHz = mp3Rate(raw);
+    return { raw, reference,
+      bands: reference && this.trackEcho ? analyseClip(reference.getChannelData(0), reference.sampleRate) : null };
+  }
+
+  /** Resolves when the clip ends or playback is stopped. */
+  private async playNativeClip(clip: NativeClip, signal: AbortSignal, onAudible: () => void) {
+    if (signal.aborted) return;
+    const audio = this.native ??= new Audio();
+    this.nativeReference = clip.reference;
+    const url = URL.createObjectURL(new Blob([clip.raw], { type: "audio/mpeg" }));
+    try {
+      audio.src = url;
+      await new Promise<void>((resolve, reject) => {
+        const done = () => resolve();
+        signal.addEventListener("abort", done, { once: true });
+        audio.onended = done;
+        audio.onerror = () => reject(new Error("Native MP3 playback failed"));
+        let audible = false;
+        audio.onplaying = () => {
+          if (signal.aborted || audible) return; // Fires again after a stall.
+          audible = true;
+          if (clip.bands && clip.reference && this.ctx) {
+            this.echoClips = this.echoClips.slice(-2);
+            this.echoClips.push({ start: this.ctx.currentTime, rate: clip.reference.sampleRate, bands: clip.bands, clock: [] });
+            this.echoSettledAt = Infinity;
+          }
+          onAudible();
+        };
+        void audio.play().catch(reject);
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  /** Native counterpart of createChunkQueue: sentences play back to back on one media element. */
+  private createNativeQueue(signal: AbortSignal, monitorMic?: boolean) {
+    this.route = "Native";
+    this.inputHz = null;
+    if (monitorMic) this.ensureRunning();
+    else if (this.ctx?.state === "running") void this.ctx.suspend().catch(() => {});
+    let last: Promise<void> = Promise.resolve();
+    const pending: Promise<void>[] = [];
+    return {
+      ready: () => pending.length >= 2 ? pending.shift()! : Promise.resolve(),
+      drained: () => last,
+      add: (clip: NativeClip, onAudible: () => void) => {
+        last = last.then(() => this.playNativeClip(clip, signal, onAudible));
+        last.catch(() => {});
+        pending.push(last);
+      },
+    };
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === "undefined") return null;
@@ -174,7 +524,7 @@ export class ZeusVoicePlayer {
    */
   ensureRunning(): void {
     const ctx = this.ctx;
-    if (ctx && ctx.state === "suspended") {
+    if (ctx && ctx.state !== "running" && ctx.state !== "closed") {
       void ctx.resume().catch(() => {});
     }
   }
@@ -183,7 +533,16 @@ export class ZeusVoicePlayer {
    * Live raw TTS playback RMS amplitude (0..1) for acoustic double-talk echo suppression.
    */
   getOutputLevel(): number {
-    return this.speaking ? this.latestOutputRms : 0;
+    if (!this.speaking) return 0;
+    if (this.route === "Native" && this.nativeReference && this.native && !this.native.paused) {
+      const data = this.nativeReference.getChannelData(0);
+      const end = Math.min(data.length, Math.floor(this.native.currentTime * this.nativeReference.sampleRate));
+      const start = Math.max(0, end - Math.round(this.nativeReference.sampleRate * 0.04));
+      let power = 0;
+      for (let i = start; i < end; i++) power += data[i] * data[i];
+      return Math.sqrt(power / Math.max(1, end - start));
+    }
+    return this.latestOutputRms;
   }
 
   /**
@@ -191,14 +550,22 @@ export class ZeusVoicePlayer {
    * tapping Listen) to permanently unlock iOS Safari's Web Audio playback pipeline.
    */
   unlock(): void {
+    if (nativePreferred()) this.primeNative();
     const ctx = this.ensureContext();
     if (!ctx) return;
+    if (this.streamToSpeaker && this.speakerOut?.ctx !== ctx) {
+      // Later replies start without a tap, so allow this element during one.
+      try {
+        const { audio } = this.speakerElement(ctx);
+        void audio.play().then(() => { if (!this.speaking) audio.pause(); }).catch(() => {});
+      } catch { this.speakerOut = null; }
+    }
     try {
       if (ctx.state === "suspended") {
         void ctx.resume().catch(() => {});
       }
       // Play a 1-sample silent buffer synchronously to unlock iOS WebKit audio hardware
-      const buffer = ctx.createBuffer(1, 1, 22050);
+      const buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.connect(ctx.destination);
@@ -251,7 +618,15 @@ export class ZeusVoicePlayer {
   }
 
   stop(): void {
+    if (this.speaking) this.report("stopped");
     this.runToken += 1;
+    this.nativeReference = null;
+    this.echoClips = [];
+    this.echoSettledAt = 0;
+    if (this.native && this.route === "Native") {
+      this.native.onplaying = this.native.onerror = this.native.onended = null;
+      this.native.pause();
+    }
     this.speaking = false;
     this.latestOutputRms = 0;
     this.stopLevelPump();
@@ -266,6 +641,7 @@ export class ZeusVoicePlayer {
       this.abortCtrl = null;
     }
     this.fadeOutBus();
+    this.stopSpeaker();
   }
 
   /**
@@ -280,7 +656,10 @@ export class ZeusVoicePlayer {
     const bus = ctx.createGain();
     bus.connect(this.analyser ?? ctx.destination);
     this.bus = bus;
-    this.nextStartTime = 0;
+    this.endFrame = 0;
+    this.lastFade = 0;
+    this.chunkCount = 0;
+    this.underrunBaseline = underruns(ctx);
     return bus;
   }
 
@@ -306,7 +685,20 @@ export class ZeusVoicePlayer {
   }
 
   private decodeAudio(ctx: AudioContext, raw: ArrayBuffer): Promise<AudioBuffer> {
+    const header = new DataView(raw);
+    const magic = raw.byteLength > 12 ? header.getUint32(0) : 0, compact = magic === 0x5a503136;
+    this.pcm = compact || magic === 0x5a50434d;
+    if (this.pcm) {
+      this.inputHz = header.getUint32(4, true);
+      const rate = header.getUint32(8, true);
+      if (rate !== ctx.sampleRate || raw.byteLength % (compact ? 2 : 4)) return Promise.reject(Error("Invalid speech PCM"));
+      const samples = compact ? Float32Array.from(new Int16Array(raw, 12), v => v / 16384) : new Float32Array(raw, 12);
+      const buffer = ctx.createBuffer(1, samples.length, rate);
+      buffer.copyToChannel(samples, 0);
+      return Promise.resolve(buffer);
+    }
     // Copy slice because decodeAudioData detaches the buffer
+    this.inputHz = mp3Rate(raw);
     const copy = raw.slice(0);
     return new Promise((resolve, reject) => {
       try {
@@ -330,7 +722,8 @@ export class ZeusVoicePlayer {
     const analyser = this.analyser;
     if (!analyser) return;
     const bins = new Uint8Array(analyser.frequencyBinCount);
-    const pump = () => {
+    let lastUi = -Infinity;
+    const pump = (now: number) => {
       if (this.runToken !== token) return;
       analyser.getByteTimeDomainData(bins);
       let sumSq = 0;
@@ -340,7 +733,10 @@ export class ZeusVoicePlayer {
       }
       const rms = Math.sqrt(sumSq / bins.length);
       this.latestOutputRms = rms;
-      onLevel?.(Math.min(1, rms * 3.8));
+      if (now - lastUi >= 40) {
+        onLevel?.(Math.min(1, rms * 3.8));
+        lastUi = now;
+      }
       this.levelRaf = requestAnimationFrame(pump);
     };
     this.levelRaf = requestAnimationFrame(pump);
@@ -352,53 +748,59 @@ export class ZeusVoicePlayer {
    */
   private scheduleBuffer(ctx: AudioContext, bus: GainNode, audioBuffer: AudioBuffer): Promise<void> {
     return new Promise((resolve) => {
-      const earliest = this.safeStartTime(ctx);
-      const startAt = Math.max(this.nextStartTime, earliest);
-      // Nothing is playing, so the user is waiting: skip the ~0.2s of silence TTS puts up front
-      const offset = this.nextStartTime < earliest ? leadingSilence(audioBuffer) : 0;
-      const duration = audioBuffer.duration - offset;
-      const endAt = startAt + duration;
-      const fade = Math.min(EDGE_FADE_SEC, duration / 2);
-
+      // Server PCM and the MP3 fallback both match the hardware-selected rate.
+      // Accumulate whole frames, never rounded milliseconds or callback times.
+      const rate = ctx.sampleRate;
+      this.decodedHz = audioBuffer.sampleRate;
+      const chunk = prepareSpeechBuffer(audioBuffer, !this.endFrame || ctx.currentTime * rate >= this.endFrame);
+      const earliest = Math.ceil(this.safeStartTime(ctx) * rate);
+      const start = this.endFrame
+        ? Math.max(earliest, this.endFrame - Math.min(this.lastFade, chunk.fade))
+        : earliest + Math.round(rate * 0.065);
+      if (this.endFrame) this.maxGap = Math.max(this.maxGap, Math.round(1000 * (start - this.endFrame) / rate));
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
-      const edge = ctx.createGain();
-      edge.gain.setValueAtTime(0, startAt);
-      edge.gain.linearRampToValueAtTime(1, startAt + fade);
-      edge.gain.setValueAtTime(1, endAt - fade);
-      edge.gain.linearRampToValueAtTime(0, endAt);
-      source.connect(edge);
-      edge.connect(bus);
+      source.connect(bus);
 
       source.onended = () => {
         this.sources.delete(source);
         source.disconnect();
-        edge.disconnect();
         resolve();
       };
-      source.start(startAt, offset);
+      source.start(start / rate, chunk.offset / rate);
+      if (this.trackEcho) {
+        this.echoClips = this.echoClips.slice(-3);
+        this.echoClips.push({ start: (start - chunk.offset) / rate, rate, bands: analyseClip(audioBuffer.getChannelData(0), rate) });
+      }
       this.sources.add(source);
-      this.nextStartTime = endAt;
+      this.endFrame = start + chunk.frames;
+      this.lastFade = chunk.fade;
+      this.chunkCount++;
     });
   }
 
   /**
    * Gapless chunk queue for one playback session. Each chunk is scheduled while its predecessor is
-   * still playing (one ahead, so prefetching stays bounded); `onAudible` fires when it is heard.
+   * still playing (two ahead, so prefetching stays bounded); `onAudible` fires when it is heard.
    */
   private createChunkQueue(ctx: AudioContext, token: number, onLevel?: (level: number) => void) {
+    this.route = this.activeStream ? "Stream" : "Web Audio";
+    this.maxGap = 0;
+    this.decodedHz = 0;
     const bus = this.openBus(ctx);
-    let lastStarted: Promise<void> = Promise.resolve();
+    const scheduled: Promise<void>[] = [];
     let lastEnded: Promise<void> = Promise.resolve();
     this.startLevelPump(token, onLevel);
     return {
-      ready: () => lastStarted,
+      ready: () => scheduled.length >= 3 ? scheduled.shift()! : Promise.resolve(),
       drained: () => lastEnded,
       add: (audioBuffer: AudioBuffer, onAudible: () => void) => {
-        lastStarted = lastEnded.then(() => {
+        if (this.runToken !== token) return;
+        void lastEnded.then(() => {
           if (this.runToken === token) onAudible();
         });
         lastEnded = this.scheduleBuffer(ctx, bus, audioBuffer);
+        scheduled.push(lastEnded);
       },
     };
   }
@@ -406,6 +808,8 @@ export class ZeusVoicePlayer {
   async speak(
     text: string,
     opts?: {
+      monitorMic?: boolean;
+      routeReady?: Promise<void>;
       voiceId?: string;
       rate?: number;
       onStart?: () => void;
@@ -438,12 +842,14 @@ export class ZeusVoicePlayer {
         // handled below
       }
     }
+    if (this.runToken !== token) return;
     if (ctx.state !== "running") {
       opts?.onBlocked?.();
       return;
     }
 
     this.speaking = true;
+    this.startedAt = performance.now();
     this.abortCtrl = new AbortController();
     const signal = this.abortCtrl.signal;
     const rate = opts?.rate ?? 1.04;
@@ -458,6 +864,7 @@ export class ZeusVoicePlayer {
         if (idx >= chunks.length || decodedPromises[idx]) return;
         const p = api
           .voiceSpeak(chunks[idx], {
+            playbackHz: ctx.sampleRate,
             voiceId: opts?.voiceId,
             rate,
             signal,
@@ -490,10 +897,13 @@ export class ZeusVoicePlayer {
         const decoded = await decodedPromises[i]!;
         decodedPromises[i] = undefined;
         await queue.ready();
+        if (!started && opts?.routeReady) await opts.routeReady;
+        if (!started) await this.startSpeaker(token, opts?.monitorMic);
         if (this.runToken !== token) break;
 
         if ((ctx.state as AudioContextState) !== "running") {
           await ctx.resume().catch(() => {});
+          if (this.runToken !== token) return;
         }
         if ((ctx.state as AudioContextState) !== "running") {
           blocked = true;
@@ -508,6 +918,7 @@ export class ZeusVoicePlayer {
         queue.add(decoded, () => opts?.onChunk?.(chunks[i], i, chunks.length));
       }
       await queue.drained();
+      await this.speakerTail();
     } catch (err) {
       // Let the sentence that is already playing finish before reporting a later one's failure
       await queue.drained();
@@ -516,7 +927,9 @@ export class ZeusVoicePlayer {
       }
     } finally {
       if (this.runToken === token) {
+        this.report(blocked ? "blocked" : "finished");
         this.speaking = false;
+        this.stopSpeaker();
         this.stopLevelPump();
         opts?.onLevel?.(0);
         if (!blocked) {
@@ -534,6 +947,9 @@ export class ZeusVoicePlayer {
   beginStream(
     streamId: string,
     opts?: {
+      native?: boolean;
+      monitorMic?: boolean;
+      routeReady?: Promise<void>;
       voiceId?: string;
       rate?: number;
       onStart?: () => void;
@@ -554,6 +970,7 @@ export class ZeusVoicePlayer {
 
     const token = this.runToken;
     this.speaking = true;
+    this.startedAt = performance.now();
     this.abortCtrl = new AbortController();
     const session: ActiveStreamSession = {
       id: streamId,
@@ -562,11 +979,15 @@ export class ZeusVoicePlayer {
       voiceId: opts?.voiceId,
       rate: opts?.rate ?? 1.04,
       signal: this.abortCtrl.signal,
+      native: !!opts?.native,
       slots: new Map(),
+      lanes: Array.from({ length: 3 }, () => Promise.resolve()),
       orderedTexts: new Map(),
       finalSeq: null,
       notify: null,
       opts: {
+        monitorMic: opts?.monitorMic,
+        routeReady: opts?.routeReady,
         onStart: opts?.onStart,
         onEnd: opts?.onEnd,
         onError: opts?.onError,
@@ -576,6 +997,10 @@ export class ZeusVoicePlayer {
       },
     };
     this.activeStream = session;
+    this.waits = { speech: 0, server: 0, mic: 0 };
+    void opts?.routeReady?.then(() => {
+      if (this.activeStream === session) this.waits.mic = Math.round(performance.now() - this.startedAt);
+    });
     void this.runStreamConsumer(session);
     return true;
   }
@@ -585,24 +1010,25 @@ export class ZeusVoicePlayer {
     if (!session || session.id !== streamId || this.runToken !== session.token) return;
 
     const clean = text.trim();
-    if (clean && !session.slots.has(seq)) {
+    if (clean && !session.slots.has(seq) && !session.orderedTexts.has(seq)) {
       session.orderedTexts.set(seq, clean);
-      // Immediately start fetching & decoding TTS in parallel (zero wait for prior sentence!)
-      const decodedPromise = api
-        .voiceSpeak(clean, {
-          voiceId: session.voiceId,
-          rate: session.rate,
-          signal: session.signal,
-        })
-        .then((buf) => {
-          if (this.runToken !== session.token) {
-            throw new DOMException("Aborted", "AbortError");
-          }
-          return this.decodeAudio(session.ctx, buf);
+      // A model can flush an entire reply at once. Bound concurrent downloads
+      // and decodes instead of starving the audio thread on a long reply.
+      const lane = Math.abs(seq) % session.lanes.length;
+      const decodedPromise = session.lanes[lane].then(async () => {
+        session.signal.throwIfAborted();
+        const buf = await api.voiceSpeak(clean, {
+          playbackHz: session.native ? undefined : session.ctx.sampleRate,
+          voiceId: session.voiceId, rate: session.rate, signal: session.signal,
+          onServerMs: (ms) => { if (seq === 0) this.waits.server = ms; },
         });
-      decodedPromise.catch(() => {});
+        session.signal.throwIfAborted();
+        if (seq === 0) this.waits.speech = Math.round(performance.now() - this.startedAt);
+        return session.native ? this.prepareNativeClip(buf, session.opts.monitorMic) : this.decodeAudio(session.ctx, buf);
+      });
+      session.lanes[lane] = decodedPromise.then(() => {}, () => {});
       session.slots.set(seq, { text: clean, decodedPromise });
-    } else if (!session.slots.has(seq)) {
+    } else if (!session.slots.has(seq) && !session.orderedTexts.has(seq)) {
       session.slots.set(seq, { text: "", decodedPromise: null });
     }
 
@@ -620,7 +1046,8 @@ export class ZeusVoicePlayer {
     let nextSeq = 0;
     let started = false;
     let blocked = false;
-    const queue = this.createChunkQueue(ctx, token, opts.onLevel);
+    const queue = session.native ? this.createNativeQueue(session.signal, opts.monitorMic)
+      : this.createChunkQueue(ctx, token, opts.onLevel);
 
     const waitForUpdate = () =>
       new Promise<void>((resolve) => {
@@ -665,12 +1092,15 @@ export class ZeusVoicePlayer {
 
         const decoded = await slot.decodedPromise;
         await queue.ready();
+        if (!started && opts.routeReady) await opts.routeReady;
+        if (!started && !session.native) await this.startSpeaker(token, opts.monitorMic);
         if (this.runToken !== token || this.activeStream !== session) break;
 
-        if ((ctx.state as AudioContextState) !== "running") {
+        if (!session.native && (ctx.state as AudioContextState) !== "running") {
           await ctx.resume().catch(() => {});
+          if (this.runToken !== token) return;
         }
-        if ((ctx.state as AudioContextState) !== "running") {
+        if (!session.native && (ctx.state as AudioContextState) !== "running") {
           blocked = true;
           opts.onBlocked?.(getOrderedFullText());
           return;
@@ -680,24 +1110,32 @@ export class ZeusVoicePlayer {
           started = true;
           opts.onStart?.();
         }
-        queue.add(decoded, () => opts.onChunk?.(slot.text));
+        // The queue and the decoded slot are both native or both Web Audio for the whole session.
+        (queue.add as (audio: unknown, onAudible: () => void) => void)(decoded, () => opts.onChunk?.(slot.text));
 
         if (session.finalSeq !== null && nextSeq > session.finalSeq) {
           break;
         }
       }
       await queue.drained();
+      await this.speakerTail();
     } catch (err) {
-      await queue.drained();
-      if (this.runToken === token && !(err instanceof DOMException && err.name === "AbortError")) {
+      await queue.drained().catch(() => {});
+      if (this.runToken === token && session.native && err instanceof DOMException && err.name === "NotAllowedError") {
+        blocked = true;
+        opts.onBlocked?.(getOrderedFullText());
+      } else if (this.runToken === token && !(err instanceof DOMException && err.name === "AbortError")) {
         opts.onError?.(err instanceof Error ? err.message : "Could not play voice audio.");
       }
     } finally {
       if (this.runToken === token) {
+        this.report(blocked ? "blocked" : "finished");
         if (this.activeStream === session) {
           this.activeStream = null;
         }
+        if (session.native && !opts.monitorMic) this.ensureRunning();
         this.speaking = false;
+        this.stopSpeaker();
         this.stopLevelPump();
         opts.onLevel?.(0);
         if (!blocked) {

@@ -1,0 +1,19 @@
+export const DEFAULT_PAUSE_MS = 1500;
+export const PAUSE_CHOICES = [1200, 1500, 1800, 2200];
+/** Extra time for a phrase that sounds unfinished: it ends on "and", "the", a comma, or is only a few words. */
+const UNFINISHED_EXTRA_MS = 1500;
+/** Safari ends recognition at a breath. The reopened mic needs this long to catch the user carrying on. */
+const REOPEN_MS = 600;
+
+const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
+/** Recognisers repeat the same words with punctuation when they settle. That is not new speech. */
+export const saidMore = (before: string, now: string) => words(before) !== words(now);
+
+export type Phrase = "empty" | "standalone" | "unfinished" | "finished";
+/** Silence to allow, counted from the last new word. */
+export function silenceFor(phrase: Phrase, pauseMs: number) {
+  if (phrase === "standalone") return Math.min(1250, pauseMs);
+  if (phrase === "unfinished") return pauseMs + UNFINISHED_EXTRA_MS;
+  return pauseMs;
+}
+export const remainingAfterReopen = (targetMs: number, elapsedMs: number) => Math.max(REOPEN_MS, targetMs - elapsedMs);

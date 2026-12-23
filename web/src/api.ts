@@ -11,6 +11,8 @@ import type {
 } from "../../server/src/types";
 
 export interface ToastNotice {
+  questionId?: string;
+  session?: boolean;
   id: string;
   title: string;
   body?: string;
@@ -44,7 +46,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     throw new ApiAuthError((data as { error?: string }).error || "Authentication required");
   }
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    throw Object.assign(new Error((data as { error?: string }).error || `Request failed (${res.status})`), { status: res.status });
   }
   return data as T;
 }
@@ -57,6 +59,8 @@ export interface PairingPayload {
   expiresAt: number;
   ttlSec: number;
 }
+
+export interface VoiceCompareView { lines: string[]; labels: string[]; pick: string | null; revealed: string[] | null }
 
 export const api = {
   authStatus: () => req<{ authenticated: boolean; envManaged: boolean }>("/api/auth/status"),
@@ -121,13 +125,30 @@ export const api = {
     content: string,
     source: "chat" | "voice" = "chat",
     attachments?: DuetAttachment[],
-  ) =>
-    req<{ accepted: boolean }>("/api/chat", {
-      method: "POST",
-      body: JSON.stringify({ channelId, content, source, attachments }),
-    }),
+  ) => {
+    // Zeus may be restarting. The server ignores a repeated clientId, so a retry cannot send twice.
+    const body = JSON.stringify({ channelId, content, source, attachments, clientId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}` });
+    const attempt = async (delays: number[]): Promise<{ accepted: boolean }> => {
+      try {
+        return await req<{ accepted: boolean }>("/api/chat", { method: "POST", body });
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        const unreachable = err instanceof TypeError || (status !== undefined && status >= 502 && status <= 504);
+        if (!unreachable) throw err;
+        if (!delays.length) throw new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again.");
+        await new Promise((resolve) => setTimeout(resolve, delays[0]));
+        return attempt(delays.slice(1));
+      }
+    };
+    return attempt([400, 800, 1500, 2500, 4000]);
+  },
+
+  /** Playback events only, never what was said. */
+  voiceEvent: (event: string, detail = "") =>
+    void req("/api/voice/event", { method: "POST", body: JSON.stringify({ event, detail }) }).catch(() => {}),
 
   runMorningBrief: () => req<{ accepted: boolean }>("/api/proactive/morning-brief", { method: "POST" }),
+  runEndOfDayWrapUp: () => req<{ accepted: boolean }>("/api/proactive/eod-wrap", { method: "POST" }),
   runCheckIn: () => req<{ accepted: boolean }>("/api/proactive/checkin", { method: "POST" }),
 
   resolveCard: (
@@ -204,6 +225,38 @@ export const api = {
   deleteMemory: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
+  addLoop: (payload: {
+    title: string;
+    notes?: string;
+    status?: "open" | "waiting" | "done";
+    priority?: "high" | "normal" | "low";
+    owner?: "user" | "zeus" | "t3_session";
+    dueAt?: string;
+    threadId?: string;
+    projectId?: string;
+  }) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/loops", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateLoop: (
+    id: string,
+    patch: Partial<{
+      title: string;
+      notes: string;
+      status: "open" | "waiting" | "done";
+      priority: "high" | "normal" | "low";
+      owner: "user" | "zeus" | "t3_session";
+      dueAt: string;
+    }>,
+  ) =>
+    req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/loops/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteLoop: (id: string) =>
+    req<DuetWorkspaceSnapshot>(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
   getThreadDetail: (threadId: string, view: "messages" | "activity" = "messages") =>
     req<{
       thread: T3Thread;
@@ -232,10 +285,19 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  sendToThread: (threadId: string, message: string, freshSession = false) =>
+  sendToThread: (
+    threadId: string,
+    message: string,
+    freshSession = false,
+    attachments?: DuetAttachment[],
+  ) =>
     req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/send`, {
       method: "POST",
-      body: JSON.stringify({ message, freshSession }),
+      body: JSON.stringify({
+        message,
+        freshSession,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      }),
     }),
 
   interruptThread: (threadId: string, reason?: string) =>
@@ -290,6 +352,12 @@ export const api = {
       ttsProvider: "neural" | "openai";
     }>("/api/voice/config"),
 
+  voiceCompare: () => req<VoiceCompareView>("/api/voice/compare"),
+  voiceCompareClip: (line: number, label: string) => req<{ chunks: string[]; rate: number }>(`/api/voice/compare/${line}/${label}`),
+  voiceComparePick: (body: { pick: string } | { reset: true }) =>
+    req<VoiceCompareView>("/api/voice/compare", { method: "POST", body: JSON.stringify(body) }),
+  voiceCompareUse: () => req<{ snapshot: DuetWorkspaceSnapshot }>("/api/voice/compare/use", { method: "POST" }),
+
   voiceWarm: () => req<DuetWorkspaceSnapshot>("/api/voice/warm", { method: "POST" }),
 
   configureVoiceModel: (providerInstanceId: string, model: string) =>
@@ -300,7 +368,7 @@ export const api = {
 
   voiceSpeak: async (
     text: string,
-    opts?: { voiceId?: string; rate?: number; signal?: AbortSignal },
+    opts?: { voiceId?: string; rate?: number; playbackHz?: number; signal?: AbortSignal; onServerMs?: (ms: number) => void },
   ): Promise<ArrayBuffer> => {
     const res = await fetch("/api/voice/speak", {
       method: "POST",
@@ -310,6 +378,8 @@ export const api = {
         text,
         voiceId: opts?.voiceId,
         rate: opts?.rate,
+        playbackHz: opts?.playbackHz,
+        compact: true,
       }),
       signal: opts?.signal,
     });
@@ -320,6 +390,7 @@ export const api = {
       const data = await res.json().catch(() => ({}));
       throw new Error((data as { error?: string }).error || `Voice synthesis failed (${res.status})`);
     }
+    opts?.onServerMs?.(Number(res.headers.get("x-voice-ms")) || 0);
     return await res.arrayBuffer();
   },
 
@@ -340,3 +411,102 @@ export const api = {
     return res.text;
   },
 };
+
+const pushFlag = "zeus.sessionPush";
+export function pushEnabled() {
+  try {
+    return localStorage.getItem(pushFlag) === "yes" && typeof Notification !== "undefined" &&
+      Notification.permission === "granted";
+  } catch { return false; }
+}
+
+type PushStatus = {
+  registered: boolean;
+  last?: { test: boolean; accepted?: string; displayed?: string; error?: string };
+};
+export type PushSetup = {
+  manager: PushManager;
+  key: Uint8Array<ArrayBuffer>;
+  sub: PushSubscription | null;
+  status: PushStatus;
+};
+
+async function pushStep<T>(label: string, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Error("Timed out. Check Tailscale and retry.")), 20000);
+    })]);
+  } catch (e) {
+    if (e instanceof ApiAuthError) throw Error("Unlock Zeus again and retry.");
+    if (e instanceof DOMException && e.name === "NotAllowedError") {
+      throw Error("Notifications blocked. Allow Zeus in Settings > Notifications, then reopen from the Home Screen.");
+    }
+    throw Error(label + " failed. " + (e instanceof Error ? e.message : String(e)));
+  } finally { clearTimeout(timer); }
+}
+
+export function pushStatus(sub: PushSubscription, test = false) {
+  return pushStep(test ? "Test alert" : "Checking device", req<PushStatus>(test ? "/api/push/test" : "/api/push/status", {
+    method: "POST", body: JSON.stringify({ endpoint: sub.endpoint }),
+  }));
+}
+
+export async function preparePush(): Promise<PushSetup> {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (!window.isSecureContext) throw Error("Open Zeus using the private HTTPS URL.");
+  if (ios && !(navigator as Navigator & { standalone?: boolean }).standalone &&
+      !window.matchMedia("(display-mode: standalone)").matches) {
+    throw Error("In Safari, tap Share > Add to Home Screen. Open Zeus from that icon to enable alerts.");
+  }
+  if (!navigator.serviceWorker || typeof Notification === "undefined") {
+    throw Error("Web Push unavailable. Use the Home Screen app on iOS 16.4 or later, or a supported browser.");
+  }
+  await pushStep("Worker registration", navigator.serviceWorker.register("/push-worker.js", { updateViaCache: "none" }));
+  const { pushManager: manager } = await pushStep("Worker startup", navigator.serviceWorker.ready);
+  if (!manager) throw Error("Push unavailable. Reopen the installed Zeus app and check device notification settings.");
+  const { key } = await pushStep("Loading push key", req<{ key: string }>("/api/push/key"));
+  const bytes = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  const sub = await pushStep("Reading subscription", manager.getSubscription());
+  const status = sub ? await pushStatus(sub) : { registered: false };
+  return { manager, key: bytes, sub, status };
+}
+
+export async function configurePush(enable: boolean, restore = false, prepared?: PushSetup) {
+  const setup = prepared ?? await preparePush();
+  let sub = setup.sub;
+  if (!enable) {
+    if (sub) {
+      await pushStep("Removing device", req("/api/push", { method: "DELETE", body: JSON.stringify({ endpoint: sub.endpoint }) }));
+      await pushStep("Unsubscribing", sub.unsubscribe());
+    }
+    setup.sub = null;
+    setup.status = { registered: false };
+    try { localStorage.removeItem(pushFlag); } catch {}
+    return;
+  }
+  if (Notification.permission === "denied") {
+    throw Error("Allow Zeus in Settings > Notifications, then reopen the Home Screen app.");
+  }
+  const existingKey = sub?.options?.applicationServerKey;
+  if (sub && existingKey && String(new Uint8Array(existingKey)) !== String(setup.key)) {
+    await pushStep("Replacing old subscription", sub.unsubscribe());
+    setup.sub = null;
+    throw Error("Old key removed. Tap the checkbox again to register this device.");
+  }
+  if (!sub) {
+    if (restore) throw Error("Re-enable session alerts on this device.");
+    // Enter the browser permission flow directly in the checkbox gesture.
+    sub = await pushStep("Subscribing", setup.manager.subscribe({
+      userVisibleOnly: true, applicationServerKey: setup.key,
+    }));
+    setup.sub = sub;
+  }
+  const status = await pushStep("Saving device", req<PushStatus>("/api/push", {
+    method: "POST", body: JSON.stringify(sub.toJSON()),
+  }));
+  if (!status.registered) throw Error("Zeus did not confirm registration. Reload and retry.");
+  setup.status = status;
+  try { localStorage.setItem(pushFlag, "yes"); } catch {}
+}

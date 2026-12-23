@@ -265,11 +265,19 @@ a:focus-visible,
   outline-offset: 2px;
 }
 
+/* The installed iPhone app can open with every live height short by the status bar, leaving an empty
+   strip at the bottom. Add the bar back, but never go past the full screen. */
+:root {
+  --screen-height: 100dvh;
+}
+:root[data-installed] {
+  --screen-height: min(100lvh, calc(100dvh + env(safe-area-inset-top)));
+}
 html,
 body,
 #root {
   height: 100%;
-  height: var(--app-height, 100dvh);
+  height: var(--app-height, var(--screen-height));
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -505,6 +513,9 @@ div.duet-spoken-text::before {
 }
 
 .duet-composer-input {
+  /* Six lines, or about a third of what is left above the keyboard on a small screen. */
+  max-height: max(60px, min(156px, calc(var(--app-height, var(--screen-height)) * 0.35)));
+  overflow-y: auto;
   caret-color: var(--accent);
   outline: none !important;
   box-shadow: none !important;
@@ -516,6 +527,13 @@ div.duet-spoken-text::before {
   outline: none !important;
   box-shadow: none !important;
   border: none !important;
+}
+
+/* An empty box is one line, however long its hint. */
+.duet-composer-input:placeholder-shown {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Hide scrollbars cleanly for horizontal pill rows */

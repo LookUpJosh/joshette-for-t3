@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { DuetStore, uid } from "../store/db.js";
-import { T3McpClient } from "../t3/mcpClient.js";
+import { T3McpClient, T3McpError } from "../t3/mcpClient.js";
 import { autoConnectLocalT3, connectRemoteT3, type T3McpAccessLevel } from "../t3/oauth.js";
 import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoiceTts } from "../voice.js";
 import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
@@ -1070,7 +1070,10 @@ export class DuetService {
         const name = (modelDef.name || "").toLowerCase();
         let score = 100;
 
-        if (slug.includes("opus")) {
+        // Measured on voice turns: Sonnet 5.5 starts answering in about 0.5 s, Opus 5.5 in over 2 s.
+        if (/sonnet-5[-.]5/.test(slug)) {
+          score = 1200;
+        } else if (slug.includes("opus")) {
           if (slug.includes("5-5") || slug.includes("5.5")) score = 1100;
           else if (slug.includes("5-6") || slug.includes("5.6")) score = 1080;
           else score = 1040;
@@ -1483,9 +1486,16 @@ export class DuetService {
         if (uploadedForT3.length > 0) {
           sendRes = await this.client.sendThreadAttachments(coordId, uploadedForT3, built.message);
         } else {
-          sendRes = await this.client.sendMessage(coordId, built.message, {
+          const send = (freshContext: boolean) => this.client!.sendMessage(coordId, built.message, {
             clientRequestId: uid("duetreq"),
-            ...(built.freshContext ? { freshContext: true } : {}),
+            ...(freshContext ? { freshContext: true } : {}),
+          });
+          sendRes = await send(built.freshContext).catch((err) => {
+            // T3 won't end a session that still has background work. Starting fresh only saves context, so carry on
+            // in the current one. A timeout is not a refusal: that message may have arrived.
+            if (!built.freshContext || !(err instanceof T3McpError) || !err.refused) throw err;
+            console.warn(`[Zeus] T3 refused a fresh session, continuing the current one: ${err.message}`);
+            return send(false);
           });
         }
       } catch (sendErr) {
@@ -1829,7 +1839,7 @@ export class DuetService {
             messageId: assistantMsg.id,
             channelId,
             seq: 9999,
-            text: prepareTextForSpeech(`I couldn't finish that. ${errMsg}`).slice(0, 300),
+            text: "Sorry, I couldn't get that through. The details are in the chat.",
             final: true,
           } satisfies VoiceSentencePayload,
         });

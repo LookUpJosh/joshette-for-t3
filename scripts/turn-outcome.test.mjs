@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
-import { T3McpClient } from "../server/src/t3/mcpClient.ts";
+import { T3McpClient, T3McpError } from "../server/src/t3/mcpClient.ts";
 
 // Recorded from a real thread that hit a usage limit; ids and text replaced.
 const recorded = JSON.parse(fs.readFileSync(new URL("./fixtures/chief-usage-cap.json", import.meta.url), "utf8"));
@@ -201,4 +201,52 @@ test("grouping across a tool call loses and repeats nothing", async t => {
   x.store.updateSettings({ voiceGrouping: true });
   await x.ask();
   assert.equal(x.spoken.map(s => s.text).filter(Boolean).join(" "), "Let me look. This takes a second. Found it. It was the cache.");
+});
+
+const REFUSAL = "Unable to send: The current session is still running background agents or commands, and a fresh session would end them.";
+/** A thread with a long history, as after a restart, so the first turn asks for a fresh session. */
+function afterRestart(t, source, onSend) {
+  const x = chief(t, { source, status: "completed", items: [reply("Still here.")] });
+  const base = x.service.client.callTool, sends = [];
+  x.service.client.callTool = async (name, args) => {
+    if (name === "t3_thread_send") { sends.push(args); onSend(args); }
+    const page = await base(name, args);
+    if (name === "t3_thread_read" && !sends.length) page.nextPosition = 314;
+    return page;
+  };
+  return { ...x, sends };
+}
+const refuse = () => { const e = new T3McpError(REFUSAL); e.refused = true; throw e; };
+
+test("a refused fresh session carries on in the current one, for chat and voice", async t => {
+  for (const source of ["chat", "voice"]) {
+    const x = afterRestart(t, source, args => { if (args.freshContext) refuse(); });
+    const m = await x.ask();
+    assert.equal(m.content, "Still here.", source);
+    assert.ok(!m.failed);
+    assert.deepEqual(x.sends.map(s => !!s.freshContext), [true, false], source);
+    assert.notEqual(x.sends[0].clientRequestId, x.sends[1].clientRequestId);
+    assert.equal(x.sends[0].message, x.sends[1].message);
+    await x.ask();
+    assert.ok(!x.sends[2].freshContext, "the next turn does not ask again");
+  }
+});
+
+test("a send that may have arrived is never repeated, and calls never read out raw errors", async t => {
+  const x = afterRestart(t, "voice", () => { throw new T3McpError("Request timed out for command:mcp:client%3Ac9"); });
+  const m = await x.ask();
+  assert.equal(x.sends.length, 1);
+  assert.match(m.content, /command:mcp:client/);
+  const said = x.spoken.map(s => s.text).join(" ");
+  assert.match(said, /^Sorry, I couldn't get that through\. The details are in the chat\.$/);
+  assert.equal(x.spoken.filter(s => s.final).length, 1);
+});
+
+test("a refusal that mentions a session is reported as it is, not retried into a different error", async () => {
+  const client = new T3McpClient("http://127.0.0.1:1", "test");
+  let calls = 0;
+  client.ensureInitialized = async () => {};
+  client.postRaw = async body => { calls++; return [{ id: body.id, result: { isError: true, content: [{ type: "text", text: REFUSAL }] } }]; };
+  await assert.rejects(client.sendMessage("x", "hi", { freshContext: true }), e => e.refused && e.message === REFUSAL);
+  assert.equal(calls, 1);
 });

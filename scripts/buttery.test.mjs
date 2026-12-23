@@ -5,7 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { groupSentences } from "../server/src/voice.ts";
 import { VoiceCompare } from "../server/src/voiceCompare.ts";
-import { remainingAfterReopen, saidMore, silenceFor } from "../web/src/turnPause.ts";
+import { onlyShortAnswers, remainingAfterReopen, saidMore, silenceFor } from "../web/src/turnPause.ts";
+import { keyboardHeight } from "../web/src/viewport.ts";
+import { sendsMessage } from "../web/src/messageBox.ts";
 
 test("grouping keeps the first sentence alone and loses nothing", () => {
   const s = ["One.", "Two.", "Three.", "Four.", "Five."];
@@ -20,6 +22,9 @@ test("the pause follows the setting, waits longer for unfinished phrases, and ig
   assert.equal(silenceFor("unfinished", 1500), 3000);
   assert.equal(silenceFor("standalone", 1500), 1250);
   assert.equal(silenceFor("standalone", 1200), 1200);
+  const known = new Set(["ok", "cool", "yes", "go ahead", "thank you", "wait"]);
+  for (const said of ["ok cool", "yes go ahead", "ok thank you", "ok"]) assert.equal(onlyShortAnswers(said, known), true, said);
+  for (const said of ["wait what", "ok can you", "go", "yes but"]) assert.equal(onlyShortAnswers(said, known), false, said);
   // Safari stopped after a one second breath: send at 1.6 s, not at the old 2.4 s.
   assert.equal(remainingAfterReopen(1500, 1000), 600);
   assert.equal(remainingAfterReopen(3000, 1000), 2000);
@@ -104,4 +109,38 @@ test("compact speech keeps peaks and detail at half the size", async () => {
   let worst = 0;
   for (let i = 0; i < (full.length - 12) / 4; i++) worst = Math.max(worst, Math.abs(full.readFloatLE(12 + i * 4) - half.readInt16LE(12 + i * 2) / 16384));
   assert.ok(worst < 1 / 32000, String(worst));
+});
+
+test("voice calls default to Sonnet 5.5, and a saved choice wins", async t => {
+  const { DuetStore } = await import("../server/src/store/db.ts");
+  const { DuetService } = await import("../server/src/duet/service.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-model-"));
+  const store = new DuetStore(dir), service = new DuetService(store);
+  t.after(() => { store.flush(); fs.rmSync(dir, { recursive: true }); });
+  const options = [{ id: "effort", values: ["low", "medium"] }];
+  service.capabilities = [{ provider: "claudeAgent", instanceId: "claudeAgent", enabled: true,
+    models: ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5"].map(slug => ({ slug, name: slug, options })) }];
+  const picked = service.pickFastVoiceModel();
+  assert.equal(picked.model, "claude-sonnet-5-5");
+  assert.deepEqual(picked.options, { effort: "low" });
+  assert.equal(service.pickFastVoiceModel("claudeAgent", "claude-opus-5-5").model, "claude-opus-5-5");
+});
+
+test("a measured height is used only while the keyboard covers the page", () => {
+  const at = (v) => keyboardHeight({ layout: 844, visual: 844, scale: 1, typing: false, ...v });
+  assert.equal(at({}), null);
+  assert.equal(at({ visual: 508.4, typing: true }), 508);
+  assert.equal(at({ visual: 508 }), null, "keyboard closed but iOS still reports the short height");
+  assert.equal(at({ visual: 782, typing: true }), null, "slightly short after the keyboard closes");
+  assert.equal(at({ visual: 422, scale: 2, typing: true }), null, "pinch zoom");
+});
+
+test("Return adds a line on a phone and sends with a mouse", () => {
+  const key = (over = {}) => ({ key: "Enter", shiftKey: false, metaKey: false, ctrlKey: false, nativeEvent: {}, ...over });
+  assert.equal(sendsMessage(key(), true), false);
+  assert.equal(sendsMessage(key(), false), true);
+  assert.equal(sendsMessage(key({ shiftKey: true }), false), false);
+  assert.equal(sendsMessage(key({ metaKey: true }), true), true);
+  assert.equal(sendsMessage(key({ nativeEvent: { isComposing: true } }), false), false);
+  assert.equal(sendsMessage(key({ key: "a" }), false), false);
 });

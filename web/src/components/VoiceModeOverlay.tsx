@@ -1,6 +1,6 @@
 import { ListeningTest } from "./ListeningTest";
 import { SpeakerTest } from "./SpeakerTest";
-import { DEFAULT_PAUSE_MS, PAUSE_CHOICES, remainingAfterReopen, saidMore, silenceFor, type Phrase } from "../turnPause";
+import { DEFAULT_PAUSE_MS, PAUSE_CHOICES, onlyShortAnswers, remainingAfterReopen, saidMore, silenceFor, type Phrase } from "../turnPause";
 import { accessoryBypassed, hardwareRate, hintDuplex, isIOSDevice, loadOutputMode, loadVoiceToggle, saveOutputMode, saveVoiceToggle } from "../voiceOutput";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -284,7 +284,7 @@ function isLikelyIncompleteUtterance(transcript: string): boolean {
   const normalized = trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase();
   const words = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
   if (words.length <= 3) {
-    if (STANDALONE_SHORT_UTTERANCES.has(normalized)) return false;
+    if (onlyShortAnswers(words.join(" ").replace(/[.?!,;:]/g, ""), STANDALONE_SHORT_UTTERANCES)) return false;
     // Allow brief explicit questions with 2-3 words (e.g. "How's it going?")
     if (words.length >= 2 && /\?$/.test(trimmed)) return false;
     return true;
@@ -2033,7 +2033,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                 <p>Replies can start slightly sooner. Turn it off if the voice moves to the earpiece.</p>
               </div>}
               {inCar && <p role="status">Sound is going to your car or accessory, so talk-over is paused for this call. Tap the circle to interrupt.</p>}
-              <div className="font-mono">Voice 16.2 / {nativeReplies ? "Native" : sharedVoicePlayer.streamToSpeaker ? "Loudspeaker stream" : "Web Audio"} / {audioInfo}</div>
+              <div className="font-mono">Voice 16.7 / {nativeReplies ? "Native" : sharedVoicePlayer.streamToSpeaker ? "Loudspeaker stream" : "Web Audio"} / {audioInfo}</div>
               <div className="flex gap-2">
                 {[false, true].map(native => (
                   <button key={String(native)} className="rounded-full border px-3 py-2 disabled:opacity-40"

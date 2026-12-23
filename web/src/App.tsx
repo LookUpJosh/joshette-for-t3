@@ -6,7 +6,7 @@ import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types"
 import { api, ApiAuthError, type ToastNotice } from "./api";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
-import { FeedView } from "./components/FeedView";
+import { type CallAttachments, FeedView } from "./components/FeedView";
 import { GlassNav } from "./components/GlassNav";
 import { MakeView } from "./components/MakeView";
 import {
@@ -23,6 +23,7 @@ import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
 import { useThemePreference, type ThemePreference } from "./theme";
+import { watchViewport, reportViewport } from "./viewport";
 import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
 
 export const App: React.FC = () => {
@@ -65,6 +66,7 @@ export const App: React.FC = () => {
   const [callMiniSlot, setCallMiniSlot] = useState<HTMLElement | null>(null);
   const lastChannelIdRef = useRef<string | null>(null);
   const callSendRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const callAttachmentsRef = useRef<(() => Promise<CallAttachments | null>) | null>(null);
 
   // Modals
   const [newSessionOpen, setNewSessionOpen] = useState(false);
@@ -296,29 +298,13 @@ export const App: React.FC = () => {
     };
   }, [authState, pushToast, streamGeneration]);
 
-  // Keep root layout locked to the live visualViewport when mobile soft keyboards open/close
+  useEffect(() => watchViewport(), []);
+
+  // The installed iPhone app cannot be measured from here, so it notes its own screen sizes in the local log.
   useEffect(() => {
-    if (typeof window === "undefined" || !window.visualViewport) return;
-    const vv = window.visualViewport;
-    const syncViewportHeight = () => {
-      const root = document.documentElement;
-      root.style.setProperty("--app-height", `${Math.round(vv.height)}px`);
-      // The keyboard shrinks only the visual viewport. Ignore pinch zoom, which does the same.
-      root.toggleAttribute("data-keyboard", vv.scale < 1.05 && window.innerHeight - vv.height > 140);
-      if (window.scrollY !== 0 || window.scrollX !== 0) {
-        window.scrollTo(0, 0);
-      }
-    };
-    syncViewportHeight();
-    vv.addEventListener("resize", syncViewportHeight);
-    vv.addEventListener("scroll", syncViewportHeight);
-    return () => {
-      vv.removeEventListener("resize", syncViewportHeight);
-      vv.removeEventListener("scroll", syncViewportHeight);
-      document.documentElement.style.removeProperty("--app-height");
-      document.documentElement.removeAttribute("data-keyboard");
-    };
-  }, []);
+    if (authState !== "authenticated") return;
+    return reportViewport(api.voiceEvent);
+  }, [authState]);
 
   // Global Ctrl+K / Cmd+K and Ctrl+Shift+V / Cmd+Shift+V shortcuts
   useEffect(() => {
@@ -433,7 +419,7 @@ export const App: React.FC = () => {
   if (authState === "checking" || !snapshot) {
     return (
       <div
-        className="flex h-[100dvh] w-screen flex-col items-center justify-center gap-3 p-6 text-center"
+        className="flex h-[var(--screen-height)] w-screen flex-col items-center justify-center gap-3 p-6 text-center"
         style={{ background: "var(--bg-canvas)", color: "var(--text-primary)" }}
       >
         {loadError ? (
@@ -518,7 +504,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="relative flex h-[var(--app-height,100dvh)] w-screen overflow-hidden"
+      className="relative flex h-[var(--app-height,var(--screen-height))] w-screen overflow-hidden"
       style={{ background: "var(--bg-sidebar)", color: "var(--text-primary)" }}
     >
       {/* Desktop Warm Sidebar */}
@@ -533,7 +519,7 @@ export const App: React.FC = () => {
 
       {/* Mobile Slide-Out Drawer Surface */}
       <div
-        className={`fixed top-0 left-0 z-20 flex h-[var(--app-height,100dvh)] flex-col overflow-hidden transition-opacity duration-300 lg:hidden ${
+        className={`fixed top-0 left-0 z-20 flex h-[var(--app-height,var(--screen-height))] flex-col overflow-hidden transition-opacity duration-300 lg:hidden ${
           mobileMenuOpen ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
         }`}
         style={{
@@ -821,6 +807,7 @@ export const App: React.FC = () => {
               inCall={chatInCall}
               callIndicatorRef={setCallIndicatorSlot}
               callControlsRef={setCallControlsSlot}
+              callAttachmentsRef={callAttachmentsRef}
               onSendInCall={async (text) => {
                 if (callSendRef.current) await callSendRef.current(text);
               }}
@@ -1171,7 +1158,14 @@ export const App: React.FC = () => {
           onClose={() => setVoiceModeOpen(false)}
           onSnapshot={setSnapshot}
           onSendVoice={async (text) => {
-            await api.sendChat(callChannel.id, text, "voice");
+            const taken = await callAttachmentsRef.current?.();
+            try {
+              await api.sendChat(callChannel.id, text, "voice", taken?.attachments);
+              taken?.settle(true);
+            } catch (err) {
+              taken?.settle(false);
+              throw err;
+            }
           }}
           onInterrupt={async (silent?: boolean) => {
             await api.interruptCoordinator("voice", Boolean(silent));

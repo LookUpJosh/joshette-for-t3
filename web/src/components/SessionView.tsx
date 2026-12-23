@@ -32,6 +32,7 @@ import type {
   T3TimelineItem,
 } from "../../../server/src/types";
 import { api } from "../api";
+import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 
 interface PendingAttachment {
   localId: string;
@@ -182,13 +183,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     return () => window.clearTimeout(id);
   }, [awaitingReply, isRunning]);
 
-  // Auto-grow textarea height smoothly
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
-  }, [input]);
+  useGrowingBox(textareaRef, input, { scrollRef: timelineRef, nearBottomRef: isNearBottomRef });
 
   // Close "+" popover when clicking outside
   useEffect(() => {
@@ -953,23 +948,23 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             <textarea
               ref={textareaRef}
               rows={1}
-              enterKeyHint="send"
+              enterKeyHint={returnKeyHint()}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onPaste={handlePaste}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (sendsMessage(e)) {
                   e.preventDefault();
                   void handleSend(e);
                 }
               }}
-              placeholder={`Reply to ${summaryThread?.title || "session"}`}
-              className="duet-composer-input max-h-[132px] min-h-[36px] flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-base leading-6 shadow-none outline-none focus:border-0 focus:shadow-none focus:ring-0 focus:outline-none sm:text-[15.5px]"
+              placeholder="Reply"
+              className="duet-composer-input min-h-[36px] flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-base leading-6 shadow-none outline-none focus:border-0 focus:shadow-none focus:ring-0 focus:outline-none sm:text-[15.5px]"
               style={{ color: "var(--text-primary)" }}
             />
 
-            {/* Right Voice Dictation Button */}
-            <button
+            {/* Right Voice Dictation Button. Typed text gets the room instead. */}
+            {(listening || !input.trim()) && <button
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}
@@ -988,7 +983,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               aria-label="Voice dictation"
             >
               {listening ? <MicOff className="h-[19px] w-[19px]" /> : <Mic className="h-[19px] w-[19px]" strokeWidth={1.85} />}
-            </button>
+            </button>}
 
             {/* Right Action Button: Stop (■) when thinking with empty draft, else Send (↑) */}
             {isRunning && !hasDraft && !hasUploading ? (

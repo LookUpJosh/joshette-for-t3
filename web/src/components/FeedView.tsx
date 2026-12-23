@@ -29,6 +29,7 @@ import { mentionedThread } from "../spokenReply";
 import { AssistantBubble } from "./AssistantBubble";
 import { DuetCardView } from "./DuetCardView";
 import { WaveformIcon } from "./DuetEmblem";
+import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 
 interface PendingAttachment {
   localId: string;
@@ -40,6 +41,11 @@ interface PendingAttachment {
   uploaded?: DuetAttachment;
   error?: string;
 }
+
+/** Attachments leaving the composer with a call turn. `settle(false)` puts them back. */
+export interface CallAttachments { attachments: DuetAttachment[]; settle: (sent: boolean) => void }
+/** The longest a spoken turn waits for a photo that is still uploading. */
+const CALL_UPLOAD_WAIT_MS = 10_000;
 
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
@@ -74,6 +80,8 @@ interface Props {
   callControlsRef: (el: HTMLElement | null) => void;
   /** Sends text through the live call, so the answer comes from the same conversation. */
   onSendInCall: (content: string) => Promise<void>;
+  /** Lets the call take what is waiting in the composer, so a pasted picture goes with the next thing said. */
+  callAttachmentsRef: React.MutableRefObject<(() => Promise<CallAttachments | null>) | null>;
 }
 
 /** Posts whose text only repeats the card below it. */
@@ -107,6 +115,7 @@ export const FeedView: React.FC<Props> = ({
   callIndicatorRef,
   callControlsRef,
   onSendInCall,
+  callAttachmentsRef,
 }) => {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -116,6 +125,9 @@ export const FeedView: React.FC<Props> = ({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const pendingRef = useRef(pendingAttachments);
+  pendingRef.current = pendingAttachments;
+  const uploadsRef = useRef(new Map<string, Promise<DuetAttachment | null>>());
   const [dragging, setDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
@@ -123,6 +135,7 @@ export const FeedView: React.FC<Props> = ({
   const isNearBottomRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
@@ -163,13 +176,7 @@ export const FeedView: React.FC<Props> = ({
     }
   }, [channel.id]);
 
-  // Auto-grow textarea height smoothly
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
-  }, [input]);
+  useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: isNearBottomRef, overlayRef: composerRef });
 
   // Close popover menu when clicking outside
   useEffect(() => {
@@ -221,6 +228,31 @@ export const FeedView: React.FC<Props> = ({
     }, 1800);
   };
 
+  useEffect(() => {
+    if (!inCall) return;
+    const take = async (): Promise<CallAttachments | null> => {
+      const items = pendingRef.current.filter((p) => !p.error);
+      if (!items.length) return null;
+      const late = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), CALL_UPLOAD_WAIT_MS));
+      const uploaded = await Promise.all(items.map((p) => p.uploaded ?? Promise.race([uploadsRef.current.get(p.localId) ?? null, late])));
+      // Removed while uploading, failed or too slow: leave those out.
+      const sent = items.flatMap((p, i) => uploaded[i] && pendingRef.current.some((x) => x.localId === p.localId)
+        ? [{ ...p, uploading: false, uploaded: uploaded[i]! }] : []);
+      if (!sent.length) return null;
+      const ids = new Set(sent.map((p) => p.localId));
+      setPendingAttachments((prev) => prev.filter((p) => !ids.has(p.localId)));
+      return {
+        attachments: sent.map((p) => p.uploaded),
+        settle: (ok) => {
+          if (!ok) return setPendingAttachments((prev) => [...sent, ...prev]);
+          for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+        },
+      };
+    };
+    callAttachmentsRef.current = take;
+    return () => { if (callAttachmentsRef.current === take) callAttachmentsRef.current = null; };
+  }, [inCall, callAttachmentsRef]);
+
   const addFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
     if (files.length === 0) return;
@@ -243,7 +275,9 @@ export const FeedView: React.FC<Props> = ({
       files.map(async (file, idx) => {
         const localId = newEntries[idx].localId;
         try {
-          const uploaded = await api.uploadFile(file);
+          const upload = api.uploadFile(file);
+          uploadsRef.current.set(localId, upload.catch(() => null));
+          const uploaded = await upload;
           setPendingAttachments((prev) =>
             prev.map((item) =>
               item.localId === localId ? { ...item, uploading: false, uploaded } : item,
@@ -293,12 +327,12 @@ export const FeedView: React.FC<Props> = ({
     const text = input.trim();
     const atts = readyAttachments.length > 0 ? [...readyAttachments] : undefined;
 
-    if (inCall && !atts) {
+    if (inCall) {
       setSending(true);
       setDictationError(null);
       setInput("");
       try {
-        await onSendInCall(text);
+        await onSendInCall(text || "Take a look at this.");
       } catch (err) {
         setInput((cur) => cur || text);
         setDictationError(err instanceof Error ? err.message : String(err));
@@ -403,6 +437,7 @@ export const FeedView: React.FC<Props> = ({
     "Create a Make dashboard summarizing my active T3 Code projects.",
   ];
 
+  const typing = Boolean(input.trim());
   const composerPlaceholder = snapshot.connected
     ? channel.id === "everything"
       ? inCall ? "Message" : "Message Zeus"
@@ -469,7 +504,7 @@ export const FeedView: React.FC<Props> = ({
         className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
         style={{
           paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.75rem)",
-          paddingBottom: `calc(var(--nav-bottom) + var(--nav-space) + ${inCall ? 180 : 92}px)`,
+          paddingBottom: `calc(var(--composer-height, ${inCall ? 170 : 80}px + var(--nav-bottom) + var(--nav-space)) + 12px)`,
         }}
       >
         <div className="mx-auto max-w-2xl space-y-[18px]">
@@ -698,6 +733,7 @@ export const FeedView: React.FC<Props> = ({
 
       {/* Floating Bottom Pill Composer (sleek, hugs mobile keyboard cleanly) */}
       <div
+        ref={composerRef}
         className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6"
         style={{
           paddingTop: inCall ? 0 : 26,
@@ -790,6 +826,10 @@ export const FeedView: React.FC<Props> = ({
                 </div>
               ))}
             </div>
+          )}
+
+          {inCall && pendingAttachments.some((p) => !p.error) && (
+            <p className="mb-2 px-2 text-xs" style={{ color: "var(--text-muted)" }}>Goes with the next thing you say.</p>
           )}
 
           {/* Main Frosted Composer Pill */}
@@ -916,7 +956,7 @@ export const FeedView: React.FC<Props> = ({
             <textarea
               ref={textareaRef}
               rows={1}
-              enterKeyHint="send"
+              enterKeyHint={returnKeyHint()}
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
@@ -924,18 +964,18 @@ export const FeedView: React.FC<Props> = ({
               }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (sendsMessage(e)) {
                   e.preventDefault();
                   void handleSubmit(undefined, "chat");
                 }
               }}
               placeholder={composerPlaceholder}
-              className="duet-composer-input max-h-[140px] min-h-[36px] flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-[16.5px] leading-6 shadow-none outline-none focus:border-0 focus:shadow-none focus:ring-0 focus:outline-none"
+              className="duet-composer-input min-h-[36px] flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-[16.5px] leading-6 shadow-none outline-none focus:border-0 focus:shadow-none focus:ring-0 focus:outline-none"
               style={{ color: "var(--text-primary)" }}
             />
 
-            {/* Dictation. In a call the call's own mic button replaces it. */}
-            {!inCall && <button
+            {/* Dictation. In a call the call's own mic button replaces it; typed text gets the room instead. */}
+            {!inCall && (listening || !typing) && <button
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}
@@ -986,7 +1026,7 @@ export const FeedView: React.FC<Props> = ({
             >
               <Square className="h-4 w-4 fill-current" />
             </button>
-          ) : (
+          ) : typing ? null : (
             <button
               type="button"
               onClick={() => {

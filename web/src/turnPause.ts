@@ -16,4 +16,12 @@ export function silenceFor(phrase: Phrase, pauseMs: number) {
   if (phrase === "unfinished") return pauseMs + UNFINISHED_EXTRA_MS;
   return pauseMs;
 }
+/** "OK cool" or "yes go ahead": a short answer made only of complete short answers needs no extra time. */
+export function onlyShortAnswers(phrase: string, known: ReadonlySet<string>): boolean {
+  const list = phrase.split(" ");
+  return list.some((_, i) => {
+    const head = list.slice(0, i + 1).join(" "), rest = list.slice(i + 1).join(" ");
+    return known.has(head) && (!rest || onlyShortAnswers(rest, known));
+  });
+}
 export const remainingAfterReopen = (targetMs: number, elapsedMs: number) => Math.max(REOPEN_MS, targetMs - elapsedMs);

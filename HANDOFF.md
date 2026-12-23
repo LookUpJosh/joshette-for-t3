@@ -1,82 +1,86 @@
 # Handoff: Zeus for T3
 
-Written 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md); this file covers current state only.
+Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md). This file covers the current state only.
 
-## What it is
+## What is live
 
-A Claude Duet style "chief of staff" app that orchestrates T3 Code sessions instead of Claude ones. It was called Joshette, so old names remain as fallbacks (`JOSHETTE_*` env vars, `joshette.*` storage keys, the GitHub repo name).
+**Voice 16.7** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. It is built from the commit that contains this file. The version shows in voice settings (the empty circle at the top during a call). Close and reopen the app to load a new build.
 
-## Architecture
+`main` is well ahead of `origin/main`. **Nothing has been pushed; the user has not decided on that.**
 
-- **Server** (`server/src`, Express, port 4310, loopback only): talks to T3 Code over MCP, stores state in `.duet-data/state.json`, pushes updates to the browser over SSE (`/api/events`). The phone connects through `tailscale serve`.
-- **Web** (`web/src`, React + Vite + Tailwind): built to `dist/web` and served by the server. No service worker; `index.html` is `no-store`.
-- **Two T3 coordinator threads:** "Zeus Chief of Staff" (chat) and "Zeus Live Voice" (voice, currently Claude Opus 5.5 at low effort).
-- The server polls T3 for replies and parses `duet-*` fenced blocks into cards, loops, memories and artifacts.
-
-After changing `web/`, run `npm run build` and reload the app. After changing `server/`, also restart the process. There is no automated test suite; `npm run typecheck` is the only standing check.
-
-## Key files
-
-| File | Role |
+| Since 16.2 | Where |
 |---|---|
-| `server/src/duet/service.ts` | Core: T3 sync, chat/voice turns, sentence emitter, feed events, proactive jobs |
-| `server/src/duet/contextBuilder.ts` | Coordinator prompts and context rollover |
-| `server/src/duet/internalThreads.ts` | Rules that hide internal test sessions |
-| `server/src/voice.ts` | Edge TTS, voice catalog, warm socket per voice, Whisper |
-| `server/src/t3/mcpClient.ts`, `t3/oauth.ts` | T3 MCP client and pairing |
-| `server/src/routes/api.ts`, `security.ts`, `store/db.ts` | HTTP API, auth, persistence |
-| `web/src/components/VoiceModeOverlay.tsx` | Voice screen and its state machine |
-| `web/src/voiceAudio.ts` | Gapless Web Audio player |
-| `web/src/bargeIn.ts` | Talk-over detector, echo filtering, iOS crackle check |
-| `web/src/voices.ts` | Web copy of the voice list and default; keep in step with `voice.ts` |
-| `web/src/App.tsx`, `components/Sidebar.tsx` | Layout, mobile drawer, navigation |
-| `web/src/components/Modals.tsx` | Settings and command palette |
+| Voice model is Sonnet 5.5 (saved setting; chat stays on Opus 5.6). About 6.4 s → 5.0 s per turn | `pickFastVoiceModel` in `service.ts` |
+| A refused fresh-context send is retried on the existing session; raw errors are never spoken | `service.ts`, `T3McpError.refused` in `mcpClient.ts` |
+| Pictures can be added during a call and go with the next thing said | `FeedView.tsx`, `callAttachmentsRef` in `App.tsx` |
+| Bottom gap fix, plus a log of screen sizes | `viewport.ts`, `--screen-height` in `index.css` |
+| Message box grows to 6 lines, Return adds a line on touch devices, one-line hint | `messageBox.ts`, `.duet-composer-input` in `index.css` |
+| Voice icons hide while there is typed text, so the box is wider | `FeedView.tsx`, `SessionView.tsx` |
 
-## Current features
+## Bottom gap: what is known
 
-- **Voice pipeline:** browser speech recognition → silence timer (2.2 s; 1.25 s for known short phrases, 3 s if the sentence looks unfinished) → voice thread → `voice_sentence` SSE events → one TTS request per sentence → gapless playback with 6 ms edge fades and a 12 ms stop fade.
-- **Barge-in:** an echo-cancelled mic runs while Zeus speaks. The detector learns the real echo level. Desktop also uses a parallel speech recognizer. Tapping the orb always interrupts.
-- **Command palette** (Ctrl/Cmd+K): actions, workspace pages, channels, up to 30 T3 sessions, artifacts. Coordinator and delegated threads are left out.
-- **Drawer:** slide-out navigation on mobile, sidebar on desktop. Shows channels, recent sessions, collapsible projects with their sessions, Tasks and Make.
-- **Theme:** light, dark (dark plum) or follow system.
-- **Feed:** session results, PR/CI alerts, approvals, open loops, morning brief, optional end-of-day wrap-up.
+The installed iPhone app (375x812) alternates between two states with the `black-translucent` status bar:
 
-## Latest fixes
+| | innerHeight, 100dvh | clientHeight, 100svh | 100lvh | top inset |
+|---|---|---|---|---|
+| Full | 812 | 759 | 812 | 53 |
+| Short | 759 | 759 | 812 | 53 |
 
-| Commit | Result |
-|---|---|
-| `5e36d65` | Removed clicks on stop and between chunks. |
-| `f57fdfc` | Fixed crackle during speech; the user confirmed the audio is clean. Attributed to [WebKit bug 326286](https://bugs.webkit.org/show_bug.cgi?id=326286): iOS 27.0/27.1 crackles while an echo-cancelled mic is open. Barge-in is off by default on affected or unidentifiable iOS versions. |
-| `e71a612` | Barge-in detects normal-volume speech. Reaction time 2.4 s → 0.9–1.0 s (iPhone profile), 1.0 s → 0.4–0.5 s (desktop profile). |
-| `f429f1c` | Brian (`en-US-BrianNeural`) is the default. Multilingual voices were dropped because Edge throttles them, and saved ids migrate. Switching mid-reply no longer sticks on "Speaking". |
-| `c048525` | One sentence per paragraph, faster polling, leading TTS silence skipped. |
-| `6b03134` | Threads titled `[zeus-internal] …` stay out of the feed and announcements. Approvals always show. |
+The old code used the short number, which put the nav pill's bottom at 736, exactly as in the user's screenshot. The app height is now `min(100lvh, 100dvh + top inset)`, which is 812 in both states. `--app-height` is set only while the keyboard is open.
 
-End of speech to first audio (medians, summed from separately measured stages, excluding network to the phone): about 7.4 s before, 6.4 s after with Claude, 5.9 s with Codex. Only about 0.5 s of the Claude gain is from the code; the rest is model variance.
+- The logged short readings are all with the keyboard open. A short state with the keyboard closed has only been simulated on this build.
+- `theme.ts` switches the status bar style from `default` to `black-translucent` after load in dark mode. Whether that triggers the flip is unknown.
+- Sheets that use `fixed inset-0` or `bottom-0` follow the short height, so they could stop 53 px early. Not seen on the phone.
+- Readings are `screen-launch`, `screen-return`, `screen-typing` and `screen-rotate` lines in `.duet-data/voice-events.log`. They hold sizes and display modes only. Remove `reportViewport` once the fix is confirmed.
 
-The barge-in, switching and audio checks ran in headless desktop Edge with recorded speech as the mic input, not on an iPhone.
+## Not confirmed on the iPhone
 
-## Known open issues
+- The gap staying away after launch, app switching, typing and rotation.
+- Voice icons hiding while typing. (The user has confirmed that text wraps.)
+- Adding a picture during a call.
+- "Open mic early (test)" in voice settings, off by default. It may save about 0.5 s, but could move sound to the earpiece.
+- The user's choice from the blind A/B/C voice listening test. Until then speed stays 1.04 and sentence grouping stays off. Do not reveal which sample is which.
 
-1. **Talk-over is unverified on the iPhone.** It must be turned on under voice settings → "Interrupt while speaking". The phone's iOS version is unknown. The server now logs each client's user agent on connect, but a Home Screen app may omit the version.
-2. **Claude replies do not stream.** T3's Claude adapter delivers reply text only when the message is complete. Codex replies do stream, released at blank lines.
-3. **The 2.2 s silence wait is the largest fixed delay.** It was set long because Zeus used to cut the user off. Shortening it needs the user's decision.
-4. **Very quiet speech can still be missed** by barge-in, especially with background noise.
-5. **The drawer fix still needs a smoke test** together with voice, before pushing.
+Confirmed by the user: talk-over works on the loudspeaker.
 
-## Git state
+## Unfinished
 
-- Branch `main`, **18 commits ahead of `origin/main`** including this file. Nothing has been pushed.
-- **34 modified files are uncommitted** (about 2,900 added and 650 removed lines). This is earlier work, not leftovers from the fixes above: the Joshette → Zeus rename, open loops, end-of-day wrap-up, PR watch, and the session view, sidebar/drawer and tasks redesigns. The biggest are `SessionView.tsx`, `service.ts`, `Sidebar.tsx` and `TasksView.tsx`.
-- The running app is built from the working tree, so it includes that uncommitted work. Do not reset or stash it.
-- Several files mix committed fixes with uncommitted work, so stage by hunk or check `git diff --cached`. Committed `HEAD` typechecks on its own.
+- **Bluetooth car speaker: parked by the user.** Code exists and passed simulation, but was never proven in the car. Do not work on it unless asked.
+- **Model questions: working, no partial code.** Questions from T3 sessions show as answerable cards in chat, tasks and the session view (`QuestionForm.tsx`, covered by `questions.test.mjs`).
+- **Phone alerts: working code, no partial code.** Web Push for finished, failed and waiting sessions (`server/src/duet/push.ts`, `web/public/push-worker.js`, covered by `session-updates.test.mjs`). Two devices are registered and Apple's push service accepted the latest alert for both, but the last alert has no receipt from the phone, so whether it was shown is unconfirmed. If alerts arrive twice, one registration may be an old install. Keep the existing push key; the user chose not to replace it.
+- **Voice step 2, not started:** check-ins while long work runs, staying available during lookups, and announcing finished work only in gaps. Ask before starting.
+- **Open question:** should the SAML account be excluded from automatic account switching?
 
-## Suggested next steps
+## Build, test, deploy
 
-1. Test on the iPhone: talk-over, crackle, Brian, and switching voices mid-reply. Get the iOS version from Settings → General → About. On 27.0/27.1, update to 27.2.
-2. Smoke-test the drawer and voice together.
-3. Review and commit the 34 files in logical groups, then push once the user approves.
-4. Ask the user about shortening the silence wait (about 1.4 s would save 0.8 s a turn) and about trying a Codex voice model.
-5. Consider adding a small test suite, starting with the barge-in detector, sentence splitter and feed filter.
+```
+npm run typecheck
+npx tsx --test scripts/*.test.mjs      # 75 tests
+npm run build                           # writes dist/web and dist/server
+npm run status -- --json                # expect healthOk and t3Connected true
+```
 
-For new benchmarks, title the T3 thread `[zeus-internal] …` and do not use the user's live voice thread.
+`npm run build` replaces the live web files at once. Server changes also need a restart. To try a build first, send it elsewhere inside the repo (the server needs `node_modules`), then delete it:
+
+```
+npx vite build --config web/vite.config.ts --outDir "<repo>/dist-test/web" --emptyOutDir
+npx tsc -p server/tsconfig.json --outDir "<repo>/dist-test/server"
+```
+
+Run that copy with a different `ZEUS_PORT`, `ZEUS_DATA_DIR` and `T3CODE_HOME`, so it never touches the real data or T3.
+
+Before restarting:
+1. Check that the Chief of Staff and Live Voice threads have no active run (`t3_thread_read`, `activeRunId`).
+2. Check that `.duet-data/voice-events.log` has been quiet for over 60 seconds.
+3. Stop only the process listening on 4310, then start `dist/server/index.js` detached as described in AGENTS.md.
+
+## Pitfalls
+
+- A restart just before a call broke voice once: the first turn asks T3 for fresh context, which T3 refuses if it thinks the session has background work. It now falls back, but still avoid restarting near a call.
+- T3 delivers Claude replies whole, not streamed. Model start time and the phone's mic opening (about 1.2 s) are the main delays left.
+- Headless Edge cannot reproduce iPhone sound routing or the short-height state. For layout tests turn on focus and touch emulation, or `focusout` and `pointer: coarse` silently do nothing.
+- `navigator.standalone` is used to detect the installed app, because `display-mode` is reported as unreliable on some iOS versions.
+- Commits `46374de` and `36bd258` each have one type error on their own; later commits are clean.
+- Use only free Edge voices; Brian is the default. No paid voices or new accounts.
+- Title benchmark threads `[zeus-internal] …` so they stay out of the feed, archive them afterwards, and never use the user's live voice thread.
+- `.duet-data/` holds access tokens and push keys. It is git-ignored; never commit or print it.

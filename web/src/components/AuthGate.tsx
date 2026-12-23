@@ -34,7 +34,7 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
 
   return (
     <div
-      className="flex min-h-[100dvh] w-screen flex-col items-center justify-center p-5"
+      className="flex min-h-[var(--screen-height)] w-screen flex-col items-center justify-center p-5"
       style={{ background: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
       <div

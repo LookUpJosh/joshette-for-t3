@@ -27,6 +27,8 @@ interface CallToolResult {
 }
 
 export class T3McpError extends Error {
+  /** T3 received the call and declined it, so nothing was done. */
+  refused = false;
   constructor(
     message: string,
     public readonly status?: number,
@@ -211,7 +213,9 @@ export class T3McpClient {
         } catch {
           // keep raw text
         }
-        throw new T3McpError(detail);
+        const refused = new T3McpError(detail);
+        refused.refused = true;
+        throw refused;
       }
 
       if (callResult.structuredContent !== undefined) {
@@ -231,6 +235,8 @@ export class T3McpClient {
       if (
         retryOnSessionError &&
         err instanceof T3McpError &&
+        // The tool ran and said no. Its reason can mention a "session"; asking again would only hide it.
+        !err.refused &&
         (err.status === 404 || err.status === 400 || err.message.toLowerCase().includes("session"))
       ) {
         this.initialized = false;

@@ -369,9 +369,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/coordinator/interrupt",
     wrap(async (req, res) => {
-      const target = (req.body as { target?: unknown } | undefined)?.target;
-      const safeTarget = target === "voice" || target === "text" ? target : "auto";
-      await duet.interruptCoordinator(safeTarget);
+      const body = (req.body ?? {}) as { target?: unknown; silent?: unknown };
+      const safeTarget = body.target === "voice" || body.target === "text" ? body.target : "auto";
+      const silent = body.silent === true;
+      await duet.interruptCoordinator(safeTarget, silent);
       res.json({ ok: true });
     }),
   );

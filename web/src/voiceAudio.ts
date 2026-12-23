@@ -125,6 +125,7 @@ export class JoshetteVoicePlayer {
   private abortCtrl: AbortController | null = null;
   private runToken = 0;
   private speaking = false;
+  private latestOutputRms = 0;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === "undefined") return null;
@@ -138,6 +139,31 @@ export class JoshetteVoicePlayer {
       this.analyser.connect(this.ctx.destination);
     }
     return this.ctx;
+  }
+
+  /**
+   * Expose the already-unlocked shared AudioContext so the echo-cancelled barge-in
+   * mic monitor can attach without creating a second (iOS-suspended) context.
+   */
+  getAudioContext(): AudioContext | null {
+    return this.ensureContext();
+  }
+
+  /**
+   * Resume the AudioContext if iOS WebKit briefly suspended it during an audio-session transition.
+   */
+  ensureRunning(): void {
+    const ctx = this.ctx;
+    if (ctx && ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+  }
+
+  /**
+   * Live raw TTS playback RMS amplitude (0..1) for acoustic double-talk echo suppression.
+   */
+  getOutputLevel(): number {
+    return this.speaking ? this.latestOutputRms : 0;
   }
 
   /**
@@ -201,11 +227,13 @@ export class JoshetteVoicePlayer {
       cancelAnimationFrame(this.levelRaf);
       this.levelRaf = null;
     }
+    this.latestOutputRms = 0;
   }
 
   stop(): void {
     this.runToken += 1;
     this.speaking = false;
+    this.latestOutputRms = 0;
     this.stopLevelPump();
     if (this.activeStream) {
       const wake = this.activeStream.notify;
@@ -265,7 +293,7 @@ export class JoshetteVoicePlayer {
       source.connect(target);
       this.activeSource = source;
 
-      if (onLevel && this.analyser) {
+      if (this.analyser) {
         const analyser = this.analyser;
         const bins = new Uint8Array(analyser.frequencyBinCount);
         const pump = () => {
@@ -277,7 +305,8 @@ export class JoshetteVoicePlayer {
             sumSq += v * v;
           }
           const rms = Math.sqrt(sumSq / bins.length);
-          onLevel(Math.min(1, rms * 3.8));
+          this.latestOutputRms = rms;
+          onLevel?.(Math.min(1, rms * 3.8));
           this.levelRaf = requestAnimationFrame(pump);
         };
         this.stopLevelPump();

@@ -66,6 +66,7 @@ export class DuetService {
   private seenPendingRequestIds = new Set<string>();
   private hasInitialSync = false;
   private lastCheckInAtMs = Date.now();
+  private voiceStreamAbortGen = 0;
 
   constructor(readonly store: DuetStore) {}
 
@@ -1065,6 +1066,8 @@ export class DuetService {
       this.coordinatorBusy = true;
     }
 
+    const myVoiceAbortGen = this.voiceStreamAbortGen;
+
     try {
       const coordId = isVoice
         ? await this.ensureVoiceCoordinatorThread()
@@ -1172,8 +1175,14 @@ export class DuetService {
       let lastVoiceRawText = "";
       const emittedVoiceChunks: string[] = [];
 
+      const isVoiceAborted = () => isVoice && this.voiceStreamAbortGen !== myVoiceAbortGen;
+
       const emitVoiceSentence = (text: string, isFinal: boolean) => {
         if (!isVoice || voiceStreamClosed) return;
+        if (isVoiceAborted()) {
+          voiceStreamClosed = true;
+          return;
+        }
         const clean = text ? prepareTextForSpeech(text) : "";
         if (!clean && !isFinal) return;
         if (clean) emittedVoiceChunks.push(clean);
@@ -1192,6 +1201,10 @@ export class DuetService {
 
       const pumpVoiceSentences = (rawLiveText: string) => {
         if (!isVoice || voiceStreamClosed || !rawLiveText) return;
+        if (isVoiceAborted()) {
+          voiceStreamClosed = true;
+          return;
+        }
         const streamable = getStreamableVoicePrefix(rawLiveText);
         if (streamable.length <= voiceSpokenOffset) return;
         // If T3 rewrote the prefix unexpectedly, clamp safely rather than re-speaking
@@ -1220,7 +1233,15 @@ export class DuetService {
       const pollMs = isVoice ? 100 : 1100;
 
       while (Date.now() - startedAt < maxWaitMs) {
+        if (isVoiceAborted()) {
+          voiceStreamClosed = true;
+          break;
+        }
         await sleep(pollCount === 0 && isVoice ? 80 : pollMs);
+        if (isVoiceAborted()) {
+          voiceStreamClosed = true;
+          break;
+        }
         pollCount += 1;
         const snap = await this.client.readThreadFromPosition(coordId, {
           view: "activity",
@@ -1281,6 +1302,25 @@ export class DuetService {
         }
       }
 
+      // If the user barged in mid-turn, finalize the partial message cleanly without emitting more audio
+      if (isVoiceAborted()) {
+        voiceStreamClosed = true;
+        const partialPreview = stripStructuredBlocksForPreview(finalText).trim();
+        const doneActivities = activities.map((a) => ({ ...a, status: "done" as const }));
+        if (partialPreview) {
+          const updated = this.store.updateMessage(channelId, assistantMsg.id, {
+            content: partialPreview,
+            activities: doneActivities,
+            streaming: false,
+          });
+          this.emitSnapshot();
+          return updated ?? assistantMsg;
+        }
+        this.store.removeMessage(channelId, assistantMsg.id);
+        this.emitSnapshot();
+        return userMsg ?? assistantMsg;
+      }
+
       const targetUserMsgId = userMsg?.id ?? this.store.findLatestUserMessage(channelId)?.id ?? null;
       const parsed = await this.processStructuredOutputs(channelId, finalText || "Done.", targetUserMsgId);
 
@@ -1298,11 +1338,15 @@ export class DuetService {
         parsed.cleanText || (parsed.cards.length > 0 ? "Prepared the following update:" : "Done.");
 
       // Flush any remaining unspoken sentences/tail cleanly with zero duplication
-      if (isVoice && !voiceStreamClosed) {
+      if (isVoice && !voiceStreamClosed && !isVoiceAborted()) {
         const remainingRaw = computeRemainingUnspokenTail(finalCleanContent, voiceSpokenOffset, emittedVoiceChunks);
         // If multiple sentences arrived all at once at completion, still stream sentence-by-sentence
         let tailOffset = 0;
         while (remainingRaw && tailOffset < remainingRaw.length) {
+          if (isVoiceAborted()) {
+            voiceStreamClosed = true;
+            break;
+          }
           const next = extractNextStreamableVoiceChunk(remainingRaw, tailOffset, voiceSeq === 0);
           if (!next) break;
           tailOffset = next.nextOffset;
@@ -1313,7 +1357,7 @@ export class DuetService {
           }
           emitVoiceSentence(next.chunk, false);
         }
-        if (!voiceStreamClosed) {
+        if (!voiceStreamClosed && !isVoiceAborted()) {
           const leftover = remainingRaw ? remainingRaw.slice(tailOffset).trim() : "";
           emitVoiceSentence(leftover, true);
         }
@@ -1338,7 +1382,7 @@ export class DuetService {
       return updated ?? assistantMsg;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      if (params.source === "voice") {
+      if (params.source === "voice" && this.voiceStreamAbortGen === myVoiceAbortGen) {
         this.emit({
           type: "voice_sentence",
           payload: {
@@ -1359,7 +1403,9 @@ export class DuetService {
       return updated ?? assistantMsg;
     } finally {
       if (isVoice) {
-        this.voiceCoordinatorBusy = false;
+        if (this.voiceStreamAbortGen === myVoiceAbortGen) {
+          this.voiceCoordinatorBusy = false;
+        }
       } else {
         this.coordinatorBusy = false;
       }
@@ -1412,33 +1458,45 @@ export class DuetService {
     return resolvedParts.join("\n\n");
   }
 
-  async interruptCoordinator(target: "auto" | "text" | "voice" = "auto"): Promise<void> {
-    if (!this.client) return;
+  async interruptCoordinator(target: "auto" | "text" | "voice" = "auto", silent = false): Promise<void> {
     const settings = this.store.getState().settings;
     const coordId = settings.coordinatorThreadId;
     const voiceCoordId = settings.voiceCoordinatorThreadId;
 
     const idsToInterrupt = new Set<string>();
     if (target === "voice") {
+      this.voiceStreamAbortGen += 1;
+      this.voiceCoordinatorBusy = false;
       if (voiceCoordId) idsToInterrupt.add(voiceCoordId);
     } else if (target === "text") {
       if (coordId) idsToInterrupt.add(coordId);
     } else {
-      if (this.voiceCoordinatorBusy && voiceCoordId) idsToInterrupt.add(voiceCoordId);
+      if (this.voiceCoordinatorBusy && voiceCoordId) {
+        this.voiceStreamAbortGen += 1;
+        this.voiceCoordinatorBusy = false;
+        idsToInterrupt.add(voiceCoordId);
+      }
       if (this.coordinatorBusy && coordId) idsToInterrupt.add(coordId);
       if (idsToInterrupt.size === 0 && coordId) idsToInterrupt.add(coordId);
     }
 
-    if (idsToInterrupt.size === 0) return;
+    if (!this.client || idsToInterrupt.size === 0) {
+      this.emitSnapshot();
+      return;
+    }
 
     await Promise.all(
       [...idsToInterrupt].map((id) =>
-        this.client!.interruptThread(id, "Interrupted from Joshette UI").catch(() => {}),
+        this.client!.interruptThread(id, silent ? "Voice barge-in interruption" : "Interrupted from Joshette UI").catch(
+          () => {},
+        ),
       ),
     );
     if (voiceCoordId && idsToInterrupt.has(voiceCoordId)) this.voiceCoordinatorBusy = false;
     if (coordId && idsToInterrupt.has(coordId)) this.coordinatorBusy = false;
-    this.emitToast("Joshette Stopped", "Coordinator turn interrupted.", "info");
+    if (!silent) {
+      this.emitToast("Joshette Stopped", "Coordinator turn interrupted.", "info");
+    }
     this.emitSnapshot();
   }
 

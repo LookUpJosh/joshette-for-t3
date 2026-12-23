@@ -875,8 +875,8 @@ export const App: React.FC = () => {
           onSendVoice={async (text) => {
             await api.sendChat(activeChannel.id, text, "voice");
           }}
-          onInterrupt={async () => {
-            await api.interruptCoordinator("voice");
+          onInterrupt={async (silent?: boolean) => {
+            await api.interruptCoordinator("voice", Boolean(silent));
           }}
           onUpdateSettings={async (patch) => {
             const next = await api.updateSettings(patch);

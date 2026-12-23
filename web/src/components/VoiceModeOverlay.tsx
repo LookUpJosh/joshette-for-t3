@@ -20,8 +20,27 @@ import type {
   T3ProviderCapability,
 } from "../../../server/src/types";
 import { api } from "../api";
+import {
+  EchoCancelledBargeInMonitor,
+  evaluateTranscriptBargeIn,
+  requestEchoCancelledMicStream,
+  stripEchoFromTranscript,
+} from "../bargeIn";
 import { sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
 import { DuetEmblem } from "./DuetEmblem";
+
+const BARGE_IN_STORAGE_KEY = "joshette.voice.bargeIn";
+
+function loadBargeInPreference(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const raw = window.localStorage.getItem(BARGE_IN_STORAGE_KEY);
+    if (raw === "false") return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
 
 interface VoiceOption {
   id: string;
@@ -51,7 +70,7 @@ interface Props {
   connected: boolean;
   onClose: () => void;
   onSendVoice: (text: string) => Promise<void>;
-  onInterrupt: () => Promise<void>;
+  onInterrupt: (silent?: boolean) => Promise<void>;
   onUpdateSettings: (patch: Partial<DuetSettings>) => Promise<void>;
   onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
 }
@@ -309,6 +328,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const [voices, setVoices] = useState<VoiceOption[]>(FALLBACK_VOICES);
   const [whisperAvailable, setWhisperAvailable] = useState(false);
   const [useWhisperMode, setUseWhisperMode] = useState(false);
+  const [bargeInEnabled, setBargeInEnabled] = useState<boolean>(loadBargeInPreference);
   const [audioLevel, setAudioLevel] = useState(0);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [savingVoiceModel, setSavingVoiceModel] = useState(false);
@@ -341,6 +361,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   openRef.current = open;
   const autoListenRef = useRef(autoListen);
   autoListenRef.current = autoListen;
+  const bargeInEnabledRef = useRef(bargeInEnabled);
+  bargeInEnabledRef.current = bargeInEnabled;
+  const useWhisperModeRef = useRef(useWhisperMode);
+  useWhisperModeRef.current = useWhisperMode;
   const voiceIdRef = useRef(selectedVoiceId);
   voiceIdRef.current = selectedVoiceId;
   const voiceRateRef = useRef(selectedRate);
@@ -355,6 +379,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const lastSpeechAtRef = useRef(0);
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
+  const iosStartWatchdogRef = useRef<number | null>(null);
+  const iosHangRetriesRef = useRef(0);
   const emptyRestartsRef = useRef(0);
   const submittingRef = useRef(false);
   const waitingForReplyRef = useRef(false);
@@ -362,7 +388,19 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const blockedStreamMessageIdRef = useRef<string | null>(null);
   const baselineVoiceAssistantIdRef = useRef<string | null>(null);
   const spokenMessageIdsRef = useRef<Set<string>>(new Set());
+  const interruptedMessageIdsRef = useRef<Set<string>>(new Set());
   const blockedReplyTextRef = useRef<string | null>(null);
+
+  // Full-duplex barge-in refs
+  const spokenHistoryRef = useRef<string[]>([]);
+  const currentChunkRef = useRef("");
+  const streamStillGeneratingRef = useRef(false);
+  const bargeInMonitorRef = useRef<EchoCancelledBargeInMonitor | null>(null);
+  const bargeInRecRef = useRef<any>(null);
+  const bargeInRetryTimerRef = useRef<number | null>(null);
+  const bargeInEchoPrefixRef = useRef("");
+  const bargeInTriggeredRef = useRef(false);
+  const postBargeInGraceRef = useRef(false);
 
   // Desktop mic level meter & optional Whisper MediaRecorder refs
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -375,6 +413,18 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     typeof window !== "undefined"
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
+
+  const toggleBargeIn = useCallback(() => {
+    setBargeInEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(BARGE_IN_STORAGE_KEY, next ? "true" : "false");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -394,6 +444,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
   }, [open, connected]);
 
+  const clearIosWatchdog = useCallback(() => {
+    if (iosStartWatchdogRef.current !== null) {
+      window.clearTimeout(iosStartWatchdogRef.current);
+      iosStartWatchdogRef.current = null;
+    }
+  }, []);
+
   const clearTimers = useCallback(() => {
     if (silenceTimerRef.current !== null) {
       window.clearTimeout(silenceTimerRef.current);
@@ -402,6 +459,34 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     if (restartTimerRef.current !== null) {
       window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
+    }
+    clearIosWatchdog();
+  }, [clearIosWatchdog]);
+
+  const stopBargeInWatch = useCallback(() => {
+    if (bargeInRetryTimerRef.current !== null) {
+      window.clearTimeout(bargeInRetryTimerRef.current);
+      bargeInRetryTimerRef.current = null;
+    }
+    if (bargeInMonitorRef.current) {
+      bargeInMonitorRef.current.stop();
+      bargeInMonitorRef.current = null;
+    }
+    const rec = bargeInRecRef.current;
+    bargeInRecRef.current = null;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.abort();
+      } catch {
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
+      }
     }
   }, []);
 
@@ -423,9 +508,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
   const stopSpeechRecognition = useCallback(() => {
     clearTimers();
+    bargeInEchoPrefixRef.current = "";
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     if (rec) {
+      rec.onaudiostart = null;
+      rec.onspeechstart = null;
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;
@@ -442,6 +530,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   }, [clearTimers]);
 
   const stopAllCapture = useCallback(() => {
+    stopBargeInWatch();
     stopSpeechRecognition();
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       try {
@@ -453,48 +542,62 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
     mediaRecorderRef.current = null;
     stopAudioMeter();
-  }, [stopSpeechRecognition, stopAudioMeter]);
+  }, [stopBargeInWatch, stopSpeechRecognition, stopAudioMeter]);
 
   // Sentence-pipelined Web Audio playback with real-time orb reactivity and iOS recovery
-  const speakReply = useCallback((replyText: string, onDone: () => void) => {
-    blockedReplyTextRef.current = null;
-    setError(null);
-    setPhase("speaking");
-    setSpokenCaption("");
+  const speakReply = useCallback(
+    (replyText: string, onDone: () => void) => {
+      blockedReplyTextRef.current = null;
+      bargeInTriggeredRef.current = false;
+      streamStillGeneratingRef.current = false;
+      spokenHistoryRef.current = [];
+      currentChunkRef.current = "";
+      setError(null);
+      setPhase("speaking");
+      setSpokenCaption("");
 
-    void sharedVoicePlayer.speak(replyText, {
-      voiceId: voiceIdRef.current,
-      rate: voiceRateRef.current,
-      onStart: () => {
-        if (!openRef.current) return;
-        setPhase("speaking");
-      },
-      onLevel: (lvl) => {
-        if (!openRef.current) return;
-        setAudioLevel(lvl);
-      },
-      onChunk: (chunk) => {
-        if (!openRef.current) return;
-        setSpokenCaption(chunk);
-      },
-      onBlocked: () => {
-        if (!openRef.current) return;
-        blockedReplyTextRef.current = replyText;
-        setPhase("tap_to_play");
-      },
-      onError: (msg) => {
-        if (!openRef.current) return;
-        setError(msg);
-      },
-      onEnd: () => {
-        if (!openRef.current) return;
-        if (phaseRef.current === "tap_to_play") return;
-        setAudioLevel(0);
-        setSpokenCaption("");
-        onDone();
-      },
-    });
-  }, []);
+      void sharedVoicePlayer.speak(replyText, {
+        voiceId: voiceIdRef.current,
+        rate: voiceRateRef.current,
+        onStart: () => {
+          if (!openRef.current) return;
+          setPhase("speaking");
+        },
+        onLevel: (lvl) => {
+          if (!openRef.current) return;
+          setAudioLevel(lvl);
+        },
+        onChunk: (chunk) => {
+          if (!openRef.current) return;
+          currentChunkRef.current = chunk;
+          if (chunk.trim()) {
+            spokenHistoryRef.current = [...spokenHistoryRef.current.slice(-5), chunk.trim()];
+          }
+          setSpokenCaption(chunk);
+        },
+        onBlocked: () => {
+          if (!openRef.current) return;
+          stopBargeInWatch();
+          blockedReplyTextRef.current = replyText;
+          setPhase("tap_to_play");
+        },
+        onError: (msg) => {
+          if (!openRef.current) return;
+          stopBargeInWatch();
+          setError(msg);
+        },
+        onEnd: () => {
+          stopBargeInWatch();
+          if (!openRef.current) return;
+          if (phaseRef.current === "tap_to_play" || bargeInTriggeredRef.current) return;
+          setAudioLevel(0);
+          setSpokenCaption("");
+          onDone();
+        },
+      });
+    },
+    [stopBargeInWatch],
+  );
 
   // Submit recognized speech immediately with instant "Thinking" transition + soft earcon
   const submitSpokenText = useCallback(
@@ -505,9 +608,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       stopAllCapture();
       transcriptRef.current = "";
       committedPrefixRef.current = "";
+      bargeInEchoPrefixRef.current = "";
+      postBargeInGraceRef.current = false;
       incompleteResumesRef.current = 0;
       lastSpeechAtRef.current = 0;
       emptyRestartsRef.current = 0;
+      iosHangRetriesRef.current = 0;
       setSpokenCaption("");
       setError(null);
 
@@ -521,12 +627,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       baselineVoiceAssistantIdRef.current = lastVoiceAssistant?.id ?? null;
       activeStreamMessageIdRef.current = null;
       blockedStreamMessageIdRef.current = null;
+      streamStillGeneratingRef.current = true;
       waitingForReplyRef.current = true;
 
       try {
         await onSendVoice(cleaned);
       } catch (err) {
         waitingForReplyRef.current = false;
+        streamStillGeneratingRef.current = false;
         setError(err instanceof Error ? err.message : String(err));
         setPhase("muted");
       } finally {
@@ -539,7 +647,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const startDesktopMicMeter = useCallback(async () => {
     if (isIOS || !navigator.mediaDevices?.getUserMedia) return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await requestEchoCancelledMicStream();
       if (!openRef.current || (phaseRef.current !== "listening" && phaseRef.current !== "recording")) {
         for (const t of stream.getTracks()) t.stop();
         return;
@@ -570,114 +678,115 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
   }, []);
 
-  const startWhisperRecording = useCallback(async () => {
-    stopAllCapture();
-    sharedVoicePlayer.stop();
-    setError(null);
-    sharedVoicePlayer.playEarcon("listen");
+  const startWhisperRecording = useCallback(
+    async (playChime = true) => {
+      stopAllCapture();
+      sharedVoicePlayer.stop();
+      setError(null);
+      if (playChime) sharedVoicePlayer.playEarcon("listen");
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/mp4")
-          ? "audio/mp4"
-          : "";
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      recordedChunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
-      };
-      recorder.onstop = async () => {
-        const blob = new Blob(recordedChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+      try {
+        const stream = await requestEchoCancelledMicStream();
+        mediaStreamRef.current = stream;
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : MediaRecorder.isTypeSupported("audio/mp4")
+            ? "audio/mp4"
+            : "";
+        const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
         recordedChunksRef.current = [];
-        stopAudioMeter();
-        if (!openRef.current || blob.size < 400) {
-          setPhase("muted");
-          return;
-        }
-        setPhase("transcribing");
-        try {
-          const text = await api.voiceTranscribe(blob);
-          if (text.trim()) {
-            await submitSpokenText(text.trim());
-          } else {
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+        };
+        recorder.onstop = async () => {
+          const blob = new Blob(recordedChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+          recordedChunksRef.current = [];
+          stopAudioMeter();
+          if (!openRef.current || blob.size < 400) {
+            setPhase("muted");
+            return;
+          }
+          setPhase("transcribing");
+          try {
+            const text = await api.voiceTranscribe(blob);
+            if (text.trim()) {
+              await submitSpokenText(text.trim());
+            } else {
+              setPhase("muted");
+            }
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
             setPhase("muted");
           }
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-          setPhase("muted");
-        }
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      setPhase("recording");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Microphone permission denied.");
-      setPhase("muted");
-    }
-  }, [stopAllCapture, stopAudioMeter, submitSpokenText]);
-
-  const startListening = useCallback(
-    (playChime = true, preserveTranscript = false) => {
-      if (!openRef.current) return;
-      if (!connected) {
-        setError("Connect Joshette to T3 Code first.");
+        };
+        mediaRecorderRef.current = recorder;
+        recorder.start();
+        setPhase("recording");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Microphone permission denied.");
         setPhase("muted");
-        return;
       }
+    },
+    [stopAllCapture, stopAudioMeter, submitSpokenText],
+  );
 
-      if (useWhisperMode && whisperAvailable) {
-        void startWhisperRecording();
-        return;
-      }
+  // Forward ref so attachRecognitionHandlers can invoke startListening cleanly on iOS pauses / silent-hang retries
+  const startListeningRef = useRef<(playChime?: boolean, preserveTranscript?: boolean) => void>(() => {});
 
-      if (!SpeechRecognitionCtor) {
-        if (whisperAvailable) {
-          void startWhisperRecording();
-          return;
-        }
-        setError("Speech recognition is not supported in this browser.");
-        setPhase("muted");
-        return;
-      }
+  const attachRecognitionHandlers = useCallback(
+    (
+      rec: any,
+      opts: {
+        initialTranscript?: string;
+        echoPrefixToIgnore?: string;
+        enableIosWatchdog?: boolean;
+      } = {},
+    ) => {
+      let hadSpeech = Boolean(opts.initialTranscript?.trim());
+      bargeInEchoPrefixRef.current = opts.echoPrefixToIgnore?.trim() || "";
 
-      if (preserveTranscript) {
-        // Keep the accumulated prefix & active silence timer intact while seamlessly reopening mic on iOS
-        const prevRec = recognitionRef.current;
-        recognitionRef.current = null;
-        if (prevRec) {
-          prevRec.onresult = null;
-          prevRec.onerror = null;
-          prevRec.onend = null;
-          try {
-            prevRec.abort();
-          } catch {
-            // ignore
+      const scheduleAutoSubmit = (combined: string, isFinal: boolean) => {
+        if (!autoListenRef.current) return;
+        if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
+        let delayMs = computeSilenceTimeoutMs(combined, isFinal);
+        // Right after a barge-in, give short starter words ("wait", "hold on", "hey") extra room
+        // so the user can finish their full interrupting thought without getting cut off.
+        if (postBargeInGraceRef.current) {
+          const words = combined.trim().split(/\s+/).filter(Boolean);
+          if (words.length <= 3) {
+            delayMs = Math.max(1850, delayMs);
+          } else {
+            postBargeInGraceRef.current = false;
           }
         }
-      } else {
-        stopAllCapture();
-        sharedVoicePlayer.stop();
-        transcriptRef.current = "";
-        committedPrefixRef.current = "";
-        incompleteResumesRef.current = 0;
-        lastSpeechAtRef.current = 0;
-        setError(null);
-        setPhase("listening");
-        if (playChime) sharedVoicePlayer.playEarcon("listen");
+        silenceTimerRef.current = window.setTimeout(() => {
+          const pending = transcriptRef.current.trim();
+          if (pending && openRef.current && phaseRef.current === "listening") {
+            void submitSpokenText(pending);
+          }
+        }, delayMs);
+      };
+
+      if (opts.initialTranscript?.trim()) {
+        transcriptRef.current = opts.initialTranscript.trim();
+        lastSpeechAtRef.current = Date.now();
+        emptyRestartsRef.current = 0;
+        scheduleAutoSubmit(transcriptRef.current, false);
       }
 
-      const rec = new SpeechRecognitionCtor();
-      rec.lang = "en-US";
-      rec.interimResults = true;
-      rec.continuous = !isIOS;
-      rec.maxAlternatives = 1;
+      rec.onaudiostart = () => {
+        clearIosWatchdog();
+        iosHangRetriesRef.current = 0;
+      };
 
-      let hadSpeech = false;
+      rec.onspeechstart = () => {
+        clearIosWatchdog();
+        iosHangRetriesRef.current = 0;
+      };
 
       rec.onresult = (ev: any) => {
+        clearIosWatchdog();
+        iosHangRetriesRef.current = 0;
         if (!openRef.current || phaseRef.current !== "listening") return;
         let full = "";
         let lastIsFinal = false;
@@ -687,7 +796,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             lastIsFinal = Boolean(ev.results[i].isFinal);
           }
         }
-        const sessionText = full.replace(/\s+/g, " ").trim();
+        let sessionText = full.replace(/\s+/g, " ").trim();
+        if (bargeInEchoPrefixRef.current && sessionText) {
+          const stripped = stripEchoFromTranscript(sessionText, [bargeInEchoPrefixRef.current]);
+          sessionText = stripped.cleanedUserText;
+        }
         if (!sessionText) return;
         const prefix = committedPrefixRef.current.trim();
         const combined = prefix ? `${prefix} ${sessionText}` : sessionText;
@@ -703,19 +816,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           }, 200);
         }
 
-        if (autoListenRef.current) {
-          if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-          const delayMs = computeSilenceTimeoutMs(combined, lastIsFinal);
-          silenceTimerRef.current = window.setTimeout(() => {
-            const pending = transcriptRef.current.trim();
-            if (pending && openRef.current && phaseRef.current === "listening") {
-              void submitSpokenText(pending);
-            }
-          }, delayMs);
-        }
+        scheduleAutoSubmit(combined, lastIsFinal);
       };
 
       rec.onerror = (ev: any) => {
+        clearIosWatchdog();
         const code = String(ev?.error || "");
         if (code === "not-allowed" || code === "service-not-allowed") {
           setError("Allow microphone access in Safari settings.");
@@ -731,15 +836,17 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       };
 
       rec.onend = () => {
+        clearIosWatchdog();
         if (!openRef.current || phaseRef.current !== "listening") return;
         const pending = transcriptRef.current.trim();
         if (pending && (hadSpeech || committedPrefixRef.current)) {
           // In Tap-to-talk mode (hands-free off), never auto-send on browser onend — keep listening until orb tap
           if (!autoListenRef.current) {
             committedPrefixRef.current = pending;
+            bargeInEchoPrefixRef.current = "";
             restartTimerRef.current = window.setTimeout(() => {
               if (openRef.current && phaseRef.current === "listening") {
-                startListening(false, true);
+                startListeningRef.current(false, true);
               }
             }, 90);
             return;
@@ -759,6 +866,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           // silently reopen the mic (up to 5 pauses per turn) so the user can finish naturally.
           if (incompleteResumesRef.current < 5) {
             committedPrefixRef.current = pending;
+            bargeInEchoPrefixRef.current = "";
             incompleteResumesRef.current += 1;
             const targetMs = computeSilenceTimeoutMs(pending, false);
             const elapsed = lastSpeechAtRef.current ? Date.now() - lastSpeechAtRef.current : 0;
@@ -775,7 +883,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
             restartTimerRef.current = window.setTimeout(() => {
               if (openRef.current && phaseRef.current === "listening") {
-                startListening(false, true);
+                startListeningRef.current(false, true);
               }
             }, 80);
             return;
@@ -793,10 +901,103 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         }
         restartTimerRef.current = window.setTimeout(() => {
           if (openRef.current && phaseRef.current === "listening") {
-            startListening(false);
+            startListeningRef.current(false, false);
           }
         }, 420);
       };
+
+      if (opts.enableIosWatchdog && isIOS) {
+        clearIosWatchdog();
+        iosStartWatchdogRef.current = window.setTimeout(() => {
+          if (!openRef.current || phaseRef.current !== "listening" || recognitionRef.current !== rec) {
+            return;
+          }
+          if (transcriptRef.current.trim()) return;
+          if (iosHangRetriesRef.current >= 1) return;
+          iosHangRetriesRef.current += 1;
+          try {
+            rec.onresult = null;
+            rec.onerror = null;
+            rec.onend = null;
+            rec.abort();
+          } catch {
+            // ignore
+          }
+          recognitionRef.current = null;
+          restartTimerRef.current = window.setTimeout(() => {
+            if (openRef.current && phaseRef.current === "listening") {
+              startListeningRef.current(false, false);
+            }
+          }, 160);
+        }, 3200);
+      }
+    },
+    [clearIosWatchdog, stopAllCapture, submitSpokenText],
+  );
+
+  const startListening = useCallback(
+    (playChime = true, preserveTranscript = false) => {
+      if (!openRef.current) return;
+      if (!connected) {
+        setError("Connect Joshette to T3 Code first.");
+        setPhase("muted");
+        return;
+      }
+
+      if (useWhisperMode && whisperAvailable) {
+        void startWhisperRecording(playChime);
+        return;
+      }
+
+      if (!SpeechRecognitionCtor) {
+        if (whisperAvailable) {
+          void startWhisperRecording(playChime);
+          return;
+        }
+        setError("Speech recognition is not supported in this browser.");
+        setPhase("muted");
+        return;
+      }
+
+      if (preserveTranscript) {
+        // Keep the accumulated prefix & active silence timer intact while seamlessly reopening mic on iOS
+        clearIosWatchdog();
+        const prevRec = recognitionRef.current;
+        recognitionRef.current = null;
+        if (prevRec) {
+          prevRec.onaudiostart = null;
+          prevRec.onspeechstart = null;
+          prevRec.onresult = null;
+          prevRec.onerror = null;
+          prevRec.onend = null;
+          try {
+            prevRec.abort();
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        stopAllCapture();
+        sharedVoicePlayer.stop();
+        transcriptRef.current = "";
+        committedPrefixRef.current = "";
+        bargeInEchoPrefixRef.current = "";
+        incompleteResumesRef.current = 0;
+        lastSpeechAtRef.current = 0;
+        setError(null);
+        setPhase("listening");
+        if (playChime) sharedVoicePlayer.playEarcon("listen");
+      }
+
+      const rec = new SpeechRecognitionCtor();
+      rec.lang = "en-US";
+      rec.interimResults = true;
+      rec.continuous = !isIOS;
+      rec.maxAlternatives = 1;
+
+      attachRecognitionHandlers(rec, {
+        enableIosWatchdog: isIOS && !preserveTranscript,
+      });
 
       recognitionRef.current = rec;
       try {
@@ -805,6 +1006,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           void startDesktopMicMeter();
         }
       } catch {
+        clearIosWatchdog();
         if (preserveTranscript && transcriptRef.current.trim()) {
           // Fallback: if browser refuses silent resume, let the silence timer submit cleanly
         } else {
@@ -814,15 +1016,196 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     },
     [
       SpeechRecognitionCtor,
+      attachRecognitionHandlers,
+      clearIosWatchdog,
       connected,
       startDesktopMicMeter,
       startWhisperRecording,
       stopAllCapture,
-      submitSpokenText,
       useWhisperMode,
       whisperAvailable,
     ],
   );
+
+  startListeningRef.current = startListening;
+
+  // Unified barge-in trigger: immediately halts TTS + cancels queued/streaming speech + captures user utterance
+  const triggerBargeIn = useCallback(
+    (opts: { initialTranscript?: string; echoPrefixToIgnore?: string; adoptRec?: any } = {}) => {
+      if (!openRef.current || phaseRef.current !== "speaking" || bargeInTriggeredRef.current) {
+        return;
+      }
+      bargeInTriggeredRef.current = true;
+
+      const interruptedId = activeStreamMessageIdRef.current;
+      const wasGenerating = streamStillGeneratingRef.current;
+      if (interruptedId) {
+        interruptedMessageIdsRef.current.add(interruptedId);
+      }
+
+      activeStreamMessageIdRef.current = null;
+      blockedStreamMessageIdRef.current = null;
+      waitingForReplyRef.current = false;
+      streamStillGeneratingRef.current = false;
+
+      // Immediately silence audio playback and cancel any prefetched/queued sentences
+      sharedVoicePlayer.stop();
+
+      // If desktop already has a live SpeechRecognition capturing the user's speech, adopt it cleanly
+      const adoptedRec = !isIOS ? (opts.adoptRec ?? bargeInRecRef.current) : null;
+      if (adoptedRec && bargeInRecRef.current === adoptedRec) {
+        bargeInRecRef.current = null;
+      }
+
+      // Stop AEC monitor (releasing iOS getUserMedia tracks immediately) and any non-adopted watcher
+      stopBargeInWatch();
+      clearTimers();
+
+      // Cancel remaining server generation silently if the voice model is still streaming
+      if (wasGenerating) {
+        void onInterrupt(true).catch(() => {});
+      }
+
+      setAudioLevel(0);
+      setSpokenCaption("");
+      setError(null);
+      emptyRestartsRef.current = 0;
+      incompleteResumesRef.current = 0;
+      committedPrefixRef.current = "";
+      transcriptRef.current = opts.initialTranscript?.trim() || "";
+      postBargeInGraceRef.current = true;
+
+      if (adoptedRec && !useWhisperModeRef.current) {
+        // Zero-gap desktop handoff: keep capturing on the exact same SpeechRecognition instance!
+        setPhase("listening");
+        recognitionRef.current = adoptedRec;
+        attachRecognitionHandlers(adoptedRec, {
+          initialTranscript: opts.initialTranscript,
+          echoPrefixToIgnore: opts.echoPrefixToIgnore,
+          enableIosWatchdog: false,
+        });
+        void startDesktopMicMeter();
+        return;
+      }
+
+      // iOS Safari (or Whisper / fallback): transition UI to Listening immediately and wait briefly
+      // so hardware audio route / getUserMedia tracks finish tearing down before SpeechRecognition starts.
+      setPhase("listening");
+      restartTimerRef.current = window.setTimeout(
+        () => {
+          if (openRef.current && phaseRef.current === "listening") {
+            startListeningRef.current(false, false);
+          }
+        },
+        isIOS ? 110 : 40,
+      );
+    },
+    [attachRecognitionHandlers, clearTimers, onInterrupt, startDesktopMicMeter, stopBargeInWatch],
+  );
+
+  // Start full-duplex echo-cancelled barge-in watcher while Joshette is speaking
+  const startBargeInWatch = useCallback(() => {
+    stopBargeInWatch();
+    if (!openRef.current || phaseRef.current !== "speaking") return;
+    if (!bargeInEnabledRef.current || !autoListenRef.current) return;
+    bargeInTriggeredRef.current = false;
+
+    // 1. Hardware echo-cancelled acoustic double-talk VAD (works on BOTH iPhone Safari & Desktop)
+    const monitor = new EchoCancelledBargeInMonitor({ isIOS });
+    bargeInMonitorRef.current = monitor;
+    void monitor.start({
+      getAudioContext: () => sharedVoicePlayer.getAudioContext(),
+      ensureContextRunning: () => sharedVoicePlayer.ensureRunning(),
+      getTtsLevel: () => sharedVoicePlayer.getOutputLevel(),
+      onBargeIn: () => {
+        if (!openRef.current || phaseRef.current !== "speaking") return;
+        const liveRec = !isIOS ? bargeInRecRef.current : null;
+        triggerBargeIn({ adoptRec: liveRec });
+      },
+    });
+
+    // 2. Desktop-only concurrent SpeechRecognition with self-echo filtering for instant, zero-lost-syllable handoff.
+    //    NEVER started on iOS Safari alongside getUserMedia (WebKit Bug #179363).
+    if (!isIOS && SpeechRecognitionCtor && !useWhisperModeRef.current) {
+      const launchDesktopBargeInRec = () => {
+        if (!openRef.current || phaseRef.current !== "speaking" || bargeInTriggeredRef.current) {
+          return;
+        }
+        if (!bargeInEnabledRef.current || !autoListenRef.current) return;
+
+        const rec = new SpeechRecognitionCtor();
+        rec.lang = "en-US";
+        rec.interimResults = true;
+        rec.continuous = true;
+        rec.maxAlternatives = 1;
+
+        rec.onresult = (ev: any) => {
+          if (!openRef.current || phaseRef.current !== "speaking" || bargeInTriggeredRef.current) {
+            return;
+          }
+          let full = "";
+          for (let i = 0; i < ev.results.length; i++) {
+            full += ev.results[i][0].transcript;
+          }
+          const heard = full.replace(/\s+/g, " ").trim();
+          if (!heard) return;
+
+          const decision = evaluateTranscriptBargeIn(
+            heard,
+            spokenHistoryRef.current,
+            currentChunkRef.current,
+            bargeInMonitorRef.current?.isElevated() ?? false,
+          );
+          if (decision.shouldBargeIn) {
+            triggerBargeIn({
+              initialTranscript: decision.cleanedUserText,
+              echoPrefixToIgnore: decision.echoPrefixToIgnore,
+              adoptRec: rec,
+            });
+          }
+        };
+
+        rec.onerror = () => {
+          // Ignore transient no-speech / aborted errors; acoustic AEC VAD still guards barge-in
+        };
+
+        rec.onend = () => {
+          if (bargeInRecRef.current !== rec) return;
+          bargeInRecRef.current = null;
+          if (
+            openRef.current &&
+            phaseRef.current === "speaking" &&
+            !bargeInTriggeredRef.current &&
+            bargeInEnabledRef.current &&
+            autoListenRef.current
+          ) {
+            bargeInRetryTimerRef.current = window.setTimeout(launchDesktopBargeInRec, 180);
+          }
+        };
+
+        bargeInRecRef.current = rec;
+        try {
+          rec.start();
+        } catch {
+          bargeInRecRef.current = null;
+        }
+      };
+
+      launchDesktopBargeInRec();
+    }
+  }, [SpeechRecognitionCtor, stopBargeInWatch, triggerBargeIn]);
+
+  // Keep full-duplex barge-in monitor synced with speaking phase and user toggle
+  useEffect(() => {
+    if (open && phase === "speaking" && bargeInEnabled && autoListen) {
+      startBargeInWatch();
+      return () => {
+        stopBargeInWatch();
+      };
+    }
+    stopBargeInWatch();
+    return undefined;
+  }, [open, phase, bargeInEnabled, autoListen, startBargeInWatch, stopBargeInWatch]);
 
   // Open / close lifecycle
   useEffect(() => {
@@ -833,8 +1216,15 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       blockedStreamMessageIdRef.current = null;
       activeStreamMessageIdRef.current = null;
       waitingForReplyRef.current = false;
+      streamStillGeneratingRef.current = false;
       submittingRef.current = false;
       emptyRestartsRef.current = 0;
+      iosHangRetriesRef.current = 0;
+      bargeInTriggeredRef.current = false;
+      postBargeInGraceRef.current = false;
+      spokenHistoryRef.current = [];
+      currentChunkRef.current = "";
+      interruptedMessageIdsRef.current = new Set();
       spokenMessageIdsRef.current = new Set(
         messagesRef.current.filter((m) => m.role === "assistant").map((m) => m.id),
       );
@@ -843,8 +1233,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       waitingForReplyRef.current = false;
       activeStreamMessageIdRef.current = null;
       blockedStreamMessageIdRef.current = null;
+      streamStillGeneratingRef.current = false;
       submittingRef.current = false;
       blockedReplyTextRef.current = null;
+      bargeInTriggeredRef.current = false;
+      postBargeInGraceRef.current = false;
       stopAllCapture();
       sharedVoicePlayer.stop();
       setPhase("muted");
@@ -867,6 +1260,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     return subscribeVoiceSentence((ev) => {
       if (!openRef.current) return;
       if (ev.channelId !== channelIdRef.current) return;
+      if (interruptedMessageIdsRef.current.has(ev.messageId)) return;
 
       // If Safari suspended AudioContext mid-stream, keep appending any remaining sentences for tap-to-play
       if (
@@ -878,11 +1272,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             ? `${blockedReplyTextRef.current} ${ev.text.trim()}`
             : ev.text.trim();
         }
+        if (ev.final) streamStillGeneratingRef.current = false;
         return;
       }
 
       // Route subsequent sentences of the active live stream immediately into parallel prefetch queue
       if (activeStreamMessageIdRef.current === ev.messageId) {
+        if (ev.final) streamStillGeneratingRef.current = false;
         sharedVoicePlayer.pushStreamSentence(ev.messageId, ev.seq, ev.text, ev.final);
         return;
       }
@@ -898,6 +1294,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       if (ev.final && !ev.text.trim()) {
         waitingForReplyRef.current = false;
         activeStreamMessageIdRef.current = null;
+        streamStillGeneratingRef.current = false;
         if (autoListenRef.current) {
           startListening(!isIOS);
         } else {
@@ -909,6 +1306,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       activeStreamMessageIdRef.current = ev.messageId;
       blockedStreamMessageIdRef.current = null;
       blockedReplyTextRef.current = null;
+      bargeInTriggeredRef.current = false;
+      streamStillGeneratingRef.current = !ev.final;
+      spokenHistoryRef.current = [];
+      currentChunkRef.current = "";
       setError(null);
       setSpokenCaption("");
 
@@ -925,10 +1326,15 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         },
         onChunk: (chunk) => {
           if (!openRef.current) return;
+          currentChunkRef.current = chunk;
+          if (chunk.trim()) {
+            spokenHistoryRef.current = [...spokenHistoryRef.current.slice(-5), chunk.trim()];
+          }
           setSpokenCaption(chunk);
         },
         onBlocked: (fullTextSoFar) => {
           if (!openRef.current) return;
+          stopBargeInWatch();
           activeStreamMessageIdRef.current = null;
           waitingForReplyRef.current = false;
           blockedStreamMessageIdRef.current = ev.messageId;
@@ -937,13 +1343,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         },
         onError: (msg) => {
           if (!openRef.current) return;
+          stopBargeInWatch();
           setError(msg);
         },
         onEnd: () => {
+          stopBargeInWatch();
           if (!openRef.current) return;
-          if (phaseRef.current === "tap_to_play") return;
+          if (phaseRef.current === "tap_to_play" || bargeInTriggeredRef.current) return;
           activeStreamMessageIdRef.current = null;
           waitingForReplyRef.current = false;
+          streamStillGeneratingRef.current = false;
           setAudioLevel(0);
           setSpokenCaption("");
           if (autoListenRef.current) {
@@ -953,7 +1362,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                   startListening(!isIOS);
                 }
               },
-              isIOS ? 450 : 240,
+              isIOS ? 320 : 220,
             );
           } else {
             setPhase("muted");
@@ -966,9 +1375,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       } else {
         activeStreamMessageIdRef.current = null;
         waitingForReplyRef.current = false;
+        streamStillGeneratingRef.current = false;
       }
     });
-  }, [open, startListening]);
+  }, [open, startListening, stopBargeInWatch]);
 
   // Fallback watcher: only fires if a voice reply completed without emitting live `voice_sentence` events
   useEffect(() => {
@@ -981,9 +1391,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     if (!latestVoiceAssistant) return;
     if (latestVoiceAssistant.id === baselineVoiceAssistantIdRef.current) return;
     if (spokenMessageIdsRef.current.has(latestVoiceAssistant.id)) return;
+    if (interruptedMessageIdsRef.current.has(latestVoiceAssistant.id)) return;
     if (latestVoiceAssistant.streaming) return;
 
     waitingForReplyRef.current = false;
+    streamStillGeneratingRef.current = false;
     spokenMessageIdsRef.current.add(latestVoiceAssistant.id);
     const replyText = (latestVoiceAssistant.content || "").trim();
 
@@ -1005,7 +1417,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
               startListening(!isIOS);
             }
           },
-          isIOS ? 450 : 260,
+          isIOS ? 320 : 240,
         );
       } else {
         setPhase("muted");
@@ -1025,7 +1437,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         if (autoListenRef.current) {
           restartTimerRef.current = window.setTimeout(() => {
             if (openRef.current) startListening(false);
-          }, 420);
+          }, 320);
         } else {
           setPhase("muted");
         }
@@ -1034,9 +1446,18 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
 
     if (phase === "speaking") {
+      if (activeStreamMessageIdRef.current) {
+        interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
+      }
+      const wasGenerating = streamStillGeneratingRef.current;
       activeStreamMessageIdRef.current = null;
       waitingForReplyRef.current = false;
+      streamStillGeneratingRef.current = false;
+      stopBargeInWatch();
       sharedVoicePlayer.stop();
+      if (wasGenerating) {
+        void onInterrupt(true).catch(() => {});
+      }
       emptyRestartsRef.current = 0;
       startListening(true);
       return;
@@ -1075,19 +1496,33 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     sharedVoicePlayer.unlock();
 
     if (phase === "thinking") {
+      if (activeStreamMessageIdRef.current) {
+        interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
+      }
       activeStreamMessageIdRef.current = null;
       waitingForReplyRef.current = false;
+      streamStillGeneratingRef.current = false;
+      stopBargeInWatch();
       sharedVoicePlayer.stop();
-      void onInterrupt().finally(() => {
+      void onInterrupt(false).finally(() => {
         if (openRef.current) setPhase("muted");
       });
       return;
     }
 
     if (phase === "speaking") {
+      if (activeStreamMessageIdRef.current) {
+        interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
+      }
+      const wasGenerating = streamStillGeneratingRef.current;
       activeStreamMessageIdRef.current = null;
       waitingForReplyRef.current = false;
+      streamStillGeneratingRef.current = false;
+      stopBargeInWatch();
       sharedVoicePlayer.stop();
+      if (wasGenerating) {
+        void onInterrupt(true).catch(() => {});
+      }
       emptyRestartsRef.current = 0;
       startListening(true);
       return;
@@ -1285,21 +1720,40 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             </div>
 
             <div
-              className="flex items-center justify-between border-t pt-2.5 text-xs"
+              className="space-y-2 border-t pt-2.5 text-xs"
               style={{ borderColor: "var(--border-subtle)" }}
             >
-              <span style={{ color: "var(--text-secondary)" }}>Hands-free auto-send</span>
-              <button
-                type="button"
-                onClick={() => void onUpdateSettings({ voiceAutoListen: !autoListen })}
-                className="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition"
-                style={{
-                  background: autoListen ? "var(--accent)" : "var(--bg-subtle)",
-                  color: autoListen ? "#FAF3E6" : "var(--text-secondary)",
-                }}
-              >
-                {autoListen ? "On" : "Tap-to-talk"}
-              </button>
+              <div className="flex items-center justify-between">
+                <span style={{ color: "var(--text-secondary)" }}>Hands-free auto-send</span>
+                <button
+                  type="button"
+                  onClick={() => void onUpdateSettings({ voiceAutoListen: !autoListen })}
+                  className="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition"
+                  style={{
+                    background: autoListen ? "var(--accent-solid)" : "var(--bg-subtle)",
+                    color: autoListen ? "var(--accent-fg)" : "var(--text-secondary)",
+                  }}
+                >
+                  {autoListen ? "On" : "Tap-to-talk"}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span style={{ color: "var(--text-secondary)" }}>Interrupt while speaking</span>
+                <button
+                  type="button"
+                  onClick={toggleBargeIn}
+                  disabled={!autoListen}
+                  className="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition disabled:opacity-45"
+                  style={{
+                    background: bargeInEnabled && autoListen ? "var(--accent-solid)" : "var(--bg-subtle)",
+                    color: bargeInEnabled && autoListen ? "var(--accent-fg)" : "var(--text-secondary)",
+                  }}
+                  aria-label="Toggle interrupt while speaking"
+                >
+                  {bargeInEnabled && autoListen ? "On" : "Off"}
+                </button>
+              </div>
             </div>
 
             {enabledCapabilities.length > 0 && (

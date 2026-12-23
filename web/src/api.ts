@@ -98,10 +98,10 @@ export const api = {
       body: JSON.stringify({ threadId }),
     }),
 
-  interruptCoordinator: (target?: "auto" | "text" | "voice") =>
+  interruptCoordinator: (target?: "auto" | "text" | "voice", silent = false) =>
     req<{ ok: boolean }>("/api/coordinator/interrupt", {
       method: "POST",
-      body: JSON.stringify(target ? { target } : {}),
+      body: JSON.stringify({ ...(target ? { target } : {}), ...(silent ? { silent: true } : {}) }),
     }),
 
   uploadFile: async (file: File): Promise<DuetAttachment> => {

@@ -40,7 +40,7 @@ const VALID_ACCESS_LEVELS = new Set<T3McpAccessLevel>([
 function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   const clean = stripDangerousKeys<DuetSettings>(raw);
   const out: Partial<DuetSettings> = {};
-  if (clean.theme === "light" || clean.theme === "dark") out.theme = clean.theme;
+  if (clean.theme === "system" || clean.theme === "light" || clean.theme === "dark") out.theme = clean.theme;
   if (typeof clean.userInitials === "string") out.userInitials = clean.userInitials.trim().slice(0, 4);
   if (typeof clean.coordinatorThreadId === "string" || clean.coordinatorThreadId === null) {
     out.coordinatorThreadId = clean.coordinatorThreadId;

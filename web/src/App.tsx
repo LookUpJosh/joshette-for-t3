@@ -19,9 +19,15 @@ import { SessionView } from "./components/SessionView";
 import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
+import { useThemePreference, type ThemePreference } from "./theme";
 import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
 
 export const App: React.FC = () => {
+  const {
+    preference: themePreference,
+    setPreference: setThemePreference,
+    cyclePreference: cycleThemePreference,
+  } = useThemePreference();
   const [authState, setAuthState] = useState<"checking" | "locked" | "authenticated">("checking");
   const [authError, setAuthError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
@@ -213,22 +219,6 @@ export const App: React.FC = () => {
     };
   }, [authState, pushToast]);
 
-  // Apply theme class & data-theme attribute
-  useEffect(() => {
-    const theme = snapshot?.settings.theme ?? "light";
-    if (theme === "dark") {
-      document.documentElement.classList.add("dark");
-      document.documentElement.setAttribute("data-theme", "dark");
-    } else {
-      document.documentElement.classList.remove("dark");
-      document.documentElement.setAttribute("data-theme", "light");
-    }
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute("content", theme === "dark" ? "#16101C" : "#FAF3E6");
-    }
-  }, [snapshot?.settings.theme]);
-
   // Global Ctrl+K / Cmd+K and Ctrl+Shift+V / Cmd+Shift+V shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -285,16 +275,18 @@ export const App: React.FC = () => {
     [snapshot, pushToast],
   );
 
-  const handleToggleTheme = useCallback(async () => {
-    if (!snapshot) return;
-    const nextTheme = snapshot.settings.theme === "dark" ? "light" : "dark";
-    try {
-      const next = await api.updateSettings({ theme: nextTheme });
-      setSnapshot(next);
-    } catch {
-      // ignore
-    }
-  }, [snapshot]);
+  const handleChangeTheme = useCallback(
+    (nextTheme: ThemePreference) => {
+      setThemePreference(nextTheme);
+      if (snapshot) {
+        void api
+          .updateSettings({ theme: nextTheme })
+          .then(setSnapshot)
+          .catch(() => undefined);
+      }
+    },
+    [setThemePreference, snapshot],
+  );
 
   const handleResolveCard = useCallback(
     async (
@@ -380,6 +372,7 @@ export const App: React.FC = () => {
   const sidebarProps = {
     snapshot,
     activeNav,
+    themePreference,
     onSelectNav: handleSelectNav,
     onOpenNewSession: () => {
       setMobileMenuOpen(false);
@@ -396,7 +389,7 @@ export const App: React.FC = () => {
     onToggleGroup: (groupId: string) => {
       void api.toggleGroup(groupId).then(setSnapshot);
     },
-    onToggleTheme: () => void handleToggleTheme(),
+    onChangeTheme: handleChangeTheme,
     onOpenCommandPalette: () => {
       setMobileMenuOpen(false);
       setCommandPaletteOpen(true);
@@ -760,6 +753,8 @@ export const App: React.FC = () => {
         <SettingsModal
           snapshot={snapshot}
           initialTab={settingsTab}
+          themePreference={themePreference}
+          onChangeTheme={handleChangeTheme}
           onClose={() => setSettingsTab(null)}
           onConnectLocal={async () => {
             const next = await api.connectLocal();
@@ -847,6 +842,7 @@ export const App: React.FC = () => {
       {commandPaletteOpen && (
         <CommandPaletteModal
           snapshot={snapshot}
+          themePreference={themePreference}
           onClose={() => setCommandPaletteOpen(false)}
           onSelectNav={handleSelectNav}
           onOpenNewSession={() => setNewSessionOpen(true)}
@@ -860,7 +856,7 @@ export const App: React.FC = () => {
             await api.runCheckIn();
             setActiveNav({ kind: "channel", channelId: "everything" });
           }}
-          onToggleTheme={() => void handleToggleTheme()}
+          onToggleTheme={cycleThemePreference}
         />
       )}
 

@@ -52,13 +52,13 @@ interface PluginEntry {
 }
 
 const PROVIDER_TINTS: Record<string, { bg: string; fg: string }> = {
-  claudeAgent: { bg: "#EFE2FB", fg: "#6B2CA6" },
-  codex: { bg: "#E6F4EC", fg: "#2E7D52" },
-  antigravity: { bg: "#E7EEFC", fg: "#2F66D0" },
-  grok: { bg: "#EFE5D4", fg: "#1E1426" },
-  cursor: { bg: "#E5D4F6", fg: "#5A2290" },
-  opencode: { bg: "#FBF0DF", fg: "#B86E18" },
-  kiro: { bg: "#E6F5F7", fg: "#0E7490" },
+  claudeAgent: { bg: "var(--tint-plum-soft-bg)", fg: "var(--tint-plum-soft-fg)" },
+  codex: { bg: "var(--tint-sage-bg)", fg: "var(--tint-sage-fg)" },
+  antigravity: { bg: "var(--tint-blue-bg)", fg: "var(--tint-blue-fg)" },
+  grok: { bg: "var(--tint-stone-bg)", fg: "var(--tint-stone-fg)" },
+  cursor: { bg: "var(--tint-plum-bg)", fg: "var(--tint-plum-fg)" },
+  opencode: { bg: "var(--tint-amber-bg)", fg: "var(--tint-amber-fg)" },
+  kiro: { bg: "var(--tint-cyan-bg)", fg: "var(--tint-cyan-fg)" },
 };
 
 export const PluginsSheet: React.FC<Props> = ({
@@ -99,8 +99,8 @@ export const PluginsSheet: React.FC<Props> = ({
       category: "Tools & MCP",
       connected: snapshot.connected,
       actionLabel: snapshot.connected ? "Connected" : "Connect",
-      tintBg: "#EFE2FB",
-      tintFg: "#6B2CA6",
+      tintBg: "var(--tint-plum-soft-bg)",
+      tintFg: "var(--tint-plum-soft-fg)",
       icon: <Plug className="h-5 w-5" />,
       meta: snapshot.connected ? `MCP · ${snapshot.connection?.mode ?? "local"}` : "Not attached",
       onAction: () => {
@@ -111,7 +111,10 @@ export const PluginsSheet: React.FC<Props> = ({
 
     // 2. Live T3 Code Providers (Claude, Codex, Antigravity, Grok, Cursor, etc.)
     for (const cap of snapshot.t3.capabilities) {
-      const tint = PROVIDER_TINTS[cap.provider] ?? { bg: "#EFE5D4", fg: "#4E3F5A" };
+      const tint = PROVIDER_TINTS[cap.provider] ?? {
+        bg: "var(--tint-stone-bg)",
+        fg: "var(--tint-stone-fg)",
+      };
       const isBrain = snapshot.coordinator.providerInstanceId === cap.instanceId;
       const hasModels = cap.models.length > 0;
       const primaryModel = cap.models[0]?.slug;
@@ -149,8 +152,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Files and documents",
         connected: true,
         actionLabel: "Connected",
-        tintBg: "#E7EEFC",
-        tintFg: "#2F66D0",
+        tintBg: "var(--tint-blue-bg)",
+        tintFg: "var(--tint-blue-fg)",
         icon: <ImageIcon className="h-5 w-5" />,
         meta: "MCP · t3_attachment_prepare_upload",
         onAction: () => onClose(),
@@ -162,8 +165,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Files and documents",
         connected: true,
         actionLabel: "Open",
-        tintBg: "#FBF0DF",
-        tintFg: "#B86E18",
+        tintBg: "var(--tint-amber-bg)",
+        tintFg: "var(--tint-amber-fg)",
         icon: <FileText className="h-5 w-5" />,
         meta: `Workspace · ${snapshot.artifacts.length} artifact${snapshot.artifacts.length === 1 ? "" : "s"}`,
         onAction: () => {
@@ -178,8 +181,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: snapshot.connected,
         actionLabel: "Launch",
-        tintBg: "#E6F4EC",
-        tintFg: "#2E7D52",
+        tintBg: "var(--tint-sage-bg)",
+        tintFg: "var(--tint-sage-fg)",
         icon: <GitBranch className="h-5 w-5" />,
         meta: `Projects · ${snapshot.t3.projects.length} repos`,
         onAction: () => {
@@ -194,8 +197,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: snapshot.connected,
         actionLabel: "Open",
-        tintBg: "#EFE2FB",
-        tintFg: "#6B2CA6",
+        tintBg: "var(--tint-plum-soft-bg)",
+        tintFg: "var(--tint-plum-soft-fg)",
         icon: <CalendarClock className="h-5 w-5" />,
         meta: `Tasks · ${snapshot.t3.scheduledTasks.length} scheduled`,
         onAction: () => {
@@ -210,8 +213,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: snapshot.connected,
         actionLabel: snapshot.connected ? "Connected" : "Connect",
-        tintBg: "#E5D4F6",
-        tintFg: "#5A2290",
+        tintBg: "var(--tint-plum-bg)",
+        tintFg: "var(--tint-plum-fg)",
         icon: <GitPullRequest className="h-5 w-5" />,
         meta: "MCP · link_pull_request & watch_pull_request",
         onAction: () => onClose(),
@@ -223,8 +226,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: snapshot.t3.linkedEnvironments.length > 0 || snapshot.connection?.mode === "remote",
         actionLabel: snapshot.t3.linkedEnvironments.length > 0 ? "Connected" : "Connect",
-        tintBg: "#E6F5F7",
-        tintFg: "#0E7490",
+        tintBg: "var(--tint-cyan-bg)",
+        tintFg: "var(--tint-cyan-fg)",
         icon: <Globe className="h-5 w-5" />,
         meta: `${snapshot.t3.linkedEnvironments.length} linked host${snapshot.t3.linkedEnvironments.length === 1 ? "" : "s"}`,
         onAction: () => {
@@ -239,8 +242,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: snapshot.connected,
         actionLabel: snapshot.connected ? "Connected" : "Add",
-        tintBg: "#EFE5D4",
-        tintFg: "#1E1426",
+        tintBg: "var(--tint-stone-bg)",
+        tintFg: "var(--tint-stone-fg)",
         icon: <Smartphone className="h-5 w-5" />,
         meta: "MCP · device_open & device_screenshot",
         onAction: () => onClose(),
@@ -252,8 +255,8 @@ export const PluginsSheet: React.FC<Props> = ({
         category: "Tools & MCP",
         connected: true,
         actionLabel: "Connected",
-        tintBg: "#EFE2FB",
-        tintFg: "#6B2CA6",
+        tintBg: "var(--tint-plum-soft-bg)",
+        tintFg: "var(--tint-plum-soft-fg)",
         icon: <Mic className="h-5 w-5" />,
         meta: "Web Speech API",
         onAction: () => onClose(),
@@ -278,17 +281,17 @@ export const PluginsSheet: React.FC<Props> = ({
       ...snapshot.t3.capabilities.map((c) => ({
         id: c.instanceId,
         label: c.label || c.provider,
-        tint: PROVIDER_TINTS[c.provider] ?? { bg: "#EFE5D4", fg: "#1E1426" },
+        tint: PROVIDER_TINTS[c.provider] ?? { bg: "var(--tint-stone-bg)", fg: "var(--tint-stone-fg)" },
         icon: <Bot className="h-3.5 w-3.5" />,
       })),
-      { id: "wt", label: "Git Worktrees", tint: { bg: "#E6F4EC", fg: "#2E7D52" }, icon: <GitBranch className="h-3.5 w-3.5" /> },
-      { id: "pr", label: "PR Watch", tint: { bg: "#E5D4F6", fg: "#5A2290" }, icon: <GitPullRequest className="h-3.5 w-3.5" /> },
-      { id: "mk", label: "Make Studio", tint: { bg: "#FBF0DF", fg: "#B86E18" }, icon: <Layers className="h-3.5 w-3.5" /> },
-      { id: "ts", label: "Tailscale", tint: { bg: "#E6F5F7", fg: "#0E7490" }, icon: <Globe className="h-3.5 w-3.5" /> },
-      { id: "sc", label: "Schedules", tint: { bg: "#EFE2FB", fg: "#6B2CA6" }, icon: <CalendarClock className="h-3.5 w-3.5" /> },
-      { id: "up", label: "Photos & Files", tint: { bg: "#E7EEFC", fg: "#2F66D0" }, icon: <ImageIcon className="h-3.5 w-3.5" /> },
-      { id: "dv", label: "Simulators", tint: { bg: "#EFE5D4", fg: "#1E1426" }, icon: <Smartphone className="h-3.5 w-3.5" /> },
-      { id: "rl", label: "Standing Rules", tint: { bg: "#EFE2FB", fg: "#6B2CA6" }, icon: <Wrench className="h-3.5 w-3.5" /> },
+      { id: "wt", label: "Git Worktrees", tint: { bg: "var(--tint-sage-bg)", fg: "var(--tint-sage-fg)" }, icon: <GitBranch className="h-3.5 w-3.5" /> },
+      { id: "pr", label: "PR Watch", tint: { bg: "var(--tint-plum-bg)", fg: "var(--tint-plum-fg)" }, icon: <GitPullRequest className="h-3.5 w-3.5" /> },
+      { id: "mk", label: "Make Studio", tint: { bg: "var(--tint-amber-bg)", fg: "var(--tint-amber-fg)" }, icon: <Layers className="h-3.5 w-3.5" /> },
+      { id: "ts", label: "Tailscale", tint: { bg: "var(--tint-cyan-bg)", fg: "var(--tint-cyan-fg)" }, icon: <Globe className="h-3.5 w-3.5" /> },
+      { id: "sc", label: "Schedules", tint: { bg: "var(--tint-plum-soft-bg)", fg: "var(--tint-plum-soft-fg)" }, icon: <CalendarClock className="h-3.5 w-3.5" /> },
+      { id: "up", label: "Photos & Files", tint: { bg: "var(--tint-blue-bg)", fg: "var(--tint-blue-fg)" }, icon: <ImageIcon className="h-3.5 w-3.5" /> },
+      { id: "dv", label: "Simulators", tint: { bg: "var(--tint-stone-bg)", fg: "var(--tint-stone-fg)" }, icon: <Smartphone className="h-3.5 w-3.5" /> },
+      { id: "rl", label: "Standing Rules", tint: { bg: "var(--tint-plum-soft-bg)", fg: "var(--tint-plum-soft-fg)" }, icon: <Wrench className="h-3.5 w-3.5" /> },
     ];
     if (shuffleSeed === 0) return base;
     const copy = [...base];

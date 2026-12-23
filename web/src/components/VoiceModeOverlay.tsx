@@ -1371,8 +1371,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                   onClick={() => setUseWhisperMode((v) => !v)}
                   className="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition"
                   style={{
-                    background: useWhisperMode ? "var(--accent)" : "var(--bg-subtle)",
-                    color: useWhisperMode ? "#FAF3E6" : "var(--text-secondary)",
+                    background: useWhisperMode ? "var(--accent-solid)" : "var(--bg-subtle)",
+                    color: useWhisperMode ? "var(--accent-fg)" : "var(--text-secondary)",
                   }}
                 >
                   {useWhisperMode ? "On" : "Off"}
@@ -1400,7 +1400,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                   ? "1px solid var(--border-subtle)"
                   : phase === "recording"
                     ? "1.5px solid #C43B5A"
-                    : "1.5px solid rgba(107, 44, 166, 0.34)",
+                    : "1.5px solid var(--voice-ring-border)",
               transform: `scale(${ringScale.toFixed(3)})`,
             }}
           />
@@ -1409,24 +1409,24 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           <div
             className="relative flex h-36 w-36 items-center justify-center rounded-full transition-all duration-150 ease-out group-active:scale-95"
             style={{
-              backgroundColor: isFilledPlum ? "#6B2CA6" : "var(--bg-canvas)",
+              backgroundColor: isFilledPlum ? "var(--voice-orb-fill)" : "var(--bg-canvas)",
               border: isFilledPlum
-                ? "2px solid #6B2CA6"
+                ? "2px solid var(--voice-orb-border)"
                 : phase === "muted"
                   ? "1.5px solid var(--border-strong)"
                   : phase === "recording"
                     ? "2px solid #C43B5A"
-                    : "2px solid #6B2CA6",
+                    : "2px solid var(--voice-orb-border)",
               boxShadow: isFilledPlum
-                ? "0 10px 28px rgba(107, 44, 166, 0.22)"
-                : "0 4px 16px rgba(30, 20, 38, 0.06)",
+                ? "var(--voice-orb-shadow-active)"
+                : "var(--voice-orb-shadow-idle)",
               transform: `scale(${orbScale.toFixed(3)})`,
             }}
           >
             {phase === "transcribing" ? (
-              <Loader2 className="h-9 w-9 animate-spin" style={{ color: "#6B2CA6" }} />
+              <Loader2 className="h-9 w-9 animate-spin" style={{ color: "var(--accent)" }} />
             ) : phase === "tap_to_play" ? (
-              <Volume2 className="h-10 w-10 text-[#FAF3E6]" />
+              <Volume2 className="h-10 w-10" style={{ color: "var(--accent-fg)" }} />
             ) : (
               <DuetEmblem
                 size={72}
@@ -1437,7 +1437,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                       ? "active"
                       : "idle"
                 }
-                strokeColor={isFilledPlum ? "#FAF3E6" : undefined}
+                strokeColor={isFilledPlum ? "var(--accent-fg)" : undefined}
               />
             )}
           </div>
@@ -1479,17 +1479,15 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           style={{
             backgroundColor:
               phase === "listening" || phase === "recording"
-                ? "#6B2CA6"
-                : phase === "thinking"
-                  ? "var(--bg-surface)"
-                  : "var(--bg-surface)",
+                ? "var(--accent-solid)"
+                : "var(--bg-surface)",
             borderColor:
               phase === "listening" || phase === "recording"
-                ? "#6B2CA6"
+                ? "var(--voice-orb-border)"
                 : "var(--border-strong)",
             color:
               phase === "listening" || phase === "recording"
-                ? "#FAF3E6"
+                ? "var(--accent-fg)"
                 : "var(--text-primary)",
           }}
           title={

@@ -40,7 +40,7 @@ function createDefaultState(): PersistedDuetState {
     version: 1,
     connection: null,
     settings: {
-      theme: "light",
+      theme: "system",
       userInitials: "ME",
       coordinatorThreadId: null,
       coordinatorProjectId: null,

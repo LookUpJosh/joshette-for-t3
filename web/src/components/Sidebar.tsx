@@ -11,7 +11,6 @@ import {
   GitPullRequest,
   Hash,
   Layers,
-  Moon,
   Palette,
   Pin,
   Plus,
@@ -22,6 +21,8 @@ import {
   Ticket,
 } from "lucide-react";
 import type { DuetWorkspaceSnapshot } from "../../../server/src/types";
+import type { ThemePreference } from "../theme";
+import { AppearanceControl } from "./AppearanceControl";
 import { DuetEmblem, TreeBranch } from "./DuetEmblem";
 
 export type ActiveNav =
@@ -33,22 +34,23 @@ export type ActiveNav =
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
   activeNav: ActiveNav;
+  themePreference: ThemePreference;
   onSelectNav: (nav: ActiveNav) => void;
   onOpenNewSession: () => void;
   onOpenNewChannel: () => void;
   onOpenSettings: (tab?: "connection" | "brain" | "rules" | "proactive" | "memory") => void;
   onToggleGroup: (groupId: string) => void;
-  onToggleTheme: () => void;
+  onChangeTheme: (pref: ThemePreference) => void;
   onOpenCommandPalette: () => void;
 }
 
 const PASTEL_PALETTES = [
-  { bg: "#E5D4F6", fg: "#6B2CA6" }, // plum crazy lavender
-  { bg: "#F4DCE5", fg: "#9C3460" }, // berry rose
-  { bg: "#DEE8FA", fg: "#2E5EB8" }, // periwinkle blue
-  { bg: "#E6D9C4", fg: "#4E3F5A" }, // toasted vanilla bean
-  { bg: "#DFF0E6", fg: "#2E7D52" }, // sage mint
-  { bg: "#F5E6CC", fg: "#9A6318" }, // honey caramel
+  { bg: "var(--tint-plum-bg)", fg: "var(--tint-plum-fg)" }, // plum crazy lavender
+  { bg: "var(--tint-rose-bg)", fg: "var(--tint-rose-fg)" }, // berry rose
+  { bg: "var(--tint-blue-bg)", fg: "var(--tint-blue-fg)" }, // periwinkle blue
+  { bg: "var(--tint-stone-bg)", fg: "var(--tint-stone-fg)" }, // toasted vanilla bean
+  { bg: "var(--tint-sage-bg)", fg: "var(--tint-sage-fg)" }, // sage mint
+  { bg: "var(--tint-amber-bg)", fg: "var(--tint-amber-fg)" }, // honey caramel
 ];
 
 function getPastel(index: number) {
@@ -79,11 +81,12 @@ function projectIconNode(idx: number) {
 export const Sidebar: React.FC<Props> = ({
   snapshot,
   activeNav,
+  themePreference,
   onSelectNav,
   onOpenNewSession,
   onOpenNewChannel,
   onOpenSettings,
-  onToggleTheme,
+  onChangeTheme,
 }) => {
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [sessionsExpanded, setSessionsExpanded] = useState(false);
@@ -423,7 +426,23 @@ export const Sidebar: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* Bottom Dock: Tasks / Make / Theme / Settings */}
+      {/* Understated Appearance Selector: System / Light / Dark */}
+      <div className="shrink-0 px-4 pt-2 pb-1">
+        <div
+          className="border-t pt-2.5"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <div
+            className="mb-1.5 flex items-center justify-between px-0.5 text-[10.5px] font-medium uppercase tracking-wider"
+            style={{ color: "var(--text-muted)" }}
+          >
+            <span>Appearance</span>
+          </div>
+          <AppearanceControl value={themePreference} onChange={onChangeTheme} compact />
+        </div>
+      </div>
+
+      {/* Bottom Dock: Tasks / Make / Settings */}
       <div
         className="flex shrink-0 items-center justify-between gap-2 px-4 pt-2"
         style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}
@@ -439,8 +458,8 @@ export const Sidebar: React.FC<Props> = ({
           <Ticket className="h-5 w-5" />
           {pendingCount > 0 && (
             <span
-              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
-              style={{ background: "var(--accent)" }}
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold"
+              style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
             >
               {pendingCount}
             </span>
@@ -469,18 +488,6 @@ export const Sidebar: React.FC<Props> = ({
           >
             <FileText className="h-3.5 w-3.5" />
             Make
-          </button>
-          <button
-            onClick={onToggleTheme}
-            className="flex h-8 w-8 items-center justify-center rounded-full transition hover:opacity-75"
-            style={{ color: "var(--text-secondary)" }}
-            title="Toggle light / dark theme"
-          >
-            {snapshot.settings.theme === "dark" ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
           </button>
           <button
             onClick={() => onOpenSettings("connection")}

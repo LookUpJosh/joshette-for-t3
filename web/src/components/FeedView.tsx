@@ -492,7 +492,7 @@ export const FeedView: React.FC<Props> = ({
                           type="button"
                           onClick={() => setLightboxImage({ url: img.url, name: img.name })}
                           className="group relative max-w-[84%] overflow-hidden rounded-[26px] border shadow-xs transition active:scale-[0.99] sm:max-w-[380px]"
-                          style={{ borderColor: "rgba(26, 25, 24, 0.08)" }}
+                          style={{ borderColor: "var(--border-subtle)" }}
                         >
                           <img
                             src={img.url}
@@ -539,14 +539,14 @@ export const FeedView: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {/* Creamy Plum-Vanilla User Text Bubble (#E5D4F6) */}
+                  {/* User Text Bubble */}
                   {msg.content && (
                     <div
                       className="max-w-[84%] rounded-[24px] px-4 py-2.5 text-[15.5px] leading-relaxed sm:max-w-[78%]"
                       style={{
                         background: "var(--bg-user-bubble)",
                         border: "1px solid var(--border-user-bubble)",
-                        color: "var(--text-primary)",
+                        color: "var(--text-user-bubble)",
                       }}
                     >
                       {msg.source === "voice" && (
@@ -623,7 +623,7 @@ export const FeedView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleSpeakMessage(msg)}
-                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition hover:bg-black/5 active:scale-95"
+                          className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95"
                           style={{
                             color: speakingMsgId === msg.id ? "var(--accent)" : "var(--text-muted)",
                             background: speakingMsgId === msg.id ? "var(--accent-soft)" : "transparent",
@@ -645,7 +645,7 @@ export const FeedView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleCopyMessage(msg)}
-                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition hover:bg-black/5 active:scale-95"
+                          className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95"
                           style={{
                             color: copiedMsgId === msg.id ? "var(--ok)" : "var(--text-muted)",
                           }}
@@ -802,7 +802,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     photoInputRef.current?.click();
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition hover:bg-black/5"
+                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition"
                   style={{ color: "var(--text-primary)" }}
                 >
                   <span
@@ -820,12 +820,12 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     fileInputRef.current?.click();
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition hover:bg-black/5"
+                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition"
                   style={{ color: "var(--text-primary)" }}
                 >
                   <span
                     className="flex h-7 w-7 items-center justify-center rounded-lg"
-                    style={{ background: "#FBF0DF", color: "#B86E18" }}
+                    style={{ background: "var(--tint-amber-bg)", color: "var(--tint-amber-fg)" }}
                   >
                     <Paperclip className="h-4 w-4" />
                   </span>
@@ -840,7 +840,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     onOpenNewSession();
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition hover:bg-black/5"
+                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Terminal className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -853,7 +853,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     void onRunMorningBrief();
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition hover:bg-black/5"
+                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Sun className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -866,7 +866,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     onOpenMake();
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition hover:bg-black/5"
+                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -931,13 +931,13 @@ export const FeedView: React.FC<Props> = ({
               {listening ? <MicOff className="h-[19px] w-[19px]" /> : <Mic className="h-[19px] w-[19px]" strokeWidth={1.85} />}
             </button>
 
-            {/* Right Solid Circular Action Button (Deep Plum-Charcoal Waveform when idle -> Plum Crazy Send when ready -> Stop when busy) */}
+            {/* Right Solid Circular Action Button */}
             {snapshot.coordinator.busy ? (
               <button
                 type="button"
                 onClick={() => void onInterrupt()}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
-                style={{ background: "var(--accent)", color: "#FAF3E6" }}
+                style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
                 title="Stop coordinator turn"
                 aria-label="Stop"
               >
@@ -949,8 +949,8 @@ export const FeedView: React.FC<Props> = ({
                 disabled={!canSend}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
                 style={{
-                  background: "var(--accent)",
-                  color: "#FAF3E6",
+                  background: "var(--accent-solid)",
+                  color: "var(--accent-fg)",
                 }}
                 title="Send message"
                 aria-label="Send"

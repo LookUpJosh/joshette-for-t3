@@ -13,6 +13,7 @@ import {
   Layers,
   Link2,
   Loader2,
+  Monitor,
   Moon,
   Plus,
   QrCode,
@@ -35,7 +36,9 @@ import type {
   StandingRule,
 } from "../../../server/src/types";
 import type { PairingPayload } from "../api";
+import type { ThemePreference } from "../theme";
 import { sharedVoicePlayer } from "../voiceAudio";
+import { AppearanceControl } from "./AppearanceControl";
 import type { ActiveNav } from "./Sidebar";
 
 export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memory";
@@ -734,6 +737,8 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
 interface SettingsModalProps {
   snapshot: DuetWorkspaceSnapshot;
   initialTab: SettingsTab;
+  themePreference: ThemePreference;
+  onChangeTheme: (pref: ThemePreference) => void;
   onClose: () => void;
   onConnectLocal: () => Promise<void>;
   onConnectRemote: (origin: string, pairingCode: string) => Promise<void>;
@@ -757,6 +762,8 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   snapshot,
   initialTab,
+  themePreference,
+  onChangeTheme,
   onClose,
   onConnectLocal,
   onConnectRemote,
@@ -921,8 +928,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       onClick={() => runAction("local", onConnectLocal)}
                       disabled={busy !== null}
-                      className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
-                      style={{ background: "var(--accent)" }}
+                      className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50"
+                      style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
                     >
                       {busy === "local" ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -955,6 +962,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
                   </div>
                 </div>
+              </div>
+
+              {/* Appearance: System / Light / Dark */}
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div>
+                  <div className="text-xs font-semibold">Appearance</div>
+                  <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    Follows your iPhone or system Night Mode automatically when set to System.
+                  </div>
+                </div>
+                <AppearanceControl value={themePreference} onChange={onChangeTheme} />
               </div>
 
               {/* Profile Initials Badge */}
@@ -1850,6 +1871,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
 interface CommandPaletteModalProps {
   snapshot: DuetWorkspaceSnapshot;
+  themePreference: ThemePreference;
   onClose: () => void;
   onSelectNav: (nav: ActiveNav) => void;
   onOpenNewSession: () => void;
@@ -1871,6 +1893,7 @@ interface PaletteItem {
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   snapshot,
+  themePreference,
   onClose,
   onSelectNav,
   onOpenNewSession,
@@ -1889,6 +1912,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, []);
 
   const items = useMemo<PaletteItem[]>(() => {
+    const nextThemeLabel =
+      themePreference === "system"
+        ? "Dark"
+        : themePreference === "dark"
+          ? "Light"
+          : "System (Auto)";
     const list: PaletteItem[] = [
       {
         id: "act-new-session",
@@ -1946,8 +1975,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "act-theme",
         section: "Actions",
-        label: `Switch to ${snapshot.settings.theme === "dark" ? "Warm Parchment Light" : "Warm Charcoal Dark"} Theme`,
-        icon: snapshot.settings.theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />,
+        label: `Switch Appearance to ${nextThemeLabel}`,
+        meta: `Currently: ${themePreference === "system" ? "System (Auto)" : themePreference === "dark" ? "Dark" : "Light"}`,
+        icon:
+          themePreference === "dark" ? (
+            <Sun className="h-4 w-4" />
+          ) : themePreference === "light" ? (
+            <Monitor className="h-4 w-4" />
+          ) : (
+            <Moon className="h-4 w-4" />
+          ),
         run: () => {
           onClose();
           onToggleTheme();
@@ -2041,6 +2078,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     );
   }, [
     snapshot,
+    themePreference,
     query,
     onClose,
     onOpenNewSession,

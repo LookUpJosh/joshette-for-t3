@@ -278,7 +278,7 @@ export interface DuetMemoryItem {
 }
 
 export interface DuetSettings {
-  theme: "light" | "dark";
+  theme: "system" | "light" | "dark";
   userInitials?: string;
   coordinatorThreadId: string | null;
   coordinatorProjectId: string | null;

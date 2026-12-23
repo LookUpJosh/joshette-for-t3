@@ -123,8 +123,8 @@ export const AuthGate: React.FC<Props> = ({ onUnlock, initialError }) => {
           <button
             type="submit"
             disabled={submitting || !token.trim()}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-sm font-medium text-white transition active:scale-[0.99] disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-sm font-medium transition active:scale-[0.99] disabled:opacity-50"
+            style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
           >
             {submitting ? (
               <Loader2 className="h-4 w-4 animate-spin" />

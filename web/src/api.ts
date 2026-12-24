@@ -12,6 +12,7 @@ import type {
 } from "../../server/src/types";
 
 import type { UsageReport } from "../../server/src/duet/usage";
+import type { CalendarStatus } from "../../server/src/duet/calendarStore";
 
 export interface ToastNotice {
   questionId?: string;
@@ -85,6 +86,10 @@ export const api = {
     req<{ messages: DuetMessage[]; more: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older${before ? `?before=${encodeURIComponent(before)}` : ""}`),
   /** Totals come from the server. It only needs to know when the day began here. */
   usage: () => req<UsageReport>(`/api/usage?dayStart=${new Date().setHours(0, 0, 0, 0)}`),
+  calendarStatus: () => req<CalendarStatus & { uploadPath: string }>("/api/calendar/status"),
+  calendarNewKey: () => req<{ key: string; uploadPath: string; status: CalendarStatus }>("/api/calendar/key", { method: "POST" }),
+  calendarEnabled: (enabled: boolean) => req<CalendarStatus>("/api/calendar/enabled", { method: "POST", body: JSON.stringify({ enabled }) }),
+  calendarForget: () => req<CalendarStatus>("/api/calendar", { method: "DELETE" }),
   connectLocal: () => req<DuetWorkspaceSnapshot>("/api/connection/local", { method: "POST" }),
   connectRemote: (origin: string, pairingCode: string, access = "full-access") =>
     req<DuetWorkspaceSnapshot>("/api/connection/remote", {

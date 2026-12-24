@@ -3,6 +3,7 @@ import path from "node:path";
 import { renderVoicePcm } from "../voicePcm.js";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import QRCode from "qrcode";
+import { registerCalendarSettingsRoutes } from "../duet/calendarRoute.js";
 import type { DuetService, SseEvent } from "../duet/service.js";
 import {
   assertSafeHttpOrigin,
@@ -336,6 +337,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       duet.events.off("event", onEvent);
     });
   });
+
+  registerCalendarSettingsRoutes(router, duet.calendar, wrap);
 
   router.get(
     "/usage",

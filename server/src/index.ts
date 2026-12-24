@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DuetService } from "./duet/service.js";
 import { createApiRouter } from "./routes/api.js";
+import { CALENDAR_UPLOAD_PATH, calendarUploadHandlers } from "./duet/calendarRoute.js";
 import {
   AuthManager,
   createHostAndOriginGuard,
@@ -50,6 +51,8 @@ async function main() {
   // Strict security headers, DNS-rebinding Host validation, and zero-wildcard Origin guard
   app.use(securityHeadersMiddleware);
   app.use(createHostAndOriginGuard());
+  // The phone's calendar comes in here with its own key and its own small size limit, before the JSON parser below.
+  app.all(CALENDAR_UPLOAD_PATH, ...calendarUploadHandlers(duet.calendar));
   app.use(express.json({ limit: "32mb" }));
 
   // Minimal unauthenticated health probe (never exposes internal T3 metadata)

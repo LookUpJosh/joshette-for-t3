@@ -4,7 +4,9 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Check,
+  CalendarClock,
   CheckCircle2,
+  Clock,
   ExternalLink,
   FileText,
   HelpCircle,
@@ -91,6 +93,76 @@ export const DuetCardView: React.FC<Props> = ({
             Morning Brief
           </span>
         </div>
+      </div>
+    );
+  }
+
+  if (card.kind === "reminder") {
+    const meta = card.metadata ?? {};
+    const text = (k: string) => (typeof meta[k] === "string" ? (meta[k] as string) : "");
+    const isPending = card.status === "pending";
+    const finished = text("outcome") || (card.status === "info" ? "Open this in Everything to act on it." : "");
+    const act = (action: "done" | "later" | "start") => void runAction("respond", { action });
+    return (
+      <div
+        className="rounded-[22px] border px-4 py-3.5"
+        style={{ background: "var(--bg-surface)", borderColor: isPending ? "var(--accent)" : "var(--border-subtle)" }}
+      >
+        <div className="flex items-start gap-2.5">
+          <div
+            className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+          >
+            <CalendarClock className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-[15.5px] font-semibold leading-snug break-words">{card.title}</div>
+            {card.subtitle && <div className="text-xs break-words" style={{ color: "var(--text-secondary)" }}>{card.subtitle}</div>}
+          </div>
+        </div>
+        {card.body && <p className="mt-2.5 text-[14.5px] leading-relaxed break-words">{card.body}</p>}
+        {text("earlier") && (
+          <p className="mt-1.5 text-[13px] leading-relaxed break-words" style={{ color: "var(--warn)" }}>
+            That day is {text("clash")}. Better done by {text("earlier")}.
+          </p>
+        )}
+        {text("movedFrom") && (
+          <p className="mt-1.5 text-[13px] break-words" style={{ color: "var(--text-secondary)" }}>Moved from {text("movedFrom")}.</p>
+        )}
+        {card.recommendation && (
+          <div className="mt-2 rounded-lg px-3 py-2 text-[13.5px] break-words" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
+            <span className="font-semibold" style={{ color: "var(--text-primary)" }}>Next: </span>
+            {card.recommendation}
+          </div>
+        )}
+        {text("source") && (
+          <p className="mt-2 text-[11.5px] break-words" style={{ color: "var(--text-muted)" }}>From {text("source")}</p>
+        )}
+        {isPending ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button type="button" disabled={busy} onClick={() => act("done")}
+              className="flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium text-white transition disabled:opacity-50"
+              style={{ background: "var(--accent)" }}>
+              <Check className="h-3.5 w-3.5" />
+              Done
+            </button>
+            <button type="button" disabled={busy} onClick={() => act("later")}
+              className="flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition hover:opacity-80 disabled:opacity-50"
+              style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}>
+              <Clock className="h-3.5 w-3.5" />
+              Remind me later
+            </button>
+            <button type="button" disabled={busy} onClick={() => act("start")}
+              className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition disabled:opacity-50"
+              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+              <Sparkles className="h-3.5 w-3.5" />
+              Start this
+            </button>
+          </div>
+        ) : finished ? (
+          <p className="mt-2.5 text-xs" style={{ color: "var(--text-secondary)" }}>{finished}</p>
+        ) : null}
+        {err && <p role="alert" className="mt-2 text-xs" style={{ color: "var(--err)" }}>{err}</p>}
       </div>
     );
   }

@@ -8,9 +8,18 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Last task:** 19.0, the real fix for the blur over the top icons. It only works in an icon added since 19.0. Before that 18.9, four reports from the iPhone. Simulated only so far. Next: the user adds the second icon and reports back. Keep everything under "Must not regress".
 
-**Git:** HEAD is `b28e283` (17.11) on `main`, 3 commits ahead of `origin/main` (`d9da1cc`), not pushed. The repo is public. **17.12 to 17.14 and 18.0 to 19.0 are not committed**; the user has not approved committing them. Never reset, stash or check out over the working tree: it is the only current copy of the source. `.duet-data/backups/2026-12-23-pre-v18/` holds the source as of 17.14.
+**Git:** 17.12 to 19.0 are committed as `1f44b1a`. The morning reminders work (next section) is on the branch `zeus/morning-reminders`, committed there, not pushed and not merged. The repo is public. Not pushed: ask first. Never reset, stash or check out over a working tree that holds uncommitted work.
 
-| Uncommitted work | Files |
+**Morning reminders (branch `zeus/morning-reminders`, simulated only, never run against the real iPhone calendar or a real model)**
+- The brief now picks at most 3 reminders from calendar events, dated open loops and saved notes. The server finds, dates and ranks them; the model only writes the short "why" and "next step", and any date or day count it writes that the server cannot explain is replaced by plain words. Cards (`kind: "reminder"`) have Done, Remind me later and Start this.
+- Modules in `server/src/duet/`: `reminders.ts` (plan, ledger, cards, notices), `reminderRules.ts` (lead times per kind, holiday / day-off / busy-day check, ranking, injection-safe prompt), `calendarEvents.ts` (parse and clean an upload), `calendarStore.ts` (key and stored copy), `calendarRoute.ts` (upload and Settings routes), `dates.ts`, `briefSchedule.ts` (when a brief is due). Hooks in `service.ts` are small: `checkMorningBrief`, `runMorningBrief` wrapper plus `composeMorningBrief`, the `brief` argument of `processStructuredOutputs`, and `resolveReminder`.
+- Calendar source is an iPhone Shortcut that POSTs to `/api/calendar/upload` over the Tailscale address. That route is mounted before the global JSON parser, has its own key (`zck_...`, only a hash is stored) and can do nothing else. Wrong key: 401 (10 per 15 min per IP), key turned off: 403, 12 uploads per hour, body up to 512 KB and 1000 events. An empty, unreadable or past-only upload is refused and the old copy kept. Settings > Calendar shows when it last arrived and makes, replaces or turns off the key. Steps for the user: `docs/iphone-calendar.md`.
+- Data files in the data folder: `calendar-key.json`, `calendar.json` (title, calendar name, dates, all-day only; no notes, places or people), `reminders.json` (what was raised and what the user did). Copy is fresh up to 12 h, aging up to 36 h, older is "too old"; the brief says so in one line, and says in one line when no calendar is connected or the last upload failed.
+- The old bug "a scheduled brief that starts while Zeus is busy is skipped" is fixed: the brief is due from the set time, waits while busy, runs when Zeus is free within a 180 minute window, at most 3 tries 5 minutes apart.
+- Tests: `scripts/calendar-intake.test.mjs`, `scripts/reminders.test.mjs`, `scripts/morning-brief.test.mjs`.
+- **Not confirmed (needs the real iPhone and calendar):** the Shortcut actions and taps, the date text Shortcuts really produces, which calendars Find Calendar Events covers (subscribed, work), whether the daily automation runs with the phone locked, Tailscale On Demand reaching the address, how all-day events arrive, and how a real model words the why and next step and keeps to the block format.
+
+| Earlier uncommitted work (now in `1f44b1a`) | Files |
 |---|---|
 | 17.12 reactions | `server/src/duet/{reactions,service,contextBuilder}.ts`, `server/src/{types,routes/api,store/db}.ts`, `web/src/{App.tsx,api.ts,reactions.ts,index.css}`, `web/src/components/{Reactions,AssistantBubble,FeedView}.tsx`, `VoiceModeOverlay.tsx` (small part), `scripts/reactions.test.mjs`, `scripts/turn-outcome.test.mjs` |
 | 17.13 audio release | `web/src/{voiceAudio,audioRest}.ts`, `App.tsx`, `FeedView.tsx`, `VoiceModeOverlay.tsx`, `SpeakerTest.tsx`, `scripts/audio-release.test.mjs`; `barge-in`, `buttery`, `echo-model` and `speaker-warmup` tests only gained `player.inCall = true` |
@@ -165,7 +174,6 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 
 - **A session message whose reply from Zeus is lost** shows as unsent although T3 may have it. Unlike chat, that route has no repeat protection.
 - **A chat reply that takes over 5 minutes** never appears in Zeus; the message says the turn may still be running. Changing that is a product decision.
-- **A scheduled morning brief that starts while Zeus is busy** is skipped for the day and only logged.
 - **`ensureCoordinatorThread`** treats any failed read as "thread gone", so one dropped read could start a new Chief of Staff thread. Only possible once that thread is no longer among the 80 most recent.
 - **A failed save of `state.json`** is only retried at the next change.
 - **Tasks forms** (add loop, new schedule) keep the text when they fail but show no reason.
@@ -314,7 +322,7 @@ Confirmed by the user: talk-over works on the loudspeaker.
 
 ```
 npm run typecheck
-npx tsx --test scripts/*.test.mjs      # 194 tests, allow a few minutes
+npx tsx --test scripts/*.test.mjs      # 254 tests, about a minute
 npm run build                           # writes dist/web and dist/server
 npm run status -- --json                # expect healthOk and t3Connected true
 ```

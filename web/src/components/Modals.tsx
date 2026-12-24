@@ -9,6 +9,7 @@ import {
   FileText,
   FolderGit2,
   GitBranch,
+  CalendarClock,
   Gauge,
   Globe,
   Hash,
@@ -42,10 +43,11 @@ import type { ThemePreference } from "../theme";
 import { sharedVoicePlayer } from "../voiceAudio";
 import { DEFAULT_VOICE_ID, VOICE_OPTIONS } from "../voices";
 import { AppearanceControl } from "./AppearanceControl";
+import { CalendarPanel } from "./CalendarPanel";
 import { LimitNotice, UsagePanel } from "./UsagePanel";
 import type { ActiveNav } from "./Sidebar";
 
-export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memory" | "usage";
+export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memory" | "usage" | "calendar";
 
 /* ============================================================================
  * Shared Modal Shell
@@ -886,6 +888,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
     { id: "connection", label: "T3 & Security", icon: Wifi },
     { id: "usage", label: "Usage", icon: Gauge },
+    { id: "calendar", label: "Calendar", icon: CalendarClock },
     { id: "brain", label: "Zeus Brain", icon: Cpu },
     { id: "rules", label: "Standing Rules", icon: ShieldCheck },
     { id: "proactive", label: "Proactive & Brief", icon: Bell },
@@ -942,6 +945,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
 
           {tab === "usage" && <UsagePanel />}
+          {tab === "calendar" && <CalendarPanel httpsUrl={snapshot.httpsUrl} />}
 
           {/* TAB 1: T3 CONNECTION */}
           {tab === "connection" && (

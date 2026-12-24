@@ -190,7 +190,8 @@ export type DuetCardKind =
   | "session_event"
   | "morning_brief"
   | "artifact_created"
-  | "t3_question";
+  | "t3_question"
+  | "reminder";
 
 export interface DuetApprovalAction {
   type:

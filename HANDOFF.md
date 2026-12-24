@@ -4,11 +4,22 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 19.3**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
+**Live: voice 19.4**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
-**Last task:** 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
+**Last task:** 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
-**Git:** `main` holds everything up to 19.1: 17.12 to 19.0 as `1f44b1a`, then the merge commits of `zeus/chat-features`, `zeus/voice-audio` and `zeus/notifications`, then the 19.1 release commit. Nothing is pushed (`origin/main` is far behind); the repo is public. Not merged: `zeus/visual-polish` (untested, overlaps the 18.9 fix) and `zeus/morning-reminders` (still being built). The branches stay for reference. `.duet-data/backups/` holds a copy of the state before each release.
+**Git:** `main` holds everything up to 19.4, which adds the morning reminders (merge of `zeus/morning-reminders`): 17.12 to 19.0 as `1f44b1a`, then the merge commits of `zeus/chat-features`, `zeus/voice-audio` and `zeus/notifications`, then the 19.1 release commit. Nothing is pushed (`origin/main` is far behind); the repo is public. Not merged: `zeus/visual-polish` (untested, overlaps the 18.9 fix). The branches stay for reference. `.duet-data/backups/` holds a copy of the state before each release.
+
+**Morning reminders (branch `zeus/morning-reminders`, simulated only, never run against the real iPhone calendar or a real model)**
+- The brief now picks at most 3 reminders from calendar events, dated open loops and saved notes. The server finds, dates and ranks them; the model only writes the short "why" and "next step", and any date or day count it writes that the server cannot explain is replaced by plain words. Cards (`kind: "reminder"`) have Done, Remind me later and Start this.
+- Modules in `server/src/duet/`: `reminders.ts` (plan, ledger, cards, notices), `reminderRules.ts` (lead times per kind, holiday / day-off / busy-day check, ranking, injection-safe prompt), `calendarEvents.ts` (parse and clean an upload), `calendarStore.ts` (key and stored copy), `calendarRoute.ts` (upload and Settings routes), `dates.ts`, `briefSchedule.ts` (when a brief is due). Hooks in `service.ts` are small: `checkMorningBrief`, `runMorningBrief` wrapper plus `composeMorningBrief`, the `brief` argument of `processStructuredOutputs`, and `resolveReminder`.
+- **Main calendar source: Google Calendar**, read before each brief by `calendarGoogle.ts` through one hidden T3 session (`[zeus-internal] Calendar reader`, small model, `auto` mode) on the account set in Settings > Calendar (default `claudeAgent`; the main chat's account does not matter). The session returns title, start, end, all-day and calendar name; Zeus checks its tool activity (calls completed, no stray tool, no unread page, titles found in the tool replies), then `parseUpload` validates and `CalendarStore.acceptGoogle` stores it in `calendar-google.json`. Failures (`calendarProblems.ts`) never overwrite the old copy. **Read-only is a prompt plus an after-the-fact audit; T3 gives no tool allowlist.** The session is told to search for its tools and Zeus asks once more after a pause if the connector was not there yet. Times use the event's own zone, else the computer's, never the calendar default. Doc: `docs/google-calendar.md`. Settings routes: `POST /api/calendar/google` (enabled, account), `POST /api/calendar/google/check`.
+- **Optional second source: the iPhone Shortcut**, off until a key is made. It POSTs to `/api/calendar/upload` over the Tailscale address. That route is mounted before the global JSON parser, has its own key (`zck_...`, only a hash is stored) and can do nothing else. Wrong key: 401 (10 per 15 min per IP), key turned off: 403, 12 uploads per hour, body up to 512 KB and 1000 events. An empty, unreadable or past-only upload is refused and the old copy kept. Steps: `docs/iphone-calendar.md`. When both sources are on, a source over 36 hours old is left out of the merge and an event in both is listed once (`CalendarStore.read`).
+- Data files in the data folder: `calendar-google.json` (Google's settings, session id, last problem and copy), `calendar-key.json`, `calendar.json` (the phone's copy), `reminders.json`. Neither copy holds notes, places or people. A copy is fresh up to 12 h, aging up to 36 h, older is "too old"; the brief says so in one line, and says in one line when no calendar is connected or the last read failed.
+- The old bug "a scheduled brief that starts while Zeus is busy is skipped" is fixed: the brief is due from the set time, waits while busy, runs when Zeus is free within a 180 minute window, at most 3 tries 5 minutes apart.
+- Tests: `scripts/calendar-intake.test.mjs`, `scripts/reminders.test.mjs`, `scripts/morning-brief.test.mjs`, `scripts/google-calendar.test.mjs`.
+- **Not confirmed (needs the real T3 and Google connector):** that T3 accepts `runtimeMode: "auto"` for the hidden session and lets the connector tools run in it without an approval; the real shape of the session's tool activity (the audit expects `toolName` and the reply text in each item); how long a read takes; whether a Haiku-class model follows the format.
+- **Not confirmed (needs the real iPhone):** the Shortcut actions and taps, the date text Shortcuts really produces, which calendars Find Calendar Events covers (subscribed, work), whether the daily automation runs with the phone locked, Tailscale On Demand reaching the address, how all-day events arrive, and how a real model words the why and next step and keeps to the block format.
 
 | Version (all in 1f44b1a) | Files |
 |---|---|
@@ -196,7 +207,6 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 
 - **A session message whose reply from Zeus is lost** shows as unsent although T3 may have it. Unlike chat, that route has no repeat protection.
 - **A chat reply that takes over 5 minutes** never appears in Zeus; the message says the turn may still be running. Changing that is a product decision.
-- **A scheduled morning brief that starts while Zeus is busy** is skipped for the day and only logged.
 - **`ensureCoordinatorThread`** treats any failed read as "thread gone", so one dropped read could start a new Chief of Staff thread. Only possible once that thread is no longer among the 80 most recent.
 - **A failed save of `state.json`** is only retried at the next change.
 - **Tasks forms** (add loop, new schedule) keep the text when they fail but show no reason.
@@ -345,7 +355,7 @@ Confirmed by the user: talk-over works on the loudspeaker.
 
 ```
 npm run typecheck
-npx tsx --test scripts/*.test.mjs      # 194 tests, allow a few minutes
+npx tsx --test scripts/*.test.mjs      # 270+ tests, about a minute
 npm run build                           # writes dist/web and dist/server
 npm run status -- --json                # expect healthOk and t3Connected true
 ```

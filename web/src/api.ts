@@ -59,6 +59,9 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     credentials: "same-origin",
     headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
     ...init,
+  }).catch((err: unknown) => {
+    // Browsers say "Failed to fetch" or "Load failed".
+    throw err instanceof TypeError ? new TypeError("Zeus isn't reachable. Check the connection and try again.") : err;
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {

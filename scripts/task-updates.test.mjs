@@ -6,6 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
+import { replaceBlocks } from "../server/src/duet/fences.ts";
+import { settleDueDate } from "../server/src/duet/dueDate.ts";
+import { loopCandidates } from "../server/src/duet/reminderRules.ts";
 import { CoordinatorContextManager } from "../server/src/duet/contextBuilder.ts";
 
 function desk(t) {
@@ -15,6 +18,7 @@ function desk(t) {
   return {
     get store() { return store; },
     say: (block, channelId = "everything") => service.processStructuredOutputs(channelId, "Noted.\n\n```duet-loop\n" + (typeof block === "string" ? block : JSON.stringify(block)) + "\n```"),
+    reply: (text) => service.processStructuredOutputs("everything", text),
     task: (title) => store.getState().loops.filter((l) => l.title === title),
     restart: () => { store.flush(); store = new DuetStore(dir); service = new DuetService(store); },
   };
@@ -77,8 +81,8 @@ test("the main chat can change a channel's task by the title it sees, or by its 
   const d = desk(t), garden = d.store.createChannel({ name: "garden", description: "" });
   await d.say({ action: "add", title: "Water" }, garden.id);
   await d.say({ action: "add", title: "Water" });
-  await d.say({ action: "update", title: "Water (#garden)", dueAt: "Monday" });
-  assert.deepEqual(d.task("Water").map((l) => [l.channelId, l.dueAt]).sort(), [[garden.id, "Monday"], [undefined, undefined]].sort());
+  await d.say({ action: "update", title: "Water (#garden)", dueAt: "2027-05-01" });
+  assert.deepEqual(d.task("Water").map((l) => [l.channelId, l.dueAt]).sort(), [[garden.id, "2027-05-01"], [undefined, undefined]].sort());
   const { id } = d.task("Water").find((l) => l.channelId);
   await d.say({ action: "update", id, title: "Water the roses", priority: "high" });
   assert.deepEqual(d.task("Water the roses").map((l) => [l.id, l.channelId, l.priority]), [[id, garden.id, "high"]]);
@@ -109,4 +113,56 @@ test("a save that fails is tried again by itself, and steady changes do not hold
   d.store.addLoop({ title: "Keep me too" });
   for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 100)); d.store.scheduleSave(); }
   assert.match(saved(), /Keep me too/);
+});
+
+test("an action or a state Zeus made up is said, and lists of notes are kept", async t => {
+  const d = desk(t);
+  assert.match((await d.say({ action: "delete", title: "Rent" })).cleanText, /can't “delete” a task/);
+  assert.equal(d.store.getState().loops.length, 0);
+  await d.say({ action: "add", title: "Rent", status: "In Progress", notes: ["Bank", "Landlord"] });
+  assert.deepEqual([d.task("Rent")[0].status, d.task("Rent")[0].notes], ["open", "Bank\nLandlord"]);
+  await d.say({ action: "done", title: "Rent for the garage" });
+  assert.equal(d.task("Rent")[0].status, "open", "another task");
+  const garden = d.store.createChannel({ name: "garden", description: "" });
+  await d.say({ action: "add", title: "Water (#garden)" });
+  assert.equal(d.task("Water")[0].channelId, garden.id);
+});
+
+test("a due date in words becomes the day it meant, and a moment is the day it is here", () => {
+  // 2026-12-24 is a Thursday.
+  for (const [text, want] of [["tomorrow", "2026-12-25"], ["Today 5pm", "2026-12-24 5pm"], ["by Friday", "2026-12-25"], ["Monday, 9 AM", "2026-12-28 9 AM"], ["tonight", "2026-12-24 tonight"],
+    ["2026-12-31", "2026-12-31"], ["next week", "next week"], ["Friday, Jan 8", "Friday, Jan 8"], ["Friday the 8th", "Friday the 8th"], ["before Christmas", "before Christmas"]]) assert.equal(settleDueDate(text, "2026-12-24"), want);
+  const day = (dueAt) => loopCandidates([{ id: "l", title: "Rent", status: "open", dueAt }], "2026-12-24", "America/Chicago")[0]?.dueDate;
+  assert.equal(day("2026-12-26T02:00:00Z"), "2026-12-25");
+  assert.equal(day("2026-12-26"), "2026-12-26");
+});
+
+const run = (kind, text) => { const got = []; const rest = replaceBlocks(text, kind, (x) => (got.push(x), "")); return [got, rest.trim().replace(/\n+/g, "\n")]; };
+const F = "```";
+test("a document keeps the code blocks in it, and the chat keeps what follows", () => {
+  const doc = [`{"title":"Runbook"}`, "---", "Step one:", F + "bash", "npm test", F, "Step two."].join("\n");
+  assert.deepEqual(run("artifact", [F + "duet-artifact", doc, F, "", "Saved it."].join("\n")), [[doc], "Saved it."]);
+  const plain = doc.replace(F + "bash", F);
+  assert.deepEqual(run("artifact", [F + "duet-artifact", plain, F].join("\n")), [[plain], ""]);
+  assert.deepEqual(run("artifact", ["`" + F + "duet-artifact", doc, "`" + F, "After"].join("\n")), [[doc], "After"]);
+  const short = '{"title":"A"}\n---\nText';
+  const after = ["Then run", F + "js", "go()", F, "Bye"].join("\n");
+  assert.deepEqual(run("artifact", [F + "duet-artifact", short, F, after].join("\n")), [[short], after]);
+  const loop = [F + "duet-loop", '{"title":"B"}', F].join("\n");
+  assert.deepEqual(run("artifact", [F + "duet-artifact", short, F, loop].join("\n")), [[short], loop]);
+});
+
+test("blocks closed badly are still read, and never shown as code", () => {
+  const json = '{"action":"add","title":"Rent"}';
+  for (const text of [F + "duet-loop\n" + json, F + "duet-loop " + json + " " + F, "~~~duet-loop\n" + json + "\n~~~", F + "json duet-loop\n" + json + "\n" + F]) {
+    assert.deepEqual(run("loop", "Hi\n" + text + (text.endsWith(json) ? "\nBye" : "")), [[json], text.endsWith(json) ? "Hi\nBye" : "Hi"], text);
+  }
+});
+
+test("a whole reply: the document is complete, and a card that cannot be read is said", async t => {
+  const d = desk(t);
+  const { cleanText, cards } = await d.reply(["Here.", F + "duet-artifact", '{"title":"Runbook","type":"doc"}', "---", "One", F + "sh", "ls", F, "Two", F, F + "duet-approval", "{oops", F, F + "duet-detail", "More", F].join("\n"));
+  assert.equal(d.store.getState().artifacts.find((a) => a.title === "Runbook").content, ["One", F + "sh", "ls", F, "Two"].join("\n"));
+  assert.equal(cards.length, 1);
+  assert.match(cleanText, /^Here\.\s+\*\*Not saved:\*\* a card to approve[\s\S]*```duet-detail\nMore/);
 });

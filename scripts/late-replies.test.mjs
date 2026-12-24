@@ -333,3 +333,64 @@ test("a morning brief that takes long is finished when it comes, and not asked f
   assert.ok(z.store.getState().settings.lastMorningBriefDate);
   assert.equal(z.t3.thread(CHIEF).runs.length, 1);
 });
+
+test("a slow reply still arrives when something else was sent and answered meanwhile", async t => {
+  for (const crash of [false, true]) {
+    let z = await zeus(t);
+    const run = await slow(z);
+    z.post("And this?");
+    await until(() => z.t3.thread(CHIEF).runs.length === 2);
+    const second = lastRun(z);
+    if (crash) z = await restart(t, z);
+    z.t3.say(CHIEF, second, "About this.");
+    z.t3.end(second);
+    if (!crash) await z.idle();
+    await z.tick();
+    z.t3.say(CHIEF, run, "Part one.");
+    await z.tick();
+    z.t3.say(CHIEF, run, "The long job is done.\n\n" + LOOP);
+    z.t3.end(run);
+    await z.tick();
+    await z.tick();
+    assert.deepEqual(z.texts(), ["Long job", "And this?", "About this.", "Part one.\n\nThe long job is done."], crash ? "after a crash" : "");
+    assert.ok(!z.list().some(m => m.failed || m.late));
+    assert.equal(z.loops().length, 1);
+  }
+});
+
+test("overlapping runs that T3 started or the user wrote in T3 are not posted twice or mixed up", async t => {
+  const z = await zeus(t);
+  const direct = z.t3.start();
+  z.t3.user(CHIEF, direct, "Direct", { createdBy: "user", creationSource: "web" });
+  const own = z.t3.wake(CHIEF, "Background, part one.");
+  const other = z.t3.start();
+  z.t3.user(CHIEF, other, "Direct too", { createdBy: "user", creationSource: "web" });
+  z.t3.say(CHIEF, direct, "Only in T3.");
+  z.t3.end(direct);
+  await z.tick();
+  z.t3.say(CHIEF, own, "Background, part two.");
+  z.t3.end(own);
+  await z.tick();
+  z.t3.say(CHIEF, other, "Only in T3 too.");
+  z.t3.end(other);
+  await z.tick();
+  await z.tick();
+  assert.deepEqual(z.texts(), ["Background, part one.\n\nBackground, part two."]);
+});
+
+test("a message sent while T3 is away waits, on disk, and goes out once when it is back", async t => {
+  const z = await zeus(t);
+  z.t3.down = true;
+  z.post("Water the garden");
+  assert.match(fs.readFileSync(path.join(z.dir, "state.json"), "utf8"), /Water the garden/, "saved before it is accepted");
+  await z.idle();
+  assert.deepEqual(z.list().map(m => [m.content, m.deliveryStatus]), [["Water the garden", "waiting"]]);
+  z.t3.down = false;
+  z.service.sendWaiting();
+  await until(() => lastRun(z));
+  z.t3.say(CHIEF, lastRun(z), "Done.");
+  z.t3.end(lastRun(z));
+  await z.idle();
+  assert.deepEqual(z.texts(), ["Water the garden", "Done."]);
+  assert.equal(z.t3.thread(CHIEF).runs.length, 1);
+});

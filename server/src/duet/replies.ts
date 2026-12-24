@@ -40,6 +40,8 @@ export interface ReplyPart {
   owner: ReplyTurn | "direct" | null;
   runId?: string;
   texts: T3TimelineItem[];
+  /** Its first and last place. Another run's part can lie in between, when a message was sent while this one ran. */
+  start: number;
   end: number;
   /** The next message from Zeus went into the same run, so that turn has the rest. */
   continued?: boolean;
@@ -64,14 +66,16 @@ function byHand(it: T3TimelineItem): boolean {
 export function splitReplies(items: T3TimelineItem[], ledger: ReplyLedger): ReplyPart[] {
   const parts: ReplyPart[] = [];
   const claimed = new Set<ReplyTurn>();
-  let part: ReplyPart | null = null;
   const open = (owner: ReplyPart["owner"], runId: string | undefined, end: number) => {
     if (owner && owner !== "direct") claimed.add(owner);
-    parts.push(part = { owner, runId, texts: [], end });
+    parts.push({ owner, runId, texts: [], start: end, end });
   };
   const sorted = items.filter((it) => (it.position ?? -1) > ledger.from).sort((a, b) => a.position! - b.position!);
   for (const it of sorted) {
-    const at = it.position!, last = parts.at(-1), starts = !last || last.runId !== it.runId;
+    const at = it.position!;
+    // Runs can overlap: what belongs to an earlier one goes there, not into a part of its own.
+    const last = it.runId === undefined ? parts.at(-1) : parts.findLast((p) => p.runId === it.runId);
+    const starts = !last || last.runId !== it.runId;
     if (isUser(it)) {
       const ours = idOf(it).includes("duetreq_");
       const turn = ledger.turns.find((t) => sentAs(it, t.key)) ?? (ours ? undefined
@@ -88,11 +92,19 @@ export function splitReplies(items: T3TimelineItem[], ledger: ReplyLedger): Repl
       const turn = ledger.turns.find((t) => t.runId !== undefined && t.runId === it.runId && t.userMessageId !== undefined && at > t.base);
       open(it.runId !== undefined && it.runId === ledger.skip ? "direct" : turn ?? null, it.runId, at);
     }
-    const now = parts.at(-1)!;
+    const now = starts ? parts.at(-1)! : last!;
     now.end = at;
     if (isReply(it)) now.texts.push(it);
   }
   return parts;
+}
+
+/** Up to where a thread is dealt with: before the first part still open, and before any finished one that reaches past it. */
+export function dealtWith(parts: ReplyPart[], open: Set<ReplyPart>, from: number): number {
+  let edge = Math.min(...parts.filter((p) => open.has(p)).map((p) => p.start));
+  if (edge === Infinity) return Math.max(from, ...parts.map((p) => p.end));
+  for (let i = parts.length - 1; i >= 0; i--) if (parts[i].start < edge && parts[i].end >= edge) edge = parts[i].start;
+  return Math.max(from, edge - 1);
 }
 
 /** Commands these steps left running in the background. */

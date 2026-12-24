@@ -149,7 +149,7 @@ http.createServer(async (req, res) => {
     if (m.method === "initialize") return json(200, { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }, { "mcp-session-id": "bench" });
     if (m.method !== "tools/call") return json(200, m.id ? { jsonrpc: "2.0", id: m.id, result: {} } : {});
     const { name, arguments: args } = m.params;
-    if (!/list|read|links|capabilities/.test(name) && args.action !== "list" && args.action !== "read") S.calls.push({ at: now(), name, args });
+    if (!/_list|_read$|links|capabilities|^list_/.test(name) && args.action !== "list" && args.action !== "read") S.calls.push({ at: now(), name, args });
     let result;
     try { result = { structuredContent: tools[name] ? tools[name](args) : refuse(`The bench has no tool ${name}`) }; }
     catch (err) { if (!err.refuse) throw err; result = { isError: true, content: [{ type: "text", text: err.message }] }; }

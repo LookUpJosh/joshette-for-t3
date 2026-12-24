@@ -39,6 +39,7 @@ import { KeptRows, useOlderMessages } from "../olderMessages";
 import { ChannelItems } from "./ChannelItems";
 import { HoldDetector, ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
+import { holdSending, useDraft, useKept } from "../drafts";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 
 interface PendingAttachment {
@@ -51,6 +52,8 @@ interface PendingAttachment {
   uploaded?: DuetAttachment;
   error?: string;
 }
+
+const NO_FILES: PendingAttachment[] = [];
 
 /** Attachments leaving the composer with a call turn. `settle(false)` puts them back. */
 export interface CallAttachments { attachments: DuetAttachment[]; settle: (sent: boolean) => void }
@@ -131,7 +134,10 @@ export const FeedView: React.FC<Props> = ({
   onSendInCall,
   callAttachmentsRef,
 }) => {
-  const [input, setInput] = useState("");
+  const [input, setInput] = useDraft(channel.id);
+  /** Send's place is taken by another button at once, so the second tap of a double tap must do nothing. */
+  const sentAtRef = useRef(0);
+  const justSent = () => Date.now() - sentAtRef.current < 600;
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listening, setListening] = useState(false);
@@ -139,7 +145,7 @@ export const FeedView: React.FC<Props> = ({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const listenTurnRef = useRef(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [pendingAttachments, setPendingAttachments] = useKept(`files:${channel.id}`, NO_FILES);
   const pendingRef = useRef(pendingAttachments);
   pendingRef.current = pendingAttachments;
   const uploadsRef = useRef(new Map<string, Promise<DuetAttachment | null>>());
@@ -416,6 +422,7 @@ export const FeedView: React.FC<Props> = ({
   const handleSubmit = async (e?: React.FormEvent, source: "chat" | "voice" = "chat") => {
     e?.preventDefault();
     if (!canSend) return;
+    sentAtRef.current = Date.now();
     if (listening) {
       try {
         recognitionRef.current?.stop();
@@ -448,6 +455,7 @@ export const FeedView: React.FC<Props> = ({
     setPendingAttachments([]);
     setSending(true);
     setDictationError(null);
+    const settled = holdSending(channel.id, text);
     try {
       await onSend(text, source, atts);
       for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
@@ -457,6 +465,7 @@ export const FeedView: React.FC<Props> = ({
       setPendingAttachments((prev) => [...sent, ...prev]);
       setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
+      settled();
       setSending(false);
     }
   };
@@ -1231,7 +1240,7 @@ export const FeedView: React.FC<Props> = ({
           ) : snapshot.coordinator.busy ? (
             <button
               type="button"
-              onClick={() => void onInterrupt()}
+              onClick={() => { if (!justSent()) void onInterrupt(); }}
               className="duet-glass flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
               style={{ color: "var(--text-primary)" }}
               title="Stop coordinator turn"
@@ -1243,6 +1252,7 @@ export const FeedView: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => {
+                if (justSent()) return;
                 if (listening) {
                   try {
                     recognitionRef.current?.stop();

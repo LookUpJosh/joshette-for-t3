@@ -1,5 +1,6 @@
+import { replaceBlocks } from "./fences.js";
+
 const DETAIL_OPEN = "```duet-detail";
-const REPLY_BLOCK = /```duet-reply\s*\r?\n([\s\S]*?)```/g;
 
 /** Text before the written detail. Everything after it is for reading, not for speech. */
 export function beforeDetail(text: string): string {
@@ -13,7 +14,7 @@ export function beforeDetail(text: string): string {
  */
 export function takeReplyBlocks(raw: string): { text: string; detail?: string; suggestions?: string[] } {
   const suggestions: string[] = [];
-  const text = raw.replace(REPLY_BLOCK, (_full, inner: string) => {
+  const text = replaceBlocks(raw, "reply", (inner) => {
     try {
       const { replies } = JSON.parse(inner.trim()) as { replies?: unknown };
       if (Array.isArray(replies)) {

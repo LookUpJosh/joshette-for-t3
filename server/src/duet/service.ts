@@ -45,9 +45,10 @@ import type {
   T3TimelineItem,
   T3Wait,
 } from "../types.js";
-import { DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedInBackground, type ReplyLedger, type ReplyPart, type ReplyTurn } from "./replies.js";
+import { dealtWith, DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedInBackground, type ReplyLedger, type ReplyPart, type ReplyTurn } from "./replies.js";
 import { Pictures } from "./pictures.js";
 import { applyLoopBlocks } from "./loopBlocks.js";
+import { replaceBlocks } from "./fences.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { versionList, withoutVersions } from "./documents.js";
 
@@ -1767,7 +1768,8 @@ export class DuetService {
    */
   async postChatMessage(params: { channelId: string; content: string; attachments?: DuetAttachment[]; clientId?: string }): Promise<void> {
     const { messagesByChannel } = this.store.getState();
-    if (!this.client || (!this.coordinatorBusy && !hasWaiting(messagesByChannel))) {
+    // With T3 away it waits too, and goes out by itself when T3 is back.
+    if (!this.client || (!this.coordinatorBusy && !hasWaiting(messagesByChannel) && !this.connectionError)) {
       await this.sendChatMessage({ ...params, source: "chat" });
       return;
     }
@@ -1847,6 +1849,17 @@ export class DuetService {
       streaming: true,
       activities: [{ id: uid("act"), label: "Getting ready", status: "running" }],
     });
+
+    // On disk before the phone is told it was accepted. A call does not wait for that.
+    if (!isVoice && !params.waited && userMsg && !params.skipUserEcho) {
+      try {
+        this.store.flush();
+      } catch {
+        this.store.removeMessage(channelId, assistantMsg.id);
+        this.store.removeMessage(channelId, userMsg.id);
+        throw new Error("Zeus could not save your message, so it was not sent. Try again.");
+      }
+    }
 
     if (isVoice) {
       this.voiceCoordinatorBusy = true;
@@ -2414,10 +2427,12 @@ export class DuetService {
       const errMsg = err instanceof Error ? err.message : String(err);
       // Unless T3 said no, it may have the message, and its reply can still come.
       if (turn && err instanceof T3McpError && err.refused) turn.done = true;
-      unreachable = !isVoice && err instanceof Error && ["TypeError", "TimeoutError"].includes(err.name);
-      if (params.waited && unreachable && !reachedT3) {
+      unreachable = !isVoice && err instanceof Error && (err.name === "TimeoutError" || (err.name === "TypeError" && /fetch|network/i.test(err.message)));
+      const own = params.source === "chat" && !params.skipUserEcho ? userMsg : null;
+      if ((params.waited || own) && unreachable && !reachedT3) {
         // T3 is away and never got them: they go on waiting, and the first tick that reaches T3 sends them.
         setWaited("waiting");
+        if (own) this.store.updateMessage(channelId, own.id, { deliveryStatus: "waiting" });
         this.store.removeMessage(channelId, assistantMsg.id);
         return userMsg ?? assistantMsg;
       }
@@ -2434,7 +2449,7 @@ export class DuetService {
         });
       }
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
-        content: `I hit an issue talking to the T3 Code Coordinator Thread:\n\n> ${errMsg}`,
+        content: turn?.done || !reachedT3 ? `**This was not sent.** T3 Code gave this reason: ${errMsg}` : `**I lost touch with T3 Code while sending this, so it may or may not have arrived.** If it did, the reply will appear here.\n\n${errMsg}`,
         failed: true,
         ...(turn && !turn.done ? { late: true } : {}),
         streaming: false,
@@ -2585,14 +2600,11 @@ export class DuetService {
     };
 
     const parts = splitReplies(read.items, ledger);
-    let waiting = false;
+    const open = new Set(parts);
     for (const part of parts) {
       if (client !== this.client || this.stopped) return;
       const { owner } = part;
-      if (!ended(part) || (owner && owner !== "direct" && this.liveTurns.has(owner))) {
-        waiting = true;
-        break;
-      }
+      if (!ended(part) || (owner && owner !== "direct" && this.liveTurns.has(owner))) continue;
       const texts: string[] = [];
       if (owner === null || (owner !== "direct" && !owner.done)) {
         for (const it of part.texts) texts.push((await client.readFullItemText(threadId, it)).trim());
@@ -2600,7 +2612,8 @@ export class DuetService {
         if (owner) await this.settleTurn(threadId, owner, part, texts.join("\n\n"), run);
         else if (texts.length && run?.status !== "rolled_back") await this.postOwnReply(threadId, ledger, part, texts.join("\n\n"), run);
       }
-      ledger.from = Math.max(ledger.from, part.end);
+      open.delete(part);
+      ledger.from = dealtWith(parts, open, ledger.from);
       prune(ledger);
       if (owner !== "direct") this.saveNow();
       else this.store.scheduleSave();
@@ -2615,7 +2628,7 @@ export class DuetService {
       if (age < (pending ? 24 * 3_600_000 : this.arrivalMs)) continue;
       this.giveUp(turn, Boolean(pending || run));
     }
-    if (sig && !waiting) this.repliesSeen.set(threadId, sig);
+    if (sig && !open.size) this.repliesSeen.set(threadId, sig);
   }
 
   /** The reply to a turn that was no longer being followed. It takes the place of what the chat says about it so far. */
@@ -2662,7 +2675,7 @@ export class DuetService {
   /** A reply to nothing the user has just said: T3 started the run, usually because background work had ended. */
   private async postOwnReply(threadId: string, ledger: ReplyLedger, part: ReplyPart, raw: string, run?: Record<string, unknown>): Promise<void> {
     const base = part.texts[0].position ?? part.end;
-    let record = ledger.turns.find((t) => t.userMessageId === undefined && t.runId === part.runId && t.base === base);
+    let record = ledger.turns.find((t) => t.userMessageId === undefined && t.runId === part.runId && (part.runId !== undefined || t.base === base));
     if (record?.done) return;
     if (!record) {
       record = { key: "", base, runId: part.runId, channelId: this.homeChannel(homeOf(ledger)), at: Date.now() };
@@ -2786,17 +2799,18 @@ export class DuetService {
   ): Promise<{ cleanText: string; cards: DuetCard[]; reactions: string[]; saved: boolean }> {
     // Zeus stopped while carrying this reply's actions out. The rest was saved then, and what may have run is only offered.
     const again = turn?.acting === true;
-    if (again) rawText = rawText.replace(/```duet-(?:react|artifact|memory|loop)\s*\r?\n[\s\S]*?```/g, "");
+    if (again) for (const kind of ["artifact", "react", "memory", "loop"]) rawText = replaceBlocks(rawText, kind, () => "");
     let saved = false;
     /** What is said in a channel of its own belongs to that channel. */
     const own = channelId === "everything" ? {} : { channelId };
     const cards: DuetCard[] = [];
     const reactions: string[] = [];
     let cleanText = rawText;
+    /** What Zeus meant to do and could not, said at the end of the reply. */
+    const problems: string[] = [];
 
     // 0. Extract ```duet-react blocks (quick emoji acknowledgment on the latest user message)
-    const reactRegex = /```duet-react\s*\r?\n([\s\S]*?)```/g;
-    cleanText = cleanText.replace(reactRegex, (_full, inner: string) => {
+    const takeReactions = () => cleanText = replaceBlocks(cleanText, "react", (inner) => {
       try {
         const parsed = JSON.parse(inner.trim()) as { emoji?: string };
         const emoji = normalizeEmoji(parsed.emoji);
@@ -2814,9 +2828,8 @@ export class DuetService {
       return "";
     });
 
-    // 1. Extract ```duet-artifact blocks
-    const artifactRegex = /```duet-artifact\s*\r?\n([\s\S]*?)```/g;
-    cleanText = cleanText.replace(artifactRegex, (_full, inner: string) => {
+    // 1. Extract ```duet-artifact blocks. First, since a document may show other blocks in its text.
+    cleanText = replaceBlocks(cleanText, "artifact", (inner) => {
       try {
         const sepIdx = inner.indexOf("\n---");
         const metaRaw = sepIdx >= 0 ? inner.slice(0, sepIdx).trim() : inner.trim();
@@ -2855,14 +2868,14 @@ export class DuetService {
           createdAt: new Date().toISOString(),
         });
       } catch {
-        // leave unparsed block invisible or safe
+        problems.push("a document I wrote wrongly");
       }
       return "";
     });
+    takeReactions();
 
     // 2. Extract ```duet-memory blocks
-    const memRegex = /```duet-memory\s*\r?\n([\s\S]*?)```/g;
-    cleanText = cleanText.replace(memRegex, (_full, inner: string) => {
+    cleanText = replaceBlocks(cleanText, "memory", (inner) => {
       try {
         const mem = JSON.parse(inner.trim()) as {
           category?: "preference" | "project" | "workflow" | "fact";
@@ -2878,7 +2891,7 @@ export class DuetService {
           saved = true;
         }
       } catch {
-        // ignore
+        problems.push("a note I wrote wrongly");
       }
       return "";
     });
@@ -2887,16 +2900,15 @@ export class DuetService {
     const loops = applyLoopBlocks(this.store, cleanText, channelId);
     if (loops.saved) saved = true;
     cleanText = loops.text;
-    if (loops.problems.length) cleanText = `${cleanText.trim()}\n\n**Not saved:** ${loops.problems.join("; ")}. Nothing changed in your tasks for that.`;
+    problems.push(...loops.problems);
 
     // 3. Extract ```duet-approval blocks and evaluate Standing Rules
     const approvalBlocks: Array<Record<string, unknown>> = [];
-    const approvalRegex = /```duet-approval\s*\r?\n([\s\S]*?)```/g;
-    cleanText = cleanText.replace(approvalRegex, (_full, inner: string) => {
+    cleanText = replaceBlocks(cleanText, "approval", (inner) => {
       try {
         approvalBlocks.push(JSON.parse(inner.trim()) as Record<string, unknown>);
       } catch {
-        // ignore
+        problems.push("a card to approve that I wrote wrongly");
       }
       return "";
     });
@@ -2960,6 +2972,9 @@ export class DuetService {
       cards.push(...settled.cards);
     }
 
+    // The written detail runs to the end of a reply, so this goes before it.
+    const spoken = beforeDetail(cleanText), detail = cleanText.slice(spoken.length);
+    if (problems.length) cleanText = [spoken.trim(), `**Not saved:** ${problems.join("; ")}. Ask me to try again if you need it.`, detail].filter(Boolean).join("\n\n");
     return { cleanText: cleanText.trim(), cards, reactions, saved };
   }
 
@@ -3863,11 +3878,10 @@ function humanizeActivityLabel(raw: string): string {
 }
 
 function stripStructuredBlocksForPreview(text: string): string {
-  return beforeDetail(text)
-    .replace(/(^|\n)`{1,3}[a-z-]*$/, "")
-    .replace(/```duet-(react|loop|reply|reminder)[\s\S]*?(```|$)/g, "")
-    .replace(/```duet-(artifact|approval|memory)[\s\S]*?(```|$)/g, "\n_Drafting structured card…_\n")
-    .trim();
+  let out = beforeDetail(text).replace(/(^|\n)`{1,}[a-z-]*$/, "");
+  for (const kind of ["artifact", "approval", "memory"]) out = replaceBlocks(out, kind, () => "\n_Drafting structured card…_\n");
+  for (const kind of ["react", "loop", "reply", "reminder"]) out = replaceBlocks(out, kind, () => "");
+  return out.trim();
 }
 
 const STREAM_ABBREVIATIONS = new Set([

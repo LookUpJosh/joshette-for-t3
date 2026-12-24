@@ -6,7 +6,7 @@
 import crypto from "node:crypto";
 import type { DuetLoop, DuetMemoryItem } from "../types.js";
 import { cleanText, type CalendarEvent } from "./calendarEvents.js";
-import { dayLabel, datesIn, daysBetween, firstDateIn, isWeekend, minutesInZone } from "./dates.js";
+import { computerTimeZone, dayInZone, dayLabel, datesIn, daysBetween, firstDateIn, isWeekend, minutesInZone } from "./dates.js";
 
 export type ReminderKind = "renewal" | "timesheet" | "deadline" | "appointment" | "task" | "note";
 export type ReminderSource = "calendar" | "loop" | "note";
@@ -74,17 +74,22 @@ export function calendarCandidates(events: CalendarEvent[], today: string, tz: s
   return out;
 }
 
-const dayOf = (text: string, today: string): { ymd: string; yearAssumed: boolean } | null => {
+const dayOf = (text: string, today: string, tz: string): { ymd: string; yearAssumed: boolean } | null => {
+  // An exact moment falls on the day it is here, not in Greenwich.
+  if (/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})$/i.test(text.trim())) {
+    const ms = Date.parse(text.trim());
+    if (!Number.isNaN(ms)) return { ymd: dayInZone(ms, tz), yearAssumed: false };
+  }
   const iso = /^(\d{4}-\d{2}-\d{2})/.exec(text.trim());
   if (iso) return { ymd: iso[1], yearAssumed: false };
   return firstDateIn(text, today);
 };
 
-export function loopCandidates(loops: DuetLoop[], today: string): Candidate[] {
+export function loopCandidates(loops: DuetLoop[], today: string, tz = computerTimeZone()): Candidate[] {
   const out: Candidate[] = [];
   for (const loop of loops) {
     if (loop.status === "done" || !loop.dueAt) continue;
-    const due = dayOf(loop.dueAt, today);
+    const due = dayOf(loop.dueAt, today, tz);
     if (!due || daysBetween(today, due.ymd) < -OVERDUE_DAYS) continue;
     out.push({
       key: `loop:${loop.id}:${due.ymd}`, seriesKey: `loop:${loop.id}`, kind: classify(loop.title) ?? "task", title: loop.title.slice(0, 120),

@@ -1,3 +1,4 @@
+import { replaceBlocks } from "./fences.js";
 import type { DuetStore } from "../store/db.js";
 import type { DuetLoop } from "../types.js";
 
@@ -13,6 +14,13 @@ const NAMES: Record<string, string> = {
   threadid: "threadId", projectid: "projectId", newtitle: "newTitle", renameto: "newTitle",
 };
 const DONE = ["done", "close", "closed", "complete", "completed", "finish", "finished"];
+const CREATE = ["add", "create", "new", "open"];
+const CHANGE = ["update", "edit", "change", "set", "rename", "reopen"];
+const STATUS: Record<string, DuetLoop["status"]> = {
+  open: "open", reopened: "open", todo: "open", active: "open", inprogress: "open", doing: "open", started: "open",
+  waiting: "waiting", blocked: "waiting", onhold: "waiting", paused: "waiting", pending: "waiting",
+  ...Object.fromEntries(DONE.map((d) => [d, "done" as const])),
+};
 const EMPTY = /^(none|null|n\/a|-)?$/i;
 
 type Patch = Partial<Pick<DuetLoop, "title" | "notes" | "status" | "priority" | "owner" | "dueAt" | "threadId" | "projectId">>;
@@ -20,7 +28,8 @@ type Patch = Partial<Pick<DuetLoop, "title" | "notes" | "status" | "priority" | 
 /** Only the fields the block really has. A field that is there but empty is cleared. */
 function readFields(raw: Record<string, unknown>): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw)) {
+  for (const [key, given] of Object.entries(raw)) {
+    const value = Array.isArray(given) ? given.filter((v) => typeof v === "string").join("\n") : given;
     if (!["string", "number"].includes(typeof value) && value !== null) continue;
     const short = key.toLowerCase().replace(/[\s_-]/g, "");
     const name = NAMES[short] ?? short;
@@ -37,14 +46,13 @@ function toPatch(f: Record<string, string>): Patch {
   if ("dueAt" in f) patch.dueAt = EMPTY.test(f.dueAt) ? undefined : f.dueAt.slice(0, 80);
   if ("threadId" in f) patch.threadId = EMPTY.test(f.threadId) ? undefined : f.threadId.slice(0, 120);
   if ("projectId" in f) patch.projectId = EMPTY.test(f.projectId) ? undefined : f.projectId.slice(0, 120);
-  const priority = f.priority?.toLowerCase(), owner = f.owner?.toLowerCase(), status = f.status?.toLowerCase().replace("reopened", "open");
+  const priority = f.priority?.toLowerCase(), owner = f.owner?.toLowerCase(), status = STATUS[f.status?.toLowerCase().replace(/[\s_-]/g, "")];
   if (priority === "high" || priority === "normal" || priority === "low") patch.priority = priority;
   else if (priority === "medium") patch.priority = "normal";
   else if (priority === "urgent") patch.priority = "high";
   if (owner === "user" || owner === "zeus" || owner === "t3_session") patch.owner = owner;
   else if (owner === "joshette") patch.owner = "zeus";
-  if (status === "open" || status === "waiting") patch.status = status;
-  else if (DONE.includes(status)) patch.status = "done";
+  if (status) patch.status = status;
   return patch;
 }
 
@@ -57,7 +65,12 @@ export function applyLoopBlocks(store: DuetStore, text: string, channelId: strin
   const applyOne = (raw: Record<string, unknown>) => {
     const f = readFields(raw), patch = toPatch(f), title = f.title ?? "";
     const action = (f.action || "add").toLowerCase();
-    const closing = DONE.includes(action), changing = closing || !["add", "create", "new", "open"].includes(action);
+    const closing = DONE.includes(action), changing = closing || CHANGE.includes(action);
+    if (!changing && !CREATE.includes(action)) {
+      problems.push(`I can't “${action.slice(0, 20)}” a task${title ? ` (${title.slice(0, 80)})` : ""}; only you can delete one, in Tasks`);
+      return;
+    }
+    if (f.status && !patch.status) problems.push(`“${f.status.slice(0, 40)}” is not a state a task can have`);
     if (closing) patch.status = "done";
     if (action === "reopen") patch.status = "open";
     const lookDone = closing || action === "reopen" || patch.status !== undefined;
@@ -74,8 +87,9 @@ export function applyLoopBlocks(store: DuetStore, text: string, channelId: strin
     } else if (closing) {
       problems.push(`no open task called “${title.slice(0, 80)}”`);
     } else {
+      const named = store.splitChannelTitle(title);
       store.addLoop({
-        ...patch, title: store.splitChannelTitle(title).title, ...own, source: "chat",
+        ...patch, title: named.title, ...own, ...(named.channelId ? { channelId: named.channelId } : {}), source: "chat",
         ...(patch.threadId && !patch.owner ? { owner: "t3_session" as const } : {}),
         ...(patch.threadId && !patch.status && !changing ? { status: "waiting" as const } : {}),
       });
@@ -83,7 +97,7 @@ export function applyLoopBlocks(store: DuetStore, text: string, channelId: strin
     }
   };
 
-  const clean = text.replace(/```duet-loop\s*\r?\n([\s\S]*?)```/g, (_full, inner: string) => {
+  const clean = replaceBlocks(text, "loop", (inner) => {
     try {
       const parsed = JSON.parse(inner.trim()) as unknown;
       for (const one of Array.isArray(parsed) ? parsed : [parsed]) {

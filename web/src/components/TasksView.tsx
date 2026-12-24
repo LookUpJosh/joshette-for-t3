@@ -74,6 +74,8 @@ export const TasksView: React.FC<Props> = ({
   const [loopPriority, setLoopPriority] = useState<DuetLoop["priority"]>("normal");
   const [loopDueAt, setLoopDueAt] = useState("");
   const [addingLoop, setAddingLoop] = useState(false);
+  const [formError, setFormError] = useState<{ form: "loop" | "schedule"; text: string } | null>(null);
+  const said = (form: "loop" | "schedule") => (err: unknown) => setFormError({ form, text: `Not saved. ${err instanceof Error ? err.message : String(err)}` });
 
   const [showNewSchedule, setShowNewSchedule] = useState(false);
   const [schedTitle, setSchedTitle] = useState("");
@@ -114,6 +116,7 @@ export const TasksView: React.FC<Props> = ({
     e.preventDefault();
     if (!loopTitle.trim()) return;
     setAddingLoop(true);
+    setFormError(null);
     try {
       await onAddLoop({
         title: loopTitle.trim(),
@@ -124,6 +127,8 @@ export const TasksView: React.FC<Props> = ({
       setLoopDueAt("");
       setLoopPriority("normal");
       setLoopFilter("active");
+    } catch (err) {
+      said("loop")(err);
     } finally {
       setAddingLoop(false);
     }
@@ -133,6 +138,7 @@ export const TasksView: React.FC<Props> = ({
     e.preventDefault();
     if (!schedPrompt.trim()) return;
     setCreating(true);
+    setFormError(null);
     try {
       const schedule =
         schedType === "fixed_time"
@@ -147,6 +153,8 @@ export const TasksView: React.FC<Props> = ({
       setSchedTitle("");
       setSchedPrompt("");
       setShowNewSchedule(false);
+    } catch (err) {
+      said("schedule")(err);
     } finally {
       setCreating(false);
     }
@@ -291,6 +299,8 @@ export const TasksView: React.FC<Props> = ({
               </button>
             </form>
 
+            {formError?.form === "loop" && <p role="alert" className="px-1 text-xs" style={{ color: "var(--err)" }}>{formError.text}</p>}
+
             {visibleLoops.length === 0 ? (
               <div
                 className="rounded-xl border px-4 py-4 text-xs"
@@ -314,7 +324,7 @@ export const TasksView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => void onUpdateLoop(loop.id, { status: isDone ? "open" : "done" })}
-                        className="mt-0.5 shrink-0 transition hover:opacity-80"
+                        className="-m-3 mt-[-10px] shrink-0 p-3 transition hover:opacity-80"
                         style={{ color: isDone ? "var(--ok)" : isHigh ? "var(--err)" : "var(--text-muted)" }}
                         title={isDone ? "Reopen loop" : "Mark done"}
                       >
@@ -610,6 +620,7 @@ export const TasksView: React.FC<Props> = ({
                 className="space-y-3 rounded-xl border p-4"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
               >
+                {formError?.form === "schedule" && <p role="alert" className="text-xs" style={{ color: "var(--err)" }}>{formError.text}</p>}
                 <div className="text-sm font-semibold">New T3 Code Scheduled Task</div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <input

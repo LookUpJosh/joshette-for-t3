@@ -6,6 +6,7 @@ import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "
 import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { emitCallNotice, type CallNotice } from "./callNews";
 import { api, ApiAuthError, type ToastNotice } from "./api";
+import { forgetDrafts } from "./drafts";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
 import { type CallAttachments, FeedView } from "./components/FeedView";
@@ -50,7 +51,9 @@ export const App: React.FC = () => {
     kind: "channel",
     channelId: "everything",
     };
-  });
+  });  const activeNavRef = useRef(activeNav);
+  activeNavRef.current = activeNav;
+
   const [questionId, setQuestionId] = useState(() => new URLSearchParams(location.search).get("question"));
   const questionCard = snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId);
   const closeQuestion = () => {
@@ -838,7 +841,15 @@ export const App: React.FC = () => {
               messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
               onSnapshot={setSnapshot}
               onSend={async (content, source = "chat", attachments) => {
-                await api.sendChat(activeChannel.id, content, source, attachments);
+                const from = activeChannel;
+                try {
+                  await api.sendChat(from.id, content, source, attachments);
+                } catch (err) {
+                  // The message box says why, but only while that chat is open.
+                  const nav = activeNavRef.current;
+                  if (nav.kind !== "channel" || nav.channelId !== from.id) pushToast({ title: `Your message in ${from.name} was not sent`, body: "It is back in that chat's message box.", tone: "error" });
+                  throw err;
+                }
               }}
               onInterrupt={async () => {
                 await api.interruptCoordinator();
@@ -1164,6 +1175,7 @@ export const App: React.FC = () => {
           onLogout={async () => {
             if (pushEnabled()) await configurePush(false);
             await api.authLogout();
+            forgetDrafts();
             setSettingsTab(null);
             setSnapshot(null);
             setAuthState("locked");

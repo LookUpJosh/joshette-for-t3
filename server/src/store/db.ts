@@ -19,6 +19,8 @@ import type {
   StandingRule,
   T3ConnectionConfig,
 } from "../types.js";
+import { computerTimeZone, dayInZone } from "../duet/dates.js";
+import { settleDueDate } from "../duet/dueDate.js";
 
 export interface PersistedDuetState {
   recoveries?: Record<string, import("../duet/recovery.js").Recovery>;
@@ -725,6 +727,7 @@ export class DuetStore {
     },
   ): DuetLoop {
     const cleanTitle = input.title.trim().slice(0, 200);
+    if (input.dueAt) input = { ...input, dueAt: settleDueDate(input.dueAt, dayInZone(Date.now(), computerTimeZone())) };
     // Avoid duplicate open loops with identical normalized titles
     const existing = this.state.loops.find(
       (l) => l.status !== "done" && l.channelId === (input.channelId || undefined) && l.title.trim().toLowerCase() === cleanTitle.toLowerCase(),
@@ -766,6 +769,7 @@ export class DuetStore {
     const loop = this.state.loops.find((l) => l.id === id);
     if (!loop) return null;
     const prevStatus = loop.status;
+    if (patch.dueAt) patch = { ...patch, dueAt: settleDueDate(patch.dueAt, dayInZone(Date.now(), computerTimeZone())) };
     Object.assign(loop, patch, { updatedAt: nowIso() });
     if (patch.status === "done" && prevStatus !== "done") {
       loop.completedAt = nowIso();
@@ -785,7 +789,8 @@ export class DuetStore {
 
   /**
    * Tasks of the channel being talked in come before the same title elsewhere, and open ones before finished ones.
-   * A part of a title is enough only when it fits a single task: a guess could close the wrong one.
+   * A part of a title is enough only when it fits a single task: a guess could close the wrong one. A longer title is
+   * another task.
    */
   findLoopByTitle(query: string, channelId?: string, includeDone = false): DuetLoop | null {
     const named = this.splitChannelTitle(query), home = named.channelId ?? channelId;
@@ -797,7 +802,7 @@ export class DuetStore {
     const exact = all.find((l) => norm(l.title) === q);
     if (exact) return exact;
     const words = ` ${q} `;
-    const near = all.filter((l) => l.status !== "done" && (` ${norm(l.title)} `.includes(words) || words.includes(` ${norm(l.title)} `)));
+    const near = all.filter((l) => l.status !== "done" && ` ${norm(l.title)} `.includes(words));
     const mine = near.filter((l) => home && l.channelId === home);
     return near.length === 1 ? near[0] : mine.length === 1 ? mine[0] : null;
   }

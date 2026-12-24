@@ -85,6 +85,28 @@ window.run = async () => {
   await type("Refused"); button("Send").click(); await wait(100); await type("Typed since"); refuse(); await wait(200);
   out.bothKept = box.value; delete answers["/api/chat"]; await type(""); show({}); await wait(200);
 
+  // The end of a double tap on Send lands on whatever took its place.
+  let halted = 0; answers["/api/coordinator/interrupt"] = () => { halted++; return say(200, { ok: true }); };
+  await type("Once"); button("Send").click(); await wait(20); show({ coordinator: busyNow }); await wait(100);
+  button("Stop")?.click(); out.doubleTap = halted; await wait(700); button("Stop")?.click(); await wait(50); out.laterStop = halted; show({}); await wait(100);
+
+  // Drafts: on another screen, in another chat, and after the message box was gone while a send failed.
+  const now2 = () => document.querySelector("textarea.duet-composer-input");
+  const nav = async name => { document.querySelector('nav[aria-label="Main"] button[aria-label^="' + name + '"]').click(); await wait(200); };
+  await type("Half a thought"); await nav("Tasks"); out.boxGone = !now2(); await nav("Chat"); out.keptOnTasks = now2()?.value;
+  out.onDisk = /Half a thought/.test(localStorage.getItem("zeus-drafts"));
+  let drop; answers["/api/chat"] = () => new Promise(r => { drop = () => r(busy()); });
+  button("Send").click(); await wait(50); out.heldWhileSending = /sending.*Half a thought/.test(localStorage.getItem("zeus-drafts"));
+  await nav("Tasks"); drop(); await wait(200); out.toldElsewhere = /was not sent/.test(text());
+  await nav("Chat"); out.keptAfterFailure = now2()?.value; delete answers["/api/chat"];
+  const channel = async name => { [...document.querySelectorAll("aside button, nav button, button")].find(b => b.innerText.trim().startsWith(name)).click(); await wait(300); };
+  await channel("pr-watch"); out.otherChat = now2()?.value; await channel("Everything"); out.back = now2()?.value;
+  button("Send").click(); await wait(200); out.cleared = [now2().value, localStorage.getItem("zeus-drafts")];
+  await nav("Tasks");
+  answers["/api/loops"] = () => { throw new TypeError("Failed to fetch"); };
+  const field = document.querySelector('form input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "Rent"); field.dispatchEvent(new Event("input", { bubbles: true })); await wait(50);
+  field.form.requestSubmit(); await wait(200); out.formSays = [/Not saved. Zeus isn't reachable/.test(text()), field.value]; await nav("Chat");
+
   let stops = 0;
   sharedVoicePlayer.unlock = () => {};
   sharedVoicePlayer.speak = async (_, o) => { stops++; await wait(100); o.onBlocked?.(); };
@@ -143,6 +165,8 @@ test("nothing typed is lost and the app comes back when Zeus fails", { skip: !br
     attached: 1, words: "Do not lose me", pictures: 1, reason: true,
     after: "", left: 0, sent: [["Do not lose me", 1], ["Do not lose me", 1]], reasonGone: true,
     whileBusy: ["First extra", "Second extra"], stopStays: true, waiting: true, bothKept: "Refused\nTyped since",
+    doubleTap: 0, laterStop: 1, boxGone: true, keptOnTasks: "Half a thought", onDisk: true, heldWhileSending: true, toldElsewhere: true, keptAfterFailure: "Half a thought",
+    otherChat: "", back: "Half a thought", cleared: ["", "{}"], formSays: [true, "Rent"],
     playing: true, listenBack: true, spoke: 1,
     leftToBrowser: true, reopened: true,
   });

@@ -36,6 +36,7 @@ import type {
 import { api } from "../api";
 import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
+import { holdSending, useDraft, useKept } from "../drafts";
 
 interface PendingAttachment {
   localId: string;
@@ -47,6 +48,7 @@ interface PendingAttachment {
   uploaded?: DuetAttachment;
   error?: string;
 }
+const NO_FILES: PendingAttachment[] = [];
 
 interface OptimisticTurn {
   id: string;
@@ -77,7 +79,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const [pending, setPending] = useState<T3PendingRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useDraft(`session:${threadId}`);
   const [freshSession, setFreshSession] = useState(false);
   const [sending, setSending] = useState(false);
   const [awaitingReply, setAwaitingReply] = useState(false);
@@ -85,7 +87,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
   // Attachment & "+" popover state
   const [menuOpen, setMenuOpen] = useState(false);
-  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [pendingAttachments, setPendingAttachments] = useKept(`files:session:${threadId}`, NO_FILES);
   const [listening, setListening] = useState(false);
 
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -340,6 +342,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     const sent = pendingAttachments;
     setPendingAttachments([]);
 
+    const settled = holdSending(`session:${threadId}`, trimmed);
     try {
       await api.sendToThread(
         threadId,
@@ -360,6 +363,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       setPendingAttachments((prev) => [...sent, ...prev]);
       setFreshSession(freshSession);
     } finally {
+      settled();
       setSending(false);
     }
   };

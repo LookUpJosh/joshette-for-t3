@@ -529,7 +529,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         source?: "chat" | "voice";
         attachments?: Array<{ id?: string }>;
       };
-      const cleanContent = typeof content === "string" ? content.trim().slice(0, 64_000) : "";
+      const cleanContent = typeof content === "string" ? content.trim() : "";
+      if (cleanContent.length > 64_000) throw new Error(`This message has ${cleanContent.length.toLocaleString("en-US")} characters and Zeus can send 64,000 at most. Split it, or attach it as a file.`);
 
       // Strictly verify every attachment ID against real server-stored uploads (blocks forged URLs)
       const verifiedAttachments: DuetAttachment[] = [];
@@ -840,6 +841,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         typeof body.owner === "string" && VALID_LOOP_OWNERS.has(body.owner)
           ? (body.owner as "user" | "zeus" | "t3_session")
           : "user";
+      const inChannel = ownChannel(body.channelId) as { channelId?: string };
+      if (duet.store.getState().loops.some((l) => l.status !== "done" && l.channelId === inChannel.channelId && l.title.trim().toLowerCase() === title.toLowerCase())) {
+        throw new Error(`“${title.slice(0, 80)}” is already on your list.`);
+      }
       const loop = duet.store.addLoop({
         title: title.slice(0, 200),
         notes: typeof body.notes === "string" ? body.notes.slice(0, 800) : undefined,

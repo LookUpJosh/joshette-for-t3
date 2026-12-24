@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { tableComponents } from "./MarkdownTable";
+import { liveComponents, tableComponents } from "./MarkdownTable";
 import remarkGfm from "remark-gfm";
 import { Check, ChevronDown, Copy, CornerDownRight, MessageCircle, Volume2, VolumeX } from "lucide-react";
 import type { DuetMessage, T3Thread } from "../../../server/src/types";
@@ -39,6 +39,7 @@ export const AssistantBubble: React.FC<Props> = ({
   // Text that was on screen while it streamed must not fold away under the reader.
   const [open, setOpen] = useState(() => Boolean(msg.streaming) || (latest && Boolean(msg.detail)));
   const [tapped, setTapped] = useState(false);
+  const components = msg.streaming ? liveComponents : tableComponents;
 
   const actions = !msg.streaming && showActions && (latest || tapped || speaking);
 
@@ -82,14 +83,14 @@ export const AssistantBubble: React.FC<Props> = ({
       >
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
-          components={spoken ? { ...tableComponents, p: ({ children }) => <p>{children}{chevron && <> {chevron}</>}</p> } : tableComponents}
+          components={spoken ? { ...components, p: ({ children }) => <p>{children}{chevron && <> {chevron}</>}</p> } : components}
         >
           {lead}
         </ReactMarkdown>
         {!spoken && chevron}
         {detail && open && (
           <div className="duet-detail">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{detail}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{detail}</ReactMarkdown>
           </div>
         )}
       </div>

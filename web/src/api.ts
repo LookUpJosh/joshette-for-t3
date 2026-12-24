@@ -315,6 +315,7 @@ export const api = {
     req<{
       thread: T3Thread;
       items: T3TimelineItem[];
+      totalItems?: number;
       runs: Array<Record<string, unknown>>;
       pendingRequests: T3PendingRequest[];
     }>(`/api/t3/threads/${encodeURIComponent(threadId)}?view=${view}`),

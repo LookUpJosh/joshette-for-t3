@@ -24,4 +24,7 @@ export function onlyShortAnswers(phrase: string, known: ReadonlySet<string>): bo
     return known.has(head) && (!rest || onlyShortAnswers(rest, known));
   });
 }
-export const remainingAfterReopen = (targetMs: number, elapsedMs: number) => Math.max(REOPEN_MS, targetMs - elapsedMs);
+/** After "yes" or "thank you" there is rarely more, so the reopened mic gets only a moment. */
+const REOPEN_SHORT_MS = 250;
+export const remainingAfterReopen = (targetMs: number, elapsedMs: number, phrase: Phrase = "finished") =>
+  Math.max(phrase === "standalone" ? REOPEN_SHORT_MS : REOPEN_MS, targetMs - elapsedMs);

@@ -6,6 +6,7 @@ import path from "node:path";
 import { groupSentences } from "../server/src/voice.ts";
 import { VoiceCompare } from "../server/src/voiceCompare.ts";
 import { onlyShortAnswers, remainingAfterReopen, saidMore, silenceFor } from "../web/src/turnPause.ts";
+import { phraseKind } from "../web/src/phrase.ts";
 import { keyboardHeight } from "../web/src/viewport.ts";
 import { sendsMessage } from "../web/src/messageBox.ts";
 
@@ -30,6 +31,14 @@ test("the pause follows the setting, waits longer for unfinished phrases, and ig
   assert.equal(remainingAfterReopen(3000, 1000), 2000);
   assert.equal(saidMore("how is the build going", "How is the build going?"), false);
   assert.equal(saidMore("how is the build", "how is the build going"), true);
+});
+
+test("a finished phrase is not held back, and one that goes on is", () => {
+  for (const said of ["Check my tasks", "Tell me more.", "What is that session about?", "Can you turn the alerts back on?", "Good night Zeus"]) assert.equal(phraseKind(said), "finished", said);
+  for (const said of ["So I was thinking about", "I want you", "turn on", "remind me to", "and then the", "the build, "]) assert.equal(phraseKind(said), "unfinished", said);
+  assert.equal(phraseKind("Thank you."), "standalone");
+  assert.equal(remainingAfterReopen(1250, 1240, "standalone"), 250);
+  assert.equal(remainingAfterReopen(1500, 1490, "finished"), 600);
 });
 
 test("the listening test is blind until a pick, stays put, and applies what was picked", t => {

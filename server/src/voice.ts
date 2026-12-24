@@ -274,6 +274,12 @@ async function runEdgeTtsOnce(tts: MsEdgeTTS, cleanText: string, rateNum: number
   return buffer;
 }
 
+/** The sentence the user is waiting for in silence. Asking for the next ones at the same time makes it slower. */
+let opening: Promise<unknown> | null = null;
+const OPENING_HOLD_MS = 1200;
+/** While a shorter one plays there is no time to wait before asking for the next. */
+const OPENING_MIN_CHARS = 25;
+
 const pendingTts = new Map<string, Promise<{ buffer: Buffer; mimeType: string }>>();
 
 /** `race` asks twice and keeps the faster answer. Use it only where the user is waiting in silence. */
@@ -282,6 +288,8 @@ export async function synthesizeSpeech(params: {
   voiceId?: string;
   rate?: number;
   race?: boolean;
+  /** The first sentence of a spoken reply. */
+  opening?: boolean;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   const cleanText = prepareTextForSpeech(params.text);
   if (!cleanText) {
@@ -302,7 +310,13 @@ export async function synthesizeSpeech(params: {
   // The server starts a sentence before the phone asks for it; join that work instead of repeating it.
   const pending = pendingTts.get(cacheKey);
   if (pending) return pending;
-  const work = renderSpeech(provider, voice, rateNum, cleanText, cacheKey, params.race);
+  const ahead = params.opening ? null : opening;
+  const render = () => renderSpeech(provider, voice, rateNum, cleanText, cacheKey, params.race);
+  const work = ahead ? Promise.race([ahead, new Promise((r) => setTimeout(r, OPENING_HOLD_MS))]).then(render) : render();
+  if (params.opening && cleanText.length >= OPENING_MIN_CHARS) {
+    const mine = work.catch(() => {}).then(() => { if (opening === mine) opening = null; });
+    opening = mine;
+  }
   pendingTts.set(cacheKey, work);
   try {
     return await work;

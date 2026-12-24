@@ -1,6 +1,8 @@
 import { ListeningTest } from "./ListeningTest";
 import { SpeakerTest } from "./SpeakerTest";
-import { DEFAULT_PAUSE_MS, PAUSE_CHOICES, onlyShortAnswers, remainingAfterReopen, saidMore, silenceFor, type Phrase } from "../turnPause";
+import { DEFAULT_PAUSE_MS, PAUSE_CHOICES, remainingAfterReopen, saidMore, silenceFor } from "../turnPause";
+import { phraseKind } from "../phrase";
+import { giveBack } from "../drafts";
 import { accessoryBypassed, currentOutput, hardwareRate, hintDuplex, isIOSDevice, loadOutputMode, loadVoiceToggle, saveOutputMode, saveVoiceToggle } from "../voiceOutput";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BEFORE_NEWS_MS, isGap, subscribeCallNotice, type CallNotice } from "../callNews";
@@ -97,212 +99,6 @@ interface Props {
   onInterrupt: (silent?: boolean) => Promise<void>;
   onUpdateSettings: (patch: Partial<DuetSettings>) => Promise<void>;
   onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
-}
-
-const CONTINUATION_WORDS = new Set([
-  "and",
-  "but",
-  "so",
-  "or",
-  "nor",
-  "yet",
-  "like",
-  "because",
-  "cause",
-  "since",
-  "unless",
-  "although",
-  "though",
-  "to",
-  "with",
-  "for",
-  "of",
-  "in",
-  "on",
-  "at",
-  "by",
-  "the",
-  "a",
-  "an",
-  "that",
-  "which",
-  "who",
-  "whom",
-  "whose",
-  "what",
-  "why",
-  "how",
-  "when",
-  "where",
-  "while",
-  "if",
-  "then",
-  "than",
-  "as",
-  "into",
-  "onto",
-  "from",
-  "about",
-  "over",
-  "under",
-  "through",
-  "between",
-  "after",
-  "before",
-  "without",
-  "still",
-  "just",
-  "also",
-  "even",
-  "only",
-  "already",
-  "really",
-  "very",
-  "maybe",
-  "probably",
-  "is",
-  "are",
-  "was",
-  "were",
-  "be",
-  "been",
-  "being",
-  "have",
-  "has",
-  "had",
-  "do",
-  "does",
-  "did",
-  "will",
-  "would",
-  "could",
-  "should",
-  "can",
-  "may",
-  "might",
-  "must",
-  "not",
-  "it's",
-  "there's",
-  "that's",
-  "what's",
-  "who's",
-  "here's",
-  "i'm",
-  "you're",
-  "we're",
-  "they're",
-  "don't",
-  "doesn't",
-  "didn't",
-  "won't",
-  "can't",
-  "my",
-  "your",
-  "our",
-  "their",
-  "his",
-  "her",
-  "its",
-  "this",
-  "these",
-  "those",
-  "some",
-  "any",
-  "every",
-  "each",
-  "more",
-  "most",
-  "um",
-  "uh",
-  "umm",
-  "uhh",
-  "hmm",
-  "er",
-  "well",
-  "actually",
-  "basically",
-  "sort",
-  "kind",
-]);
-
-const STANDALONE_SHORT_UTTERANCES = new Set([
-  "hi",
-  "hey",
-  "hello",
-  "yo",
-  "yes",
-  "yeah",
-  "yep",
-  "yup",
-  "no",
-  "nope",
-  "nah",
-  "stop",
-  "cancel",
-  "wait",
-  "hold on",
-  "thanks",
-  "thank you",
-  "thx",
-  "okay",
-  "ok",
-  "got it",
-  "sounds good",
-  "cool",
-  "great",
-  "awesome",
-  "perfect",
-  "nice",
-  "bye",
-  "goodbye",
-  "see ya",
-  "never mind",
-  "nevermind",
-  "continue",
-  "go ahead",
-  "keep going",
-  "repeat that",
-  "say again",
-  "hey zeus",
-  "hi zeus",
-  "hello zeus",
-  "zeus",
-  "morning",
-  "good morning",
-]);
-
-function isLikelyIncompleteUtterance(transcript: string): boolean {
-  const trimmed = transcript.trim();
-  if (!trimmed) return false;
-
-  if (/[,…]$|\.\.\.$/.test(trimmed)) {
-    return true;
-  }
-
-  const lastWordMatch = trimmed.match(/([a-zA-Z']+)[.?!,;:\s]*$/);
-  const lastWord = lastWordMatch ? lastWordMatch[1].toLowerCase() : "";
-  if (lastWord && CONTINUATION_WORDS.has(lastWord)) {
-    return true;
-  }
-
-  const normalized = trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase();
-  const words = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
-  if (words.length <= 3) {
-    if (onlyShortAnswers(words.join(" ").replace(/[.?!,;:]/g, ""), STANDALONE_SHORT_UTTERANCES)) return false;
-    // Allow brief explicit questions with 2-3 words (e.g. "How's it going?")
-    if (words.length >= 2 && /\?$/.test(trimmed)) return false;
-    return true;
-  }
-
-  return false;
-}
-
-function phraseKind(transcript: string): Phrase {
-  const trimmed = transcript.trim();
-  if (!trimmed) return "empty";
-  if (STANDALONE_SHORT_UTTERANCES.has(trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase())) return "standalone";
-  return isLikelyIncompleteUtterance(trimmed) ? "unfinished" : "finished";
 }
 
 const VOICE_VERSION = "19.9";
@@ -774,13 +570,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       } catch (err) {
         waitingForReplyRef.current = false;
         streamStillGeneratingRef.current = false;
-        setError(err instanceof Error ? err.message : String(err));
+        giveBack(channel.id, cleaned);
+        setError(`${err instanceof Error ? err.message : String(err)} Your words are in the chat's message box.`);
         setPhase("muted");
       } finally {
         submittingRef.current = false;
       }
     },
-    [onSendVoice, stopAllCapture],
+    [onSendVoice, stopAllCapture, channel.id],
   );
 
   const startDesktopMicMeter = useCallback(async () => {
@@ -1026,7 +823,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             incompleteResumesRef.current += 1;
             const targetMs = silenceFor(phraseKind(pending), pauseMsRef.current);
             const elapsed = lastSpeechAtRef.current ? Date.now() - lastSpeechAtRef.current : 0;
-            const remainingMs = remainingAfterReopen(targetMs, elapsed);
+            const remainingMs = remainingAfterReopen(targetMs, elapsed, phraseKind(pending));
 
             if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
             silenceTimerRef.current = window.setTimeout(() => {
@@ -2126,6 +1923,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const sendTyped = async (text: string) => {
     sharedVoicePlayer.unlock();
     const from = phaseRef.current;
+    // What has been said and not sent yet goes along, before the typed words.
+    const spoken = from === "listening" ? transcriptRef.current.trim() : "";
     if (submittingRef.current || from === "thinking" || from === "transcribing") {
       throw new Error("Zeus is still answering. Wait a moment, or tap Cancel.");
     }
@@ -2148,7 +1947,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     if (!openRef.current) return;
     // Someone who muted the mic gets a written answer, so a finished reply never reopens it.
     if (from === "muted" || from === "recording") await onSendVoice(text);
-    else void submitSpokenText(text);
+    else void submitSpokenText([spoken, text].filter(Boolean).join("\n"));
   };
   sendRef.current = open ? sendTyped : null;
 

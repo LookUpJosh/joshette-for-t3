@@ -37,6 +37,7 @@ import { api } from "../api";
 import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 import { holdSending, useDraft, useKept } from "../drafts";
+import { useEscape } from "../useEscape";
 
 interface PendingAttachment {
   localId: string;
@@ -54,8 +55,11 @@ interface OptimisticTurn {
   id: string;
   text: string;
   attachments: Array<{ name: string; type: "image" | "file"; previewUrl?: string }>;
-  baselineCount: number;
+  /** The newest message on screen when this was sent. Anything of the user's after it is this one. */
+  after: number;
 }
+
+const lastPosition = (items: T3TimelineItem[]) => items.reduce((max, it, i) => Math.max(max, it.position ?? i), -1);
 
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
@@ -79,6 +83,9 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const [pending, setPending] = useState<T3PendingRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Why the last thing the user did here failed. It stays until they do something else. */
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [earlier, setEarlier] = useState(0);
   const [input, setInput] = useDraft(`session:${threadId}`);
   const [freshSession, setFreshSession] = useState(false);
   const [sending, setSending] = useState(false);
@@ -114,11 +121,12 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       if (reqId !== loadReqIdRef.current) return;
       setThread(data.thread);
       setItems(data.items);
+      setEarlier(Math.max(0, (data.totalItems ?? 0) - data.items.length));
       setPending(data.pendingRequests);
       setError(null);
       setOptimisticTurn((prev) => {
         if (!prev) return null;
-        return data.items.length > prev.baselineCount ? null : prev;
+        return data.items.some((it, i) => it.role === "user" && (it.position ?? i) > prev.after) ? null : prev;
       });
       const st = (data.thread?.status || "").toLowerCase();
       const runningNow = st === "running" || st === "working" || st === "in_progress" || st === "streaming";
@@ -140,6 +148,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     setItems([]);
     setPending([]);
     setError(null);
+    setActionError(null);
     void load(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId, view]);
@@ -148,7 +157,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const isRunning = ["running", "working", "in_progress", "streaming"].includes(
     (summaryThread?.status || "").toLowerCase(),
   );
+  const needsUser = pending.length > 0 || Boolean(summaryThread?.hasPendingRequest);
   const isThinking = isRunning || sending || awaitingReply;
+  const showThinking = isThinking && !needsUser && !error;
+  const stoppedBadly = !isThinking && ["failed", "error", "errored"].includes((thread?.status || summaryThread?.status || "").toLowerCase());
 
   // Auto-poll live transcript (2s while active/thinking, 6s while idle so external T3 updates appear promptly)
   useEffect(() => {
@@ -189,6 +201,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       window.removeEventListener("click", close);
     };
   }, [menuOpen]);
+
+  useEscape(menuOpen, () => setMenuOpen(false));
 
   // Cleanup dictation on unmount
   useEffect(() => {
@@ -328,6 +342,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       previewUrl: p.uploaded?.url || p.previewUrl,
     }));
 
+    setActionError(null);
     setSending(true);
     setAwaitingReply(true);
     follow();
@@ -335,7 +350,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       id: `opt_${Date.now()}`,
       text: trimmed,
       attachments: previewSnapshots,
-      baselineCount: items.length,
+      after: lastPosition(items),
     });
     setInput("");
     setFreshSession(false);
@@ -355,7 +370,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       // It was sent, whatever happens to this refresh.
       await onAfterMutation().catch(() => undefined);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setActionError(`Not sent. ${err instanceof Error ? err.message : String(err)}`);
       setOptimisticTurn(null);
       setAwaitingReply(false);
       // Not sent, so give the words and files back, ahead of anything typed since.
@@ -375,7 +390,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       await load(true);
       await onAfterMutation();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setActionError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -387,7 +402,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       await load(true);
       await onAfterMutation();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setActionError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -623,7 +638,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               Loading live T3 Code transcript…
             </div>
-          ) : error ? (
+          ) : error && items.length === 0 ? (
             <div
               className="rounded-xl border p-4 text-xs break-words"
               style={{ background: "var(--err-soft)", borderColor: "var(--err)", color: "var(--err)" }}
@@ -639,6 +654,11 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             </div>
           ) : (
             <>
+              {earlier > 0 && (
+                <p className="text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                  {earlier} earlier {view === "messages" ? "messages" : "steps"} not shown here. Open the session in T3 to see them.
+                </p>
+              )}
               {items.map((it, idx) => {
                 if (it.role === "user") {
                   const showSeen = idx === lastUserIdx && !optimisticTurn;
@@ -746,7 +766,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               )}
 
               {/* Claude Duet iMessage-style 3-Dot Typing Bubble while model is thinking */}
-              {isThinking && (
+              {stoppedBadly && (
+                <p role="status" className="px-1 text-[13px]" style={{ color: "var(--err)" }}>This session stopped with a problem.</p>
+              )}
+              {showThinking && (
                 <div className="flex items-center gap-2.5 pt-1">
                   <div
                     className="inline-flex h-10 items-center gap-1.5 rounded-full px-4"
@@ -780,6 +803,12 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       >
         <JumpToLatest visible={away} onJump={follow} padTop={10} solid="72%" maxWidth="max-w-3xl" />
         <div className="relative mx-auto max-w-3xl">
+          {(actionError || (error && items.length > 0)) && (
+            <p role="alert" className="mb-2 rounded-xl px-3.5 py-2 text-[13px] break-words" style={{ background: "var(--err-soft)", color: "var(--err)" }}>
+              {actionError ?? `${error} These are the last messages Zeus could load.`}
+            </p>
+          )}
+
           {/* Fresh Context Indicator Chip (when enabled) */}
           {freshSession && (
             <div className="mb-2 flex items-center gap-1.5 px-1">

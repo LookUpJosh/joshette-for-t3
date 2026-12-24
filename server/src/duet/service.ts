@@ -2116,7 +2116,7 @@ export class DuetService {
           // Start speech now. The phone's request for the same sentence joins it.
           if (voiceSeq < 4) {
             const { voiceId, voiceRate } = this.store.getState().settings;
-            void this.speak({ text: clean, voiceId, rate: voiceRate ?? 1.04, race: voiceSeq < 2 }).catch(() => {});
+            void this.speak({ text: clean, voiceId, rate: voiceRate ?? 1.04, race: voiceSeq < 2, opening: voiceSeq === 0 }).catch(() => {});
           }
         }
         if (isFinal) voiceStreamClosed = true;
@@ -3450,7 +3450,10 @@ export class DuetService {
       }),
       client.listPendingRequests(threadId),
     ]);
-    const latest = detail.items.length > 150 ? detail.items.slice(-150) : detail.items;
+    const recent = detail.items.length > 150 ? detail.items.slice(-150) : detail.items;
+    const latest: T3TimelineItem[] = [];
+    // One at a time: long messages are rare, and each is read in several parts.
+    for (const it of recent) latest.push((it.role === "user" || it.role === "assistant") && it.textTruncated ? await this.wholeItem(client, threadId, it) : it);
     const items = await Promise.all(latest.map(async (it) => it.role === "assistant" && it.text && !RUNNING_STATUSES.has(it.status ?? "")
       ? { ...it, text: await this.pictures.forItem(threadId, it.itemId ?? String(it.position), it.text) } : it));
     return {
@@ -3461,6 +3464,26 @@ export class DuetService {
       runs: detail.runs,
       pendingRequests: pending,
     };
+  }
+
+  /** Very long messages of open sessions, already read in full. The screen asks for them every few seconds. */
+  private wholeItems = new Map<string, string>();
+
+  private async wholeItem(client: T3McpClient, threadId: string, it: T3TimelineItem): Promise<T3TimelineItem> {
+    const key = `${threadId}/${it.itemId}/${it.status}/${it.text?.length}`;
+    let text = this.wholeItems.get(key);
+    if (text === undefined) {
+      try {
+        text = await client.readFullItemText(threadId, it);
+      } catch {
+        return it;
+      }
+      if (!RUNNING_STATUSES.has(it.status ?? "")) {
+        if (this.wholeItems.size >= 40) this.wholeItems.delete(this.wholeItems.keys().next().value!);
+        this.wholeItems.set(key, text);
+      }
+    }
+    return { ...it, text, textTruncated: false };
   }
 
   async launchSession(params: Parameters<T3McpClient["launchThread"]>[0]) {
@@ -3946,7 +3969,8 @@ function extractNextStreamableVoiceChunk(
     if (ch === "." || ch === "!" || ch === "?") {
       const nextCh = remaining[i + 1];
       // Require whitespace/newline after punctuation so we don't split inside a streaming token or decimal/URL
-      if (nextCh === undefined || !/[\s"')\]]/.test(nextCh)) continue;
+      // A sentence in bold ends in ".**".
+      if (nextCh === undefined || !/^[*_"')\]]*\s|^["')\]]/.test(remaining.slice(i + 1, i + 8))) continue;
 
       if (ch === ".") {
         // Avoid splitting on decimals (e.g. 3.5) or ellipsis (...)
@@ -3962,7 +3986,7 @@ function extractNextStreamableVoiceChunk(
 
       // Consume any closing quote/paren right after punctuation
       let endIdx = i + 1;
-      while (endIdx < remaining.length && /["')\]]/.test(remaining[endIdx])) endIdx++;
+      while (endIdx < remaining.length && /["')\]*_]/.test(remaining[endIdx])) endIdx++;
       const candidate = remaining.slice(0, endIdx).trim();
       if (candidate.length >= 2) {
         return { chunk: candidate, nextOffset: start + endIdx };

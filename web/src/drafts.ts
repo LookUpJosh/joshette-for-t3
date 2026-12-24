@@ -65,3 +65,11 @@ export function forgetDrafts(): void {
   kept.clear();
   try { localStorage.removeItem(STORE); } catch { /* nothing stored */ }
 }
+
+/** Words that could not be sent from elsewhere, like a call, go back in front of whatever is in that message box. */
+export function giveBack(key: string, text: string): void {
+  wake(key);
+  const all = [text, kept.get(textKey(key)) as string].filter(Boolean).join("\n");
+  setKept(textKey(key), "", all);
+  write(key, { text: all });
+}

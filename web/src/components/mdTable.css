@@ -1,0 +1,47 @@
+/* Tables in replies and documents: readable columns, and only the table slides sideways inside its bubble. */
+.duet-table {
+  position: relative;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0.75em 0;
+}
+.duet-table-scroll {
+  --fade-left: 0px;
+  --fade-right: 0px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* A slide at the end of the table must not carry on into the page or the browser's back gesture. */
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent 100%);
+}
+.duet-table[data-more-left] > .duet-table-scroll { --fade-left: 28px; }
+.duet-table[data-more-right] > .duet-table-scroll { --fade-right: 28px; }
+.duet-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.duet-table-scroll::-webkit-scrollbar { height: 5px; }
+.duet-table-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+
+/* Beats the general .duet-prose table rule (a block that is squeezed to the bubble). */
+.duet-prose .duet-table-scroll table {
+  display: table;
+  width: max-content;
+  max-width: none;
+  margin: 0;
+  overflow: visible;
+}
+.duet-prose .duet-table-scroll th,
+.duet-prose .duet-table-scroll td {
+  /* Words stay whole. A very long address still wraps, at the width of its column. */
+  /* The table is as wide as its columns want, so nothing is squeezed and only a word longer than a column breaks. */
+  overflow-wrap: anywhere;
+  word-break: normal;
+  hyphens: manual;
+  vertical-align: top;
+  white-space: normal;
+}
+/* A long sentence wraps at a sensible width instead of making the column endless. */
+.duet-cell { max-width: 17rem; }

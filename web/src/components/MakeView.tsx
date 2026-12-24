@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { tableComponents } from "./MarkdownTable";
 import remarkGfm from "remark-gfm";
 import {
   Code2,
@@ -312,7 +313,7 @@ export const MakeView: React.FC<Props> = ({
                 className="duet-prose mx-auto max-w-3xl rounded-2xl border p-8 shadow-xs"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               >
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{draftContent}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{draftContent}</ReactMarkdown>
               </article>
             </div>
           )}

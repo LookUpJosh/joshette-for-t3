@@ -4,7 +4,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 19.1**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
+**Live: voice 19.2**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
 **Last task:** 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
@@ -33,6 +33,10 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Never commit names, personal paths, host names, secrets, `.duet-data/`, the chime file or the user's screenshots.
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
+
+## New in 19.2 (simulated only; not confirmed on the iPhone)
+
+Wide Markdown tables slide sideways inside the bubble (`MarkdownTable.tsx`, `mdTable.css`; chat, session screens, Make, the right panel and the document sheet). Cells wrap at 17rem, words never break mid-word (a long URL may). A table that fits looks as before. A soft fade marks the edge with hidden columns. Test: `scripts/md-table.test.mjs`. iPhone check: slide a wide table with a finger; the page and chat stay put, links tap, and up/down on the table still scrolls the chat. The headless test used the mouse wheel because touch gestures could not be synthesized, so the finger slide is only confirmed on the iPhone.
 
 ## New in 19.1 (simulated only; not confirmed on the iPhone)
 

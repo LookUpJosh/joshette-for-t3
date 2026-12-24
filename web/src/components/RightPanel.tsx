@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { tableComponents } from "./MarkdownTable";
 import remarkGfm from "remark-gfm";
 import {
   Brain,
@@ -245,7 +246,7 @@ export const RightPanel: React.FC<Props> = ({
                     className="h-96 w-full rounded border-0 bg-white"
                   />
                 ) : (
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{artifact.content}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{artifact.content}</ReactMarkdown>
                 )}
               </div>
             </div>

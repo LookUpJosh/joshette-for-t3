@@ -3,6 +3,7 @@ import { DuetCardView } from "./DuetCardView";
 import { QuestionForm } from "./QuestionForm";
 import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { tableComponents } from "./MarkdownTable";
 import remarkGfm from "remark-gfm";
 import {
   Activity,
@@ -674,7 +675,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                         {it.createdAt && <span className="shrink-0">{new Date(it.createdAt).toLocaleTimeString()}</span>}
                       </div>
                       <div className="duet-prose min-w-0">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{it.text || ""}</ReactMarkdown>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{it.text || ""}</ReactMarkdown>
                       </div>
                     </div>
                   );

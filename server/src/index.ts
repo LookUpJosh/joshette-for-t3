@@ -77,7 +77,8 @@ async function main() {
     );
     app.get(/^(?!\/api\/).*/, (_req, res) => {
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-      res.sendFile(path.join(webDist, "index.html"));
+      // By root: a full path is refused when a folder above Zeus starts with a dot.
+      res.sendFile("index.html", { root: webDist });
     });
   }
 

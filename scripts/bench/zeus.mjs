@@ -1,0 +1,168 @@
+// A Zeus to try things on: a fake T3, its own port and an empty data folder. It never touches the live Zeus or the real T3.
+//   node scripts/bench/zeus.mjs <folder> [zeusPort] [fakeT3Port]      (build into dist/ first; the folder is made if needed)
+// The fake T3 is steered over HTTP, POST http://127.0.0.1:<fakeT3Port>/ctl with JSON:
+//   {"replies":[{"text":"...","delayMs":3000,"steps":["Read file"],"status":"completed|failed","ghost":true}]}  the next replies, in order
+//   {"delayMs":800}      how long replies without their own delay take
+//   {"down":true}        T3 stops answering; {"down":false} brings it back
+//   {"refuseSend":"why"} T3 turns messages down; null accepts them again
+//   {"wake":{"threadId":"...","text":"..."}}   a run T3 starts by itself, as when a background command ends
+//   {"session":{"title":"...","status":"running|completed|failed","texts":["..."]}}   makes or changes a project session
+//   {"question":{"threadId":"...","question":"...","options":["A","B"]}}
+//   {"restart":true}     kills Zeus hard and starts it again; {"stop":true} / {"start":true} do one half
+// GET /ctl gives everything T3 holds, and every message Zeus sent.
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const dir = path.resolve(process.argv[2] ?? "bench-data");
+const zeusPort = Number(process.argv[3] ?? 4410), t3Port = Number(process.argv[4] ?? 4411);
+if (zeusPort === 4310 || dir.includes(".duet-data")) throw new Error("That is the live Zeus.");
+const now = () => new Date().toISOString();
+const S = { threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {} };
+const model = { instanceId: "claudeAgent", provider: "claudeAgent", model: "claude-opus-5-6" };
+const projects = [{ id: "proj-garden", title: "Garden planner", workspaceRoot: "/work/garden" }, { id: "proj-site", title: "Recipe site", workspaceRoot: "/work/recipes" }];
+
+const newThread = (more = {}) => {
+  const id = more.threadId ?? `fake-${crypto.randomUUID()}`;
+  return (S.threads[id] = { threadId: id, projectId: null, title: "Untitled", createdAt: now(), updatedAt: now(), modelSelection: { ...model }, items: [], runs: [], ...more });
+};
+const add = (t, run, item) => {
+  t.items.push({ position: t.items.length, itemId: `item-${crypto.randomUUID()}`, runId: run.runId, status: "completed", createdAt: now(), updatedAt: now(), ...item });
+  t.updatedAt = now();
+};
+const start = (t) => { const run = { runId: `run-${crypto.randomUUID()}`, ordinal: t.runs.length + 1, status: "running", startedAt: now(), providerInstanceId: "claudeAgent" }; t.runs.push(run); return run; };
+const end = (run, status = "completed") => { if (run.status === "running") { run.status = status; run.completedAt = now(); } };
+const say = (t, run, text) => add(t, run, { type: "assistant_message", role: "assistant", text, createdBy: "agent", creationSource: "provider" });
+const answer = (t, run, message) => {
+  const r = S.replies.shift() ?? {}, delay = r.delayMs ?? S.delayMs, steps = r.steps ?? [];
+  steps.forEach((s, i) => setTimeout(() => run.status === "running" && add(t, run, { type: "dynamic_tool", toolName: s, title: s }), (delay * (i + 1)) / (steps.length + 1)));
+  setTimeout(() => {
+    if (run.status !== "running") return;
+    if (!r.ghost) say(t, run, r.text ?? `Reply ${run.ordinal}: I got a message of ${message.length} characters.`);
+    end(run, r.status);
+  }, delay);
+};
+const info = (t) => ({ threadId: t.threadId, projectId: t.projectId, title: t.title, status: t.runs.at(-1)?.status ?? "idle", latestRunId: t.runs.at(-1)?.runId, modelSelection: t.modelSelection,
+  itemCount: t.items.length, createdAt: t.createdAt, updatedAt: t.updatedAt, link: `t3://thread/${t.threadId}` });
+const refuse = (m) => { throw Object.assign(new Error(m), { refuse: true }); };
+const need = (id) => S.threads[id] ?? refuse("Thread not found");
+const send = (a, more = {}) => {
+  if (S.refuseSend) refuse(S.refuseSend);
+  const t = need(a.threadId), run = start(t), key = a.clientRequestId ? `message:mcp:client:thread-send:${a.clientRequestId}` : `mcp:${crypto.randomUUID()}`;
+  add(t, run, { type: "user_message", role: "user", text: a.message ?? "", messageId: key, itemId: `turn-item:${key}`, createdBy: "agent", creationSource: "mcp", ...more });
+  answer(t, run, a.message ?? "");
+  return { threadId: t.threadId, runId: run.runId, sequence: S.calls.length };
+};
+const tools = {
+  t3_environment_read: () => ({ environmentId: "fake", label: "Fake T3" }),
+  t3_environment_links: () => ({ links: [] }),
+  t3_project_list: () => ({ projects, nextCursor: null }),
+  t3_thread_list: (a) => ({ threads: Object.values(S.threads).filter((t) => (!a.projectId || t.projectId === a.projectId) && (!a.statuses || a.statuses.includes(info(t).status))).map(info).reverse(), nextCursor: null }),
+  t3_thread_read: (a) => {
+    const t = need(a.threadId), all = t.items.filter((i) => (a.itemId ? i.itemId === a.itemId : i.position > (a.afterPosition ?? -1)) && (a.view === "activity" || /message/.test(i.type)));
+    const max = a.maxCharsPerItem ?? 20000, items = all.slice(0, a.limit ?? 50).map((i) => {
+      const from = a.textOffset ?? 0, text = (i.text ?? "").slice(from, from + max), more = (i.text ?? "").length > from + max;
+      return { ...i, text, ...(more ? { textTruncated: true, nextTextOffset: from + max } : {}) };
+    });
+    return { thread: info(t), recentRuns: t.runs.slice(-(a.runLimit ?? 10)), items, nextPosition: items.at(-1)?.position ?? a.afterPosition ?? 0, hasMore: items.length < all.length };
+  },
+  t3_thread_launch: (a) => {
+    const t = newThread({ title: a.title, projectId: a.projectId ?? null, ...(a.modelSelection ? { modelSelection: { ...model, ...a.modelSelection } } : {}) });
+    const run = a.message ? send({ ...a, threadId: t.threadId }).runId : null;
+    return { threadId: t.threadId, projectId: t.projectId, runId: run, link: info(t).link };
+  },
+  t3_thread_send: (a) => send(a),
+  t3_thread_send_attachments: (a) => send(a, { attachments: a.attachments }),
+  t3_thread_interrupt: (a) => { end(need(a.threadId).runs.at(-1) ?? {}, "interrupted"); return { ok: true }; },
+  t3_thread_configure: (a) => { Object.assign(need(a.threadId).modelSelection, a.modelSelection); return { sequence: S.calls.length }; },
+  t3_thread_update: (a) => { if (a.title) need(a.threadId).title = a.title; return { sequence: S.calls.length }; },
+  t3_pending_request: (a) => {
+    const mine = (S.requests[a.threadId] ??= {});
+    if (a.action === "list") return { requestIds: Object.keys(mine) };
+    if (!mine[a.requestId]) refuse("Request not found");
+    if (a.action === "read") return { requestId: a.requestId, kind: "user_input", status: "pending", questions: mine[a.requestId] };
+    delete mine[a.requestId];
+    const t = need(a.threadId), run = t.runs.at(-1);
+    say(t, run, `Thanks. You answered: ${JSON.stringify(a.answers)}`); end(run);
+    return { sequence: S.calls.length };
+  },
+  orchestrator_capabilities: () => ({ providers: [{ driverKind: "claudeAgent", providerInstanceId: "claudeAgent", displayName: "Claude", canRunChildTask: true,
+    models: [{ id: "claude-opus-5-6", label: "Opus 5.6" }, { id: "claude-sonnet-5-5", label: "Sonnet 5.5" }, { id: "claude-haiku-5-5", label: "Haiku 5.5" }] }] }),
+  list_scheduled_tasks: () => ({ tasks: S.scheduled }),
+  schedule_task: (a) => { const t = { id: a.scheduledTaskId ?? `sched-${S.scheduled.length + 1}`, enabled: true, ...a }; S.scheduled = [...S.scheduled.filter((x) => x.id !== t.id), t]; return t; },
+  delete_scheduled_task: (a) => { S.scheduled = S.scheduled.filter((t) => t.id !== a.scheduledTaskId); return { ok: true }; },
+  run_scheduled_task_now: () => ({ ok: true }),
+  t3_attachment_prepare_upload: () => ({ attachmentId: `att-${crypto.randomUUID()}`, relativeUrl: "/upload" }),
+  t3_worktree_list: () => ({ worktrees: [] }),
+};
+
+let zeus;
+const stopZeus = () => new Promise((r) => { if (!zeus || zeus.exitCode !== null) return r(); zeus.once("exit", r); zeus.kill("SIGKILL"); });
+const startZeus = () => {
+  const log = fs.openSync(path.join(dir, "zeus.log"), "a");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3)/i.test(k)));
+  zeus = spawn(process.execPath, [path.join(root, "dist/server/index.js")], { cwd: root, stdio: ["ignore", log, log],
+    env: { ...env, ZEUS_PORT: String(zeusPort), ZEUS_DATA_DIR: path.join(dir, "data"), T3CODE_HOME: path.join(dir, "t3") } });
+};
+
+const control = async (c) => {
+  for (const k of ["delayMs", "down", "refuseSend"]) if (k in c) S[k] = c[k];
+  if (c.replies) S.replies.push(...c.replies);
+  if (c.wake) { const t = need(c.wake.threadId), run = start(t); add(t, run, { type: "notification", text: "Command finished" }); say(t, run, c.wake.text); end(run); }
+  let made;
+  if (c.session) {
+    const { title, status, texts = [], projectId = "proj-garden" } = c.session;
+    made = Object.values(S.threads).find((t) => t.title === title);
+    if (!made) { made = newThread({ title, projectId }); add(made, start(made), { type: "user_message", role: "user", text: `Please work on: ${title}`, createdBy: "user", creationSource: "web" }); }
+    else if (status === "running" && made.runs.at(-1).status !== "running") start(made);
+    for (const x of texts) say(made, made.runs.at(-1), x);
+    if (status && status !== "running") end(made.runs.at(-1), status);
+  }
+  if (c.question) {
+    const { threadId, question, options = ["Yes", "No"] } = c.question;
+    const t = need(threadId); if (t.runs.at(-1)?.status !== "running") start(t);
+    (S.requests[threadId] ??= {})[`req-${crypto.randomUUID()}`] = [{ id: "q1", header: "Choice", question, options: options.map((label) => ({ label, description: "" })), multiSelect: false }];
+  }
+  if (c.restart || c.stop) await stopZeus();
+  if (c.restart || c.start) startZeus();
+  return { ok: true, threadId: made?.threadId };
+};
+
+const read = (req) => new Promise((r) => { const parts = []; req.on("data", (d) => parts.push(d)); req.on("end", () => r(Buffer.concat(parts))); });
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://x"), body = await read(req);
+  const json = (status, value, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(value)); };
+  try {
+    if (url.pathname === "/ctl") return json(200, req.method === "POST" ? await control(JSON.parse(body)) : S);
+    if (S.down) return req.socket.destroy();
+    if (url.pathname === "/upload" || url.pathname.startsWith("/.well-known/")) return json(200, {});
+    if (url.pathname === "/oauth/mcp/register") return json(200, { client_id: "bench" });
+    if (url.pathname === "/oauth/mcp/decision") return json(200, { redirectTo: "http://127.0.0.1/duet-t3-callback?code=bench" });
+    if (url.pathname === "/oauth/mcp/token") return json(200, { access_token: "bench-only", expires_in: 86400 });
+    if (url.pathname !== "/mcp") return json(404, {});
+    if (req.method === "DELETE") return json(200, {});
+    const m = JSON.parse(body);
+    if (m.method === "initialize") return json(200, { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }, { "mcp-session-id": "bench" });
+    if (m.method !== "tools/call") return json(200, m.id ? { jsonrpc: "2.0", id: m.id, result: {} } : {});
+    const { name, arguments: args } = m.params;
+    if (!/list|read|links|capabilities/.test(name) && args.action !== "list" && args.action !== "read") S.calls.push({ at: now(), name, args });
+    let result;
+    try { result = { structuredContent: tools[name] ? tools[name](args) : refuse(`The bench has no tool ${name}`) }; }
+    catch (err) { if (!err.refuse) throw err; result = { isError: true, content: [{ type: "text", text: err.message }] }; }
+    json(200, { jsonrpc: "2.0", id: m.id, result });
+  } catch (err) { json(500, { error: String(err?.stack ?? err) }); }
+}).listen(t3Port, "127.0.0.1", () => {
+  const home = path.join(dir, "t3");
+  fs.mkdirSync(path.join(home, "userdata"), { recursive: true });
+  fs.mkdirSync(path.join(home, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(home, "userdata", "server-runtime.json"), JSON.stringify({ origin: `http://127.0.0.1:${t3Port}`, port: t3Port, pid: 0 }));
+  fs.writeFileSync(path.join(home, "bin", "t3.cmd"), '@echo {"token":"bench"}\r\n');
+  fs.writeFileSync(path.join(home, "bin", "t3"), '#!/bin/sh\necho \'{"token":"bench"}\'\n', { mode: 0o755 });
+  startZeus();
+  console.log(`Zeus http://127.0.0.1:${zeusPort}  fake T3 http://127.0.0.1:${t3Port}/ctl  files ${dir}`);
+});
+for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => stopZeus().then(() => process.exit()));

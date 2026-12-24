@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import React, { createContext, useContext, useMemo, useState } from "react";
+import type { Components } from "react-markdown";
+import { Markdown } from "./Markdown";
 import { liveComponents, tableComponents } from "./MarkdownTable";
-import remarkGfm from "remark-gfm";
 import { Check, ChevronDown, Copy, CornerDownRight, MessageCircle, Volume2, VolumeX } from "lucide-react";
 import type { DuetMessage, T3Thread } from "../../../server/src/types";
 import { ReactButton } from "./Reactions";
@@ -27,6 +27,15 @@ interface Props {
   onReact: (el: HTMLElement) => void;
 }
 
+/** The chevron ends a spoken reply's paragraph. One fixed component, so no redraw replaces text the user has highlighted. */
+const Chevron = createContext<React.ReactNode>(null);
+const SpokenLine: Components["p"] = ({ children }) => {
+  const chevron = useContext(Chevron);
+  return <p>{children}{chevron && <> {chevron}</>}</p>;
+};
+const spokenComponents: Components = { ...tableComponents, p: SpokenLine };
+const liveSpokenComponents: Components = { ...liveComponents, p: SpokenLine };
+
 export const AssistantBubble: React.FC<Props> = ({
   msg, latest, thread, showActions, speaking, copied, onSpeak, onCopy, onOpenSession, onSuggest,
   badges, status, selecting, onReact,
@@ -40,6 +49,7 @@ export const AssistantBubble: React.FC<Props> = ({
   const [open, setOpen] = useState(() => Boolean(msg.streaming) || (latest && Boolean(msg.detail)));
   const [tapped, setTapped] = useState(false);
   const components = msg.streaming ? liveComponents : tableComponents;
+  const leadComponents = !spoken ? components : msg.streaming ? liveSpokenComponents : spokenComponents;
 
   const actions = !msg.streaming && showActions && (latest || tapped || speaking);
 
@@ -81,16 +91,13 @@ export const AssistantBubble: React.FC<Props> = ({
           if (!(e.target as HTMLElement).closest("a,button") && !window.getSelection()?.toString()) setTapped((v) => !v);
         }}
       >
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={spoken ? { ...components, p: ({ children }) => <p>{children}{chevron && <> {chevron}</>}</p> } : components}
-        >
-          {lead}
-        </ReactMarkdown>
+        <Chevron.Provider value={chevron}>
+          <Markdown components={leadComponents}>{lead}</Markdown>
+        </Chevron.Provider>
         {!spoken && chevron}
         {detail && open && (
           <div className="duet-detail">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{detail}</ReactMarkdown>
+            <Markdown components={components}>{detail}</Markdown>
           </div>
         )}
       </div>

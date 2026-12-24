@@ -34,7 +34,7 @@ window.fetch = async (url, init) => {
 window.EventSource = class extends EventTarget {
   static CLOSED = 2;
   readyState = 1;
-  constructor() { super(); streams.push(this); }
+  constructor() { super(); streams.push(this); setTimeout(() => this.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(SNAPSHOT) })), 0); }
   close() { this.readyState = 2; }
 };
 const busy = () => say(400, { error: "Zeus is currently finishing a turn. Wait a moment or tap Stop." });

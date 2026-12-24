@@ -105,7 +105,7 @@ const stopZeus = () => new Promise((r) => { if (!zeus || zeus.exitCode !== null)
 const startZeus = () => {
   const log = fs.openSync(path.join(dir, "zeus.log"), "a");
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3)/i.test(k)));
-  zeus = spawn(process.execPath, [path.join(root, "dist/server/index.js")], { cwd: root, stdio: ["ignore", log, log],
+  zeus = spawn(process.execPath, [path.join(process.env.BENCH_DIST ?? path.join(root, "dist"), "server/index.js")], { cwd: root, stdio: ["ignore", log, log],
     env: { ...env, ZEUS_PORT: String(zeusPort), ZEUS_DATA_DIR: path.join(dir, "data"), T3CODE_HOME: path.join(dir, "t3") } });
 };
 

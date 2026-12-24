@@ -166,7 +166,7 @@ export const FeedView: React.FC<Props> = ({
       : null;
 
   const { followingRef, away, onScroll, follow } = useFollowLatest(scrollRef, channel.id);
-  const history = useOlderMessages(scrollRef, channel.id, live, followingRef);
+  const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
   const { messages, olderIds } = history;
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
   const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId);

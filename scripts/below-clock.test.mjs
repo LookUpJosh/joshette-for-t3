@@ -39,7 +39,7 @@ window.fetch = async url => {
   if (at.startsWith("/api/t3/threads/s1")) return say(thread);
   return say({});
 };
-window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; close() {} };
+window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; constructor() { super(); setTimeout(() => this.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(SNAPSHOT) })), 0); } close() {} };
 const named = (name, all = document) => [...all.querySelectorAll("button")].find(b => (b.ariaLabel || b.title || b.textContent).trim() === name);
 // WebKit's question (LocalFrameView::fixedContainerEdges): what fixed box is 4px below the top edge, in the middle?
 const edge = () => {

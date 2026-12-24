@@ -10,6 +10,7 @@ import { forgetDrafts } from "./drafts";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
 import { type CallAttachments, FeedView } from "./components/FeedView";
+import { markStart, reportStart } from "./startup";
 import { DocumentSheet } from "./components/DocumentSheet";
 import { GlassNav } from "./components/GlassNav";
 import { MakeView } from "./components/MakeView";
@@ -34,6 +35,10 @@ import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } fr
 
 /** The same empty list each time, so nothing sees a change. */
 const NO_MESSAGES: DuetMessage[] = [];
+
+/** How long the live stream may take to open, and then to bring the snapshot, before it is asked for on its own. */
+const STREAM_OPEN_MS = 2500;
+const STREAM_FIRST_MS = 8000;
 
 export const App: React.FC = () => {
   const {
@@ -213,35 +218,66 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Load initial snapshot + subscribe to live SSE stream once authenticated
+  const ready = authState === "authenticated" && snapshot !== null;
+  useEffect(() => { if (ready) { reportStart(api.voiceEvent); } }, [ready]);
+  useEffect(() => { if (authState === "authenticated") markStart("signed-in"); }, [authState]);
+
+  /** The last whole snapshot from the stream and its name. While it is still what is shown, a returning phone need not get it again. */
+  const streamedRef = useRef<{ id: string; snap: DuetWorkspaceSnapshot } | null>(null);
+  const shownRef = useRef(snapshot);
+  shownRef.current = snapshot;
+  /** Set when a packed stream opened but nothing came out of it here. */
+  const plainStreamRef = useRef(false);
+
+  // One stream carries the snapshot and then every change
   useEffect(() => {
     if (authState !== "authenticated") return;
     let closed = false;
     let receivedSnapshot = false;
+    let asking = false;
 
-    api
-      .getSnapshot()
-      .then((snap) => {
-        if (!closed && !receivedSnapshot) {
-          setSnapshot(snap);
-          setLoadError(null);
-        }
-      })
-      .catch((err) => {
-        if (closed) return;
-        if (err instanceof ApiAuthError) {
-          setSnapshot(null);
-          setAuthState("locked");
-          return;
-        }
-        setLoadError(err instanceof Error ? err.message : String(err));
-      });
+    // Only when the stream does not bring it.
+    const askForSnapshot = () => {
+      if (closed || receivedSnapshot || asking) return;
+      asking = true;
+      api
+        .getSnapshot()
+        .then((snap) => {
+          if (!closed && !receivedSnapshot) {
+            setSnapshot(snap);
+            setLoadError(null);
+          }
+        })
+        .catch((err) => {
+          if (closed) return;
+          if (err instanceof ApiAuthError) {
+            setSnapshot(null);
+            setAuthState("locked");
+            return;
+          }
+          setLoadError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => { asking = false; });
+    };
 
-
-    const es = new EventSource("/api/events");
+    const kept = streamedRef.current;
+    const query = new URLSearchParams();
+    if (kept && kept.snap === shownRef.current) query.set("have", kept.id);
+    if (plainStreamRef.current) query.set("plain", "1");
+    const es = new EventSource(`/api/events${query.size ? `?${query}` : ""}`);
+    const notOpen = window.setTimeout(() => { if (es.readyState !== EventSource.OPEN) askForSnapshot(); }, STREAM_OPEN_MS);
+    const nothingCame = window.setTimeout(() => {
+      if (closed || receivedSnapshot) return;
+      if (es.readyState === EventSource.OPEN && !plainStreamRef.current) {
+        plainStreamRef.current = true;
+        setStreamGeneration((n) => n + 1);
+      }
+      askForSnapshot();
+    }, STREAM_FIRST_MS);
     // The browser retries a dropped stream, but gives up for good on an error page, as while Zeus restarts.
     let reopen = 0;
     es.onerror = () => {
+      askForSnapshot();
       if (closed || es.readyState !== EventSource.CLOSED) return;
       window.clearTimeout(reopen);
       reopen = window.setTimeout(() => setStreamGeneration((n) => n + 1), 3000);
@@ -252,12 +288,21 @@ export const App: React.FC = () => {
         const next = JSON.parse((ev as MessageEvent).data) as DuetWorkspaceSnapshot;
         if (!closed) {
           receivedSnapshot = true;
+          markStart("snapshot");
+          const id = (ev as MessageEvent).lastEventId;
+          streamedRef.current = id ? { id, snap: next } : null;
           setSnapshot(next);
           setLoadError(null);
         }
       } catch {
         // ignore parse errors
       }
+    });
+
+    es.addEventListener("snapshot_same", () => {
+      if (closed) return;
+      receivedSnapshot = true;
+      setLoadError(null);
     });
 
     es.addEventListener("message", (ev) => {
@@ -329,6 +374,8 @@ export const App: React.FC = () => {
     return () => {
       closed = true;
       window.clearTimeout(reopen);
+      window.clearTimeout(notOpen);
+      window.clearTimeout(nothingCame);
       es.close();
     };
   }, [authState, pushToast, streamGeneration]);
@@ -480,7 +527,7 @@ export const App: React.FC = () => {
   if (authState === "checking" || !snapshot) {
     return (
       <div
-        className="flex h-[var(--screen-height)] w-screen flex-col items-center justify-center gap-3 p-6 text-center"
+        className="relative flex h-[var(--screen-height)] w-screen flex-col items-center justify-center gap-3 p-6 text-center"
         style={{ background: "var(--bg-canvas)", color: "var(--text-primary)" }}
       >
         {loadError ? (
@@ -500,8 +547,9 @@ export const App: React.FC = () => {
           </>
         ) : (
           <>
+            {/* In the very middle, where index.html's starting screen has it. */}
             <DuetEmblem size={44} state="thinking" />
-            <div className="mt-1 flex items-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
+            <div className="absolute inset-x-0 top-[calc(50%+34px)] flex items-center justify-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
               <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
               <span>Connecting to Zeus for T3…</span>
             </div>

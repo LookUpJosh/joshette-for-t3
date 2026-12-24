@@ -67,7 +67,7 @@ window.fetch = async (url, init) => {
   if (at === "/api/voice/event") voice.push(JSON.parse(init.body).detail);
   return json({});
 };
-window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; constructor() { super(); stream = this; } close() {} };
+window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; constructor() { super(); stream = this; setTimeout(() => this.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(SNAPSHOT) })), 0); } close() {} };
 const until = async (f, ms = 12000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (f()) return true; await wait(20); } return false; };
 const turn = async (id, n) => {
   if (!await until(() => window.mic?.open)) throw Error(id + ": not listening\\n" + [...window.log, ...voice].join("\\n") + document.body.innerText.slice(0, 300));

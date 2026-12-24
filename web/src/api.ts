@@ -225,7 +225,7 @@ export const api = {
     }),
   /** With a message id it also saves how far the user has read, for every device. */
   markChannelRead: (channelId: string, messageId?: string) =>
-    req<DuetWorkspaceSnapshot>(`/api/channels/${encodeURIComponent(channelId)}/read`, {
+    req<{ ok: true }>(`/api/channels/${encodeURIComponent(channelId)}/read`, {
       method: "POST",
       body: JSON.stringify(messageId ? { messageId } : {}),
     }),

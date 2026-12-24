@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { markStart } from "./startup";
+import { appStyles, fonts } from "./styles";
 import { initTheme } from "./theme";
 import "./index.css";
 import "./components/docSheet.css";
@@ -8,8 +10,14 @@ import "./components/mdTable.css";
 
 initTheme();
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+markStart("app");
+fonts();
+
+// Until the first drawing React leaves index.html's starting screen in place.
+void appStyles().then(() => {
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  );
+});

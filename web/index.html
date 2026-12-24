@@ -18,14 +18,34 @@
     <title>Zeus for T3 — Master Chief of Staff</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap"
-      rel="stylesheet"
-    />
+    <!-- Only fetched here. main.tsx puts it to use, so the first paint and the app never wait for it. -->
+    <link id="fonts" rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" />
+    <!-- The starting screen, drawn before any file has arrived. :where() lets the real styles win as soon as they load.
+         The server writes a chosen theme on <html>; otherwise the phone's own decides. -->
+    <style>
+      :root { --start-bg: #ffffff; --start-ink: #1e1426; }
+      @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --start-bg: #120e17; --start-ink: #f5efe6; } }
+      :root[data-theme="dark"] { --start-bg: #120e17; --start-ink: #f5efe6; }
+      :where(html, body) { height: 100%; margin: 0; background-color: var(--start-bg); }
+      :where(.duet-clock-strip) { position: fixed; top: 0; left: 0; right: 0; height: 11px; z-index: 2147483647; pointer-events: none; background-color: var(--start-bg); -webkit-background-clip: text; background-clip: text; }
+      #start { display: flex; align-items: center; justify-content: center; height: 100vh; height: 100dvh; background: var(--start-bg); }
+    </style>
   </head>
   <body>
     <div class="duet-clock-strip" aria-hidden="true"></div>
-    <div id="root"></div>
+    <div id="root">
+      <div id="start" role="img" aria-label="Zeus is starting">
+        <svg width="44" height="44" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <radialGradient id="start-a" cx="40%" cy="35%" r="65%"><stop offset="0%" stop-color="#A665E2" /><stop offset="100%" stop-color="#6B2CA6" /></radialGradient>
+            <radialGradient id="start-b" cx="62%" cy="68%" r="60%"><stop offset="0%" stop-color="#B67CEE" /><stop offset="100%" stop-color="#B67CEE" stop-opacity="0" /></radialGradient>
+          </defs>
+          <path d="M35.84 25.13C35.50 28.64 33.35 31.80 30.34 33.72C27.34 35.64 23.66 36.15 20.35 35.04C17.03 33.92 14.50 31.30 13.25 27.97C12.00 24.64 12.10 20.92 13.89 17.89C15.68 14.86 18.96 12.79 22.49 12.35C26.01 11.92 29.49 13.16 32.08 15.64C34.67 18.12 36.17 21.62 35.84 25.13Z" fill="url(#start-a)" />
+          <path d="M35.84 25.13C35.50 28.64 33.35 31.80 30.34 33.72C27.34 35.64 23.66 36.15 20.35 35.04C17.03 33.92 14.50 31.30 13.25 27.97C12.00 24.64 12.10 20.92 13.89 17.89C15.68 14.86 18.96 12.79 22.49 12.35C26.01 11.92 29.49 13.16 32.08 15.64C34.67 18.12 36.17 21.62 35.84 25.13Z" fill="url(#start-b)" opacity="0.35" />
+          <path d="M5.02 22.95L13.53 22.72A1.28 1.28 0 0 1 13.47 25.28L4.98 24.65A0.85 0.85 0 0 1 5.02 22.95ZM12.31 23.53L14.72 17.19A1.37 1.37 0 0 1 17.28 18.21L14.69 24.47A1.28 1.28 0 0 1 12.31 23.53ZM17.31 17.30L21.03 30.38A1.08 1.08 0 0 1 18.97 31.02L14.69 18.10A1.37 1.37 0 0 1 17.31 17.30ZM18.97 30.39L22.70 16.82A1.35 1.35 0 0 1 25.30 17.58L21.03 31.01A1.08 1.08 0 0 1 18.97 30.39ZM25.29 16.81L29.16 30.05A1.22 1.22 0 0 1 26.84 30.75L22.71 17.59A1.35 1.35 0 0 1 25.29 16.81ZM26.84 30.04L30.65 17.08A1.41 1.41 0 0 1 33.35 17.92L29.16 30.76A1.22 1.22 0 0 1 26.84 30.04ZM33.32 16.99L35.61 23.57A1.19 1.19 0 0 1 33.39 24.43L30.68 18.01A1.41 1.41 0 0 1 33.32 16.99ZM34.53 22.81L43.02 23.35A0.85 0.85 0 0 1 42.98 25.05L34.47 25.19A1.19 1.19 0 0 1 34.53 22.81Z" fill="var(--start-ink)" />
+        </svg>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

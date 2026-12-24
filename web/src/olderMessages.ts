@@ -7,6 +7,9 @@ import { api } from "./api";
 export const FULL = 200;
 /** Fetch this far before the top, so the reader seldom meets it. */
 const AHEAD_PX = 2000;
+/** How many of the newest are drawn at once when a chat opens, and how many more in each step after that. */
+const FIRST_ROWS = 24;
+const MORE_ROWS = 40;
 /** Adding messages above during a flick would cut the flick short. */
 const CALM_MS = 140;
 
@@ -44,13 +47,21 @@ export class KeptRows<T> {
  * Older messages, fetched as the reader nears the top and let go once they are back at the newest. The line being
  * read keeps its place: Safari does not do that by itself.
  */
-export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channelId: string, live: DuetMessage[], followingRef: RefObject<boolean>) {
+export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channelId: string, live: DuetMessage[], followingRef: RefObject<boolean>, lastRead?: string) {
   const [older, setOlder] = useState<DuetMessage[]>([]);
   const [more, setMore] = useState(true);
   const [failed, setFailed] = useState(false);
+  // The newest rows show at once; the ones above them follow while the reader is already reading.
+  const firstRows = () => {
+    const read = lastRead ? live.findIndex((m) => m.id === lastRead) : live.length;
+    // From where the reader left off, so the "New" line has its place.
+    return Math.max(FIRST_ROWS, live.length - read + 8);
+  };
+  const [rows, setRows] = useState(firstRows);
   const [seen, setSeen] = useState({ channelId, live });
   if (seen.channelId !== channelId) {
     setSeen({ channelId, live });
+    setRows(firstRows());
     setOlder([]);
     setMore(true);
     setFailed(false);
@@ -60,7 +71,8 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     setSeen({ channelId, live });
     if (gone.length) setOlder((o) => [...o, ...gone]);
   }
-  const messages = useMemo(() => mergeMessages(older, live), [older, live]);
+  const filling = rows < live.length;
+  const messages = useMemo(() => (filling ? live.slice(-rows) : mergeMessages(older, live)), [older, live, filling, rows]);
 
   const state = useRef({ channelId, first: "", more, any: false, full: false });
   state.current = { channelId, first: older[0]?.id ?? "", more, any: older.length > 0, full: live.length >= FULL };
@@ -78,6 +90,19 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     if (line?.isConnected && was !== undefined) list.scrollTop += line.getBoundingClientRect().top - was;
     requestAnimationFrame(() => requestAnimationFrame(() => { list.style.overflowAnchor = ""; }));
   }, [listRef]);
+
+  useEffect(() => {
+    if (!filling) return;
+    busy.current = true;
+    let timer = 0;
+    const step = () => {
+      if (!followingRef.current && Date.now() - scrolledAt.current < CALM_MS && (listRef.current?.scrollTop ?? 0) > 0) { timer = window.setTimeout(step, 40); return; }
+      inPlace(() => setRows((n) => (n + MORE_ROWS >= live.length ? Infinity : n + MORE_ROWS)));
+    };
+    // A moment between steps for taps and keys.
+    timer = window.setTimeout(step, 60);
+    return () => { window.clearTimeout(timer); busy.current = false; };
+  }, [channelId, filling, rows, live.length, followingRef, inPlace, listRef]);
 
   const load = useCallback(async () => {
     const at = state.current;
@@ -99,6 +124,11 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
       busy.current = false;
     }
   }, [inPlace, listRef]);
+
+  // Someone who scrolled up during that is waiting for what comes before.
+  useEffect(() => {
+    if (!filling && !followingRef.current && (listRef.current?.scrollTop ?? Infinity) < AHEAD_PX) void load();
+  }, [filling, followingRef, listRef, load]);
 
   const onScroll = useCallback(() => {
     scrolledAt.current = Date.now();

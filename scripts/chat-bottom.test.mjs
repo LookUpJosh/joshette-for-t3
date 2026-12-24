@@ -29,7 +29,7 @@ window.fetch = async url => {
   if (at.startsWith("/api/t3/threads/s1")) return say(thread);
   return say({});
 };
-window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; constructor() { super(); stream = this; } close() {} };
+window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; constructor() { super(); stream = this; setTimeout(() => this.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(SNAPSHOT) })), 0); } close() {} };
 const words = "Your screenshots also show the cloudy icons on the main chat. ";
 const box = () => document.querySelector("textarea");
 const listOf = el => { while (getComputedStyle(el).overflowY !== "auto") el = el.parentElement; return el; };

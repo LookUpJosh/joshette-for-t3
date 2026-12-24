@@ -11,6 +11,7 @@ import {
   createHostAndOriginGuard,
   securityHeadersMiddleware,
 } from "./security.js";
+import { compressJson, packedFiles, startPage } from "./compress.js";
 import { DuetStore } from "./store/db.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -60,7 +61,7 @@ async function main() {
     res.json({ ok: true });
   });
 
-  app.use("/api", createApiRouter(duet, auth));
+  app.use("/api", compressJson, createApiRouter(duet, auth));
 
   // Serve built web bundle when available
   const webDistCandidates = [
@@ -69,16 +70,22 @@ async function main() {
   ];
   const webDist = webDistCandidates.find((dir) => fs.existsSync(path.join(dir, "index.html")));
   if (webDist) {
+    app.use(packedFiles(webDist));
     app.use(
       express.static(webDist, {
         dotfiles: "ignore",
         index: false,
+        setHeaders: (res, file) => {
+          // The name of a file in /assets changes with its contents, so a phone never needs to ask for it again.
+          if (path.dirname(file) === path.join(webDist, "assets")) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        },
       }),
     );
+    // A file of an earlier build: the page would be kept under its name, so say plainly that it is gone.
+    app.use("/assets", (_req, res) => { res.status(404).setHeader("Cache-Control", "no-store").end(); });
     app.get(/^(?!\/api\/).*/, (_req, res) => {
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-      // By root: a full path is refused when a folder above Zeus starts with a dot.
-      res.sendFile("index.html", { root: webDist });
+      res.type("html").send(startPage(fs.readFileSync(path.join(webDist, "index.html"), "utf8"), store.getState().settings.theme));
     });
   }
 

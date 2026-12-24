@@ -17,8 +17,9 @@ import {
   stripDangerousKeys,
 } from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
-import type { DuetAttachment, DuetSettings, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
+import type { DuetAttachment, DuetSettings, DuetWorkspaceSnapshot, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
 import { withoutVersions } from "../duet/documents.js";
+import { eventWriter } from "../compress.js";
 import { COMPARE_LABELS, VoiceCompare } from "../voiceCompare.js";
 import { DEFAULT_VOICE_ID, getVoiceConfig, resolveVoiceId, synthesizeSpeech, transcribeAudio, warmVoiceTts } from "../voice.js";
 
@@ -316,19 +317,24 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
+    const stream = eventWriter(req, res);
     res.flushHeaders?.();
 
     const writeEvent = (event: SseEvent) => {
-      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`);
+      // A snapshot says which one it is. A phone that comes back names the one it still shows.
+      const id = event.type === "snapshot" ? `id: ${duet.snapshotId(event.payload as DuetWorkspaceSnapshot)}\n` : "";
+      stream.write(`${id}event: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`);
     };
 
-    writeEvent({ type: "snapshot", payload: duet.getSnapshot() });
+    const now = duet.getSnapshot(), have = req.query.have;
+    if (typeof have === "string" && have === duet.snapshotId(now)) stream.write("event: snapshot_same\ndata: {}\n\n");
+    else writeEvent({ type: "snapshot", payload: now });
 
     const onEvent = (event: SseEvent) => writeEvent(event);
     duet.events.on("event", onEvent);
 
     const heartbeat = setInterval(() => {
-      res.write(`event: heartbeat\ndata: ${JSON.stringify({ t: Date.now() })}\n\n`);
+      stream.write(`event: heartbeat\ndata: ${JSON.stringify({ t: Date.now() })}\n\n`);
     }, 20_000);
 
     req.on("close", () => {
@@ -336,6 +342,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       duet.setActiveSseClients(activeSseClients);
       clearInterval(heartbeat);
       duet.events.off("event", onEvent);
+      stream.end();
     });
   });
 
@@ -675,7 +682,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       const { messageId } = (req.body ?? {}) as { messageId?: unknown };
       duet.store.markChannelRead(channelId);
       if (typeof messageId === "string" && messageId.length <= 100) duet.markRead(channelId, messageId);
-      res.json(duet.getSnapshot());
+      res.json({ ok: true });
     }),
   );
 

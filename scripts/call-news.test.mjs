@@ -128,7 +128,7 @@ window.fetch = async (url, init) => {
   if (at === "/api/snapshot" || at === "/api/voice/warm") return json(SNAPSHOT);
   return json({});
 };
-window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; constructor() { super(); stream = this; } close() {} };
+window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 1; constructor() { super(); stream = this; setTimeout(() => this.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(SNAPSHOT) })), 0); } close() {} };
 const send = (type, payload) => stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(payload) }));
 let mic = null, opened = 0;
 window.SpeechRecognition = window.webkitSpeechRecognition = class {

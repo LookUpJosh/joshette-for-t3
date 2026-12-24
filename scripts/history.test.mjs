@@ -164,7 +164,8 @@ const Chat = () => {
   return <div ref={box} id="box" onScroll={() => { f.onScroll(); h.onScroll(); }}><div>{h.messages.map(m => <div key={m.id} data-msg={m.id} style={{ height: 40 + (+m.id.slice(1) * 37) % 160 }}>{m.content}</div>)}</div></div>;
 };
 window.run = async () => {
-  const out = {}; createRoot(document.getElementById("root")).render(<Chat />); await wait(400);
+  const out = {}; createRoot(document.getElementById("root")).render(<Chat />); await wait(20); out.newestFirst = document.querySelectorAll("[data-msg]").length;
+  for (let i = 0; i < 60 && document.querySelectorAll("[data-msg]").length < 250; i++) await wait(50); await wait(200);
   const box = document.getElementById("box"), ids = () => [...box.querySelectorAll("[data-msg]")].map(e => +e.dataset.msg.slice(1));
   const place = () => { const e = [...box.querySelectorAll("[data-msg]")].find(e => e.getBoundingClientRect().bottom > 0); return e.dataset.msg + "@" + Math.round(e.getBoundingClientRect().top); };
   const until = async f => { for (let i = 0; i < 100 && !f(); i++) await wait(50); await wait(60); };
@@ -218,5 +219,5 @@ test("older messages arrive above without moving the line being read", { skip: !
     ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true } }));
   });
   assert.equal(answer.exceptionDetails, undefined, answer.exceptionDetails?.exception?.description);
-  assert.deepEqual(answer.result.value, { quietAtStart: 0, firstPage: 960, held: true, slideHeld: true, failed: "failed", noRepeat: true, jumps: 0, stoppedAfterFailure: 0, letGo: 250, atEnd: true });
+  assert.deepEqual(answer.result.value, { newestFirst: 24, quietAtStart: 0, firstPage: 960, held: true, slideHeld: true, failed: "failed", noRepeat: true, jumps: 0, stoppedAfterFailure: 0, letGo: 250, atEnd: true });
 });

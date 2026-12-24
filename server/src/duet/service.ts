@@ -249,17 +249,19 @@ export class DuetService {
     this.emit({ type: "message", payload: msg });
   }
 
+  /** The same for two snapshots that show the same. Without `=` or `+`, to go in an address. */
+  snapshotId(snap: DuetWorkspaceSnapshot): string {
+    const stable = JSON.stringify({ ...snap, t3: { ...snap.t3, lastSyncedAt: null } });
+    return crypto.createHash("sha1").update(stable).digest("base64url");
+  }
+
   private emitSnapshot(force = false): void {
     if (this.activeSseClients === 0) {
       this.lastSnapshotHash = "";
       return;
     }
     const snap = this.getSnapshot();
-    const stablePayload = JSON.stringify({
-      ...snap,
-      t3: { ...snap.t3, lastSyncedAt: null },
-    });
-    const hash = crypto.createHash("sha1").update(stablePayload).digest("base64");
+    const hash = this.snapshotId(snap);
     if (!force && hash === this.lastSnapshotHash) {
       return;
     }

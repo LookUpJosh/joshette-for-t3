@@ -46,6 +46,7 @@ import type {
   T3Wait,
 } from "../types.js";
 import { DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedInBackground, type ReplyLedger, type ReplyPart, type ReplyTurn } from "./replies.js";
+import { Pictures } from "./pictures.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { versionList, withoutVersions } from "./documents.js";
 
@@ -153,7 +154,11 @@ export class DuetService {
   private briefRunning = false;
   private briefTries = { day: "", count: 0, at: 0, missedSaid: false, waitSaid: false };
 
+  /** Zeus's own copies of pictures that replies name by their path on this PC. */
+  readonly pictures: Pictures;
+
   constructor(readonly store: DuetStore) {
+    this.pictures = new Pictures(store);
     this.push = new SessionPush(store);
     this.calendar = new CalendarStore(store.dataDir);
     this.googleCalendar = new GoogleReader({
@@ -1081,6 +1086,8 @@ export class DuetService {
       const lastUser = items.findLastIndex(it => it.role === "user" || it.kind === "user_message");
       const reply = items.slice(lastUser + 1).findLast(it =>
         (it.role === "assistant" || it.kind === "assistant_message") && it.text?.trim() && it.status !== "streaming");
+      // Copied now, so that the session's page has them even if the files go before it is opened.
+      if (reply?.text) void this.pictures.forItem(t.threadId, reply.itemId ?? String(reply.position), reply.text).catch(() => {});
       return reply?.text?.trim() || null;
     } catch {
       return null;
@@ -1984,6 +1991,7 @@ export class DuetService {
         threads: this.threads.filter(t => !isInternalThreadTitle(t.title) || t.hasPendingRequest),
         ...channelItems(channelId, state.memories, state.loops, state.channels),
         lookup: this.lookupCommand(),
+        pictureFolders: this.pictures.settings().folders,
         documents: documentLines(state.artifacts),
         rules: state.rules,
         channelMessages: (state.messagesByChannel[channelId] ?? []).filter(m => !isInternalSessionEvent(m) && m.deliveryStatus !== "waiting"),
@@ -2316,6 +2324,8 @@ export class DuetService {
       // Not finished: what it has said so far is only a preview, and nothing in it is acted on yet.
       const late = endStatus === null;
       turn.background = startedInBackground(turnItems);
+      const written = takeReplyBlocks(finalText);
+      const withPictures = late ? (text: string) => text : await this.pictures.forReply(written.text, written.detail);
       const parsed = late ? { cleanText: stripStructuredBlocksForPreview(finalText), cards: [], reactions: [], saved: false }
         : await this.processStructuredOutputs(channelId, finalText, targetUserMsgId, params.source === "morning_brief" ? this.briefPlan : null, turn);
       if (!late) turn.done = true;
@@ -2380,10 +2390,10 @@ export class DuetService {
         status: problem && a.status !== "done" ? ("error" as const) : ("done" as const),
       }));
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
-        content: finalCleanContent,
+        content: withPictures(finalCleanContent),
         ...(problem ? { failed: true } : {}),
         ...(late ? { late: true } : {}),
-        detail: reply.detail,
+        detail: reply.detail && withPictures(reply.detail),
         suggestions: reply.suggestions,
         activities: doneActivities,
         cards: parsed.cards.length > 0 ? parsed.cards : undefined,
@@ -2685,12 +2695,14 @@ export class DuetService {
   /** A finished reply's text and blocks, as for any turn. */
   private async readReply(channelId: string, raw: string, turn: ReplyTurn, plan: BriefPlan | null = null) {
     const target = turn.userMessageId || this.store.findLatestUserMessage(channelId)?.id || null;
+    const written = takeReplyBlocks(raw);
+    const withPictures = await this.pictures.forReply(written.text, written.detail);
     const parsed = await this.processStructuredOutputs(channelId, raw, target, plan, turn);
     // Without the brief's own list these cannot be turned into cards.
     const { text, detail, suggestions } = takeReplyBlocks(parsed.cleanText.replace(/```duet-reminder[\s\S]*?```/g, "").trim());
     return {
-      content: text || (parsed.cards.length ? "Prepared the following update:" : parsed.saved ? "Saved." : ""),
-      detail, suggestions, cards: parsed.cards, hasReply: Boolean(text || parsed.cards.length || parsed.saved || parsed.reactions.length),
+      content: withPictures(text) || (parsed.cards.length ? "Prepared the following update:" : parsed.saved ? "Saved." : ""),
+      detail: detail && withPictures(detail), suggestions, cards: parsed.cards, hasReply: Boolean(text || parsed.cards.length || parsed.saved || parsed.reactions.length),
     };
   }
 
@@ -3503,7 +3515,9 @@ export class DuetService {
       }),
       client.listPendingRequests(threadId),
     ]);
-    const items = detail.items.length > 150 ? detail.items.slice(-150) : detail.items;
+    const latest = detail.items.length > 150 ? detail.items.slice(-150) : detail.items;
+    const items = await Promise.all(latest.map(async (it) => it.role === "assistant" && it.text && !RUNNING_STATUSES.has(it.status ?? "")
+      ? { ...it, text: await this.pictures.forItem(threadId, it.itemId ?? String(it.position), it.text) } : it));
     return {
       thread: detail.thread,
       items,
@@ -3878,7 +3892,7 @@ function buildLowReasoningOptions(
 /** A reply as one plain run of text, for a short summary. */
 function plainSummary(reply: string): string | null {
   return reply.replace(/```[\s\S]*?```/g, " ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*#`]/g, "").trim() || null;
+    .replace(/!(?=\[[^\]]*\]\()/g, "").replace(/\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/[*#`]/g, "").trim() || null;
 }
 
 function sleep(ms: number): Promise<void> {

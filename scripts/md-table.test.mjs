@@ -57,7 +57,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 Object.defineProperty(document, "hidden", { get: () => false });
 const WIDE = ${JSON.stringify(WIDE)}, SMALL = ${JSON.stringify(SMALL)};
 const Md = ({ text }) => <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{text}</ReactMarkdown>;
-const Bubble = ({ text }) => <div className="flex w-fit max-w-full flex-col"><div className="duet-prose duet-bubble w-fit max-w-full" data-hold><Md text={text} /></div></div>;
+const Bubble = ({ text }) => <div className="flex w-fit max-w-full flex-col"><div className="duet-prose duet-bubble w-fit max-w-full" data-cite="m"><Md text={text} /></div></div>;
 let setText, follow;
 function Chat() {
   const box = React.useRef(null);
@@ -157,7 +157,7 @@ window.streamRows = async () => {
   return out;
 };
 window.olderCheck = async () => {
-  window.mountOlder(); await wait(500);
+  window.mountOlder(); for (let i = 0; i < 60 && document.querySelectorAll("#older [data-msg]").length < 250; i++) await wait(50); await wait(200);
   const box = document.getElementById("older"), ids = () => [...box.querySelectorAll("[data-msg]")].map((e) => +e.dataset.msg.slice(1));
   const place = () => { const e = [...box.querySelectorAll("[data-msg]")].find((e) => e.getBoundingClientRect().bottom > 0); return e.dataset.msg + "@" + Math.round(e.getBoundingClientRect().top); };
   const out = { sideways: 0 };

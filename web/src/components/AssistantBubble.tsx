@@ -1,10 +1,11 @@
-import React, { createContext, useContext, useMemo, useState } from "react";
+import React, { createContext, useContext, useMemo, useRef, useState } from "react";
 import type { Components } from "react-markdown";
 import { Markdown } from "./Markdown";
 import { liveComponents, tableComponents } from "./MarkdownTable";
 import { Check, ChevronDown, Copy, CornerDownRight, MessageCircle, Volume2, VolumeX } from "lucide-react";
 import type { DuetMessage, T3Thread } from "../../../server/src/types";
 import { ReactButton } from "./Reactions";
+import { useSteadyWords } from "../cite";
 import { splitSpoken, threadStatusLabel } from "../spokenReply";
 
 interface Props {
@@ -23,7 +24,6 @@ interface Props {
   badges: React.ReactNode;
   /** The words under them. */
   status: React.ReactNode;
-  selecting: boolean;
   onReact: (el: HTMLElement) => void;
 }
 
@@ -38,18 +38,20 @@ const liveSpokenComponents: Components = { ...liveComponents, p: SpokenLine };
 
 export const AssistantBubble: React.FC<Props> = ({
   msg, latest, thread, showActions, speaking, copied, onSpeak, onCopy, onOpenSession, onSuggest,
-  badges, status, selecting, onReact,
+  badges, status, onReact,
 }) => {
   const spoken = msg.source === "voice";
+  const textRef = useRef<HTMLDivElement>(null);
+  const words = useSteadyWords(textRef, { content: msg.content, detail: msg.detail, live: Boolean(msg.streaming) }, !spoken);
   const { lead, detail } = useMemo(
-    () => (spoken ? splitSpoken(msg) : { lead: msg.content, detail: msg.detail ?? "" }),
-    [spoken, msg.content, msg.detail],
+    () => (spoken ? splitSpoken(words) : { lead: words.content, detail: words.detail ?? "" }),
+    [spoken, words.content, words.detail],
   );
   // Text that was on screen while it streamed must not fold away under the reader.
   const [open, setOpen] = useState(() => Boolean(msg.streaming) || (latest && Boolean(msg.detail)));
   const [tapped, setTapped] = useState(false);
-  const components = msg.streaming ? liveComponents : tableComponents;
-  const leadComponents = !spoken ? components : msg.streaming ? liveSpokenComponents : spokenComponents;
+  const components = words.live ? liveComponents : tableComponents;
+  const leadComponents = !spoken ? components : words.live ? liveSpokenComponents : spokenComponents;
 
   const actions = !msg.streaming && showActions && (latest || tapped || speaking);
 
@@ -83,8 +85,9 @@ export const AssistantBubble: React.FC<Props> = ({
       )}
       <div className="flex w-fit max-w-full flex-col">
       <div
-        data-hold
-        data-selecting={selecting || undefined}
+        ref={textRef}
+        data-cite={msg.id}
+        data-cite-by="assistant"
         className={`duet-prose duet-bubble w-fit max-w-full ${spoken ? "duet-spoken" : ""}`}
         style={{ background: "var(--bg-assistant-card)" }}
         onClick={(e) => {
@@ -104,9 +107,10 @@ export const AssistantBubble: React.FC<Props> = ({
       {badges}
       </div>
       {status}
-      {!msg.streaming && !actions && <ReactButton shown={tapped} onOpen={onReact} />}
-      {actions && (
-        <div className="mt-1 flex items-center gap-1 pl-1.5">
+      {!msg.streaming && (
+        <div className="mt-1 flex min-h-[30px] items-center gap-1 pl-1.5">
+          <ReactButton onOpen={onReact} />
+          {actions && <>
           <button
             type="button"
             onClick={onSpeak}
@@ -127,7 +131,7 @@ export const AssistantBubble: React.FC<Props> = ({
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             <span>{copied ? "Copied" : "Copy"}</span>
           </button>
-          <ReactButton shown onOpen={onReact} />
+          </>}
         </div>
       )}
       {latest && !msg.streaming && onSuggest && Boolean(msg.suggestions?.length) && (

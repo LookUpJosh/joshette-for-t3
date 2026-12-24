@@ -7,6 +7,7 @@ import { initTheme } from "./theme";
 import "./index.css";
 import "./components/docSheet.css";
 import "./components/mdTable.css";
+import "./components/quotes.css";
 
 initTheme();
 

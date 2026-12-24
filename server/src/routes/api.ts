@@ -20,6 +20,7 @@ import type { T3McpAccessLevel } from "../t3/oauth.js";
 import type { DuetAttachment, DuetSettings, DuetWorkspaceSnapshot, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
 import { withoutVersions } from "../duet/documents.js";
 import { eventWriter } from "../compress.js";
+import { readQuotes, withQuotes } from "../duet/quotes.js";
 import { COMPARE_LABELS, VoiceCompare } from "../voiceCompare.js";
 import { DEFAULT_VOICE_ID, getVoiceConfig, resolveVoiceId, synthesizeSpeech, transcribeAudio, warmVoiceTts } from "../voice.js";
 
@@ -529,7 +530,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/chat",
     wrap(async (req, res) => {
-      const { channelId, content, source, attachments, clientId } = (req.body ?? {}) as {
+      const { channelId, content, source, attachments, quotes, clientId } = (req.body ?? {}) as {
+        quotes?: unknown;
         clientId?: unknown;
         channelId?: string;
         content?: string;
@@ -557,7 +559,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         }
       }
 
-      if (!cleanContent && verifiedAttachments.length === 0) {
+      const cited = readQuotes(quotes, (id) => duet.store.findMessage(id)?.message);
+      if (!cleanContent && verifiedAttachments.length === 0 && cited.length === 0) {
         throw new Error("Message content or at least one attachment is required");
       }
       // Run asynchronously so the UI immediately receives streaming SSE updates
@@ -571,6 +574,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         channelId: typeof channelId === "string" && channelId ? channelId : "everything",
         content: cleanContent,
         attachments: verifiedAttachments.length > 0 ? verifiedAttachments : undefined,
+        quotes: cited,
       };
       await startTurn(source === "voice" ? duet.sendChatMessage({ ...message, source }) : duet.postChatMessage(message));
       res.json({ accepted: true });
@@ -915,12 +919,13 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/t3/threads/:threadId/send",
     wrap(async (req, res) => {
-      const { message, freshSession, attachments } = (req.body ?? {}) as {
+      const { message, freshSession, attachments, quotes } = (req.body ?? {}) as {
+        quotes?: unknown;
         message?: string;
         freshSession?: boolean;
         attachments?: Array<{ id?: string }>;
       };
-      const cleanMessage = typeof message === "string" ? message.trim().slice(0, 64_000) : "";
+      const cleanMessage = withQuotes(typeof message === "string" ? message.trim().slice(0, 64_000) : "", readQuotes(quotes));
 
       const verifiedAttachments: DuetAttachment[] = [];
       if (Array.isArray(attachments)) {

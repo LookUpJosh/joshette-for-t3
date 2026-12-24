@@ -15,7 +15,6 @@ import {
   Moon,
   Paperclip,
   Plus,
-  Square,
   Sun,
   Terminal,
   X,
@@ -24,6 +23,7 @@ import type {
   DuetAttachment,
   DuetChannel,
   DuetMessage,
+  DuetQuote,
   DuetWorkspaceSnapshot,
 } from "../../../server/src/types";
 import { api } from "../api";
@@ -37,10 +37,12 @@ import { WaveformIcon } from "./DuetEmblem";
 import { useFollowLatest } from "../followLatest";
 import { KeptRows, useOlderMessages } from "../olderMessages";
 import { ChannelItems } from "./ChannelItems";
-import { HoldDetector, ReactionSaver, emojiName } from "../reactions";
+import { ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
 import { holdSending, useDraft, useKept } from "../drafts";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
+import { showMessage, useQuotes } from "../cite";
+import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 interface PendingAttachment {
   localId: string;
@@ -55,8 +57,8 @@ interface PendingAttachment {
 
 const NO_FILES: PendingAttachment[] = [];
 
-/** Attachments leaving the composer with a call turn. `settle(false)` puts them back. */
-export interface CallAttachments { attachments: DuetAttachment[]; settle: (sent: boolean) => void }
+/** Attachments and quotes leaving the composer with a call turn. `settle(false)` puts them back. */
+export interface CallAttachments { attachments: DuetAttachment[]; quotes: DuetQuote[]; settle: (sent: boolean) => void }
 /** The longest a spoken turn waits for a photo that is still uploading. */
 const CALL_UPLOAD_WAIT_MS = 10_000;
 
@@ -69,9 +71,9 @@ interface Props {
     content: string,
     source?: "chat" | "voice",
     attachments?: DuetAttachment[],
+    quotes?: DuetQuote[],
   ) => Promise<void>;
   onReact: (messageId: string, emoji: string, on: boolean) => Promise<{ note?: string; message?: DuetMessage }>;
-  onInterrupt: () => Promise<void>;
   onRunMorningBrief: () => Promise<void>;
   onRunEndOfDayWrapUp: () => Promise<void>;
   onRunCheckIn: () => Promise<void>;
@@ -118,7 +120,6 @@ export const FeedView: React.FC<Props> = ({
   onSnapshot,
   onSend,
   onReact,
-  onInterrupt,
   onRunMorningBrief,
   onRunEndOfDayWrapUp,
   onResolveCard,
@@ -176,10 +177,9 @@ export const FeedView: React.FC<Props> = ({
 
   // Reactions
   const [, redraw] = useState(0);
-  const [picker, setPicker] = useState<{ id: string; anchor: PickerAnchor; focus: boolean } | null>(null);
+  const [picker, setPicker] = useState<{ id: string; anchor: PickerAnchor } | null>(null);
   const [remark, setRemark] = useState<{ id: string; text: string } | null>(null);
   const [tappedId, setTappedId] = useState<string | null>(null);
-  const [selectingId, setSelectingId] = useState<string | null>(null);
   const [announce, setAnnounce] = useState("");
   const onReactRef = useRef(onReact);
   onReactRef.current = onReact;
@@ -191,9 +191,7 @@ export const FeedView: React.FC<Props> = ({
       if (done.message) replaceRef.current(done.message);
       return done;
     }, () => redraw((n) => n + 1), (id, text) => setRemark({ id, text })));
-  const [hold] = useState(() => new HoldDetector());
 
-  useEffect(() => () => hold.cancel(), [hold]);
   useEffect(() => {
     if (!remark) return;
     const timer = window.setTimeout(() => setRemark(null), 7000);
@@ -208,10 +206,9 @@ export const FeedView: React.FC<Props> = ({
     void saver.set(id, emoji, on);
   };
 
-  const openPicker = (id: string, el: Element, focus: boolean) => {
+  const openPicker = (id: string, el: Element) => {
     const { top, left, right } = el.getBoundingClientRect();
-    setSelectingId(null);
-    setPicker({ id, anchor: { top, left, right }, focus });
+    setPicker({ id, anchor: { top, left, right } });
   };
 
   /** Between the controls at the top and the message box, or the keyboard when that is higher. */
@@ -226,46 +223,26 @@ export const FeedView: React.FC<Props> = ({
     };
   }).current;
 
-  const onPress = (e: React.PointerEvent) => {
-    const target = e.target as HTMLElement;
-    const el = target.closest<HTMLElement>("[data-hold]");
-    const id = el?.closest<HTMLElement>("[data-msg]")?.dataset.msg;
-    if (selectingId && id !== selectingId) setSelectingId(null);
-    // Buttons and text boxes on a card keep their own behaviour.
-    if (!el || !id || id === selectingId || target.closest("input,textarea,select,label,button:not([data-hold])")) {
-      return hold.cancel();
-    }
-    hold.down(e, () => {
-      navigator.vibrate?.(12);
-      openPicker(id, el, false);
-      // Lifting the finger must not also open a link or a photo underneath.
-      const swallow = (ev: MouseEvent) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-      };
-      const lifted = () => {
-        window.removeEventListener("pointerup", lifted, true);
-        window.removeEventListener("pointercancel", lifted, true);
-        window.setTimeout(() => window.removeEventListener("click", swallow, true), 60);
-      };
-      window.addEventListener("click", swallow, true);
-      window.addEventListener("pointerup", lifted, true);
-      window.addEventListener("pointercancel", lifted, true);
-    });
+  const { quotes, note: quoteNote, cite, take: takeQuotes, giveBack: giveQuotesBack, remove: removeQuote } = useQuotes(textareaRef);
+  const quotesRef = useRef(quotes);
+  quotesRef.current = quotes;
+
+  /** Jumps to the message a quote came from, fetching older ones if it is not on screen any more. */
+  const showQuoted = async ({ messageId, at }: DuetQuote) => {
+    const list = scrollRef.current, was = followingRef.current;
+    if (!list || !messageId) return;
+    followingRef.current = false;
+    const known = await history.find(messageId, at);
+    const el = known && list.querySelector<HTMLElement>(`[data-msg="${CSS.escape(messageId)}"]`);
+    if (el) return showMessage(list, el);
+    followingRef.current = was;
+    setDictationError("The original message could not be found.");
   };
 
   /** A tap on a message shows its buttons. */
   const onTap = (e: React.MouseEvent, id: string) => {
     if ((e.target as HTMLElement).closest("a,button,input,textarea,label") || window.getSelection()?.toString()) return;
     setTappedId((cur) => (cur === id ? null : id));
-  };
-
-  const selectText = (id: string) => {
-    setSelectingId(id);
-    window.setTimeout(() => {
-      const el = document.querySelector(`[data-msg="${CSS.escape(id)}"] [data-selecting]`);
-      if (el) window.getSelection()?.selectAllChildren(el);
-    }, 50);
   };
 
   // Close popover menu when clicking outside
@@ -334,26 +311,31 @@ export const FeedView: React.FC<Props> = ({
     if (!inCall) return;
     const take = async (): Promise<CallAttachments | null> => {
       const items = pendingRef.current.filter((p) => !p.error);
-      if (!items.length) return null;
+      if (!items.length && !quotesRef.current.length) return null;
       const late = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), CALL_UPLOAD_WAIT_MS));
       const uploaded = await Promise.all(items.map((p) => p.uploaded ?? Promise.race([uploadsRef.current.get(p.localId) ?? null, late])));
       // Removed while uploading, failed or too slow: leave those out.
       const sent = items.flatMap((p, i) => uploaded[i] && pendingRef.current.some((x) => x.localId === p.localId)
         ? [{ ...p, uploading: false, uploaded: uploaded[i]! }] : []);
-      if (!sent.length) return null;
+      const cited = takeQuotes();
+      if (!sent.length && !cited.length) return null;
       const ids = new Set(sent.map((p) => p.localId));
       setPendingAttachments((prev) => prev.filter((p) => !ids.has(p.localId)));
       return {
         attachments: sent.map((p) => p.uploaded),
+        quotes: cited,
         settle: (ok) => {
-          if (!ok) return setPendingAttachments((prev) => [...sent, ...prev]);
+          if (!ok) {
+            giveQuotesBack(cited);
+            return setPendingAttachments((prev) => [...sent, ...prev]);
+          }
           for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
         },
       };
     };
     callAttachmentsRef.current = take;
     return () => { if (callAttachmentsRef.current === take) callAttachmentsRef.current = null; };
-  }, [inCall, callAttachmentsRef]);
+  }, [inCall, callAttachmentsRef, takeQuotes, giveQuotesBack]);
 
   const addFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
@@ -413,7 +395,7 @@ export const FeedView: React.FC<Props> = ({
     snapshot.connected &&
     !sending &&
     !hasUploading &&
-    (Boolean(input.trim()) || readyAttachments.length > 0);
+    (Boolean(input.trim()) || readyAttachments.length > 0 || quotes.length > 0);
 
   /** For messages sent by a button, which have no text to give back. */
   const sendOrSay = (work: Promise<void>) => void work.catch((err) =>
@@ -453,16 +435,18 @@ export const FeedView: React.FC<Props> = ({
     setInput("");
     const sent = pendingAttachments;
     setPendingAttachments([]);
+    const cited = takeQuotes();
     setSending(true);
     setDictationError(null);
     const settled = holdSending(channel.id, text);
     try {
-      await onSend(text, source, atts);
+      await onSend(text, source, atts, cited);
       for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
     } catch (err) {
       // Not sent, so give the words and files back, ahead of anything typed since.
       setInput((cur) => [text, cur].filter(Boolean).join("\n"));
       setPendingAttachments((prev) => [...sent, ...prev]);
+      giveQuotesBack(cited);
       setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
       settled();
@@ -626,15 +610,6 @@ export const FeedView: React.FC<Props> = ({
       >
         <div
           className="mx-auto max-w-2xl space-y-[18px]"
-          onPointerDown={onPress}
-          onPointerMove={(e) => hold.move(e)}
-          onPointerUp={() => hold.cancel()}
-          onPointerCancel={() => hold.cancel()}
-          onContextMenu={(e) => {
-            // Android opens its own menu on a hold. A mouse keeps its right-click menu.
-            if (window.matchMedia("(pointer: coarse)").matches && !selectingId &&
-              (e.target as HTMLElement).closest("[data-hold]")) e.preventDefault();
-          }}
         >
           {/* Subtle Channel Banner when in a sub-channel */}
           {channel.id !== "everything" && (
@@ -710,7 +685,7 @@ export const FeedView: React.FC<Props> = ({
               />
             );
             const reactTo = (el: HTMLElement) =>
-              openPicker(msg.id, el.closest("[data-msg]")?.querySelector("[data-hold]") ?? el, true);
+              openPicker(msg.id, el);
             if (msg.role === "user") {
               const imageAtts = (msg.attachments ?? []).filter((a) => a.type === "image");
               const fileAtts = (msg.attachments ?? []).filter((a) => a.type === "file");
@@ -724,7 +699,6 @@ export const FeedView: React.FC<Props> = ({
                         <button
                           key={img.id}
                           type="button"
-                          data-hold
                           onClick={() => setLightboxImage({ url: img.url, name: img.name })}
                           className="group relative max-w-[84%] overflow-hidden rounded-[26px] border shadow-xs transition active:scale-[0.99] sm:max-w-[380px]"
                           style={{ borderColor: "var(--border-subtle)" }}
@@ -746,7 +720,6 @@ export const FeedView: React.FC<Props> = ({
                       {fileAtts.map((f) => (
                         <a
                           key={f.id}
-                          data-hold
                           href={f.url}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -775,12 +748,13 @@ export const FeedView: React.FC<Props> = ({
                     </div>
                   )}
 
+                  <SentQuotes quotes={msg.quotes} other="Zeus" onShow={(q) => void showQuoted(q)} />
                   {/* User Text Bubble */}
                   {msg.content && (
                     <div className="flex w-fit max-w-[86%] flex-col items-end sm:max-w-[78%]">
                     <div
-                      data-hold
-                      data-selecting={selectingId === msg.id || undefined}
+                      data-cite={msg.id}
+                      data-cite-by="user"
                       className={`duet-bubble duet-user-bubble max-w-full whitespace-pre-wrap break-words ${msg.source === "voice" ? "duet-spoken-text" : ""}`}
                       style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}
                     >
@@ -792,7 +766,7 @@ export const FeedView: React.FC<Props> = ({
                   )}
                   {!msg.content && badgeRow}
                   {statusRow}
-                  <div className="!-mt-1 flex items-center empty:hidden">
+                  <div className="!-mt-2.5 flex min-h-[30px] items-center">
                     {tappedId === msg.id && msg.content && (
                       <button
                         type="button"
@@ -804,7 +778,7 @@ export const FeedView: React.FC<Props> = ({
                         {copiedMsgId === msg.id ? "Copied" : "Copy"}
                       </button>
                     )}
-                    <ReactButton shown={tappedId === msg.id || !msg.content} onOpen={reactTo} />
+                    <ReactButton onOpen={reactTo} />
                   </div>
 
                   {/* Subtle right-aligned delivery status */}
@@ -851,7 +825,7 @@ export const FeedView: React.FC<Props> = ({
                 {msg.cards
                   ?.filter((c) => c.kind === "morning_brief")
                   .map((card) => (
-                    <div key={card.id} data-hold>
+                    <div key={card.id} data-cite={msg.id} data-cite-by="assistant">
                       <DuetCardView
                         card={card}
                         onResolveCard={onResolveCard}
@@ -867,7 +841,6 @@ export const FeedView: React.FC<Props> = ({
                   <AssistantBubble
                     badges={badgeRow}
                     status={statusRow}
-                    selecting={selectingId === msg.id}
                     onReact={reactTo}
                     msg={msg}
                     latest={latest}
@@ -892,7 +865,7 @@ export const FeedView: React.FC<Props> = ({
                 {msg.cards
                   ?.filter((c) => c.kind !== "morning_brief")
                   .map((card) => (
-                    <div key={card.id} data-hold onClick={(e) => onTap(e, msg.id)}>
+                    <div key={card.id} data-cite={msg.id} data-cite-by="assistant">
                     <DuetCardView
                       card={card}
                       onResolveCard={onResolveCard}
@@ -913,15 +886,15 @@ export const FeedView: React.FC<Props> = ({
                   <div className="!mt-0 flex flex-col">
                     {badgeRow}
                     {statusRow}
-                    <div className="flex">
-                      <ReactButton shown={tappedId === msg.id} onOpen={reactTo} />
+                    <div className="mt-1 flex pl-1.5">
+                      <ReactButton onOpen={reactTo} />
                     </div>
                   </div>
                 )}
               </div>
             );
           }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
-            channel.id, inCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id, selectingId === msg.id,
+            channel.id, inCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
             speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
           ])))}
         </div>
@@ -931,7 +904,6 @@ export const FeedView: React.FC<Props> = ({
       {picker && pickerMsg && (
         <ReactionPicker
           anchor={picker.anchor}
-          focus={picker.focus}
           mine={pickerMsg.role === "user"}
           used={pickerUsed}
           room={pickerRoom}
@@ -944,18 +916,17 @@ export const FeedView: React.FC<Props> = ({
             handleCopyMessage(pickerMsg);
             setAnnounce("Copied");
           } : undefined}
-          onSelectText={pickerMsg.content && !isCardOnly(pickerMsg) ? () => {
-            setPicker(null);
-            selectText(picker.id);
-          } : undefined}
           onClose={() => setPicker(null)}
         />
       )}
+
+      <CiteButton listRef={scrollRef} onCite={cite} />
 
       {/* Floating Bottom Pill Composer (sleek, hugs mobile keyboard cleanly) */}
       <div
         ref={composerRef}
         data-chat-bar
+        data-controls
         className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6"
         style={{
           paddingTop: inCall ? 0 : 26,
@@ -965,7 +936,7 @@ export const FeedView: React.FC<Props> = ({
         <ChatFade edge="bottom" inCall={inCall} />
         <JumpToLatest visible={away} onJump={follow} padTop={16} solid="66%" maxWidth="max-w-2xl" cloud={false} />
         {inCall && <div ref={callIndicatorRef} className="mx-auto flex h-[116px] max-w-2xl flex-col items-center pt-5" />}
-        <div className="pointer-events-auto relative mx-auto max-w-2xl">
+        <div data-composer className="pointer-events-auto relative mx-auto max-w-2xl">
           {/* Live Dictation Pill or Error Notice */}
           {(listening || dictationError) && (
             <div className="mb-2 flex items-center justify-between px-1">
@@ -1050,7 +1021,9 @@ export const FeedView: React.FC<Props> = ({
             </div>
           )}
 
-          {inCall && pendingAttachments.some((p) => !p.error) && (
+          <QuoteDrafts quotes={quotes} note={quoteNote} other="Zeus" onRemove={removeQuote} />
+
+          {inCall && (quotes.length > 0 || pendingAttachments.some((p) => !p.error)) && (
             <p className="mb-2 px-2 text-xs" style={{ color: "var(--text-muted)" }}>Goes with the next thing you say.</p>
           )}
 
@@ -1218,7 +1191,7 @@ export const FeedView: React.FC<Props> = ({
               {listening ? <MicOff className="h-[20px] w-[20px]" /> : <Mic className="h-[20px] w-[20px]" strokeWidth={1.8} />}
             </button>}
 
-            {(input.trim() || readyAttachments.length > 0 || hasUploading) && (
+            {(input.trim() || readyAttachments.length > 0 || hasUploading || quotes.length > 0) && (
               <button
                 type="submit"
                 disabled={!canSend}
@@ -1237,17 +1210,6 @@ export const FeedView: React.FC<Props> = ({
           </form>
           {inCall ? (
             <div ref={callControlsRef} className="flex shrink-0 gap-2" />
-          ) : snapshot.coordinator.busy ? (
-            <button
-              type="button"
-              onClick={() => { if (!justSent()) void onInterrupt(); }}
-              className="duet-glass flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
-              style={{ color: "var(--text-primary)" }}
-              title="Stop coordinator turn"
-              aria-label="Stop"
-            >
-              <Square className="h-4 w-4 fill-current" />
-            </button>
           ) : typing ? null : (
             <button
               type="button"

@@ -48,6 +48,7 @@ export function GlassNav({ tab, needsYou, computerOpen, onSelect, onComputer }: 
   );
   return (
     <nav
+      data-controls
       aria-label="Main"
       className="duet-nav pointer-events-none absolute inset-x-0 z-20 flex gap-2 px-4 lg:hidden"
       style={{ bottom: "var(--nav-bottom)" }}

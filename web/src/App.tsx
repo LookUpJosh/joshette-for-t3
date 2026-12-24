@@ -662,6 +662,7 @@ export const App: React.FC = () => {
         {/* Floating Liquid-Glass Top Bar */}
         <header
           data-chat-bar
+          data-controls
           className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${
             centeredTop && !(voiceModeOpen && !chatInCall)
               ? "grid grid-cols-[1fr_auto_1fr] *:first:justify-self-start *:last:justify-self-end"
@@ -888,19 +889,16 @@ export const App: React.FC = () => {
               channel={activeChannel}
               messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
               onSnapshot={setSnapshot}
-              onSend={async (content, source = "chat", attachments) => {
+              onSend={async (content, source = "chat", attachments, quotes) => {
                 const from = activeChannel;
                 try {
-                  await api.sendChat(from.id, content, source, attachments);
+                  await api.sendChat(from.id, content, source, attachments, quotes);
                 } catch (err) {
                   // The message box says why, but only while that chat is open.
                   const nav = activeNavRef.current;
                   if (nav.kind !== "channel" || nav.channelId !== from.id) pushToast({ title: `Your message in ${from.name} was not sent`, body: "It is back in that chat's message box.", tone: "error" });
                   throw err;
                 }
-              }}
-              onInterrupt={async () => {
-                await api.interruptCoordinator();
               }}
               onRunMorningBrief={() => orTell(api.runMorningBrief)}
               onRunEndOfDayWrapUp={() => orTell(api.runEndOfDayWrapUp)}
@@ -1290,7 +1288,7 @@ export const App: React.FC = () => {
           onSendVoice={async (text) => {
             const taken = await callAttachmentsRef.current?.();
             try {
-              await api.sendChat(callChannel.id, text, "voice", taken?.attachments);
+              await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes);
               taken?.settle(true);
             } catch (err) {
               taken?.settle(false);

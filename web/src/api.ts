@@ -1,5 +1,6 @@
 import type {
   DuetAttachment,
+  DuetQuote,
   DuetMessage,
   DuetSettings,
   DuetWorkspaceSnapshot,
@@ -159,9 +160,10 @@ export const api = {
     content: string,
     source: "chat" | "voice" = "chat",
     attachments?: DuetAttachment[],
+    quotes?: DuetQuote[],
   ) => {
     // Zeus may be restarting. The server ignores a repeated clientId, so a retry cannot send twice.
-    const body = JSON.stringify({ channelId, content, source, attachments, clientId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}` });
+    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}` });
     const attempt = async (delays: number[]): Promise<{ accepted: boolean }> => {
       try {
         return await req<{ accepted: boolean }>("/api/chat", { method: "POST", body });
@@ -345,6 +347,7 @@ export const api = {
     message: string,
     freshSession = false,
     attachments?: DuetAttachment[],
+    quotes?: DuetQuote[],
   ) =>
     req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/send`, {
       method: "POST",
@@ -352,6 +355,7 @@ export const api = {
         message,
         freshSession,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        ...(quotes?.length ? { quotes } : {}),
       }),
     }),
 

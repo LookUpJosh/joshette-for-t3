@@ -102,31 +102,3 @@ export function pickerPlace(
     left: clamp(mine ? anchor.right - size.width : anchor.left, 8, Math.max(8, room.width - size.width - 8)),
   };
 }
-
-const HOLD_MS = 400;
-const SLOP = 10;
-
-interface Press { pointerType: string; isPrimary: boolean; clientX: number; clientY: number }
-
-/**
- * Tells a press and hold from a tap, a scroll and a swipe. Only touch and pen count: a mouse selects
- * text by holding, and has the React button.
- */
-export class HoldDetector {
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private at = { x: 0, y: 0 };
-
-  down(p: Press, held: () => void): void {
-    this.cancel();
-    if (p.pointerType === "mouse" || !p.isPrimary) return;
-    this.at = { x: p.clientX, y: p.clientY };
-    this.timer = setTimeout(() => { this.timer = undefined; held(); }, HOLD_MS);
-  }
-  move(p: Press): void {
-    if (Math.hypot(p.clientX - this.at.x, p.clientY - this.at.y) > SLOP) this.cancel();
-  }
-  cancel(): void {
-    clearTimeout(this.timer);
-    this.timer = undefined;
-  }
-}

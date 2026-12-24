@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isInternalSessionEvent } from "./duet/internalThreads.js";
+import { quoteHint } from "./duet/quotes.js";
 import { MessageHistory, searchMessages } from "./store/history.js";
 import type { DuetChannel, DuetMessage, MakeArtifact } from "./types.js";
 
@@ -42,7 +43,7 @@ function main(): string {
     const target = byId.get(asked);
     if (!target) return "No message with that id.";
     const same = all.filter((m) => m.channelId === target.channelId), at = same.indexOf(target);
-    return same.slice(Math.max(0, at - 3), at + 4).map((m) => line(m, m.content.replace(/\s+/g, " ").slice(0, 900))).join("\n");
+    return same.slice(Math.max(0, at - 3), at + 4).map((m) => line(m, quoteHint(m) + m.content.replace(/\s+/g, " ").slice(0, 900))).join("\n");
   }
   const hits = searchMessages(all, asked);
   return hits.length ? hits.map((h) => line(h.message, h.excerpt)).join("\n")

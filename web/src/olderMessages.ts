@@ -74,8 +74,8 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
   const filling = rows < live.length;
   const messages = useMemo(() => (filling ? live.slice(-rows) : mergeMessages(older, live)), [older, live, filling, rows]);
 
-  const state = useRef({ channelId, first: "", more, any: false, full: false });
-  state.current = { channelId, first: older[0]?.id ?? "", more, any: older.length > 0, full: live.length >= FULL };
+  const state = useRef({ channelId, first: "", more, any: false, full: false, messages });
+  state.current = { channelId, first: older[0]?.id ?? "", more, any: older.length > 0, full: live.length >= FULL, messages };
   const busy = useRef(false), scrolledAt = useRef(0), letGo = useRef(0);
 
   /** Change what is above without moving what is on screen. */
@@ -130,6 +130,20 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     if (!filling && !followingRef.current && (listRef.current?.scrollTop ?? Infinity) < AHEAD_PX) void load();
   }, [filling, followingRef, listRef, load]);
 
+  /** Whether this message is in the list, after fetching back to when it was sent if need be. */
+  const find = useCallback(async (id: string, sentAt?: string): Promise<boolean> => {
+    const { channelId: open } = state.current;
+    for (;;) {
+      while (busy.current) await new Promise((r) => setTimeout(r, 40));
+      const { channelId: now, messages: list, first } = state.current;
+      if (now !== open) return false;
+      if (list.some((m) => m.id === id)) return true;
+      if (!sentAt || !list.length || list[0].createdAt <= sentAt) return false;
+      await load();
+      if (state.current.first === first) return false;
+    }
+  }, [load]);
+
   const onScroll = useCallback(() => {
     scrolledAt.current = Date.now();
     const list = listRef.current;
@@ -149,7 +163,7 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
   const replace = useCallback((m: DuetMessage) => setOlder((o) => (o.some((x) => x.id === m.id) ? o.map((x) => (x.id === m.id ? m : x)) : o)), []);
 
   return {
-    messages, onScroll, replace,
+    messages, onScroll, replace, find,
     olderIds: useMemo(() => new Set(older.map((m) => m.id)), [older]),
     top: live.length < FULL ? null : failed ? "failed" as const : more ? "more" as const : "start" as const,
     retry: () => { setFailed(false); void load(); },

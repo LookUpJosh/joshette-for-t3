@@ -12,7 +12,7 @@ import { createApiRouter } from "../server/src/routes/api.ts";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
 import { formAnswer, normalizeEmoji, readQuestion } from "../server/src/duet/reactions.ts";
-import { HoldDetector, MORE, QUICK, ReactionSaver, badges, emojiName, pickerPlace } from "../web/src/reactions.ts";
+import { MORE, QUICK, ReactionSaver, badges, emojiName, pickerPlace } from "../web/src/reactions.ts";
 import { ReactButton, ReactionBadges, ReactionStatus } from "../web/src/components/Reactions.tsx";
 
 const HEART = "❤️", UP = "👍", DOWN = "👎";
@@ -390,21 +390,6 @@ test("a reaction shows at once and comes back off when saving fails", async () =
   assert.deepEqual(mine(), [UP]);
 });
 
-test("a hold is told apart from a tap, a scroll, a mouse and a second finger", async () => {
-  const hold = new HoldDetector();
-  let held = 0;
-  const press = (extra = {}) => hold.down({ pointerType: "touch", isPrimary: true, clientX: 50, clientY: 50, ...extra }, () => held++);
-  press(); await wait(150); hold.cancel();
-  press(); hold.move({ clientX: 50, clientY: 70 });
-  await wait(450);
-  press({ pointerType: "mouse" }); await wait(450);
-  press({ isPrimary: false }); await wait(450);
-  assert.equal(held, 0);
-  press(); hold.move({ clientX: 54, clientY: 53 });
-  await wait(450);
-  assert.equal(held, 1);
-});
-
 test("the picker stays between the controls, wherever the message is", () => {
   const size = { width: 336, height: 110 }, room = { top: 130, bottom: 640, width: 375 };
   for (const mine of [true, false]) for (const top of [-900, 0, 140, 300, 700, 2000]) for (const left of [16, 200]) {
@@ -418,7 +403,7 @@ test("the picker stays between the controls, wherever the message is", () => {
   assert.ok(tight.top >= 8 && tight.top + 330 <= 380);
 });
 
-test("screen readers hear who reacted with what, and there is a button that needs no hold", () => {
+test("screen readers hear who reacted with what, and the React button has a name", () => {
   const html = el => renderToStaticMarkup(el);
   const at = "x", h = React.createElement;
   const row = html(h(ReactionBadges, { mine: false, onToggle() {}, reactions: [{ emoji: HEART, by: "user", at }, { emoji: HEART, by: "zeus", at }, { emoji: UP, by: "zeus", at }] }));
@@ -426,7 +411,7 @@ test("screen readers hear who reacted with what, and there is a button that need
   assert.match(row, /aria-label="Zeus reacted with a thumbs up\. Add yours"/);
   assert.match(row, />2</);
   assert.equal(html(h(ReactionBadges, { mine: false, onToggle() {}, reactions: [] })), "");
-  assert.match(html(h(ReactButton, { shown: false, onOpen() {} })), /aria-label="React to this message"/);
+  assert.match(html(h(ReactButton, { onOpen() {} })), /aria-label="React to this message"/);
   const status = state => html(h(ReactionStatus, { mine: false, onUndo() {}, answer: { id: "a", answer: "Yes", emoji: UP, to: "zeus", state } }));
   assert.match(status("waiting"), /role="status".*Answering Yes.*aria-label="Undo, do not answer Yes".*Undo/s);
   assert.match(status("sent"), /You answered Yes/);

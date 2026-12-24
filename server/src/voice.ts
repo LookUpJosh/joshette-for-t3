@@ -66,11 +66,16 @@ export function prepareTextForSpeech(raw: string): string {
   // Replace fenced code blocks with a brief natural cue
   text = text.replace(/```[\s\S]*?```/g, " I included the code in the chat. ");
 
-  // Convert markdown links [label](url) -> label
-  text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+  // Images and links: keep the label only. The url may hold balanced parentheses or a title.
+  text = text.replace(/!\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*(?:\s+"[^"]*")?\)/g, "$1");
+  text = text.replace(/\[([^\]]*)\]\(\s*(?:<[^>]*>|(?:[^()\s]|\([^()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g, "$1");
+  text = text.replace(/<((?:[a-z][a-z0-9+.-]*:\/\/|mailto:)[^>\s]*)>/gi, "");
 
-  // Strip bare URLs
-  text = text.replace(/https?:\/\/\S+/gi, "");
+  // Strip bare URLs of any scheme (https, t3://, file://, ...), and the tail of a link cut in half by a chunk split
+  text = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s)\]>]*\)?/gi, "");
+  text = text.replace(/\]\([^)\s]*\)?/g, "");
+  text = text.replace(/\bwww\.[^\s)\]>]+/gi, "");
+  text = text.replace(/<\/?[a-z][^>]*>/gi, " ");
 
   // Shorten Windows / POSIX absolute file paths to just the filename
   text = text.replace(/[A-Za-z]:\\(?:[^\s\\]+\\)+([^\s\\]+)/g, "$1");
@@ -91,6 +96,7 @@ export function prepareTextForSpeech(raw: string): string {
   text = text.replace(/\*([^*]+)\*/g, "$1");
   text = text.replace(/(^|\s)_([^_]+)_(\s|$)/g, "$1$2$3");
   text = text.replace(/~~([^~]+)~~/g, "$1");
+  text = text.replace(/[\[\]{}<>]/g, " ").replace(/\\([*_`#\[\]()])/g, "$1");
 
   // Remove most decorative emojis so TTS doesn't pause awkwardly
   text = text.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "");
@@ -102,7 +108,9 @@ export function prepareTextForSpeech(raw: string): string {
   text = text.replace(/\.{2,}/g, ".");
   text = text.replace(/\.\s*\./g, ".");
 
-  return text.slice(0, 2400).trim();
+  text = text.slice(0, 2400).trim();
+  // Punctuation alone makes the voice return empty audio, which used to fail the whole reply.
+  return /[\p{L}\p{N}]/u.test(text) ? text : "";
 }
 
 /** Two in the second chunk: three can take longer to voice than the short opening sentence lasts. */

@@ -8,9 +8,9 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Last task:** 19.0, the real fix for the blur over the top icons. It only works in an icon added since 19.0. Before that 18.9, four reports from the iPhone. Simulated only so far. Next: the user adds the second icon and reports back. Keep everything under "Must not regress".
 
-**Git:** HEAD is `b28e283` (17.11) on `main`, 3 commits ahead of `origin/main` (`d9da1cc`), not pushed. The repo is public. **17.12 to 17.14 and 18.0 to 19.0 are not committed**; the user has not approved committing them. Never reset, stash or check out over the working tree: it is the only current copy of the source. `.duet-data/backups/2026-12-23-pre-v18/` holds the source as of 17.14.
+**Git:** 17.12 to 19.0 are committed as `1f44b1a`. Nothing is pushed; the repo is public. Chat features are on branch `zeus/chat-features` (see "New on branch"). `.duet-data/backups/2026-12-23-pre-v18/` holds the source as of 17.14.
 
-| Uncommitted work | Files |
+| Version (all in 1f44b1a) | Files |
 |---|---|
 | 17.12 reactions | `server/src/duet/{reactions,service,contextBuilder}.ts`, `server/src/{types,routes/api,store/db}.ts`, `web/src/{App.tsx,api.ts,reactions.ts,index.css}`, `web/src/components/{Reactions,AssistantBubble,FeedView}.tsx`, `VoiceModeOverlay.tsx` (small part), `scripts/reactions.test.mjs`, `scripts/turn-outcome.test.mjs` |
 | 17.13 audio release | `web/src/{voiceAudio,audioRest}.ts`, `App.tsx`, `FeedView.tsx`, `VoiceModeOverlay.tsx`, `SpeakerTest.tsx`, `scripts/audio-release.test.mjs`; `barge-in`, `buttery`, `echo-model` and `speaker-warmup` tests only gained `player.inCall = true` |
@@ -33,6 +33,23 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Never commit names, personal paths, host names, secrets, `.duet-data/`, the chime file or the user's screenshots.
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
+
+## New on branch `zeus/chat-features` (simulated only; not confirmed on the iPhone)
+
+Two commits on top of `1f44b1a` (which holds 17.12 to 19.0). Neither is merged, pushed or deployed. Neither changes `VOICE_VERSION`.
+
+**The wavy "New" line** (`web/src/newLine.ts`, `components/NewLine.tsx`, `FeedView.tsx`, `scripts/new-line.test.mjs`)
+- The server keeps `lastReadMessageId` on each channel (`setLastRead` in `db.ts`, `markRead` in `service.ts`, body `{messageId}` on `POST /channels/:id/read`). It only moves forward and every device gets the snapshot.
+- When a chat opens (or the app returns after 60 s away), `useNewLine` puts the line before the first message from Zeus after that position and freezes it. It clears when a message from the user that was not there at opening appears. No saved position, or nothing newer from Zeus, means no line.
+- With more than one screen after the line the chat scrolls so the line sits just under the top controls (and re-aligns for 2.5 s while pictures load above it); otherwise it opens at the end as before. Reading is saved from what was on screen, after 600 ms, never while the app is hidden.
+- Screen readers get "New messages" (hidden text); the waves and the visible word are `aria-hidden`.
+
+**Documents** (`server/src/duet/documents.ts`, `web/src/components/DocumentSheet.tsx`, `DocMarkdown.tsx`, `docSheet.css`, `web/src/docPlace.ts`, `scripts/documents.test.mjs`, `scripts/document-sheet.test.mjs`)
+- A document card opens a full-height sheet over the chat (the Make screen is still there from the sidebar). Close, history, edit and restore are in the sheet; no comments, sharing or tabs.
+- `MakeArtifact.versions` keeps up to 30 earlier versions (3 million characters at most), written on disk only. The snapshot carries `versionCount`; `GET /artifacts/:id/versions` lists them and `POST /artifacts/:id/restore` puts one back (what it replaced is kept too). The user's own saves within 2 minutes count as one; Zeus's never do. Old documents have no `versions` and load as before.
+- A `duet-artifact` block with `"id"` updates that document in place (an unknown id makes a new one). Zeus sees the ids of its 12 newest documents in its context and reads the current text with `lookup.js doc <id>` (`docs` lists them). That needs T3 on this computer, like the history search; otherwise it is told to ask the user to paste the text.
+- An open sheet follows changes and keeps the line being read (`useKeepPlace`). Raw HTML in Markdown is shown as text. `html` documents stay in a sandboxed frame, `dashboard` renders as Markdown, as in Make.
+- `MakeView` still keeps its own draft and saves it on blur: with a document open there while Zeus changes it, a stale draft can replace Zeus's text (the version is kept, so it can be restored).
 
 ## New in 18.0 to 19.0 (simulated only; not confirmed on the iPhone)
 

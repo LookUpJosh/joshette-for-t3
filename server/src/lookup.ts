@@ -1,18 +1,34 @@
 /**
  * Zeus runs this from its T3 threads to find older messages: node lookup.js "<data folder>" search "words"
- * or: node lookup.js "<data folder>" around <message id>. Reads only, and prints little, to keep the model's context small.
+ * or: node lookup.js "<data folder>" around <message id>. Also: doc <document id> prints a document's current text and docs
+ * lists them. Reads only, and prints little, to keep the model's context small.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { isInternalSessionEvent } from "./duet/internalThreads.js";
 import { MessageHistory, searchMessages } from "./store/history.js";
-import type { DuetChannel, DuetMessage } from "./types.js";
+import type { DuetChannel, DuetMessage, MakeArtifact } from "./types.js";
 
 const [dataDir, command, ...rest] = process.argv.slice(2), asked = rest.join(" ").trim();
+/** A document longer than this is cut. Zeus must not send a cut one back as the whole. */
+const DOC_CHARS = 60_000;
 
 function main(): string {
-  if (!dataDir || !asked || !["search", "around"].includes(command)) return 'Use: search "two or three key words", or: around <message id>';
-  const state = JSON.parse(fs.readFileSync(path.join(dataDir, "state.json"), "utf8")) as { channels: DuetChannel[]; messagesByChannel: Record<string, DuetMessage[]> };
+  if (!dataDir || !["search", "around", "doc", "docs"].includes(command) || (command !== "docs" && !asked)) {
+    return 'Use: search "two or three key words", or: around <message id>, or: doc <document id>, or: docs';
+  }
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, "state.json"), "utf8")) as { channels: DuetChannel[]; messagesByChannel: Record<string, DuetMessage[]>; artifacts?: MakeArtifact[] };
+  if (command === "docs") {
+    const all = [...(state.artifacts ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return all.length ? all.map((a) => `"${a.title}" (id: ${a.id}, ${a.type}, ${a.content.length} characters, updated ${a.updatedAt})`).join("\n") : "No documents yet.";
+  }
+  if (command === "doc") {
+    const art = state.artifacts?.find((a) => a.id === asked);
+    if (!art) return "No document with that id. Run docs for the list.";
+    const cut = art.content.length > DOC_CHARS;
+    return [`"${art.title}" (id: ${art.id}, ${art.type}, updated ${art.updatedAt})`, "---", art.content.slice(0, DOC_CHARS),
+      ...(cut ? [`--- CUT: ${art.content.length - DOC_CHARS} more characters. Do not send this document back whole; ask the user which part to change.`] : [])].join("\n");
+  }
   const history = new MessageHistory(dataDir), byId = new Map<string, DuetMessage>();
   for (const id of new Set([...history.channels(), ...Object.keys(state.messagesByChannel)])) {
     for (const m of [...history.all(id), ...(state.messagesByChannel[id] ?? [])]) if (!m.streaming && !isInternalSessionEvent(m)) byId.set(m.id, m);

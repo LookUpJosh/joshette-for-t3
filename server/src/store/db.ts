@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_VOICE_ID, resolveVoiceId } from "../voice.js";
 import { loadReactions, withReaction } from "../duet/reactions.js";
+import { recordVersion, restoreVersion } from "../duet/documents.js";
 import type {
   DuetAttachment,
   DuetCard,
@@ -604,10 +605,21 @@ export class DuetStore {
     return artifact;
   }
 
-  updateArtifact(id: string, patch: Partial<MakeArtifact>): MakeArtifact | null {
+  /** A change to the text, title or summary keeps the version it replaces. `by` says who made it. */
+  updateArtifact(id: string, patch: Partial<MakeArtifact>, by: "zeus" | "user" = "user"): MakeArtifact | null {
     const art = this.state.artifacts.find((a) => a.id === id);
     if (!art) return null;
-    Object.assign(art, patch, { updatedAt: nowIso() });
+    const now = nowIso();
+    recordVersion(art, patch, by, now, uid("ver"));
+    Object.assign(art, patch, { updatedAt: now });
+    this.scheduleSave();
+    return art;
+  }
+
+  /** Puts an earlier version of a document back. */
+  restoreArtifact(id: string, versionId: string): MakeArtifact | null {
+    const art = this.state.artifacts.find((a) => a.id === id);
+    if (!art || !restoreVersion(art, versionId, nowIso(), uid("ver"))) return null;
     this.scheduleSave();
     return art;
   }

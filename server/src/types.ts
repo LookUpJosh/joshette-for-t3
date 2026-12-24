@@ -294,6 +294,18 @@ export interface DuetMessage {
 
 export type MakeArtifactType = "brief" | "doc" | "dashboard" | "plan" | "digest" | "html";
 
+/** What a document looked like just before an edit replaced it. */
+export interface MakeArtifactVersion {
+  id: string;
+  title: string;
+  content: string;
+  summary?: string;
+  /** When it was replaced. */
+  at: string;
+  /** Who replaced it: Zeus, the user by hand, or a restore of an older version. */
+  by: "zeus" | "user" | "restore";
+}
+
 export interface MakeArtifact {
   id: string;
   title: string;
@@ -304,6 +316,9 @@ export interface MakeArtifact {
   pinnedToSidebar: boolean;
   createdAt: string;
   updatedAt: string;
+  /** Earlier versions, newest first. Kept on disk only; the snapshot carries `versionCount` instead. */
+  versions?: MakeArtifactVersion[];
+  versionCount?: number;
 }
 
 export interface StandingRule {

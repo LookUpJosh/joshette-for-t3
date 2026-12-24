@@ -9,6 +9,7 @@ import { api, ApiAuthError, type ToastNotice } from "./api";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
 import { type CallAttachments, FeedView } from "./components/FeedView";
+import { DocumentSheet } from "./components/DocumentSheet";
 import { GlassNav } from "./components/GlassNav";
 import { MakeView } from "./components/MakeView";
 import {
@@ -62,6 +63,7 @@ export const App: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightArtifactId, setRightArtifactId] = useState<string | null>(null);
+  const [documentId, setDocumentId] = useState<string | null>(null);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const voiceOpenRef = useRef(false);
@@ -372,10 +374,8 @@ export const App: React.FC = () => {
     [snapshot?.channels],
   );
 
-  const handleOpenArtifact = useCallback((artifactId: string) => {
-    setRightArtifactId(artifactId);
-    setActiveNav({ kind: "make", artifactId });
-  }, []);
+  /** A document card in the chat opens the document over the chat, which stays where it was. */
+  const handleOpenArtifact = useCallback((artifactId: string) => setDocumentId(artifactId), []);
 
   const handlePinArtifact = useCallback(
     async (artifactId: string) => {
@@ -1009,6 +1009,21 @@ export const App: React.FC = () => {
           }}
           onPinArtifact={(id) => void handlePinArtifact(id)}
           onOpenRulesSettings={() => setSettingsTab("rules")}
+        />
+      )}
+
+      {documentId && (
+        <DocumentSheet
+          artifact={snapshot.artifacts.find((a) => a.id === documentId)}
+          onClose={() => setDocumentId(null)}
+          onSave={async (id, patch) => {
+            const res = await api.updateArtifact(id, patch);
+            setSnapshot(res.snapshot);
+          }}
+          onRestore={async (id, versionId) => {
+            const res = await api.restoreArtifact(id, versionId);
+            setSnapshot(res.snapshot);
+          }}
         />
       )}
 

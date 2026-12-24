@@ -17,6 +17,7 @@ import {
 } from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
 import type { DuetAttachment, DuetSettings, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
+import { withoutVersions } from "../duet/documents.js";
 import { COMPARE_LABELS, VoiceCompare } from "../voiceCompare.js";
 import { DEFAULT_VOICE_ID, getVoiceConfig, resolveVoiceId, synthesizeSpeech, transcribeAudio, warmVoiceTts } from "../voice.js";
 
@@ -702,7 +703,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
           type: safeType,
           prompt: generatePrompt.trim().slice(0, 4000),
         });
-        res.json({ artifact, snapshot: duet.getSnapshot() });
+        res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
         return;
       }
       const artifact = duet.store.createArtifact({
@@ -712,7 +713,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         summary: typeof summary === "string" ? summary.slice(0, 1000) : "",
         pinnedToSidebar: Boolean(pinnedToSidebar),
       });
-      res.json({ artifact, snapshot: duet.getSnapshot() });
+      res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
     }),
   );
 
@@ -721,6 +722,23 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     wrap(async (req, res) => {
       const artifact = duet.store.updateArtifact(String(req.params.id), pickArtifactPatch(req.body));
       if (!artifact) throw new Error("Artifact not found");
+      res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
+    }),
+  );
+
+  router.get(
+    "/artifacts/:id/versions",
+    wrap(async (req, res) => {
+      res.json({ versions: duet.documentVersions(String(req.params.id)) });
+    }),
+  );
+
+  router.post(
+    "/artifacts/:id/restore",
+    wrap(async (req, res) => {
+      const { versionId } = (req.body ?? {}) as { versionId?: unknown };
+      if (typeof versionId !== "string" || !versionId) throw new Error("Which version?");
+      const artifact = duet.restoreDocument(String(req.params.id), versionId);
       res.json({ artifact, snapshot: duet.getSnapshot() });
     }),
   );

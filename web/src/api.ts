@@ -38,6 +38,15 @@ export class ApiAuthError extends Error {
   }
 }
 
+export interface DocumentVersionRow {
+  id: string;
+  title: string;
+  at: string;
+  by: "zeus" | "user" | "restore";
+  chars: number;
+  preview: string;
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: "same-origin",
@@ -222,6 +231,14 @@ export const api = {
       `/api/artifacts/${encodeURIComponent(id)}`,
       { method: "PATCH", body: JSON.stringify(patch) },
     ),
+  /** Earlier versions of a document, newest first: when, by whom, and a few words of each. */
+  artifactVersions: (id: string) =>
+    req<{ versions: DocumentVersionRow[] }>(`/api/artifacts/${encodeURIComponent(id)}/versions`),
+  restoreArtifact: (id: string, versionId: string) =>
+    req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>(`/api/artifacts/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ versionId }),
+    }),
   deleteArtifact: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "DELETE" }),
 

@@ -27,6 +27,8 @@ export interface BuildEnvelopeInput {
   excludeMessageIds?: Set<string>;
   /** Runs a search through every message ever kept. */
   lookup?: string;
+  /** One line for each document Zeus made, newest first (see documentLines). */
+  documents?: string[];
   coordThreadId?: string | null;
   voiceCoordThreadId?: string | null;
   /** Current timeline item count / latestPosition on the T3 thread (helps detect huge pre-existing threads after restart). */
@@ -55,6 +57,7 @@ interface CoordinatorSessionState {
   lastMemoriesSig: string;
   lastRulesSig: string;
   lastLoopsSig: string;
+  lastDocsSig: string;
   /** Last message ID already bridged into this thread per channel. */
   lastSeenMsgIdByChannel: Map<string, string>;
   /** Message IDs directly authored/handled by this coordinator thread so we never echo them back. */
@@ -160,7 +163,19 @@ export function channelItems(channelId: string, memories: DuetMemoryItem[], loop
   };
 }
 
-const lookupNote = (command: string) => `You only see recent messages here, but older ones are kept too. When the user brings up something that isn't in this context, search before saying you don't know: run ${command} search "two or three key words". To read what was said around a result, run ${command} around <message id>. Don't do it for anything else.`;
+const lookupNote = (command: string) => `You only see recent messages here, but older ones are kept too. When the user brings up something that isn't in this context, search before saying you don't know: run ${command} search "two or three key words". To read what was said around a result, run ${command} around <message id>. Use it only for that and for reading documents.`;
+
+/** How Zeus changes a document it made, instead of making a copy. */
+export const documentNote = (command?: string) =>
+  `To change a document you already made, send the whole new text again in a duet-artifact block with its "id" in the first line ({"id":"art_...","title":"..."}). The same document is updated and the old text is kept as an earlier version. Never make a second copy. Leave out the text after --- to change only the title or summary.${command
+    ? ` The user may have edited a document since, so read its current text first: run ${command} doc <id> (or ${command} docs for the list).`
+    : " If you cannot see a document's current text, ask the user to paste it rather than guessing."}`;
+
+/** The documents Zeus lists in its context: newest first, with the id it needs to update one. */
+export function documentLines(artifacts: Array<{ id: string; title: string; type: string; updatedAt: string; versions?: unknown[] }>, max = 12): string[] {
+  return [...artifacts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, max)
+    .map((a) => `- "${a.title.slice(0, 80)}" (id: ${a.id}, ${a.type}, updated ${a.updatedAt.slice(0, 16).replace("T", " ")} UTC${a.versions?.length ? `, ${a.versions.length} earlier versions` : ""})`);
+}
 
 const REACTION_NOTE = "The user reacted to these messages. Take it as feedback, the way a friend's reaction is: most need no reply, so mention one only if it changes what you should do.";
 
@@ -184,6 +199,7 @@ export class CoordinatorContextManager {
         lastMemoriesSig: "",
         lastRulesSig: "",
         lastLoopsSig: "",
+        lastDocsSig: "",
         lastSeenMsgIdByChannel: new Map(),
         handledMessageIds: new Set(),
       };
@@ -260,6 +276,8 @@ export class CoordinatorContextManager {
 
     const loopLines = formatOpenLoopLines(input.loops, isVoice ? 6 : 12, input.channel.id === "everything" ? undefined : input.channel.id);
     const loopsSig = loopLines.join("\n");
+    // Voice replies are short and spoken; documents are for the chat.
+    const docsSig = isVoice ? "" : (input.documents ?? []).join("\n");
 
     const eligibleMsgs = input.channelMessages.filter(
       (m) =>
@@ -338,6 +356,11 @@ export class CoordinatorContextManager {
         deltaItemsCount += Math.max(1, loopLines.length);
       }
 
+      if (docsSig && docsSig !== s.lastDocsSig) {
+        deltaSections.push(`Documents (changed since you last looked):\n${docsSig}`);
+        deltaItemsCount += input.documents!.length;
+      }
+
       // 5. Cross-mode or proactive messages that arrived since this thread's last turn
       const lastSeenId = s.lastSeenMsgIdByChannel.get(input.channel.id);
       let unseen: DuetMessage[] = [];
@@ -393,6 +416,7 @@ export class CoordinatorContextManager {
     s.lastMemoriesSig = memoriesSig;
     s.lastRulesSig = rulesSig;
     s.lastLoopsSig = loopsSig;
+    s.lastDocsSig = docsSig;
     const latestEligible = eligibleMsgs[eligibleMsgs.length - 1];
     if (latestEligible) {
       s.lastSeenMsgIdByChannel.set(input.channel.id, latestEligible.id);
@@ -438,6 +462,7 @@ export class CoordinatorContextManager {
       `Recent T3 Sessions (${otherCount} total):`,
       threadMap.size > 0 ? [...threadMap.values()].join("\n") : "- (none)",
       loopLines.length > 0 ? `\nOpen Loops & Commitments (${loopLines.length}):\n${loopLines.join("\n")}` : "",
+      input.documents?.length ? `\nDocuments you made (newest first):\n${input.documents.join("\n")}` : "",
       memoryLines.length > 0 ? `\nMemory:\n${memoryLines.join("\n")}` : "",
       ruleLines.length > 0 ? `\nStanding Rules:\n${ruleLines.join("\n")}` : "",
       ``,
@@ -458,6 +483,7 @@ export class CoordinatorContextManager {
       "---",
       "<markdown or standalone HTML>",
       "```",
+      `- ${documentNote(input.lookup)}`,
       `- For durable preferences/facts, optionally emit:`,
       "```duet-memory",
       '{"category":"preference|project|workflow|fact","content":"Concise memory"}',

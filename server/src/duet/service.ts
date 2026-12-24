@@ -40,7 +40,8 @@ import type {
   T3TimelineItem,
   T3Wait,
 } from "../types.js";
-import { channelItems, CoordinatorContextManager } from "./contextBuilder.js";
+import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
+import { versionList, withoutVersions } from "./documents.js";
 
 const TERMINAL_STATUSES = new Set(["idle", "completed", "failed", "cancelled", "interrupted", "error"]);
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
@@ -325,6 +326,21 @@ export class DuetService {
       }
       await this.reconnectLocal(err).catch(() => {});
     }
+  }
+
+  /** Earlier versions of a document, newest first, without their full texts. */
+  documentVersions(id: string) {
+    const art = this.store.getState().artifacts.find((a) => a.id === id);
+    if (!art) throw new Error("Document not found");
+    return versionList(art);
+  }
+
+  /** Puts an earlier version of a document back and tells every device. */
+  restoreDocument(id: string, versionId: string): MakeArtifact {
+    const art = this.store.restoreArtifact(id, versionId);
+    if (!art) throw new Error("That version is no longer kept");
+    this.emitSnapshot();
+    return withoutVersions(art);
   }
 
   /** The user has seen up to this message. Other devices hear of it at once. */
@@ -1889,6 +1905,7 @@ export class DuetService {
         threads: this.threads.filter(t => !isInternalThreadTitle(t.title) || t.hasPendingRequest),
         ...channelItems(channelId, state.memories, state.loops, state.channels),
         lookup: this.lookupCommand(),
+        documents: documentLines(state.artifacts),
         rules: state.rules,
         channelMessages: (state.messagesByChannel[channelId] ?? []).filter(m => !isInternalSessionEvent(m) && m.deliveryStatus !== "waiting"),
         excludeMessageIds: excludeIds,
@@ -2454,24 +2471,34 @@ export class DuetService {
         const metaRaw = sepIdx >= 0 ? inner.slice(0, sepIdx).trim() : inner.trim();
         const bodyRaw = sepIdx >= 0 ? inner.slice(sepIdx + 4).replace(/^\r?\n/, "").trim() : "";
         const meta = JSON.parse(metaRaw) as {
+          id?: string;
           title?: string;
           type?: MakeArtifactType;
           summary?: string;
         };
-        const artifact = this.store.createArtifact({
-          title: meta.title || "Untitled Artifact",
-          type: meta.type || "doc",
-          summary: meta.summary || "",
-          content: bodyRaw || meta.summary || "",
-          channelId,
-          pinnedToSidebar: false,
-        });
+        // An id names a document Zeus made before: it is changed in place, never copied.
+        const existing = typeof meta.id === "string" ? this.store.getState().artifacts.find((a) => a.id === meta.id) : undefined;
+        const artifact = existing
+          ? this.store.updateArtifact(existing.id, {
+            ...(typeof meta.title === "string" && meta.title.trim() ? { title: meta.title.trim().slice(0, 200) } : {}),
+            ...(typeof meta.summary === "string" ? { summary: meta.summary.slice(0, 1000) } : {}),
+            // Without a new text, only the title and summary change.
+            ...(bodyRaw ? { content: bodyRaw.slice(0, 500_000) } : {}),
+          }, "zeus")!
+          : this.store.createArtifact({
+            title: meta.title || "Untitled Artifact",
+            type: meta.type || "doc",
+            summary: meta.summary || "",
+            content: bodyRaw || meta.summary || "",
+            channelId,
+            pinnedToSidebar: false,
+          });
         cards.push({
           id: uid("card"),
           kind: "artifact_created",
           title: artifact.title,
-          subtitle: `Make · ${artifact.type}`,
-          body: artifact.summary || "Living artifact created in Make.",
+          subtitle: `${existing ? "Updated" : "Make"} · ${artifact.type}`,
+          body: artifact.summary || (existing ? "Document updated." : "Living artifact created in Make."),
           status: "info",
           artifactId: artifact.id,
           createdAt: new Date().toISOString(),
@@ -3393,7 +3420,7 @@ export class DuetService {
           msgs.some(isInternalSessionEvent) ? msgs.filter((m) => !isInternalSessionEvent(m)) : msgs,
         ]),
       ),
-      artifacts: state.artifacts,
+      artifacts: state.artifacts.map(withoutVersions),
       rules: state.rules,
       memories: state.memories,
       loops: state.loops,

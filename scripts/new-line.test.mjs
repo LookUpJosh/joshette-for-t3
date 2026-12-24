@@ -186,6 +186,12 @@ test("the line opens near the top with a lot to read, at the end with a little, 
     ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id === id) resolve(m.result); });
     ws.send(JSON.stringify({ id, method, params }));
   });
+  // The page is big; wait for it to finish loading, more so when many browsers run at once.
+  for (let i = 0; i < 150; i++) {
+    const { result: loaded } = await call(100 + i, "Runtime.evaluate", { expression: "typeof run", returnByValue: true });
+    if (loaded.value === "function") break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
   const { result, exceptionDetails } = await call(2, "Runtime.evaluate", { expression: "run()", awaitPromise: true, returnByValue: true });
   assert.ok(!exceptionDetails, JSON.stringify(exceptionDetails?.exception?.description ?? exceptionDetails));
   const r = result.value;

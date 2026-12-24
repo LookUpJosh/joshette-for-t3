@@ -77,14 +77,14 @@ test("interrupted, unexplained and empty turns never read as success", async t =
   }
 });
 
-test("giving up after five minutes says the turn may still be running", async t => {
+test("after five minutes the chat says the reply will still come", async t => {
   const real = Date.now;
   let skew = 0;
   Date.now = () => real() + skew;
   t.after(() => { Date.now = real; });
   const m = await chief(t, { status: "running", keepError: false, onRead: () => { skew += 200_000; } }).ask();
   assert.equal(m.failed, true);
-  assert.match(m.content, /stopped waiting after 5 minutes.*may still be running/);
+  assert.match(m.content, /still working on this.*longer than 5 minutes.*will appear here when it is done/);
 });
 
 test("text, card-only, reaction-only and saved-only replies still succeed", async t => {

@@ -417,6 +417,7 @@ export class T3McpClient {
       pageLimit?: number;
       maxPages?: number;
       maxCharsPerItem?: number;
+      runLimit?: number;
       environmentId?: string;
     } = {},
   ): Promise<{
@@ -440,6 +441,7 @@ export class T3McpClient {
         limit: pageLimit,
         afterPosition: cursor,
         maxCharsPerItem: opts.maxCharsPerItem ?? 20_000,
+        ...(opts.runLimit ? { runLimit: opts.runLimit } : {}),
         environmentId: opts.environmentId,
       });
 

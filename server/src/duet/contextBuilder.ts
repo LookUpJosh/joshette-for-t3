@@ -216,6 +216,11 @@ export class CoordinatorContextManager {
     return this.sessions.get(coordId)?.turnsInSession ?? 0;
   }
 
+  /** A reply that came in outside a turn. The thread wrote it, so it is not told of it, but still hears of what came before. */
+  markOwnReply(coordId: string, messageId: string): void {
+    this.sessions.get(coordId)?.handledMessageIds.add(messageId);
+  }
+
   /** Record message IDs produced/consumed by this coordinator turn so they aren't echoed back on turn N+1. */
   markTurnMessagesHandled(coordId: string, channelId: string, messageIds: string[]): void {
     const s = this.sessions.get(coordId);

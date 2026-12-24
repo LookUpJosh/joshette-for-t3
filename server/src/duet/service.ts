@@ -45,9 +45,12 @@ import type {
   T3TimelineItem,
   T3Wait,
 } from "../types.js";
+import { DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedInBackground, type ReplyLedger, type ReplyPart, type ReplyTurn } from "./replies.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { versionList, withoutVersions } from "./documents.js";
 
+/** T3 takes no place below 0. Without one it reads from the start. */
+const after = (position: number) => position < 0 ? undefined : position;
 const TERMINAL_STATUSES = new Set(["idle", "completed", "failed", "cancelled", "interrupted", "error"]);
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
 
@@ -120,6 +123,17 @@ export class DuetService {
   /** Sessions a call gave work to, whose end is said in the call. */
   private callWork = new Set<string>();
   private chatTurn = 0;
+  /** Turns still being followed as they run. Everything else that finishes is picked up by collectReplies. */
+  private liveTurns = new Set<ReplyTurn>();
+  private collecting: Promise<void> | null = null;
+  /** Threads with nothing new since this state of theirs. */
+  private repliesSeen = new Map<string, string>();
+  /** Who waits for a reply that takes longer than a turn is followed, by message. */
+  private lateWaiters = new Map<string, () => void>();
+  /** How long one turn is followed. Replaceable in tests. */
+  maxTurnMs = 5 * 60_000;
+  /** How long a message may take to show up in T3. Replaceable in tests. */
+  arrivalMs = 60_000;
   private lastReconnectAtMs = 0;
   /** Replaceable in tests, which must not find the real T3. */
   discoverLocal = discoverLocalT3Server;
@@ -188,7 +202,8 @@ export class DuetService {
       await this.tryAutoConnectLocal();
     }
 
-    // Left over from before a restart.
+    // Left over from before a restart: replies that finished meanwhile, then what the user wrote.
+    await this.collectReplies();
     this.sendWaiting();
     this.startWatchLoop();
   }
@@ -346,6 +361,7 @@ export class DuetService {
     if (!this.client) return;
     try {
       await this.syncFromT3(false);
+      await this.collectReplies();
       this.sendWaiting();
       if (!this.voiceCoordinatorBusy) {
         await this.checkUsage().catch((err) => console.warn("[Zeus] Usage check failed:", err instanceof Error ? err.message : err));
@@ -1260,7 +1276,7 @@ export class DuetService {
     if (tries.day !== today) Object.assign(tries, { day: today, count: 0, at: 0, missedSaid: false, waitSaid: false });
     const action = morningBriefAction({
       enabled: settings.morningBriefEnabled, time: settings.morningBriefTime, lastDate: settings.lastMorningBriefDate, today, nowMin, nowMs,
-      busy: this.coordinatorBusy, running: this.briefRunning, attemptsToday: tries.count, lastAttemptMs: tries.at,
+      busy: this.coordinatorBusy, running: this.briefRunning || this.openTurns().some((t) => t.brief), attemptsToday: tries.count, lastAttemptMs: tries.at,
     });
     if (action === "wait" && !tries.waitSaid && this.coordinatorBusy) {
       tries.waitSaid = true;
@@ -1417,7 +1433,12 @@ export class DuetService {
   async bindCoordinatorThread(threadId: string | null): Promise<void> {
     const prevCoordId = this.store.getState().settings.coordinatorThreadId;
     if (prevCoordId) this.contextManager.resetThread(prevCoordId);
-    if (threadId) this.contextManager.resetThread(threadId);
+    if (threadId) {
+      this.contextManager.resetThread(threadId);
+      // Whatever it said while it was not Zeus's thread stays out of the chat.
+      const replies = this.store.getState().replies;
+      if (replies?.[threadId]?.turns.every((t) => t.done)) delete replies[threadId];
+    }
     this.store.updateSettings({ coordinatorThreadId: threadId });
     if (threadId) {
       const t = this.threads.find((x) => x.threadId === threadId);
@@ -1840,6 +1861,7 @@ export class DuetService {
     const myVoiceAbortGen = this.voiceStreamAbortGen;
     const myChatTurn = isVoice ? 0 : ++this.chatTurn;
     let reachedT3 = false, unreachable = false;
+    let turn: ReplyTurn | null = null;
 
     try {
       const coordId = isVoice
@@ -1852,6 +1874,9 @@ export class DuetService {
         if (seenMsg) this.emitMessage(seenMsg);
         setWaited("seen");
       }
+
+      // What finished before this message goes above it.
+      if (!isVoice) await this.collectReplies();
 
       // Page all the way to the true tail of the coordinator thread so threads with 50+ items
       // never compute a stale baseline or repeat an earlier assistant reply.
@@ -1970,15 +1995,27 @@ export class DuetService {
       });
 
       let sendRes: Record<string, unknown>;
+      turn = {
+        // A new thread begins at place 0.
+        key: "", base: before.items.length || baselineMaxPos ? baselineMaxPos : -1, channelId, messageId: assistantMsg.id, userMessageId: userMsg?.id ?? "", source: params.source, at: Date.now(),
+        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}),
+      };
+      this.liveTurns.add(turn);
+      this.followTurn(coordId, turn, before);
       reachedT3 = true;
       try {
         if (uploadedForT3.length > 0) {
+          this.saveTurn(isVoice);
           sendRes = await this.client.sendThreadAttachments(coordId, uploadedForT3, built.message);
         } else {
-          const send = (freshContext: boolean) => this.client!.sendMessage(coordId, built.message, {
-            clientRequestId: uid("duetreq"),
-            ...(freshContext ? { freshContext: true } : {}),
-          });
+          const send = (freshContext: boolean) => {
+            turn!.key = uid("duetreq");
+            this.saveTurn(isVoice);
+            return this.client!.sendMessage(coordId, built.message, {
+              clientRequestId: turn!.key,
+              ...(freshContext ? { freshContext: true } : {}),
+            });
+          };
           sendRes = await send(built.freshContext).catch((err) => {
             // T3 won't end a session that still has background work. Starting fresh only saves context, so carry on
             // in the current one. A timeout is not a refusal: that message may have arrived.
@@ -2001,7 +2038,9 @@ export class DuetService {
         channelId,
         [...userIds, assistantMsg.id],
       );
-      const sentRunId = typeof sendRes.runId === "string" && sendRes.runId ? sendRes.runId : null;
+      let sentRunId = typeof sendRes.runId === "string" && sendRes.runId ? sendRes.runId : null;
+      if (sentRunId) turn.runId = sentRunId;
+      this.store.scheduleSave();
 
       // Live incremental sentence streamer for voice turns
       let voiceSpokenOffset = 0;
@@ -2104,7 +2143,7 @@ export class DuetService {
       let turnItems: T3TimelineItem[] = [];
       let turnInstance: string | null | undefined;
       const startedAt = Date.now();
-      const maxWaitMs = 5 * 60 * 1000;
+      const maxWaitMs = this.maxTurnMs;
       // T3 keeps working when one read is dropped, or while it is briefly away.
       let readsFailingSince = 0;
       const waitOutFailedRead = async (err: unknown) => {
@@ -2145,10 +2184,12 @@ export class DuetService {
         const newItems = snap.items.filter(
           (it) => (it.position ?? 0) > baselineMaxPos || !baselinePositions.has(it.position ?? -1),
         );
-        const scopedItems =
-          sentRunId && newItems.some((it) => it.runId === sentRunId)
-            ? newItems.filter((it) => it.runId === sentRunId)
-            : newItems;
+        // T3 can put a message into a run that is already going, instead of the one it announced.
+        const mine = newItems.find((it) => sentAs(it, turn!.key));
+        if (mine?.runId && mine.runId !== sentRunId) turn.runId = sentRunId = mine.runId;
+        // Another run's words, and what this run said before the message came, are not this turn's reply.
+        const floor = mine?.position ?? baselineMaxPos;
+        const scopedItems = newItems.filter((it) => (it.position ?? Infinity) >= floor && (!sentRunId || !it.runId || it.runId === sentRunId));
 
         const extracted = extractAssistantAndActivities(scopedItems);
         if (extracted.activities.length > 0) activities = extracted.activities;
@@ -2231,7 +2272,7 @@ export class DuetService {
           );
           if (!isVoice || !finalText || hasTruncatedAssistant) {
             try {
-              const latestReply = await this.readLatestAssistantReply(coordId, baselineMaxPos, sentRunId);
+              const latestReply = await this.readLatestAssistantReply(coordId, floor, sentRunId);
               if (latestReply) finalText = latestReply;
             } catch (err) {
               await waitOutFailedRead(err);
@@ -2253,6 +2294,7 @@ export class DuetService {
 
       // If the user barged in mid-turn, finalize the partial message cleanly without emitting more audio
       if (isVoiceAborted()) {
+        turn.done = true;
         voiceStreamClosed = true;
         const partialPreview = stripStructuredBlocksForPreview(finalText).trim();
         const doneActivities = activities.map((a) => ({ ...a, status: "done" as const }));
@@ -2271,7 +2313,12 @@ export class DuetService {
       }
 
       const targetUserMsgId = userMsg?.id ?? this.store.findLatestUserMessage(channelId)?.id ?? null;
-      const parsed = await this.processStructuredOutputs(channelId, finalText, targetUserMsgId, params.source === "morning_brief" ? this.briefPlan : null);
+      // Not finished: what it has said so far is only a preview, and nothing in it is acted on yet.
+      const late = endStatus === null;
+      turn.background = startedInBackground(turnItems);
+      const parsed = late ? { cleanText: stripStructuredBlocksForPreview(finalText), cards: [], reactions: [], saved: false }
+        : await this.processStructuredOutputs(channelId, finalText, targetUserMsgId, params.source === "morning_brief" ? this.briefPlan : null, turn);
+      if (!late) turn.done = true;
       const reply = takeReplyBlocks(parsed.cleanText);
       parsed.cleanText = reply.text;
       const cap = this.capabilities.find((c) => c.instanceId === turnInstance);
@@ -2335,6 +2382,7 @@ export class DuetService {
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
         content: finalCleanContent,
         ...(problem ? { failed: true } : {}),
+        ...(late ? { late: true } : {}),
         detail: reply.detail,
         suggestions: reply.suggestions,
         activities: doneActivities,
@@ -2353,6 +2401,8 @@ export class DuetService {
       return updated ?? assistantMsg;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      // Unless T3 said no, it may have the message, and its reply can still come.
+      if (turn && err instanceof T3McpError && err.refused) turn.done = true;
       unreachable = !isVoice && err instanceof Error && ["TypeError", "TimeoutError"].includes(err.name);
       if (params.waited && unreachable && !reachedT3) {
         // T3 is away and never got them: they go on waiting, and the first tick that reaches T3 sends them.
@@ -2375,12 +2425,14 @@ export class DuetService {
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
         content: `I hit an issue talking to the T3 Code Coordinator Thread:\n\n> ${errMsg}`,
         failed: true,
+        ...(turn && !turn.done ? { late: true } : {}),
         streaming: false,
         activities: [{ id: uid("act"), label: "Coordinator turn failed", status: "error", detail: errMsg }],
       });
       this.emitSnapshot(true);
       return updated ?? assistantMsg;
     } finally {
+      if (turn) this.liveTurns.delete(turn);
       if (isVoice) {
         if (this.voiceStreamAbortGen === myVoiceAbortGen) {
           this.voiceCoordinatorBusy = false;
@@ -2426,9 +2478,8 @@ export class DuetService {
 
     if (assistantItems.length === 0) return "";
 
-    // Prefer items explicitly belonging to `sentRunId` if available
-    const runMatched = sentRunId ? assistantItems.filter((it) => it.runId === sentRunId) : [];
-    const targetItems = runMatched.length > 0 ? runMatched : [assistantItems[assistantItems.length - 1]];
+    // Another run's reply is not this turn's.
+    const targetItems = sentRunId ? assistantItems.filter((it) => !it.runId || it.runId === sentRunId) : assistantItems.slice(-1);
 
     const resolvedParts: string[] = [];
     for (const item of targetItems) {
@@ -2437,6 +2488,234 @@ export class DuetService {
     }
 
     return resolvedParts.join("\n\n");
+  }
+
+  private openTurns(): ReplyTurn[] {
+    return Object.values(this.store.getState().replies ?? {}).flatMap((l) => l.turns.filter((t) => !t.done));
+  }
+
+  /** From here on the reply to this turn is owed to the chat. */
+  private followTurn(threadId: string, turn: ReplyTurn, before: { thread: T3Thread; items: T3TimelineItem[] }): void {
+    const replies = (this.store.getState().replies ??= {});
+    const running = !TERMINAL_STATUSES.has(before.thread.status.toLowerCase());
+    const ledger = (replies[threadId] ??= { from: turn.base, turns: [], ...(running && before.thread.latestRunId ? { skip: before.thread.latestRunId } : {}) });
+    ledger.turns.push(turn);
+    prune(ledger);
+  }
+
+  /** On disk before T3 hears of it. A call does not wait for the disk. */
+  private saveTurn(isVoice: boolean): void {
+    if (isVoice) return this.store.scheduleSave();
+    this.saveNow();
+  }
+
+  private saveNow(): void {
+    try {
+      this.store.flush();
+    } catch (err) {
+      console.warn("[Zeus] Could not save yet:", err instanceof Error ? err.message : err);
+      this.store.scheduleSave();
+    }
+  }
+
+  /**
+   * Brings every finished reply that no running turn is following into the chat: from runs T3 started by itself when
+   * background work ended, from turns that took too long, and from before a restart or a lost connection. Each is
+   * posted once, in the order they finished. Safe to call at any time.
+   */
+  collectReplies(): Promise<void> {
+    return this.collecting ??= (async () => {
+      const { settings } = this.store.getState();
+      const own = [settings.coordinatorThreadId, settings.voiceCoordinatorThreadId];
+      const replies = this.store.getState().replies ?? {};
+      const owing = Object.keys(replies).filter((id) => replies[id].turns.some((t) => !t.done));
+      for (const id of new Set([...own, ...owing])) {
+        if (!id || !this.client || this.stopped) continue;
+        await this.collectThread(id).catch((err) => console.warn("[Zeus] Could not check for finished replies:", err instanceof Error ? err.message : err));
+      }
+    })().finally(() => { this.collecting = null; });
+  }
+
+  private async collectThread(threadId: string): Promise<void> {
+    const client = this.client!;
+    const replies = (this.store.getState().replies ??= {});
+    const listed = this.threads.find((t) => t.threadId === threadId);
+    const sig = listed ? [listed.status, listed.latestRunId, listed.itemCount, listed.updatedAt].join("|") : "";
+    const owed = () => replies[threadId]?.turns.filter((t) => !t.done && !this.liveTurns.has(t)) ?? [];
+    if (sig && this.repliesSeen.get(threadId) === sig && replies[threadId] && !owed().length) return;
+
+    if (!replies[threadId]) {
+      // Nothing from before now is brought in. A run in progress is waited out, so as not to begin in its middle.
+      const { thread } = await client.readThread(threadId, { limit: 1, maxCharsPerItem: 1, runLimit: 1 });
+      if (!TERMINAL_STATUSES.has(thread.status.toLowerCase())) return;
+      const tail = await client.readThreadFromPosition(threadId, { view: "messages", afterPosition: after((thread.itemCount ?? 0) - 100), maxCharsPerItem: 1 });
+      // A turn may have begun the record meanwhile.
+      if (client === this.client) replies[threadId] ??= { from: tail.items.length || tail.latestPosition ? tail.latestPosition : -1, turns: [] };
+      this.store.scheduleSave();
+      return;
+    }
+
+    const ledger = replies[threadId];
+    const read = await client.readThreadFromPosition(threadId, {
+      view: "messages", afterPosition: after(ledger.from), pageLimit: 100, maxCharsPerItem: 50_000, runLimit: 50,
+    });
+    // Turned back in T3: its places are counted from there again.
+    if (read.thread.itemCount !== undefined && read.thread.itemCount <= ledger.from) ledger.from = Math.max(-1, read.thread.itemCount - 1);
+
+    const runOf = (id?: string) => read.runs.find((r) => id !== undefined && r.runId === id);
+    const ended = (part: ReplyPart): boolean => {
+      const run = runOf(part.runId);
+      if (!run && part.runId && part.runId !== read.thread.latestRunId) return true;
+      const status = String(run?.status ?? read.thread.status).toLowerCase();
+      if (!TERMINAL_STATUSES.has(status) && status !== "rolled_back") return false;
+      // The last words can land just after the status does.
+      const age = Date.now() - Date.parse(String(run?.completedAt ?? ""));
+      return !(age >= 0 && age < 1500);
+    };
+
+    const parts = splitReplies(read.items, ledger);
+    let waiting = false;
+    for (const part of parts) {
+      if (client !== this.client || this.stopped) return;
+      const { owner } = part;
+      if (!ended(part) || (owner && owner !== "direct" && this.liveTurns.has(owner))) {
+        waiting = true;
+        break;
+      }
+      const texts: string[] = [];
+      if (owner === null || (owner !== "direct" && !owner.done)) {
+        for (const it of part.texts) texts.push((await client.readFullItemText(threadId, it)).trim());
+        const run = runOf(part.runId);
+        if (owner) await this.settleTurn(threadId, owner, part, texts.join("\n\n"), run);
+        else if (texts.length && run?.status !== "rolled_back") await this.postOwnReply(threadId, ledger, part, texts.join("\n\n"), run);
+      }
+      ledger.from = Math.max(ledger.from, part.end);
+      prune(ledger);
+      if (owner !== "direct") this.saveNow();
+      else this.store.scheduleSave();
+    }
+
+    // What T3 has no trace of never arrived, and a thread that says nothing for a day will not.
+    const found = new Set(parts.map((p) => p.owner));
+    for (const turn of owed()) {
+      const age = Date.now() - turn.at, run = runOf(turn.runId);
+      // T3 has it, but has not begun or finished with it.
+      const pending = found.has(turn) || (run && !TERMINAL_STATUSES.has(String(run.status).toLowerCase()) && run.status !== "rolled_back");
+      if (age < (pending ? 24 * 3_600_000 : this.arrivalMs)) continue;
+      this.giveUp(turn, Boolean(pending || run));
+    }
+    if (sig && !waiting) this.repliesSeen.set(threadId, sig);
+  }
+
+  /** The reply to a turn that was no longer being followed. It takes the place of what the chat says about it so far. */
+  private async settleTurn(threadId: string, turn: ReplyTurn, part: ReplyPart, raw: string, run?: Record<string, unknown>): Promise<void> {
+    const status = String(run?.status ?? "completed").toLowerCase();
+    const steps = await this.client!.readThreadFromPosition(threadId, { view: "activity", afterPosition: after(turn.base), maxCharsPerItem: 2000 })
+      .then((r) => r.items.filter((it) => it.runId === part.runId), () => [] as T3TimelineItem[]);
+    turn.background = startedInBackground(steps);
+    const channelId = this.homeChannel(turn.channelId);
+    const plan = turn.brief && this.lateWaiters.has(turn.messageId ?? "") ? this.briefPlan : null;
+    const reply = await this.readReply(channelId, raw, turn, plan);
+    const instance = typeof run?.providerInstanceId === "string" ? run.providerInstanceId : null;
+    const cap = this.capabilities.find((c) => c.instanceId === instance);
+    const problem = part.continued && ["completed", "idle"].includes(status) ? null : describeTurnProblem({
+      status, items: steps, hasReply: reply.hasReply, voice: false,
+      provider: cap?.provider === "claudeAgent" ? `Claude (${cap.label})` : cap?.label || instance || "The model",
+    });
+    const content = [reply.content || (part.continued ? "I answered this together with your next message." : ""), problem].filter(Boolean).join("\n\n");
+    const id = turn.messageId!;
+    const now = this.store.getState().messagesByChannel[channelId]?.find((m) => m.id === id);
+    turn.done = true;
+    if (!content) {
+      // Only a reaction, which is on the user's message now.
+      this.store.removeMessage(channelId, id);
+    } else {
+      const done = {
+        content, failed: problem ? true : undefined, late: undefined, streaming: false, detail: reply.detail, suggestions: reply.suggestions,
+        cards: reply.cards.length ? reply.cards : undefined,
+        activities: now?.activities?.map((a) => ({ ...a, status: "done" as const })),
+      };
+      if (now) this.store.updateMessage(channelId, id, done);
+      else this.store.addMessage({ ...done, id, channelId, role: "assistant", source: "chat" });
+      // A call looks for its answer at the end of the chat, so a spoken turn stays in its place.
+      const at = part.texts.at(-1)?.createdAt;
+      if (at && turn.source !== "voice" && (!now || at > now.createdAt)) this.store.placeMessage(channelId, id, at);
+    }
+    this.contextManager.markOwnReply(threadId, id);
+    const waiter = this.lateWaiters.get(id);
+    if (waiter) waiter();
+    else if (turn.brief && !problem) this.store.updateSettings({ lastMorningBriefDate: formatLocalDate(new Date()) });
+    this.emitSnapshot(true);
+  }
+
+  /** A reply to nothing the user has just said: T3 started the run, usually because background work had ended. */
+  private async postOwnReply(threadId: string, ledger: ReplyLedger, part: ReplyPart, raw: string, run?: Record<string, unknown>): Promise<void> {
+    const base = part.texts[0].position ?? part.end;
+    let record = ledger.turns.find((t) => t.userMessageId === undefined && t.runId === part.runId && t.base === base);
+    if (record?.done) return;
+    if (!record) {
+      record = { key: "", base, runId: part.runId, channelId: this.homeChannel(homeOf(ledger)), at: Date.now() };
+      ledger.turns.push(record);
+    }
+    this.liveTurns.add(record);
+    try {
+      const reply = await this.readReply(record.channelId, raw, record);
+      record.done = true;
+      const stopped = !["completed", "idle"].includes(String(run?.status ?? "completed").toLowerCase());
+      const content = [reply.content, stopped && reply.content ? "**This stopped before it was finished.**" : ""].filter(Boolean).join("\n\n");
+      if (!content) return;
+      const at = part.texts.at(-1)?.createdAt;
+      const msg = this.store.addMessage({
+        channelId: record.channelId, role: "assistant", source: "chat", content, detail: reply.detail, suggestions: reply.suggestions,
+        cards: reply.cards.length ? reply.cards : undefined,
+      }, true);
+      record.messageId = msg.id;
+      if (at) this.store.placeMessage(record.channelId, msg.id, at);
+      this.contextManager.markOwnReply(threadId, msg.id);
+      this.emitSnapshot(true);
+    } finally {
+      this.liveTurns.delete(record);
+    }
+  }
+
+  private homeChannel(id: string): string {
+    return this.store.getState().channels.some((c) => c.id === id) ? id : "everything";
+  }
+
+  /** A finished reply's text and blocks, as for any turn. */
+  private async readReply(channelId: string, raw: string, turn: ReplyTurn, plan: BriefPlan | null = null) {
+    const target = turn.userMessageId || this.store.findLatestUserMessage(channelId)?.id || null;
+    const parsed = await this.processStructuredOutputs(channelId, raw, target, plan, turn);
+    // Without the brief's own list these cannot be turned into cards.
+    const { text, detail, suggestions } = takeReplyBlocks(parsed.cleanText.replace(/```duet-reminder[\s\S]*?```/g, "").trim());
+    return {
+      content: text || (parsed.cards.length ? "Prepared the following update:" : parsed.saved ? "Saved." : ""),
+      detail, suggestions, cards: parsed.cards, hasReply: Boolean(text || parsed.cards.length || parsed.saved || parsed.reactions.length),
+    };
+  }
+
+  private giveUp(turn: ReplyTurn, arrived: boolean): void {
+    turn.done = true;
+    const msg = this.store.getState().messagesByChannel[turn.channelId]?.find((m) => m.id === turn.messageId);
+    if (msg?.late) {
+      const restarted = msg.content.includes("**Zeus restarted before this reply finished.**");
+      this.store.updateMessage(turn.channelId, msg.id, {
+        late: undefined,
+        ...(arrived ? { content: "**The turn ended without a reply.** Check the Zeus thread in T3 Code." }
+          : restarted ? { content: "**Zeus restarted before this reached T3, so it was not sent.** Send it again if you still need an answer." } : {}),
+      });
+    }
+    this.store.scheduleSave();
+    this.lateWaiters.get(turn.messageId ?? "")?.();
+    this.emitSnapshot(true);
+  }
+
+  /** The same message once its reply is really there, however long that takes. */
+  private async whenFinished(msg: DuetMessage): Promise<DuetMessage> {
+    if (!msg.late) return msg;
+    await new Promise<void>((resolve) => this.lateWaiters.set(msg.id, resolve));
+    this.lateWaiters.delete(msg.id);
+    return this.store.findMessage(msg.id)?.message ?? msg;
   }
 
   async interruptCoordinator(target: "auto" | "text" | "voice" = "auto", silent = false): Promise<void> {
@@ -2490,7 +2769,11 @@ export class DuetService {
     rawText: string,
     targetUserMsgId?: string | null,
     brief?: BriefPlan | null,
+    turn?: ReplyTurn,
   ): Promise<{ cleanText: string; cards: DuetCard[]; reactions: string[]; saved: boolean }> {
+    // Zeus stopped while carrying this reply's actions out. The rest was saved then, and what may have run is only offered.
+    const again = turn?.acting === true;
+    if (again) rawText = rawText.replace(/```duet-(?:react|artifact|memory|loop)\s*\r?\n[\s\S]*?```/g, "");
     let saved = false;
     /** What is said in a channel of its own belongs to that channel. */
     const own = channelId === "everything" ? {} : { channelId };
@@ -2696,11 +2979,15 @@ export class DuetService {
         : {}) as Record<string, unknown>;
 
       const action: DuetApprovalAction = { type: actionType, summary, payload };
-      const autoRule = this.findMatchingRule(action);
+      const autoRule = again ? undefined : this.findMatchingRule(action);
 
       if (autoRule && autoRule.mode === "auto_allow") {
         let execResult = "Auto-executed via standing rule.";
         let status: DuetCard["status"] = "approved";
+        if (turn && !turn.acting) {
+          turn.acting = true;
+          this.saveNow();
+        }
         try {
           execResult = await this.executeApprovalAction(action);
         } catch (err) {
@@ -3071,12 +3358,12 @@ export class DuetService {
     const plan = this.reminders.plan({ loops: state.loops, memories: state.memories });
     this.briefPlan = plan;
 
-    const msg = await this.sendChatMessage({
+    const msg = await this.whenFinished(await this.sendChatMessage({
       channelId: "everything",
       content: prompt + plan.prompt,
       source: "morning_brief",
       skipUserEcho: true,
-    });
+    }));
 
     if (msg.failed) {
       this.emitToast("Morning Brief failed", "See the reason in Everything.", "error");
@@ -3141,12 +3428,12 @@ export class DuetService {
    - **Tomorrow's First Move** (the single highest-leverage thing to open first tomorrow morning)
 3. Close any open loops via \`\`\`duet-loop blocks if they were clearly completed, and emit a \`\`\`duet-artifact block with type "digest" and title "EOD Wrap-Up — ${today}".`;
 
-    const msg = await this.sendChatMessage({
+    const msg = await this.whenFinished(await this.sendChatMessage({
       channelId: "everything",
       content: prompt,
       source: "morning_brief",
       skipUserEcho: true,
-    });
+    }));
 
     if (msg.failed) {
       this.emitToast("EOD Wrap-Up failed", "See the reason in Everything.", "error");
@@ -3285,7 +3572,7 @@ export class DuetService {
       const combinedMessage = [message.trim(), ...uploadNotes].filter(Boolean).join("\n\n");
       res = await client.sendThreadAttachments(threadId, uploadedForT3, combinedMessage || undefined);
     } else {
-      res = await client.sendMessage(threadId, message, { freshSession });
+      res = await client.sendMessage(threadId, message, { freshSession, clientRequestId: uid(DIRECT_PREFIX.slice(0, -1)) });
     }
     await this.refreshAfterChange();
     return res;
@@ -3447,6 +3734,7 @@ export class DuetService {
     });
     const created = this.store.getState().artifacts.find((a) => !beforeIds.has(a.id));
     if (created) return created;
+    if (msg.late) throw new Error("This is taking longer than 5 minutes. It will appear in Make when it is done.");
     if (msg.failed) throw new Error(prepareTextForSpeech(msg.content));
     return this.store.createArtifact({
       title: params.title,

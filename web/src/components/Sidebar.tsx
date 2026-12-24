@@ -182,7 +182,7 @@ export const Sidebar: React.FC<Props> = ({
 
   const pinnedArtifacts = snapshot.artifacts.filter((a) => a.pinnedToSidebar);
   const openLoopCount = (snapshot.loops ?? []).filter((l) => l.status !== "done").length;
-  const pendingCount = snapshot.pendingCards.filter(c => c.kind !== "t3_question").length + snapshot.t3.pendingRequests.length;
+  const pendingCount = snapshot.pendingCards.filter(c => c.kind !== "t3_question" || c.wait).length + snapshot.t3.pendingRequests.length;
   const visibleRecentThreads = showAllRecent ? activeThreads : activeThreads.slice(0, 8);
 
   return (

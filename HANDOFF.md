@@ -4,9 +4,36 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## What is live
 
-**Voice 16.7** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. It is built from the commit that contains this file. The version shows in voice settings (the empty circle at the top during a call). Close and reopen the app to load a new build.
+**Voice 17.0** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). Close and reopen the app to load a new build.
 
-**Git:** everything is pushed to GitHub on branch `main`. The final code commit is `bdbd1a2709f8434331af9cdd42437a1a92d74d80`; only updates to this file come after it. The repo is public, and each new push needs the user's approval. The work below is in `afd3638`, except talk-over and speaker routing, which are in `36bd258`.
+**Git:** `main` matches GitHub up to `d9da1cc`. The items under "New in 16.8 to 17.0" came after that; run `git status` and `git log origin/main..` to see whether they are committed or pushed. The repo is public. Committing and pushing each need the user's approval, and a push needs the user's GitHub sign-in: set `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` so it cannot hang.
+
+## New in 16.8 to 17.0
+
+**1. Zeus notices when a session waits on the user** (`server/src/duet/waits.ts`, `service.ts`, `DuetCardView.tsx`, `waits.test.mjs`)
+
+- Open secret cards and permission approvals are found in the thread's activity: `secret_request` and `approval_request` items with status `waiting`. T3's pending-request list does not return them. They get a card that only links to T3. Plain questions at the end of a final reply get a card that can be answered in Zeus.
+- Each wait makes one card and one phone alert. The alert never contains the question. Cards close when the wait is answered, cancelled or timed out.
+- **Any message to a session cancels its open secret card or approval in T3.** Zeus's server therefore refuses to send while one is open. The coordinator can also call `t3_thread_send` directly; there the rule is only an instruction, not enforced.
+- A follow-up that was withdrawn before it started no longer makes finished work look cancelled.
+- The plain-question detector is a set of rules, not a model. It was tuned on real replies, so expect an occasional miss or extra card.
+
+**2. The end of the latest reply stays visible** (`web/src/followLatest.ts`, `FeedView.tsx`, `SessionView.tsx`, `follow-latest.test.mjs`)
+
+- The old scroll ran only on new text, so buttons, pictures and cards that arrived later were left behind the message box. The chat now follows its own height while the user is at the end. Only the user moving up turns that off.
+
+**3. Always-moving top icon** (`web/src/emblemMotion.ts`, `DuetEmblem.tsx`, `.duet-lens` in `index.css`, `emblem-motion.test.mjs`)
+
+- Uneven purple blob, resistor zigzag, still glass button at 56 px (menu button is 48). About 30 drawings a second. It stops under Reduce Motion, in the background and off screen. `thinking` and `active` run faster and wider than idle. Tune it in `EMBLEM_MOOD`.
+- In `index.css`, write only `backdrop-filter`. Adding the `-webkit-` line by hand makes the build drop the standard one, which removed the blur on desktop browsers.
+
+**4. Call-start chime** (`web/src/callChime.ts`, `/api/voice/start-sound`, `call-chime.test.mjs`)
+
+- Plays once per call, when the mic opens. Trimmed to 0.8 s and lowered to 40% of the recording in code; the file itself is unchanged. It bypasses the reply path, so talk-over and speaker routing are not involved. It stops when the user speaks, and nothing waits for it.
+- **The sound file is not in git.** It is the user's choice, in `.duet-data/sounds/call-start.mp3`. Its name suggests Pixabay, whose license bars passing files on by themselves, so do not commit it unless the user confirms the rights. Without the file, the old short tone plays.
+- Each chime writes a `start-chime` line to the voice log: how long the mic took to open, and the kind of output.
+
+## Shipped earlier
 
 | What shipped | Where |
 |---|---|
@@ -37,6 +64,10 @@ The old code used the short number, which put the nav pill's bottom at 736, exac
 
 ## Not confirmed on the iPhone
 
+- The end of replies staying visible: short and long, with reply buttons, after reopening, in a call, and in a session.
+- The moving icon: looks right, runs smoothly, no noticeable battery cost.
+- The call-start chime: heard on the loudspeaker (not the earpiece), on headphones and in the car; quiet enough; never picked up as speech; first words not lost.
+- An alert arriving when a session waits. Filling in a real secret card has not been tried from start to finish either; cancelling and timing out have.
 - The gap staying away after launch, app switching, typing and rotation.
 - Voice icons hiding while typing. (The user has confirmed that text wraps.)
 - Adding a picture during a call.
@@ -55,35 +86,6 @@ Confirmed by the user: talk-over works on the loudspeaker.
 
 ## Next steps
 
-### First: the end of Zeus's latest reply is hidden behind the message box
-
-Reported by the user; not started. On the iPhone the chat stops short, and the user has to drag it up to see the end of the message. Seen 2026-12-23 at 5:47 PM, in the main chat, keyboard closed, not on a call.
-
-- **Evidence:** two user screenshots, kept off GitHub; Zeus will give them to the next session. Before dragging, only the tops of the suggested reply buttons show above the message box. After dragging, they are fully visible with room to spare. So there is enough bottom space; the chat just does not scroll all the way.
-- **Likely cause, from reading `FeedView.tsx`, not reproduced:** the auto-scroll effect runs only when the message count, last message's content, activity count or `inCall` changes. The suggested reply buttons depend on `onSuggest`, which is only passed when `!sending`, so they can appear after that scroll and add height that nothing follows. The resize observer in `messageBox.ts` watches the message box and composer, not the chat content.
-- **Also check:** during the smooth scroll, `handleScroll` can see more than 140 px remaining and set `isNearBottomRef` to false, which would block later follow-up scrolls.
-- **Suggested direction:** follow changes in the chat content's height (for example a `ResizeObserver` on the list content) while the user is at the bottom, and only let a real user scroll turn following off. Never pull the user down if they have scrolled up to read.
-- **Done when:** the whole reply, its Listen/Copy row and the reply buttons are visible above the message box without dragging, for short and long replies, cards and pictures that load late, on reopening the app, and in a call. Check the session view for the same problem. Add a regression test, and have the user confirm on the iPhone.
-
-### Then: always-moving top icon
-
-Requested by the user; not started. The small icon at the top middle of the app should move gently all the time, including when no call is on. The reference is the Claude Duet iPhone app, as the user described it. How that app builds it is unknown.
-
-- **Today:** `DuetEmblem` (`web/src/components/DuetEmblem.tsx`), used in the `App.tsx` header at size 40, is a still purple circle with a resistor zigzag. It only breathes in the `thinking` and `active` states. The sidebar and sign-in screens use the same component.
-- **Line: keep the resistor zigzag** (the user's decision, 2026-12-23). Do not replace it with a brush wave. It crosses the middle and sticks out past both sides of the blob. It can have a slightly hand-drawn, varying thickness, as long as it still reads clearly as the zigzag.
-- **Blob:** slightly uneven and hand-drawn-looking, instead of a perfect circle.
-- **Button:** round clear glass with a thin dark edge, a little bigger than the menu button, with a soft glow near the bottom. The glass stays still; only the drawing inside moves. Chat text fades and blurs as it scrolls behind it.
-- **Motion:** slow and small. Starting points, not measurements: 4 to 8 second eased loops, 2 to 5% size change, slight turn or drift.
-  - Blob outline: about 6 to 8 points that drift in and out.
-  - Zigzag: peak heights rise and fall slowly and slightly out of step, with rounded joins. Avoid sliding the peaks sideways quickly, since sharp corners can look jittery.
-  - Run size, rotation and color on loops of different lengths, so it does not visibly repeat and has no jump at the seam.
-- **States:** it is not driven by the voice. Keep `thinking` and `active` distinguishable from idle.
-- **Stillness:** hold still when Reduce Motion is on, and pause when the app is in the background.
-- **Colors:** the user asked earlier to keep Zeus's original colors, so default to the purple, not the reference's terracotta.
-- **Check:** smoothness and battery-friendliness on the iPhone, where it is always visible.
-
-### Also
-
 1. Get the user's iPhone result for the items under "Not confirmed". For the gap, compare it with the `screen-*` lines in the voice log. If it is back, fix that first.
 2. If it holds, remove `reportViewport` and check whether any sheet stops short of the bottom.
 3. After that, ask the user which comes next: voice step 2 or the listening-test choice. Start neither unasked.
@@ -92,7 +94,7 @@ Requested by the user; not started. The small icon at the top middle of the app 
 
 ```
 npm run typecheck
-npx tsx --test scripts/*.test.mjs      # 75 tests
+npx tsx --test scripts/*.test.mjs      # 97 tests
 npm run build                           # writes dist/web and dist/server
 npm run status -- --json                # expect healthOk and t3Connected true
 ```
@@ -120,4 +122,5 @@ Before restarting:
 - Commits `46374de` and `36bd258` each have one type error on their own; later commits are clean.
 - Use only free Edge voices; Brian is the default. No paid voices or new accounts.
 - Title benchmark threads `[zeus-internal] …` so they stay out of the feed, archive them afterwards, and never use the user's live voice thread.
+- `follow-latest.test.mjs` runs the real scroll code in Edge or Chrome and skips that part if neither is installed.
 - `.duet-data/` holds access tokens and push keys. It is git-ignored; never commit or print it.

@@ -1,32 +1,81 @@
-import React, { useId } from "react";
+import React, { useEffect, useId, useRef } from "react";
+import { blobPath, emblemShine, emblemTransform, EMBLEM_MOOD, zigzagPath, type EmblemState } from "../emblemMotion";
+
+/** The motion is slow, so 30 drawings a second look the same as 60 and cost half. */
+const FRAME_MS = 1000 / 30;
 
 /**
- * Vanilla Bean Scoop + Plum Crazy Purple resistor emblem:
- * radial Plum Crazy medallion (#A665E2 -> #6B2CA6) crossed by a crisp
- * horizontal schematic resistor zigzag line.
+ * The Zeus mark: an uneven Plum Crazy blob (#A665E2 -> #6B2CA6) crossed by a resistor zigzag, always
+ * gently moving. It holds still under Reduce Motion, in the background and off screen. Paths are
+ * written directly, so a frame never re-renders React.
  */
 export const DuetEmblem: React.FC<{
   size?: number;
-  variant?: "single" | "double";
   className?: string;
-  strokeColor?: string;
-  state?: "idle" | "thinking" | "active";
-}> = ({ size = 32, className = "", strokeColor, state = "idle" }) => {
+  state?: EmblemState;
+}> = ({ size = 32, className = "", state = "idle" }) => {
   const gradId = useId();
-  const stateClass =
-    state === "thinking"
-      ? "duet-emblem-thinking"
-      : state === "active"
-        ? "duet-emblem-active"
-        : "";
+  const svg = useRef<SVGSVGElement>(null);
+  const all = useRef<SVGGElement>(null);
+  const blob = useRef<SVGPathElement>(null);
+  const shine = useRef<SVGPathElement>(null);
+  const line = useRef<SVGPathElement>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  useEffect(() => {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let onScreen = true;
+    let frame = 0;
+    let last = 0;
+    let t = 0;
+    const mood = { ...EMBLEM_MOOD[stateRef.current] };
+    const draw = (now: number) => {
+      frame = requestAnimationFrame(draw);
+      if (now - last < FRAME_MS - 2) return;
+      // After a pause it carries on from where it stopped.
+      const dt = Math.min((now - last) / 1000, 0.1);
+      last = now;
+      // A new state eases in over about a second.
+      const target = EMBLEM_MOOD[stateRef.current];
+      const ease = 1 - Math.exp(-dt * 3);
+      for (const k of ["pace", "peaks", "breath"] as const) mood[k] += (target[k] - mood[k]) * ease;
+      t += dt * mood.pace;
+      const d = blobPath(t, mood.breath);
+      all.current?.setAttribute("transform", emblemTransform(t));
+      blob.current?.setAttribute("d", d);
+      shine.current?.setAttribute("d", d);
+      shine.current?.setAttribute("opacity", emblemShine(t));
+      line.current?.setAttribute("d", zigzagPath(t, mood.peaks));
+    };
+    const update = () => {
+      cancelAnimationFrame(frame);
+      if (onScreen && !document.hidden && !reduce.matches) frame = requestAnimationFrame(draw);
+    };
+    const seen = new IntersectionObserver((entries) => { onScreen = entries[entries.length - 1].isIntersecting; update(); });
+    seen.observe(svg.current!);
+    document.addEventListener("visibilitychange", update);
+    reduce.addEventListener("change", update);
+    update();
+    return () => {
+      cancelAnimationFrame(frame);
+      seen.disconnect();
+      document.removeEventListener("visibilitychange", update);
+      reduce.removeEventListener("change", update);
+    };
+  }, []);
+
+  // React only ever sees the resting drawing, so its own updates leave the moving one alone.
+  const rest = blobPath(0, 0);
   return (
     <svg
+      ref={svg}
       width={size}
       height={size}
       viewBox="0 0 48 48"
-      fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={`${stateClass} ${className}`.trim()}
+      className={`duet-emblem ${className}`.trim()}
+      data-state={state}
       aria-hidden="true"
     >
       <defs>
@@ -34,17 +83,16 @@ export const DuetEmblem: React.FC<{
           <stop offset="0%" stopColor="#A665E2" />
           <stop offset="100%" stopColor="#6B2CA6" />
         </radialGradient>
+        <radialGradient id={`${gradId}-shine`} cx="62%" cy="68%" r="60%">
+          <stop offset="0%" stopColor="#B67CEE" />
+          <stop offset="100%" stopColor="#B67CEE" stopOpacity="0" />
+        </radialGradient>
       </defs>
-      <circle cx="24" cy="24" r="11.5" fill={`url(#${gradId})`} className="duet-emblem-core" />
-      <path
-        d="M5 24 H13.5 L16 17.5 L20 30.5 L24 17.5 L28 30.5 L32 17.5 L34.5 24 H43"
-        stroke={strokeColor ?? "var(--text-primary, #1E1426)"}
-        strokeWidth="2.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        fill="none"
-        className="duet-emblem-wave"
-      />
+      <g ref={all}>
+        <path ref={blob} d={rest} fill={`url(#${gradId})`} />
+        <path ref={shine} d={rest} fill={`url(#${gradId}-shine)`} opacity={emblemShine(0)} />
+        <path ref={line} d={zigzagPath(0, 0)} fill="var(--text-primary, #1E1426)" />
+      </g>
     </svg>
   );
 };

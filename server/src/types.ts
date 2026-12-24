@@ -53,8 +53,18 @@ export interface T3Thread {
   pullRequests?: T3PullRequestRef[];
   hasPendingRequest?: boolean;
   pendingRequestCount?: number;
+  /** What the user has to answer, in words. Set while the session waits on them. */
+  waitingFor?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** A card T3 keeps open in a session that only the user can close there. */
+export interface T3Wait {
+  kind: "secret" | "approval";
+  id: string;
+  position: number;
+  label: string;
 }
 
 export interface T3TimelineItem {
@@ -209,6 +219,8 @@ export interface DuetCard {
   artifactId?: string;
   requestId?: string;
   questions?: T3PendingQuestion[];
+  /** A t3_question card T3 has no request for. Only "reply" (asked in plain text) can be answered here. */
+  wait?: T3Wait["kind"] | "reply";
   action?: DuetApprovalAction;
   rulePattern?: string;
   metadata?: Record<string, unknown>;

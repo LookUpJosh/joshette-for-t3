@@ -1,7 +1,7 @@
 import { ListeningTest } from "./ListeningTest";
 import { SpeakerTest } from "./SpeakerTest";
 import { DEFAULT_PAUSE_MS, PAUSE_CHOICES, onlyShortAnswers, remainingAfterReopen, saidMore, silenceFor, type Phrase } from "../turnPause";
-import { accessoryBypassed, hardwareRate, hintDuplex, isIOSDevice, loadOutputMode, loadVoiceToggle, saveOutputMode, saveVoiceToggle } from "../voiceOutput";
+import { accessoryBypassed, currentOutput, hardwareRate, hintDuplex, isIOSDevice, loadOutputMode, loadVoiceToggle, saveOutputMode, saveVoiceToggle } from "../voiceOutput";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -20,6 +20,7 @@ import type {
   T3ProviderCapability,
 } from "../../../server/src/types";
 import { api } from "../api";
+import { callChime } from "../callChime";
 import {
   EchoCancelledBargeInMonitor,
   evaluateTranscriptBargeIn,
@@ -484,6 +485,18 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
   }, [open, connected]);
 
+  useEffect(() => { void callChime.load(); }, []);
+
+  const callOpenedAtRef = useRef(0);
+  /** The mic is open, so the user can talk. The first time in a call this plays the start chime. */
+  const micOpened = useCallback(() => {
+    const ctx = sharedVoicePlayer.getAudioContext();
+    if (!callChime.ready(ctx)) return;
+    const waited = `mic open after ${((performance.now() - callOpenedAtRef.current) / 1000).toFixed(1)}s`;
+    void currentOutput().then(({ kind, external }) => `${kind}${external ? " / headphones" : ""}`, () => "unknown")
+      .then((where) => api.voiceEvent("start-chime", `${waited} / system ${where}`));
+  }, []);
+
   const clearIosWatchdog = useCallback(() => {
     if (iosStartWatchdogRef.current !== null) {
       window.clearTimeout(iosStartWatchdogRef.current);
@@ -798,12 +811,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         mediaRecorderRef.current = recorder;
         recorder.start();
         setPhase("recording");
+        micOpened();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Microphone permission denied.");
         setPhase("muted");
       }
     },
-    [stopAllCapture, stopAudioMeter, submitSpokenText],
+    [micOpened, stopAllCapture, stopAudioMeter, submitSpokenText],
   );
 
   // Forward ref so attachRecognitionHandlers can invoke startListening cleanly on iOS pauses / silent-hang retries
@@ -853,6 +867,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       rec.onaudiostart = () => {
         clearIosWatchdog();
         iosHangRetriesRef.current = 0;
+        if (openRef.current && phaseRef.current === "listening") micOpened();
       };
 
       rec.onspeechstart = () => {
@@ -873,7 +888,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           const stripped = stripEchoFromTranscript(sessionText, [bargeInEchoPrefixRef.current]);
           sessionText = stripped.cleanedUserText;
         }
-        if (!sessionText) return;
+        if (!sessionText || callChime.heardAsWords(sessionText)) return;
+        callChime.stop();
         const prefix = committedPrefixRef.current.trim();
         const combined = prefix ? `${prefix} ${sessionText}` : sessionText;
         hadSpeech = true;
@@ -1003,7 +1019,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         }, 3200);
       }
     },
-    [clearIosWatchdog, stopAllCapture, submitSpokenText],
+    [clearIosWatchdog, micOpened, stopAllCapture, submitSpokenText],
   );
 
   const startListening = useCallback(
@@ -1414,8 +1430,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       spokenMessageIdsRef.current = new Set(
         messagesRef.current.filter((m) => m.role === "assistant").map((m) => m.id),
       );
-      startListening(true);
+      callOpenedAtRef.current = performance.now();
+      // The chime takes the place of the short tone, once the mic is really open.
+      startListening(!callChime.arm());
     } else {
+      callChime.stop();
       waitingForReplyRef.current = false;
       activeStreamMessageIdRef.current = null;
       blockedStreamMessageIdRef.current = null;
@@ -2033,7 +2052,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                 <p>Replies can start slightly sooner. Turn it off if the voice moves to the earpiece.</p>
               </div>}
               {inCar && <p role="status">Sound is going to your car or accessory, so talk-over is paused for this call. Tap the circle to interrupt.</p>}
-              <div className="font-mono">Voice 16.7 / {nativeReplies ? "Native" : sharedVoicePlayer.streamToSpeaker ? "Loudspeaker stream" : "Web Audio"} / {audioInfo}</div>
+              <div className="font-mono">Voice 17.0 / {nativeReplies ? "Native" : sharedVoicePlayer.streamToSpeaker ? "Loudspeaker stream" : "Web Audio"} / {audioInfo}</div>
               <div className="flex gap-2">
                 {[false, true].map(native => (
                   <button key={String(native)} className="rounded-full border px-3 py-2 disabled:opacity-40"

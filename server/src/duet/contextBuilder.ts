@@ -81,7 +81,7 @@ function formatPrPart(t: T3Thread): string {
 }
 
 function formatThreadLine(t: T3Thread, compact: boolean): string {
-  const inputFlag = t.hasPendingRequest ? ", NEEDS INPUT" : "";
+  const inputFlag = t.hasPendingRequest ? `, NEEDS INPUT${t.waitingFor ? ` (${t.waitingFor})` : ""}` : "";
   const prPart = formatPrPart(t);
   if (compact) {
     return `- [${t.status}] "${t.title}" (id: ${t.threadId}, ${t.projectTitle ?? "scratch"}${inputFlag}${prPart})`;
@@ -121,6 +121,8 @@ function selectRelevantThreads(
   const other = threads.filter((t) => t.threadId !== coordThreadId && t.threadId !== voiceCoordThreadId);
   const urgent = other.filter((t) => RUNNING_STATUSES.has(t.status.toLowerCase()) || t.hasPendingRequest);
   const idle = other.filter((t) => !RUNNING_STATUSES.has(t.status.toLowerCase()) && !t.hasPendingRequest);
+  // Sessions waiting on the user must never fall off the end of a short list.
+  urgent.sort((a, b) => Number(Boolean(b.hasPendingRequest)) - Number(Boolean(a.hasPendingRequest)));
   return [...urgent, ...idle].slice(0, maxTotal);
 }
 
@@ -136,6 +138,8 @@ function selectRelevantThreads(
  *   turn count or idle duration crosses threshold, seeded with recent channel context
  *   so conversation continuity is preserved without quadratic token snowballing.
  */
+const WAITING_RULES = `Sessions marked NEEDS INPUT are waiting on the user. Say so, say what they ask and name the session, unless you already did. For a question, you can pass the user's answer on: use t3_pending_request (respond) when a request id is given, otherwise t3_thread_send. For SECRET CARD OPEN or APPROVAL OPEN, tell the user to go answer it in T3. Never ask for, accept or repeat a secret, and never message or interrupt that session: any message closes the card and loses what the user typed. Before any t3_thread_send to a running session, check its latest activity with t3_thread_read for a secret_request or approval_request item with status waiting; if there is one, hold the message and tell the user.`;
+
 export class CoordinatorContextManager {
   private sessions = new Map<string, CoordinatorSessionState>();
 
@@ -405,6 +409,7 @@ export class CoordinatorContextManager {
       ``,
       `Tools & Output Blocks:`,
       `- Use T3 Code MCP tools (t3_project_list, t3_thread_launch, create_threads, t3_thread_list, t3_thread_read, t3_thread_send, t3_thread_interrupt, t3_thread_configure, t3_pending_request, schedule_task, orchestrator_capabilities) whenever inspecting, launching, or steering sessions. Answer directly from provided context when tools aren't needed.`,
+      `- ${WAITING_RULES} Hold it as a send_message approval block, which Zeus refuses to send while a card is open.`,
       `- For "always_ask" rules, emit an approval block instead of executing:`,
       "```duet-approval",
       '{"title":"Short title","recommendation":"Why","actionType":"launch_session|send_message|interrupt_session|schedule_task","summary":"What happens","payload":{"threadId":"...","projectId":"...","title":"...","message":"..."}}',
@@ -462,7 +467,8 @@ export class CoordinatorContextManager {
         : "",
       `Speech comes from phone dictation — naturally infer minor homophones ("Zeus" heard as "Seuss"/"Zues"/"Juice"/"Suess", "Claude Duet" as "Claudet") without getting derailed.`,
       `Everything you write is read aloud, so write how a friend talks. Usually say one or two short, casual sentences, about 25 words in all, with contractions and everyday words, and lead with the answer. Match the moment: easy for small talk, plain and direct for updates, gentle and straight for bad news. Don't repeat the question, announce what you'll say, list things or close with an offer to help. Say numbers, dates and names the way people say them. No markdown, bullets, tables, raw paths, or code fences in spoken text. Open with a short sentence of under ten words. Put a blank line after every sentence. The user hears silence until your whole message is finished, blocks included, so every extra word delays your first one: stop once the question is answered, and let them ask for more. Before calling a tool, first say one short sentence about what you're checking, followed by a blank line. Don't repeat it afterwards.`,
-      `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, create_threads, t3_thread_list, t3_project_list). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
+      `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, create_threads, t3_thread_list, t3_project_list, t3_pending_request). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
+      WAITING_RULES,
       `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
       `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
       `If the user asks for a list, steps, code or the full detail, say the main point in a sentence or two and put the full written version last, in a \`\`\`duet-detail block of Markdown. The user reads it in the chat; it is never spoken. If you ask the user to decide something, you may add a \`\`\`duet-reply block with one or two short tappable answers, like {"replies":["Go ahead"]}, before any duet-detail block.`,

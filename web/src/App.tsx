@@ -439,7 +439,7 @@ export const App: React.FC = () => {
           </>
         ) : (
           <>
-            <DuetEmblem size={44} variant="double" className="animate-pulse-soft" />
+            <DuetEmblem size={44} state="thinking" />
             <div className="mt-1 flex items-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
               <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
               <span>Connecting to Zeus for T3…</span>
@@ -610,7 +610,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setCallSettingsOpen((v) => !v)}
-                  className="duet-lens pointer-events-auto h-16 w-16 shrink-0 rounded-full transition active:scale-95"
+                  className="duet-lens pointer-events-auto h-14 w-14 shrink-0 rounded-full transition active:scale-95"
                   title="Voice settings"
                   aria-label="Voice settings"
                   aria-expanded={callSettingsOpen}
@@ -623,7 +623,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleSelectNav({ kind: "channel", channelId: "everything" })}
-                  className="duet-lens pointer-events-auto flex h-16 w-16 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+                  className="duet-lens pointer-events-auto flex h-14 w-14 shrink-0 items-center justify-center rounded-full transition active:scale-95"
                   title="Return to Everything"
                   aria-label="Zeus home"
                 >
@@ -1230,7 +1230,7 @@ export const App: React.FC = () => {
                     setActiveNav({ kind: "channel", channelId: "everything" });
                     setQuestionId(t.questionId!);
                     setToasts(prev => prev.filter(item => item.id !== t.id));
-                  }}>Answer question</button>}
+                  }}>See what it needs</button>}
                 {t.body && (
                   <div className="mt-0.5 line-clamp-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
                     {t.body}

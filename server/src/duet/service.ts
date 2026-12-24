@@ -10,6 +10,7 @@ import { T3McpClient, T3McpError } from "../t3/mcpClient.js";
 import { autoConnectLocalT3, connectRemoteT3, type T3McpAccessLevel } from "../t3/oauth.js";
 import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoiceTts } from "../voice.js";
 import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
+import { askedInReply, looksLikeSecret, openWaits, runThatWorked } from "./waits.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
   DuetApprovalAction,
@@ -29,6 +30,7 @@ import type {
   T3ScheduledTask,
   T3Thread,
   T3TimelineItem,
+  T3Wait,
 } from "../types.js";
 import { CoordinatorContextManager } from "./contextBuilder.js";
 
@@ -89,6 +91,8 @@ export class DuetService {
   readonly push: SessionPush;
   private prevPrStates = new Map<string, { state: string; checksState: string }>();
   private answering = new Set<string>();
+  /** Secret and approval cards open in T3, and how far each session's timeline has been read. */
+  private waits = new Map<string, { sig: string; seen: number; open: T3Wait[]; ended: Map<string, string> }>();
   private hasInitialSync = false;
   private lastCheckInAtMs = Date.now();
   private lastCheckInFingerprint = "";
@@ -186,6 +190,7 @@ export class DuetService {
   }
 
   private attachClient(conn: T3ConnectionConfig): void {
+    this.waits.clear();
     void this.client?.close();
     this.client = new T3McpClient(conn.origin, conn.accessToken);
     this.connectionError = null;
@@ -388,10 +393,11 @@ export class DuetService {
       // thread does not. Recheck persisted cards even after a restart.
       const ids = new Set([...questionThreads.values()].filter(t => !TERMINAL_STATUSES.has(t.status.toLowerCase()) && t.status !== "rolled_back").map(t => t.threadId));
       for (const card of this.store.getAllPendingCards()) {
-        if (card.kind === "t3_question" && card.threadId) ids.add(card.threadId);
+        if (card.kind === "t3_question" && card.threadId && card.wait !== "reply") ids.add(card.threadId);
       }
       for (const req of this.pendingRequests) ids.add(req.threadId);
       const checked = new Set<string>();
+      const waitsChecked = new Set<string>();
       const fresh: T3PendingRequest[] = [];
       const candidates = [...ids];
       for (let i = 0; i < candidates.length; i += 6) {
@@ -405,6 +411,12 @@ export class DuetService {
             }
           } catch {
             // Preserve pending state on transient MCP failures. Retry next tick.
+          }
+          try {
+            await this.readWaits(client, threadId, t);
+            waitsChecked.add(threadId);
+          } catch {
+            // Same here: an unreadable session keeps its cards.
           }
         }));
       }
@@ -420,10 +432,9 @@ export class DuetService {
       for (const t of active) {
         if (pendingByThread.has(t.threadId) && !threads.some(item => item.threadId === t.threadId)) threads.push(t);
       }
-      for (const t of threads) {
-        const cnt = pendingByThread.get(t.threadId) ?? 0;
-        t.pendingRequestCount = cnt;
-        t.hasPendingRequest = cnt > 0;
+      for (const id of this.waits.keys()) if (!ids.has(id)) this.waits.delete(id);
+      for (const t of active) {
+        if (this.waits.get(t.threadId)?.open.length && !threads.some(item => item.threadId === t.threadId)) threads.push(t);
       }
 
       this.projects = projects;
@@ -432,10 +443,160 @@ export class DuetService {
       this.lastSyncedAt = new Date().toISOString();
       this.connectionError = null;
 
+      this.syncWaitCards(threads, waitsChecked);
+      await this.closeMovedOnReplies(client, threads);
+      for (const t of threads) this.flagWaiting(t);
       await this.detectProactiveEvents(threads, pendingRequests, checked);
+      for (const t of threads) this.flagWaiting(t);
       this.emitSnapshot(false);
     } finally {
       this.syncInFlight = false;
+    }
+  }
+
+  /**
+   * T3 lists only structured questions. Open secret and approval cards appear nowhere but the
+   * session's timeline, so read what was added since last time, and any card still open.
+   */
+  private async readWaits(client: T3McpClient, threadId: string, t?: T3Thread): Promise<void> {
+    const known = this.waits.get(threadId);
+    const sig = t ? [t.status, t.itemCount, t.updatedAt].join("|") : "";
+    if (known && sig && known.sig === sig && !known.open.length) return;
+    const count = t?.itemCount ?? 0;
+    const positions = known
+      ? known.open.map(w => w.position)
+      : this.store.getAllPendingCards().filter(c => c.threadId === threadId && typeof c.metadata?.position === "number")
+          .map(c => Number(c.metadata!.position));
+    // Overlap a little: parallel steps can land just behind the newest one.
+    const from = Math.min(known && count >= known.seen ? known.seen - 20 : Math.max(0, count - 100), ...positions) - 1;
+    const res = await client.readThreadFromPosition(threadId, {
+      view: "activity", pageLimit: 100, maxCharsPerItem: 600, ...(from > 0 ? { afterPosition: from } : {}),
+    });
+    const ended = new Map<string, string>();
+    for (const it of res.items) if (it.itemId && it.status !== "waiting") ended.set(it.itemId, it.status ?? "");
+    this.waits.set(threadId, {
+      sig, seen: res.latestPosition, ended,
+      // A finished session cannot still be waiting, whatever a leftover item says.
+      open: TERMINAL_STATUSES.has(res.thread.status.toLowerCase()) ? [] : openWaits(res.items),
+    });
+  }
+
+  private syncWaitCards(threads: T3Thread[], checked: Set<string>): void {
+    for (const card of this.store.getAllPendingCards()) {
+      if ((card.wait !== "secret" && card.wait !== "approval") || !card.threadId || !checked.has(card.threadId)) continue;
+      const wait = this.waits.get(card.threadId);
+      if (wait?.open.some(w => w.id === card.requestId)) continue;
+      const how = wait?.ended.get(card.requestId ?? "");
+      this.closeQuestion(card.threadId, card.requestId!, how === "completed" ? "Answered in T3."
+        : how === "cancelled" ? "Closed in T3 without an answer." : "No longer open in T3.");
+    }
+    if (!this.store.getState().settings.notifyOnNeedsInput) return;
+    for (const threadId of checked) {
+      const t = threads.find(item => item.threadId === threadId);
+      if (!t || isInternalThreadTitle(t.title)) continue;
+      for (const w of this.waits.get(threadId)?.open ?? []) {
+        if (this.store.findCardByRequestId(threadId, w.id)) continue;
+        const secret = w.kind === "secret";
+        this.postNeedsAnswer(t, {
+          wait: w.kind,
+          requestId: w.id,
+          title: secret ? "Secret needed: " + w.label : "Approval needed",
+          body: secret
+            ? "Enter it on the card in T3, never here. Don't message this session until then: a message closes the card."
+            : w.label + "\n\nAllow or deny it in T3. Don't message this session until then: a message cancels the request.",
+          metadata: { position: w.position },
+        }, secret
+          ? `**${t.title}** is waiting for a secret: ${w.label}. Go answer the card in T3. Never enter it here.`
+          : `**${t.title}** is waiting for your approval: ${w.label}. Go allow or deny it in T3.`);
+      }
+    }
+  }
+
+  /** Posts one card and one private alert for something only the user can answer. */
+  private postNeedsAnswer(t: T3Thread, card: Partial<DuetCard> & { title: string }, text: string): void {
+    const full: DuetCard = {
+      id: uid("card"),
+      kind: "t3_question",
+      subtitle: [t.projectTitle, t.title].filter(Boolean).join(" \u00b7 "),
+      status: "pending",
+      threadId: t.threadId,
+      threadLink: t.link,
+      projectId: t.projectId ?? undefined,
+      projectTitle: t.projectTitle,
+      createdAt: new Date().toISOString(),
+      ...card,
+    };
+    this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive",
+      content: text + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), cards: [full] }, true);
+    // Lock screens show that something waits, never what or where.
+    const notice = {
+      title: full.wait === "secret" ? "T3 needs a secret" : full.wait === "approval" ? "T3 needs your approval" : "T3 question",
+      body: full.wait === "reply" ? "Open Zeus to answer a question." : "Open Zeus to see which session is waiting.",
+      id: full.id, questionId: full.id, threadId: "", failed: false,
+    };
+    this.push.enqueue(notice);
+    this.emit({ type: "toast", payload: { ...notice, session: true, tone: "warning" } });
+    this.emitSnapshot();
+    void this.push.drain();
+  }
+
+  /** A question asked in plain text is settled once its session starts another run, or is put away. */
+  private async closeMovedOnReplies(client: T3McpClient, threads: T3Thread[]): Promise<void> {
+    for (const card of this.store.getAllPendingCards()) {
+      if (card.wait !== "reply" || !card.threadId || !card.requestId) continue;
+      let t = threads.find(item => item.threadId === card.threadId);
+      let archived = false;
+      if (!t) {
+        // Pushed out of the recent list, or archived. Rarely worth asking more than once a minute.
+        if (Date.now() - Number(card.metadata?.checkedAt ?? 0) < 60_000) continue;
+        card.metadata = { ...card.metadata, checkedAt: Date.now() };
+        const res = await client.readThread(card.threadId, { limit: 1, maxCharsPerItem: 1 }).catch(() => null);
+        if (!res) continue;
+        t = res.thread;
+        archived = (res.raw.thread as { archived?: boolean } | undefined)?.archived === true;
+      }
+      if (archived || t.settled) this.closeQuestion(card.threadId, card.requestId, "The session was put away.");
+      else if ((t.latestRunId ?? null) !== (card.metadata?.run ?? null)) {
+        this.closeQuestion(card.threadId, card.requestId, "The session has moved on.");
+      }
+    }
+  }
+
+  /** Marks a session that waits on the user, with the words the coordinator needs to say so. */
+  private flagWaiting(t: T3Thread): void {
+    const structured = this.pendingRequests.filter(r => r.threadId === t.threadId);
+    const internal = isInternalThreadTitle(t.title);
+    const waits = internal ? [] : this.waits.get(t.threadId)?.open ?? [];
+    const replies = this.store.getAllPendingCards().filter(c => c.wait === "reply" && c.threadId === t.threadId);
+    t.pendingRequestCount = structured.length;
+    t.hasPendingRequest = structured.length + waits.length + replies.length > 0;
+    const said = [
+      ...waits.map(w => w.kind === "secret"
+        ? `SECRET CARD OPEN in T3 ("${w.label}"), do not message this session`
+        : `APPROVAL OPEN in T3 ("${w.label.slice(0, 120)}"), do not message this session`),
+      ...structured.map(r => `asks: "${(r.questions ?? []).map(q => q.question).join(" / ").slice(0, 200)}" (request ${r.requestId})`),
+      ...replies.map(c => `asked in its last reply: "${String(c.metadata?.question ?? "").slice(0, 300)}"`),
+    ];
+    t.waitingFor = said.length ? said.join("; ") : undefined;
+  }
+
+  /** Any message to a session closes its open secret and approval cards, and loses what was typed. */
+  private async assertNoOpenCard(threadId: string): Promise<void> {
+    const client = this.requireClient();
+    let open: T3Wait[];
+    try {
+      const { thread } = await client.readThread(threadId, { limit: 1, maxCharsPerItem: 1 });
+      if (TERMINAL_STATUSES.has(thread.status.toLowerCase())) return;
+      await this.readWaits(client, threadId, thread);
+      open = this.waits.get(threadId)?.open ?? [];
+    } catch {
+      throw new Error("Could not check this session for open cards, so nothing was sent. Try again in a moment.");
+    }
+    if (open.some(w => w.kind === "secret")) {
+      throw new Error("Not sent: this session has a secret card open in T3, and a message would close it. Answer the card in T3 first, then send this again.");
+    }
+    if (open.length) {
+      throw new Error("Not sent: this session is waiting for an approval in T3, and a message would cancel it. Allow or deny it in T3 first, then send this again.");
     }
   }
 
@@ -491,7 +652,7 @@ export class DuetService {
     }
 
     for (const card of this.store.getAllPendingCards()) {
-      if (card.kind !== "t3_question" || !card.threadId || !card.requestId || !checked.has(card.threadId)) continue;
+      if (card.kind !== "t3_question" || card.wait || !card.threadId || !card.requestId || !checked.has(card.threadId)) continue;
       if (!pendingRequests.some(r => r.threadId === card.threadId && r.requestId === card.requestId)) {
         this.closeQuestion(card.threadId, card.requestId);
       }
@@ -615,7 +776,8 @@ export class DuetService {
       const status = t.status.toLowerCase();
       const run = t.latestRunId ?? null;
       const count = t.itemCount ?? 0;
-      const next = { status, run: run ?? prev?.run ?? null, count, handled: prev?.handled };
+      const next: { status: string; run: string | null; count: number; handled?: string } =
+        { status, run: run ?? prev?.run ?? null, count, handled: prev?.handled };
       if (prev && prev.status === status && prev.run === next.run && prev.count === count && !prev.attempts) continue;
 
       dirty = true;
@@ -623,13 +785,45 @@ export class DuetService {
       const changed = prev
         ? !TERMINAL_STATUSES.has(prev.status) || (run ? run !== prev.run : count > prev.count && !prev.run)
         : !initial && Date.parse(t.createdAt ?? "") >= since && (run || status !== "idle" || count > 0);
-      const failed = !["completed", "idle"].includes(status);
+      let failed = !["completed", "idle"].includes(status);
       const enabled = () => failed ? state.settings.notifyOnSessionError : state.settings.notifyOnSessionComplete;
       const terminal = TERMINAL_STATUSES.has(status);
       if ((changed || prev?.attempts) && terminal && (!run || prev?.handled !== run) &&
           t.threadId !== state.settings.coordinatorThreadId && t.threadId !== state.settings.voiceCoordinatorThreadId &&
           !isInternalThreadTitle(t.title)) {
         const client = this.client;
+        let done = t;
+        if (client && run && status === "cancelled") {
+          let worked: ReturnType<typeof runThatWorked>;
+          let reported = prev?.handled ?? run;
+          try {
+            worked = runThatWorked(t, (await client.readThread(t.threadId, { limit: 1, maxCharsPerItem: 1, runLimit: 20 })).runs);
+          } catch {
+            if ((prev?.attempts ?? 0) < 2) {
+              watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
+              continue;
+            }
+            worked = { runId: run, status };
+          }
+          if (worked && worked.runId !== run) {
+            if (!TERMINAL_STATUSES.has(worked.status)) {
+              // The message went into a run that is still going. Report that run when it ends.
+              watch.threads[key] = { ...next, status: worked.status, attempts: undefined };
+              continue;
+            }
+            if (prev?.handled === worked.runId || (prev?.run === worked.runId && TERMINAL_STATUSES.has(prev.status) && !prev.attempts)) {
+              reported = worked.runId;
+              worked = null;
+            }
+          }
+          if (!worked) {
+            // Only a queued message was withdrawn. The work before it has been reported.
+            watch.threads[key] = { ...next, handled: reported };
+            continue;
+          }
+          done = { ...t, status: worked.status, latestRunId: worked.runId };
+          failed = !["completed", "idle"].includes(worked.status);
+        }
         const recovery = client && status === "failed" && !pending.has(t.threadId)
           ? await recoverCap(client, t, state.recoveries ??= {}, () => this.store.flush(),
               () => this.client === client).catch(() => undefined)
@@ -651,9 +845,11 @@ export class DuetService {
           this.store.flush();
           continue;
         }
-        const snippet = recovery ? recovery.notice.replace(". ", ". Next: ") :
-          enabled() ? await this.fetchThreadOutcomeSnippet(t) : null;
-        if (enabled() && !snippet && (prev?.attempts ?? 0) < 2) {
+        // A child session's questions go to the session that started it.
+        const mayAsk = !failed && !t.parentThreadId && state.settings.notifyOnNeedsInput;
+        const reply = !recovery && (enabled() || mayAsk) ? await this.fetchFinalReply(done) : null;
+        const snippet = recovery ? recovery.notice.replace(". ", ". Next: ") : reply && plainSummary(reply);
+        if ((enabled() || mayAsk) && !snippet && (prev?.attempts ?? 0) < 2) {
           watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
           continue;
         }
@@ -662,7 +858,12 @@ export class DuetService {
             this.store.updateLoop(loop.id, { status: "open", owner: "user", ...(failed ? { priority: "high" } : {}) });
           }
         }
-        if (enabled()) this.postThreadOutcomeEvent(t, failed, snippet);
+        const asked = mayAsk && reply ? askedInReply(reply) : null;
+        if (enabled() || asked) this.postThreadOutcomeEvent(done, failed, snippet, asked, run);
+        if (done !== t) {
+          watch.threads[key] = { ...next, handled: done.latestRunId ?? undefined };
+          continue;
+        }
       }
       if (terminal && run) next.handled = run;
       watch.threads[key] = next;
@@ -673,7 +874,7 @@ export class DuetService {
     }
   }
 
-  private async fetchThreadOutcomeSnippet(t: T3Thread): Promise<string | null> {
+  private async fetchFinalReply(t: T3Thread): Promise<string | null> {
     if (!this.client) return null;
     try {
       const res = await this.client.readThreadFromPosition(t.threadId, {
@@ -685,14 +886,19 @@ export class DuetService {
       const lastUser = items.findLastIndex(it => it.role === "user" || it.kind === "user_message");
       const reply = items.slice(lastUser + 1).findLast(it =>
         (it.role === "assistant" || it.kind === "assistant_message") && it.text?.trim() && it.status !== "streaming");
-      return reply?.text?.replace(/```[\s\S]*?```/g, " ")
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*#`]/g, "").trim() || null;
+      return reply?.text?.trim() || null;
     } catch {
       return null;
     }
   }
 
-  private postThreadOutcomeEvent(t: T3Thread, isFailed: boolean, snippet: string | null): void {
+  private postThreadOutcomeEvent(
+    t: T3Thread,
+    isFailed: boolean,
+    snippet: string | null,
+    asked: ReturnType<typeof askedInReply> = null,
+    latestRun: string | null = t.latestRunId ?? null,
+  ): void {
     const action = snippet?.match(/(?:^|\n|\. )\s*(?:[-\u2022]\s*)?(?:next(?: steps?| action)?|first step(?: for [^:\n]+)?)\s*[:\u2014-]\s*([^\n]+)/i);
     const summary = (action ? snippet?.replace(action[0], action[0].startsWith(".") ? "." : "") : snippet)
       ?.replace(/\s+/g, " ").trim().slice(0, 480)
@@ -723,6 +929,22 @@ export class DuetService {
       createdAt: new Date().toISOString(),
     };
 
+    if (asked) {
+      this.postSessionEvent(t, `**${t.title}** finished in T3 Code.\n\n${body}`, card, false, false);
+      this.postNeedsAnswer(t, {
+        wait: "reply",
+        requestId: "reply:" + t.latestRunId,
+        title: "Finished, with a question for you",
+        body: asked.secret ? asked.text + "\n\nThis may involve a secret, so answer it in T3, not here." : undefined,
+        prUrl: primaryPr?.url,
+        prNumber: primaryPr?.number,
+        questions: asked.secret ? undefined : [{ id: "reply", question: asked.text, allowCustomAnswer: true, required: true }],
+        metadata: { run: latestRun, question: asked.text, summary },
+      }, `**${t.title}** finished and asks: ${asked.text}`);
+      this.emitSnapshot(true);
+      return;
+    }
+
     const feedText = isFailed
       ? `**${t.title}** ran into an issue (${t.status}).`
       : `**${t.title}** finished in T3 Code.`;
@@ -734,8 +956,8 @@ export class DuetService {
     this.emitSnapshot(true);
   }
 
-  private postSessionEvent(thread: T3Thread, text: string, card: DuetCard, mirrorPrWatch = false): void {
-    this.store.addMessage(
+  private postSessionEvent(thread: T3Thread, text: string, card: DuetCard, mirrorPrWatch = false, main = true): void {
+    if (main) this.store.addMessage(
       {
         channelId: "everything",
         role: "assistant",
@@ -2224,6 +2446,7 @@ export class DuetService {
         const threadId = String(p.threadId || "");
         const message = String(p.message || "");
         if (!threadId || !message) throw new Error("Missing threadId or message");
+        await this.assertNoOpenCard(threadId);
         await this.client.sendMessage(threadId, message);
         await this.syncFromT3(false);
         return `Sent message to session ${threadId}.`;
@@ -2260,6 +2483,18 @@ export class DuetService {
     if (!found) throw new Error("Card not found");
     const { card } = found;
 
+    if (card.wait) {
+      if (card.status !== "pending") throw Error("This question is already closed.");
+      if (card.wait !== "reply") throw Error("Answer this one in T3. Zeus never takes secrets or approvals for a session.");
+      if (params.decision === "deny") {
+        this.closeQuestion(card.threadId!, card.requestId!, "Dismissed.");
+        this.emitSnapshot(true);
+        return card;
+      }
+      if (params.decision !== "respond") throw Error("Use Send answer for questions.");
+      await this.answerReply(card, params.answers?.reply);
+      return card;
+    }
     if (card.kind === "t3_question") {
       if (params.decision !== "respond" || !card.threadId || !card.requestId) throw Error("Use Send answer for questions.");
       await this.respondToPendingRequest(card.threadId, card.requestId, params.answers ?? {});
@@ -2487,6 +2722,7 @@ export class DuetService {
     attachments?: DuetAttachment[],
   ) {
     const client = this.requireClient();
+    await this.assertNoOpenCard(threadId);
     const uploadedForT3: Array<{
       id: string;
       type: "image" | "file";
@@ -2524,6 +2760,8 @@ export class DuetService {
 
     let res: Record<string, unknown>;
     if (uploadedForT3.length > 0) {
+      // Uploads take a while, and a card can open meanwhile.
+      await this.assertNoOpenCard(threadId);
       const combinedMessage = [message.trim(), ...uploadNotes].filter(Boolean).join("\n\n");
       res = await client.sendThreadAttachments(threadId, uploadedForT3, combinedMessage || undefined);
     } else {
@@ -2550,19 +2788,47 @@ export class DuetService {
     return res;
   }
 
-  private closeQuestion(threadId: string, requestId: string) {
+  /** Sends the answer to a plain-text question as the session's next message. */
+  private async answerReply(card: DuetCard, answer: unknown): Promise<void> {
+    if (typeof answer !== "string" || !answer.trim()) throw Error("Type an answer first.");
+    if (!card.questions?.length || looksLikeSecret(answer)) throw Error("Not sent: enter secrets in T3, never here.");
+    const threadId = card.threadId!;
+    if (this.answering.has(card.id)) throw Error("An answer is already being sent.");
+    this.answering.add(card.id);
+    try {
+      const { thread } = await this.requireClient().readThread(threadId, { limit: 1, maxCharsPerItem: 1 })
+        .catch(() => { throw Error("Could not reach this session. Reconnect and try again."); });
+      if ((thread.latestRunId ?? null) !== (card.metadata?.run ?? null)) {
+        this.closeQuestion(threadId, card.requestId!, "The session has moved on.");
+        this.emitSnapshot(true);
+        throw Error("The session has moved on since it asked. Open it to see where it is.");
+      }
+      await this.assertNoOpenCard(threadId);
+      try {
+        await this.requireClient().sendMessage(threadId, answer.trim(), { clientRequestId: "zeus-" + card.id });
+      } catch (err) {
+        if (err instanceof T3McpError && err.refused) throw Error("T3 did not accept the answer. Open the session and try there.");
+        throw Error("T3 did not confirm your answer. Check the thread before retrying.");
+      }
+      this.closeQuestion(threadId, card.requestId!, "Answered from Zeus.");
+      this.store.flush();
+      this.emitSnapshot(true);
+    } finally {
+      this.answering.delete(card.id);
+    }
+    void this.syncFromT3(false).catch(() => {});
+  }
+
+  private closeQuestion(threadId: string, requestId: string, note = "This request is no longer pending.") {
     const card = this.store.findCardByRequestId(threadId, requestId);
     if (card?.status === "pending") {
       this.push.cancelQuestion(card.id);
       this.store.updateCard(card.id, { status: "resolved", resolvedAt: new Date().toISOString(),
-        body: "This request is no longer pending.", questions: undefined });
+        body: note, questions: undefined });
     }
     this.pendingRequests = this.pendingRequests.filter(r => r.threadId !== threadId || r.requestId !== requestId);
     const thread = this.threads.find(t => t.threadId === threadId);
-    if (thread) {
-      thread.pendingRequestCount = this.pendingRequests.filter(r => r.threadId === threadId).length;
-      thread.hasPendingRequest = thread.pendingRequestCount > 0;
-    }
+    if (thread) this.flagWaiting(thread);
   }
 
   async respondToPendingRequest(threadId: string, requestId: string, answers: Record<string, unknown>) {
@@ -2799,6 +3065,12 @@ function buildLowReasoningOptions(
     }
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** A reply as one plain run of text, for a short summary. */
+function plainSummary(reply: string): string | null {
+  return reply.replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*#`]/g, "").trim() || null;
 }
 
 function sleep(ms: number): Promise<void> {

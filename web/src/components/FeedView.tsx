@@ -29,6 +29,7 @@ import { mentionedThread } from "../spokenReply";
 import { AssistantBubble } from "./AssistantBubble";
 import { DuetCardView } from "./DuetCardView";
 import { WaveformIcon } from "./DuetEmblem";
+import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 
 interface PendingAttachment {
@@ -132,8 +133,6 @@ export const FeedView: React.FC<Props> = ({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const isNearBottomRef = useRef(true);
-  const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
@@ -146,37 +145,9 @@ export const FeedView: React.FC<Props> = ({
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
-  const [showScrollDown, setShowScrollDown] = useState(false);
+  const { followingRef, away, onScroll, follow } = useFollowLatest(scrollRef, channel.id);
 
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distFromBottom < 140;
-    isNearBottomRef.current = nearBottom;
-    setShowScrollDown(!nearBottom && el.scrollHeight > el.clientHeight + 220);
-  };
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el && isNearBottomRef.current) {
-      const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (still) el.scrollTop = el.scrollHeight;
-      else el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    }
-  }, [messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.activities?.length, inCall]);
-
-  // Always snap to bottom when switching channels
-  useEffect(() => {
-    isNearBottomRef.current = true;
-    setShowScrollDown(false);
-    const el = scrollRef.current;
-    if (el) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
-    }
-  }, [channel.id]);
-
-  useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: isNearBottomRef, overlayRef: composerRef });
+  useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
 
   // Close popover menu when clicking outside
   useEffect(() => {
@@ -342,7 +313,7 @@ export const FeedView: React.FC<Props> = ({
       return;
     }
 
-    isNearBottomRef.current = true;
+    follow();
     setInput("");
     for (const p of pendingAttachments) {
       if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
@@ -500,7 +471,7 @@ export const FeedView: React.FC<Props> = ({
       {/* Scrollable Main Feed Canvas */}
       <div
         ref={scrollRef}
-        onScroll={handleScroll}
+        onScroll={onScroll}
         className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
         style={{
           paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.75rem)",
@@ -697,7 +668,7 @@ export const FeedView: React.FC<Props> = ({
                     onCopy={() => handleCopyMessage(msg)}
                     onOpenSession={onOpenSession}
                     onSuggest={snapshot.connected && !sending ? (text) => {
-                      isNearBottomRef.current = true;
+                      follow();
                       void (inCall ? onSendInCall(text) : onSend(text)).catch((err) =>
                         setDictationError(err instanceof Error ? err.message : String(err)));
                     } : undefined}
@@ -727,7 +698,6 @@ export const FeedView: React.FC<Props> = ({
               </div>
             );
           })}
-          <div ref={bottomRef} />
         </div>
       </div>
 
@@ -741,7 +711,7 @@ export const FeedView: React.FC<Props> = ({
           background: `linear-gradient(to bottom, transparent 0, var(--bg-canvas) ${inCall ? 64 : 26}px)`,
         }}
       >
-        <JumpToLatest visible={showScrollDown} scrollRef={scrollRef} padTop={16} solid="66%" maxWidth="max-w-2xl" cloud={false} />
+        <JumpToLatest visible={away} onJump={follow} padTop={16} solid="66%" maxWidth="max-w-2xl" cloud={false} />
         {inCall && <div ref={callIndicatorRef} className="mx-auto flex h-[116px] max-w-2xl flex-col items-center pt-5" />}
         <div className="pointer-events-auto relative mx-auto max-w-2xl">
           {/* Live Dictation Pill or Error Notice */}

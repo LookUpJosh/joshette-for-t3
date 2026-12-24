@@ -1,4 +1,5 @@
 import { JumpToLatest } from "./JumpToLatest";
+import { DuetCardView } from "./DuetCardView";
 import { QuestionForm } from "./QuestionForm";
 import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -32,6 +33,7 @@ import type {
   T3TimelineItem,
 } from "../../../server/src/types";
 import { api } from "../api";
+import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 
 interface PendingAttachment {
@@ -79,7 +81,6 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const [sending, setSending] = useState(false);
   const [awaitingReply, setAwaitingReply] = useState(false);
   const [optimisticTurn, setOptimisticTurn] = useState<OptimisticTurn | null>(null);
-  const [showScrollDown, setShowScrollDown] = useState(false);
 
   // Attachment & "+" popover state
   const [menuOpen, setMenuOpen] = useState(false);
@@ -93,7 +94,6 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
   const dictationBaseRef = useRef("");
-  const isNearBottomRef = useRef(true);
   const loadReqIdRef = useRef(0);
 
   const SpeechRecognitionCtor =
@@ -101,14 +101,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
-  const handleTimelineScroll = () => {
-    const el = timelineRef.current;
-    if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = dist < 140;
-    isNearBottomRef.current = nearBottom;
-    setShowScrollDown(!nearBottom && el.scrollHeight > el.clientHeight + 220);
-  };
+  const { followingRef, away, onScroll, follow } = useFollowLatest(timelineRef, `${threadId}:${view}`);
 
   const load = async (silent = false) => {
     const reqId = ++loadReqIdRef.current;
@@ -138,8 +131,6 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   };
 
   useEffect(() => {
-    isNearBottomRef.current = true;
-    setShowScrollDown(false);
     setOptimisticTurn(null);
     setAwaitingReply(false);
     setThread(snapshot.t3.threads.find((t) => t.threadId === threadId) ?? null);
@@ -183,7 +174,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     return () => window.clearTimeout(id);
   }, [awaitingReply, isRunning]);
 
-  useGrowingBox(textareaRef, input, { scrollRef: timelineRef, nearBottomRef: isNearBottomRef });
+  useGrowingBox(textareaRef, input, { scrollRef: timelineRef, nearBottomRef: followingRef });
 
   // Close "+" popover when clicking outside
   useEffect(() => {
@@ -206,17 +197,6 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       }
     };
   }, []);
-
-  // Scroll ONLY the inner timeline container (never scrollIntoView, which shifts iOS Safari's viewport)
-  const lastItemSignature =
-    items.length > 0
-      ? `${items[items.length - 1]?.itemId ?? ""}:${items[items.length - 1]?.text?.length ?? 0}`
-      : "";
-  useEffect(() => {
-    const el = timelineRef.current;
-    if (!el || !isNearBottomRef.current) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
-  }, [items.length, lastItemSignature, optimisticTurn?.id, isThinking, threadId]);
 
   const queueFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
@@ -347,7 +327,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
     setSending(true);
     setAwaitingReply(true);
-    isNearBottomRef.current = true;
+    follow();
     setOptimisticTurn({
       id: `opt_${Date.now()}`,
       text: trimmed,
@@ -376,6 +356,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       setError(err instanceof Error ? err.message : String(err));
       setOptimisticTurn(null);
       setAwaitingReply(false);
+      // Not sent, so give the words back.
+      setInput(prev => prev || trimmed);
     } finally {
       setSending(false);
     }
@@ -607,10 +589,23 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         </div>
       )}
 
+      {snapshot.pendingCards.filter(c => c.wait && c.threadId === threadId).map(card => (
+        <div key={card.id} className="max-h-[55vh] shrink-0 overflow-y-auto px-4 py-3 sm:px-6">
+          <div className="mx-auto max-w-3xl">
+            <DuetCardView card={card} onOpenArtifact={() => {}} onOpenSession={() => void load(true)}
+              onResolveCard={async (cardId, decision, answers) => {
+                await api.resolveCard(cardId, decision, answers);
+                await onAfterMutation();
+                void load(true);
+              }} />
+          </div>
+        </div>
+      ))}
+
       {/* Timeline */}
       <div
         ref={timelineRef}
-        onScroll={handleTimelineScroll}
+        onScroll={onScroll}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-5 sm:px-6 sm:py-6"
       >
         <div className="mx-auto w-full min-w-0 max-w-3xl space-y-4">
@@ -774,7 +769,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
           paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
         }}
       >
-        <JumpToLatest visible={showScrollDown} scrollRef={timelineRef} padTop={10} solid="72%" maxWidth="max-w-3xl" />
+        <JumpToLatest visible={away} onJump={follow} padTop={10} solid="72%" maxWidth="max-w-3xl" />
         <div className="relative mx-auto max-w-3xl">
           {/* Fresh Context Indicator Chip (when enabled) */}
           {freshSession && (

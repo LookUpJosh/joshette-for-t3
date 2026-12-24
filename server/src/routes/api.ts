@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { renderVoicePcm } from "../voicePcm.js";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import QRCode from "qrcode";
@@ -944,6 +946,15 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
 
   router.get("/voice/config", (_req, res) => {
     res.json(getVoiceConfig());
+  });
+
+  // The user's own call-start sound. It stays in the data folder, so its license never matters to this repo.
+  router.get("/voice/start-sound", (_req, res) => {
+    const file = path.join(duet.store.dataDir, "sounds", "call-start.mp3");
+    if (!fs.existsSync(file)) { res.status(204).end(); return; }
+    res.setHeader("Content-Type", "audio/mpeg");
+    res.setHeader("Cache-Control", "private, no-cache");
+    res.sendFile(file, { dotfiles: "allow" });
   });
 
   router.post(

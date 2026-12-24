@@ -40,6 +40,8 @@
   --glass-shadow: 0 6px 20px rgba(30, 20, 38, 0.07), inset 0 2px 2px rgba(255, 255, 255, 0.95), inset 0 -2px 3px rgba(255, 255, 255, 0.75), inset 3px 0 5px rgba(255, 255, 255, 0.4), inset -3px 0 5px rgba(255, 255, 255, 0.4);
   --glass-flat: linear-gradient(180deg, #ffffff 0%, #f7f6f3 30%, #fbfaf8 100%);
   --glass-shine: rgba(255, 255, 255, 0.85);
+  --lens-edge: rgba(30, 20, 38, 0.42);
+  --lens-glow: rgba(142, 74, 212, 0.2);
   --nav-active: rgba(107, 44, 166, 0.1);
   --alert: var(--accent);
   --call-blob: #d8bff2;
@@ -128,6 +130,8 @@
     --glass-shadow: 0 8px 26px rgba(0, 0, 0, 0.42), inset 0 1.5px 1.5px rgba(235, 220, 255, 0.16), inset 0 -1.5px 2px rgba(235, 220, 255, 0.07);
     --glass-flat: linear-gradient(180deg, #2a2235 0%, #1e1828 35%, #221b2d 100%);
     --glass-shine: rgba(235, 220, 255, 0.16);
+    --lens-edge: rgba(6, 3, 10, 0.75);
+    --lens-glow: rgba(190, 140, 250, 0.34);
     --nav-active: rgba(235, 220, 255, 0.13);
     --alert: var(--accent);
     --call-blob: #5a3a85;
@@ -212,6 +216,8 @@
   --glass-shadow: 0 8px 26px rgba(0, 0, 0, 0.42), inset 0 1.5px 1.5px rgba(235, 220, 255, 0.16), inset 0 -1.5px 2px rgba(235, 220, 255, 0.07);
     --glass-flat: linear-gradient(180deg, #2a2235 0%, #1e1828 35%, #221b2d 100%);
     --glass-shine: rgba(235, 220, 255, 0.16);
+    --lens-edge: rgba(6, 3, 10, 0.75);
+    --lens-glow: rgba(190, 140, 250, 0.34);
     --nav-active: rgba(235, 220, 255, 0.13);
     --alert: var(--accent);
     --call-blob: #5a3a85;
@@ -312,7 +318,6 @@ body,
 .duet-glass {
   background: var(--glass-bg);
   backdrop-filter: blur(5px) saturate(170%);
-  -webkit-backdrop-filter: blur(5px) saturate(170%);
   border: 0.5px solid var(--glass-ring);
   box-shadow: var(--glass-shadow);
 }
@@ -328,7 +333,7 @@ body,
 .duet-lens {
   position: relative;
   isolation: isolate;
-  border: 0.5px solid var(--glass-ring);
+  border: 1px solid var(--lens-edge);
   box-shadow: var(--glass-shadow);
 }
 .duet-lens::before,
@@ -343,21 +348,26 @@ body,
 .duet-lens::before {
   background: color-mix(in srgb, var(--glass-bg) 45%, transparent);
   backdrop-filter: blur(2.5px) saturate(180%);
-  -webkit-backdrop-filter: blur(2.5px) saturate(180%);
 }
 .duet-lens::after {
-  background: radial-gradient(58% 26% at 50% 15%, var(--glass-shine), transparent 100%);
+  background:
+    radial-gradient(58% 26% at 50% 15%, var(--glass-shine), transparent 100%),
+    radial-gradient(62% 34% at 50% 92%, var(--lens-glow), transparent 100%);
   backdrop-filter: blur(10px) saturate(190%) brightness(1.04);
-  -webkit-backdrop-filter: blur(10px) saturate(190%) brightness(1.04);
   -webkit-mask-image: radial-gradient(closest-side, transparent 48%, #000 82%);
   mask-image: radial-gradient(closest-side, transparent 48%, #000 82%);
 }
 
-/* With the Zeus mark inside, more frost keeps it readable. */
+/* With the Zeus mark inside, a little more frost keeps it readable. */
 .duet-lens:has(svg)::before {
-  background: var(--glass-bg);
+  background: color-mix(in srgb, var(--glass-bg) 78%, transparent);
   backdrop-filter: blur(6px) saturate(170%);
-  -webkit-backdrop-filter: blur(6px) saturate(170%);
+}
+
+/* The moving mark gets its own layer, so the still glass behind it is not redrawn with it. */
+.duet-emblem {
+  overflow: visible;
+  will-change: transform;
 }
 
 /* Chat dissolves under the status bar. */
@@ -370,7 +380,6 @@ body,
   position: absolute;
   inset: 0 0 45% 0;
   backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
   -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent);
   mask-image: linear-gradient(to bottom, #000 40%, transparent);
 }
@@ -757,25 +766,6 @@ div.duet-spoken-text::before {
 
 .duet-voice-wave-outer {
   animation: duet-voice-wave 1.5s ease-in-out infinite;
-}
-
-@keyframes duet-emblem-breathe {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 0.96;
-  }
-  50% {
-    transform: scale(1.08);
-    opacity: 1;
-  }
-}
-
-.duet-emblem-thinking .duet-emblem-core,
-.duet-emblem-active .duet-emblem-core {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: duet-emblem-breathe 1.6s ease-in-out infinite;
 }
 
 @keyframes duet-typing-bounce {

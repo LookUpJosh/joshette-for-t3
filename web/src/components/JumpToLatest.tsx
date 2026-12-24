@@ -1,4 +1,4 @@
-import type { CSSProperties, RefObject } from "react";
+import type { CSSProperties } from "react";
 import { ArrowDown } from "lucide-react";
 
 const fadeMs = 200;
@@ -10,9 +10,9 @@ const rise = 48;
  * container. Both stay mounted and overlay the timeline, so they fade the same way in
  * each direction, reverse mid-fade, and never resize the composer or its gradient.
  */
-export function JumpToLatest({ visible, scrollRef, padTop, solid, maxWidth, cloud = true }: {
+export function JumpToLatest({ visible, onJump, padTop, solid, maxWidth, cloud = true }: {
   visible: boolean;
-  scrollRef: RefObject<HTMLElement | null>;
+  onJump: () => void;
   /** The container's top padding in px. */
   padTop: number;
   /** Where the container's own gradient stops being opaque. */
@@ -41,10 +41,7 @@ export function JumpToLatest({ visible, scrollRef, padTop, solid, maxWidth, clou
           <button
             type="button"
             disabled={!visible}
-            onClick={() => {
-              const el = scrollRef.current;
-              if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-            }}
+            onClick={onJump}
             className="duet-glass flex h-10 w-10 items-center justify-center rounded-full active:scale-95"
             style={{ ...fade, color: "var(--text-primary)", pointerEvents: visible ? "auto" : "none" }}
             title="Jump to latest"

@@ -1,0 +1,343 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DuetCardView } from "../web/src/components/DuetCardView.tsx";
+import { CoordinatorContextManager } from "../server/src/duet/contextBuilder.ts";
+import { SessionPush } from "../server/src/duet/push.ts";
+import { DuetService } from "../server/src/duet/service.ts";
+import { askedInReply, openWaits, redactSecrets, runThatWorked } from "../server/src/duet/waits.ts";
+import { DuetStore } from "../server/src/store/db.ts";
+
+const LINK = "https://app.t3.codes/threads/example/work";
+const ASK = "The push didn't go through. The repo looks private now, and that kind of token only works on public ones.\n\n" +
+  "It was public when I checked earlier. **Did you make it private?** If not, check the repo's settings.\n\nNothing is lost.\n\n" +
+  "1. Make it public again.\n2. Keep it private and create a new token.\n\nTell me which one you've done, and I'll open one new card.";
+
+/** A T3 stand-in that keeps a real timeline, so the paging and the status changes are exercised. */
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-waits-"));
+  const thread = { threadId: "work", projectId: "p", title: "Push the notes", link: LINK, status: "running",
+    latestRunId: "r1", itemCount: 0, updatedAt: "0", createdAt: new Date(Date.now() + 1000).toISOString() };
+  const items = [], sent = [], reads = [], pushes = [];
+  const world = { thread, items, sent, reads, pushes, dir, down: false, archived: false, hidden: false,
+    runs: [{ runId: "r1", ordinal: 1, status: "running", startedAt: "x" }] };
+  const touch = () => { thread.itemCount = items.length; thread.updatedAt = String(Number(thread.updatedAt) + 1); };
+  world.add = item => {
+    items.push({ itemId: "i" + items.length, position: items.length, runId: thread.latestRunId, status: "completed", kind: item.type, ...item });
+    touch();
+    return items.at(-1);
+  };
+  world.set = (item, status) => { item.status = status; touch(); };
+  world.finish = (text, status = "completed") => {
+    if (text) world.add({ type: "assistant_message", role: "assistant", text });
+    thread.status = world.runs.at(-1).status = status;
+    touch();
+  };
+  world.add({ type: "user_message", role: "user", text: "Push the notes" });
+  const client = {
+    listProjects: async () => [{ id: "p", title: "Project" }],
+    listThreads: async () => world.hidden ? [] : [{ ...thread }],
+    getCapabilities: async () => [{ models: [] }], readEnvironment: async () => null,
+    listEnvironmentLinks: async () => [], listScheduledTasks: async () => [],
+    listPendingRequests: async () => [],
+    readThread: async () => {
+      if (world.down) throw Error("down");
+      return { thread: { ...thread }, items: [], runs: world.runs, raw: { thread: { archived: world.archived } } };
+    },
+    readThreadFromPosition: async (_, opts) => {
+      if (world.down) throw Error("down");
+      reads.push(opts.afterPosition ?? -1);
+      const list = items.filter(i => i.position > (opts.afterPosition ?? -1) &&
+        (opts.view === "activity" || /message/.test(i.type))).map(i => ({ ...i }));
+      return { thread: { ...thread }, items: list, runs: world.runs, latestPosition: items.length - 1 };
+    },
+    sendMessage: async (threadId, message) => {
+      sent.push({ threadId, message });
+      return { runId: "next" };
+    },
+  };
+  const open = () => {
+    const store = new DuetStore(dir);
+    const service = new DuetService(store);
+    service.client = client;
+    service.push = new SessionPush(store, async (_, body) => { pushes.push(JSON.parse(body)); });
+    return service;
+  };
+  const service = open();
+  service.push.subscribe({ endpoint: "https://web.push.apple.com/example", keys: {
+    auth: Buffer.alloc(16).toString("base64url"), p256dh: Buffer.alloc(65).toString("base64url") } });
+  t.after(() => { service.store.flush(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const posts = (s = service) => s.getSnapshot().messagesByChannel.everything.filter(m => m.source === "proactive" && m.cards?.length);
+  return { ...world, world, client, service, open, posts, pending: (s = service) => s.getSnapshot().pendingCards };
+}
+
+const markup = card => renderToStaticMarkup(React.createElement(DuetCardView, { card, onOpenSession() {}, onOpenArtifact() {}, onResolveCard: async () => {} }));
+const secretItem = { type: "secret_request", status: "waiting", title: "GitHub token to push the notes", text: "Asked the user for GitHub token to push the notes: pending." };
+
+test("an open secret card is posted once, links to T3, and closes when T3 closes it", async t => {
+  const f = fixture(t);
+  await f.service.syncFromT3();
+  assert.equal(f.posts().length, 0);
+  const card = f.world.add(secretItem);
+  await f.service.syncFromT3();
+  await f.service.syncFromT3();
+  assert.equal(f.posts().length, 1);
+  assert.match(f.posts()[0].content, /Push the notes.*waiting for a secret: GitHub token.*Never enter it here/s);
+  assert.ok(f.posts()[0].content.includes(LINK));
+  const html = markup(f.pending()[0]);
+  assert.match(html, /Go answer in T3/);
+  assert.ok(html.includes(`href="${LINK}"`));
+  assert.doesNotMatch(html, /<textarea|<input|Send answer/);
+  assert.equal(f.pushes.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.pushes), /GitHub|Push the notes|work/);
+  assert.equal(f.service.getSnapshot().t3.threads[0].hasPendingRequest, true);
+
+  // A restart keeps the card and stays quiet, even with 200 later items in the way.
+  for (let i = 0; i < 200; i++) f.world.add({ type: "command_execution", text: "step" });
+  f.service.store.flush();
+  const again = f.open();
+  await again.syncFromT3();
+  assert.equal(f.posts(again).length, 1);
+  assert.equal(f.pending(again).length, 1);
+  again.store.flush();
+  await assert.rejects(f.service.resolveCard({ cardId: f.pending()[0].id, decision: "respond", answers: { reply: "x" } }), /in T3/);
+
+  f.world.set(card, "completed");
+  await f.service.syncFromT3();
+  assert.equal(f.pending().length, 0);
+  assert.equal(f.posts()[0].cards[0].body, "Answered in T3.");
+  assert.equal(f.service.getSnapshot().t3.threads[0].hasPendingRequest, false);
+
+  // A second card in the same session is a new request.
+  const second = f.world.add(secretItem);
+  await f.service.syncFromT3();
+  assert.equal(f.posts().length, 2);
+  f.world.set(second, "cancelled");
+  await f.service.syncFromT3();
+  assert.equal(f.posts()[1].cards[0].body, "Closed in T3 without an answer.");
+  assert.equal(f.pushes.length, 2);
+});
+
+test("nothing reaches a session while its secret or approval card is open", async t => {
+  const f = fixture(t);
+  for (const item of [secretItem, { type: "approval_request", status: "waiting", text: "npm publish" }]) {
+    // Opened after the last poll, so only a check at send time can catch it.
+    await f.service.syncFromT3();
+    const card = f.world.add(item);
+    await assert.rejects(f.service.sendToSession("work", "one more thing"), /Not sent.*(secret card|approval)/);
+    await assert.rejects(f.service.executeApprovalAction({ type: "send_message", summary: "", payload: { threadId: "work", message: "hi" } }), /Not sent/);
+    assert.equal(f.sent.length, 0);
+    f.world.set(card, "completed");
+    await f.service.sendToSession("work", "one more thing");
+    assert.equal(f.sent.splice(0).length, 1);
+  }
+  f.world.down = true;
+  await assert.rejects(f.service.sendToSession("work", "x"), /nothing was sent/);
+  assert.equal(f.sent.length, 0);
+});
+
+test("an approval shows its command without credentials and can only be answered in T3", async t => {
+  const f = fixture(t);
+  const card = f.world.add({ type: "approval_request", status: "waiting",
+    text: "curl -H 'Authorization: Bearer abcdef123456' https://example.test\nThis command requires approval" });
+  await f.service.syncFromT3();
+  assert.match(f.posts()[0].content, /waiting for your approval: curl/);
+  assert.doesNotMatch(JSON.stringify(f.service.getSnapshot()), /abcdef123456/);
+  assert.match(markup(f.pending()[0]), /Go answer in T3/);
+  assert.doesNotMatch(markup(f.pending()[0]), /Allow once|Always allow/);
+  await assert.rejects(f.service.resolveCard({ cardId: f.pending()[0].id, decision: "allow_once" }), /in T3/);
+  // A failed read must not close it.
+  f.world.down = true;
+  await f.service.syncFromT3();
+  assert.equal(f.pending().length, 1);
+  f.world.down = false;
+  f.world.set(card, "completed");
+  await f.service.syncFromT3();
+  assert.equal(f.pending().length, 0);
+});
+
+test("a message folded into the current run: that run is reported, with its question, not a failure", async t => {
+  const f = fixture(t);
+  await f.service.syncFromT3();
+  // Run 2 is queued while run 1 works, then cancelled without ever starting.
+  f.world.runs.unshift({ runId: "r2", ordinal: 2, status: "cancelled", startedAt: null });
+  f.world.add({ type: "user_message", role: "user", text: "i already did", runId: "r1" });
+  f.thread.latestRunId = "r2";
+  f.thread.status = "cancelled";
+  await f.service.syncFromT3();
+  await f.service.syncFromT3();
+  assert.equal(f.posts().length, 0, "run 1 is still working");
+  f.world.runs[1].status = "completed";
+  f.world.add({ type: "assistant_message", role: "assistant", text: ASK, runId: "r1" });
+  await f.service.syncFromT3();
+  await f.service.syncFromT3();
+  assert.equal(f.posts().length, 1);
+  assert.match(f.posts()[0].content, /finished and asks: Did you make it private\? Tell me which one/);
+  assert.doesNotMatch(JSON.stringify(f.posts()), /ran into an issue|No final reply/);
+  assert.equal(f.pushes.length, 1, "one alert, not a finished alert and a question alert");
+  assert.doesNotMatch(JSON.stringify(f.pushes), /private|Push the notes/);
+  // Another withdrawn message changes nothing that was already reported.
+  f.world.runs.unshift({ runId: "r3", ordinal: 3, status: "cancelled", startedAt: null });
+  f.thread.latestRunId = "r3";
+  f.thread.updatedAt = "later";
+  await f.service.syncFromT3();
+  assert.equal(f.posts().length, 1);
+});
+
+test("a run that really was cancelled is still reported", async t => {
+  const f = fixture(t);
+  await f.service.syncFromT3();
+  f.world.finish("", "cancelled");
+  for (let i = 0; i < 4; i++) await f.service.syncFromT3();
+  assert.equal(f.posts().length, 1);
+  assert.match(f.posts()[0].content, /ran into an issue \(cancelled\)/);
+  assert.equal(runThatWorked({ latestRunId: "a", status: "cancelled" }, [{ runId: "a", ordinal: 1, status: "cancelled", startedAt: null }]), null);
+});
+
+test("a question in the final reply is answered from Zeus, in the right session, once", async t => {
+  const f = fixture(t);
+  await f.service.syncFromT3();
+  f.world.finish(ASK);
+  await f.service.syncFromT3();
+  const [card] = f.pending();
+  assert.equal(card.threadId, "work");
+  const html = markup(card);
+  assert.match(html, /Did you make it private\?/);
+  assert.match(html, /<textarea/);
+  assert.match(html, /Dismiss/);
+  const answer = text => f.service.resolveCard({ cardId: card.id, decision: "respond", answers: { reply: text } });
+  await assert.rejects(answer("  "), /Type an answer/);
+  await assert.rejects(answer("ghp_abcdefghijklmnop1234"), /never here/);
+  const results = await Promise.allSettled([answer("Yes, keep it private."), answer("Yes, keep it private.")]);
+  assert.deepEqual(results.map(r => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.deepEqual(f.sent, [{ threadId: "work", message: "Yes, keep it private." }]);
+  assert.equal(f.pending().length, 0);
+  f.service.store.flush();
+  assert.doesNotMatch(fs.readFileSync(path.join(f.dir, "state.json"), "utf8"), /keep it private\.|ghp_/);
+});
+
+test("a plain question closes when answered in T3, archived, or dismissed", async t => {
+  for (const how of ["answered", "archived", "dismissed"]) {
+    const f = fixture(t);
+    await f.service.syncFromT3();
+    f.world.finish(ASK);
+    await f.service.syncFromT3();
+    const [card] = f.pending();
+    if (how === "answered") {
+      f.thread.latestRunId = "r2";
+      f.thread.status = "running";
+      f.world.runs.unshift({ runId: "r2", ordinal: 2, status: "running", startedAt: "x" });
+    } else if (how === "archived") {
+      f.world.hidden = f.world.archived = true;
+    } else await f.service.resolveCard({ cardId: card.id, decision: "deny" });
+    await f.service.syncFromT3();
+    await f.service.syncFromT3();
+    assert.equal(f.pending().length, 0, how);
+    assert.equal(f.sent.length, 0);
+    await assert.rejects(f.service.resolveCard({ cardId: card.id, decision: "respond", answers: { reply: "late" } }), /already closed/);
+  }
+});
+
+test("a late answer is refused if the session has moved on", async t => {
+  const f = fixture(t);
+  await f.service.syncFromT3();
+  f.world.finish(ASK);
+  await f.service.syncFromT3();
+  const [card] = f.pending();
+  f.thread.latestRunId = "r2";
+  await assert.rejects(f.service.resolveCard({ cardId: card.id, decision: "respond", answers: { reply: "yes" } }), /moved on/);
+  assert.equal(f.sent.length, 0);
+});
+
+test("internal sessions and muted input stay quiet", async t => {
+  for (const mute of [false, true]) {
+    const f = fixture(t);
+    if (mute) f.service.store.getState().settings.notifyOnNeedsInput = false;
+    else f.thread.title = "[zeus-internal] probe";
+    await f.service.syncFromT3();
+    const card = f.world.add(secretItem);
+    await f.service.syncFromT3();
+    assert.equal(f.posts().length + f.pushes.length, 0);
+    // Quiet is not careless: the message is still held.
+    await assert.rejects(f.service.sendToSession("work", "hi"), /Not sent/);
+    f.world.set(card, "completed");
+    f.world.finish(ASK);
+    await f.service.syncFromT3();
+    assert.equal(f.pending().length, 0);
+    assert.equal(f.posts().length, mute ? 1 : 0, "a muted question is still a finished session");
+  }
+});
+
+test("the coordinator is told what is waiting, in chat and on calls", async t => {
+  const f = fixture(t);
+  f.world.add(secretItem);
+  await f.service.syncFromT3();
+  const threads = [...Array.from({ length: 12 }, (_, i) => ({ threadId: "busy" + i, title: "Busy " + i, status: "running" })),
+    ...f.service.getSnapshot().t3.threads];
+  for (const mode of ["chat", "voice"]) {
+    const { message } = new CoordinatorContextManager().buildEnvelope({ mode, coordId: "c", threads, projects: [], memories: [], rules: [],
+      channel: { id: "everything", name: "Everything" }, userMessage: "hi", channelMessages: [] });
+    assert.match(message, /Push the notes.*NEEDS INPUT \(SECRET CARD OPEN in T3 \("GitHub token/);
+    assert.match(message, /never message or interrupt that session/);
+  }
+});
+
+test("real questions are told apart from rhetoric, offers and advice", () => {
+  const asks = {
+    "All done.\n\nShould I push it to GitHub?": /push it/,
+    "I found two setups.\n\nWhich printer are you using?": /Which printer/,
+    "Plan is ready. I haven't started.\n\nWant me to go ahead and delete the old folder?": /go ahead/,
+    "**One question:** do you want me to keep the old data?\n\nEverything else is done.": /keep the old data/,
+    "I'm waiting on you before I deploy. Would you like me to use the paid plan?": /paid plan/,
+    "Tell me:\n- The layer time\n- The lens you use": /layer time.*lens/,
+    "Unplug it now.\n\nTell me once that's done, and I'll continue.": /once that's done/,
+    [ASK]: /private\?.*which one/,
+  };
+  for (const [text, want] of Object.entries(asks)) assert.match(askedInReply(text)?.text ?? "", want, text);
+  const quiet = [
+    "Done. Want me to add tests too?",
+    "Everything passes. Let me know if you'd like anything changed.",
+    "Fixed.\n\nWould you like me to write this up?",
+    "Why did it fail? The cache was stale, so I cleared it.",
+    "So what does this mean for you? Nothing changes.",
+    "**Can you get a clear upgrade?**\n\nYes, with the newer camera.",
+    "## Should you buy it?\n\nNo. It costs too much.",
+    "Fixed the prompt that said \"Are you sure?\" and shipped it.",
+    "Ready.\n\n```\nDo you want to continue?\n```",
+    "> Did you try it?\n\nI did, and it works.",
+    "Confirm the price on the maker's site before buying.",
+    "Choose one master clock and connect each sensor to it.",
+    "Printed.\n\nLet me know how the fit turns out!",
+    "Read https://example.test/?q=you first.",
+    "",
+  ];
+  for (const text of quiet) assert.equal(askedInReply(text), null, text);
+  assert.equal(askedInReply("Nearly there.\n\nPlease send me the API key?")?.secret, true);
+  assert.equal(askedInReply("Done.\n\nShould I revoke the token?")?.secret, false);
+});
+
+test("a plain request for a secret gets a link to T3, never a text box", async t => {
+  const f = fixture(t);
+  await f.service.syncFromT3();
+  f.world.finish("I'm stuck at the login.\n\nCan you paste your API key here?");
+  await f.service.syncFromT3();
+  const [card] = f.pending();
+  assert.doesNotMatch(markup(card), /<textarea/);
+  assert.match(markup(card), /Go answer in T3/);
+  await assert.rejects(f.service.resolveCard({ cardId: card.id, decision: "respond", answers: { reply: "hunter2" } }), /never here/);
+  assert.equal(f.sent.length, 0);
+});
+
+test("only waiting cards count, and credentials are masked", () => {
+  assert.deepEqual(openWaits(["completed", "cancelled", "expired", "waiting"].map((status, i) =>
+    ({ type: "secret_request", status, itemId: "s" + i, position: i, title: "T" }))).map(w => w.id), ["s3"]);
+  assert.equal(redactSecrets("deploy --token=abc123456 now"), "deploy --token=[hidden] now");
+  assert.equal(redactSecrets("cli --api-key abc123456"), "cli --api-key [hidden]");
+  assert.equal(redactSecrets("I'll open one card for the token afterwards"), "I'll open one card for the token afterwards");
+  assert.equal(redactSecrets("psql postgres://me:hunter22@db/x"), "psql postgres://me:[hidden]@db/x");
+  assert.doesNotMatch(redactSecrets("git push https://ghp_abcdefghijkl1234@github.com"), /ghp_/);
+});

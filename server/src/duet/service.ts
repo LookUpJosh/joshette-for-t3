@@ -986,7 +986,9 @@ export class DuetService {
       let failed = !["completed", "idle"].includes(status);
       const enabled = () => failed ? state.settings.notifyOnSessionError : state.settings.notifyOnSessionComplete;
       const terminal = TERMINAL_STATUSES.has(status);
-      if ((changed || prev?.attempts) && terminal && (!run || prev?.handled !== run) &&
+      // A session's own helper has no runs and always reads "idle", so each step looks like an end. Its session reports.
+      const helper = Boolean(t.parentThreadId) && !run;
+      if ((changed || prev?.attempts) && terminal && !helper && (!run || prev?.handled !== run) &&
           t.threadId !== state.settings.coordinatorThreadId && t.threadId !== state.settings.voiceCoordinatorThreadId &&
           !isInternalThreadTitle(t.title)) {
         const client = this.client;

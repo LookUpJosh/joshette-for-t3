@@ -3593,7 +3593,9 @@ function extractNextStreamableVoiceChunk(
     if (clauseMatch && typeof clauseMatch.index === "number") {
       const cut = 32 + clauseMatch.index + clauseMatch[0].length;
       const candidate = remaining.slice(0, cut).trim();
-      if (candidate.length >= 30) {
+      // Never cut inside a markdown link: the half left behind would be read out as noise.
+      const insideLink = (candidate.match(/\[/g)?.length ?? 0) > (candidate.match(/\]/g)?.length ?? 0);
+      if (candidate.length >= 30 && !insideLink) {
         return { chunk: candidate, nextOffset: start + cut };
       }
     }

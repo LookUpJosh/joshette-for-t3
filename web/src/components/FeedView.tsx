@@ -917,6 +917,7 @@ export const FeedView: React.FC<Props> = ({
       <div
         ref={composerRef}
         data-chat-bar
+        data-controls
         className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6"
         style={{
           paddingTop: inCall ? 0 : 26,

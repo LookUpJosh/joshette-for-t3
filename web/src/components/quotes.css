@@ -3,9 +3,26 @@
   -webkit-user-select: text;
   user-select: text;
 }
-[data-cite] :is(button, .sr-only) {
+[data-cite] :is(button, .sr-only),
+[data-msg] button {
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* The app's own bars and buttons are never part of a highlight, whether it starts on them or is dragged over them. */
+[data-controls],
+[data-controls] :not(input, textarea) {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Said outright: in Safari a box that takes over "none" from around it cannot be typed in properly. */
+input,
+textarea,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }
 
 .duet-cite {

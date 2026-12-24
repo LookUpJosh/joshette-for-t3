@@ -611,6 +611,7 @@ export const App: React.FC = () => {
         {/* Floating Liquid-Glass Top Bar */}
         <header
           data-chat-bar
+          data-controls
           className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${
             centeredTop && !(voiceModeOpen && !chatInCall)
               ? "grid grid-cols-[1fr_auto_1fr] *:first:justify-self-start *:last:justify-self-end"

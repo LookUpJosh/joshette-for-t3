@@ -465,6 +465,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
       {/* Compact Session Controls Strip */}
       <header
+        data-controls
         className="flex shrink-0 flex-col gap-1.5 border-b px-4 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-5"
         style={{ borderColor: "var(--border-subtle)" }}
       >
@@ -801,6 +802,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
       {/* Bottom Floating Liquid-Glass Composer Pill (with "+" photo/file attachments, voice mic, Stop/Send) */}
       <div
+        data-controls
         className="relative z-10 shrink-0 px-3 pt-2.5 sm:px-6"
         style={{
           background: "linear-gradient(to top, var(--bg-canvas) 72%, transparent 100%)",

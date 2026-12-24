@@ -142,6 +142,20 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }); await wait(ms);
     await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
+  /** Where something is once the chat has stopped gliding, so that a tap lands on it. */
+  const still = async element => {
+    for (let was = "", same = 0, i = 0; i < 100; i++, await wait(60)) {
+      const at = await run(`spot(${element})`), now = JSON.stringify(at);
+      if ((same = now === was ? same + 1 : 0) === 5) return at;
+      was = now;
+    }
+    assert.fail(`${element} never stood still`);
+  };
+  /** A hidden browser may lay the chat out late, just as the finger comes down. A tap that missed is made again. */
+  const tapUntil = async (element, done) => {
+    for (let i = 0; i < 5; i++) { await tap(await still(element)); await wait(600); if (await run(`Boolean(${done})`)) return; }
+    assert.fail(`no tap on ${element} led to ${done}`);
+  };
   const mouse = (type, { x, y }) => call("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
   const type = text => call("Input.insertText", { text });
   const shot = async name => { if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, name + ".png"), Buffer.from((await call("Page.captureScreenshot")).data, "base64")); };
@@ -229,6 +243,57 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     assert.equal((await run("copied()")).text, "", "the message box copies by itself");
   });
 
+  const typing = async () => {
+    // Real keys, so the browser itself selects, cuts and pastes. The words were typed earlier or are typed here.
+    const key = (commands, key, modifiers = 2) => call("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: "Key" + key.toUpperCase(), windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0), modifiers, commands });
+    const was = await run(`${box}.value`);
+    await run(`${box}.focus()`); await key(["selectAll"], "a"); await type("alpha beta");
+    const at = await run(`spot(${box})`), word = { x: at.left + 20, y: at.y };
+    for (const clickCount of [1, 2]) for (const type of ["mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, ...word, button: "left", clickCount });
+    assert.equal(await run(`${box}.value.slice(${box}.selectionStart, ${box}.selectionEnd).trim()`), "alpha", "a double click selects a typed word");
+    await key(["selectAll"], "a"); await key(["cut"], "x"); assert.equal(await run(`${box}.value`), "");
+    await key(["paste"], "v"); await key(["paste"], "v"); assert.equal(await run(`${box}.value`), "alpha betaalpha beta");
+    await run(`${box}.setSelectionRange(5, 10)`); await type("!"); assert.equal(await run(`${box}.value`), "alpha!alpha beta");
+    await key(["selectAll"], "a"); await (was ? type(was) : key(["deleteBackward"], "x", 0)); assert.equal(await run(`${box}.value`), was);
+  };
+  /** Everything in the app's bars: what can be highlighted there, and which boxes cannot be typed in properly. */
+  const controls = () => run(`(() => {
+    const bars = [...document.querySelectorAll("header, nav, form, [data-composer], [data-jump-cloud], [aria-label='Scroll to latest'], [aria-label='Talk to Zeus']")].filter(e => !e.closest("aside"));
+    const all = [...new Set(bars.flatMap(b => [b, ...b.querySelectorAll("*")]))], can = e => getComputedStyle(e).userSelect, box = e => e.matches("input, textarea");
+    const words = bars.map(b => { getSelection().selectAllChildren(b); return getSelection().toString().trim(); }).filter(Boolean); getSelection().removeAllRanges();
+    return { found: bars.length, open: all.filter(e => !box(e) && can(e) !== "none").map(e => e.outerHTML.slice(0, 80)), shut: [...document.querySelectorAll("input, textarea")].filter(e => can(e) !== "text").length, words };
+  })()`);
+
+  await t.test("the app's own controls cannot be highlighted, and the message box still can", async () => {
+    const { found, ...rest } = await controls();
+    assert.ok(found >= 5, `${found} bars`); assert.deepEqual(rest, { open: [], shut: 0, words: [] });
+    // The iPhone's own spelling has to survive the build.
+    assert.match(css, /\[data-controls\][^{}]*\{[^}]*-webkit-user-select:\s*none[^}]*-webkit-touch-callout:\s*none/);
+    assert.match(css, /textarea[^{}]*\{[^}]*-webkit-user-select:\s*text/);
+    await typing();
+  });
+
+  await t.test("a highlight dragged past the last message takes nothing of the controls along", async () => {
+    await run("(() => { let l = document.querySelector('[data-msg]'); while (getComputedStyle(l).overflowY !== 'auto') l = l.parentElement; l.scrollTop = l.scrollHeight; })()"); await wait(500);
+    const past = async (what, move) => {
+      await run("document.activeElement?.blur?.(); getSelection().removeAllRanges()"); await move(); await until("button()", what); await wait(250);
+      const text = await run("marked()"), { bar, cite, words } = await run("({ bar: document.querySelector('[data-composer]').getBoundingClientRect().top, cite: spot(button()), words: edge('last', 'body') })");
+      assert.match(text, /body words/, what); assert.doesNotMatch(text, /Allow once|Dismiss|Draft|Message|Cite|Remove/, what);
+      assert.equal((await run("copied()")).text, "body words", what);
+      assert.ok(cite.bottom <= bar && (cite.top > words.y || cite.bottom < words.y - 28), what + JSON.stringify([bar, cite, words]));
+    };
+    const start = await run("edge('last', 'body')"), nav = await run("spot(document.querySelector('nav button:last-child'))");
+    await past("with the mouse, down to the last tab", async () => {
+      await mouse("mousePressed", start); await mouse("mouseMoved", { x: start.x + 200, y: start.y }); await mouse("mouseMoved", nav); await mouse("mouseReleased", nav);
+    });
+    // As in the user's screenshot, where the end of the highlight sat on the last tab.
+    await past("with its end put on the last tab", () => run("(() => { const [n, i] = nodeOf('last', 'body'); const nav = document.querySelector('nav'); getSelection().setBaseAndExtent(n, i, nav, nav.childNodes.length); })()"));
+    await run("getSelection().removeAllRanges()");
+    await run("(() => { const nav = document.querySelector('nav'), box = document.querySelector('[data-composer]'); getSelection().setBaseAndExtent(box, 0, nav, nav.childNodes.length); })()"); await wait(400);
+    assert.deepEqual(await run("[Boolean(button()), marked()]"), [false, ""], "a highlight on the controls alone offers nothing");
+    await run("getSelection().removeAllRanges()");
+  });
+
   await t.test("the shortcut works, a long passage is shortened and says so, and a quote can be removed", async () => {
     await run("mark('long', 'Longtext', 'long', 'Endtext')"); await until("button()");
     for (const type of ["rawKeyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, modifiers: 1, code: "KeyQ", key: "q", windowsVirtualKeyCode: 81 });
@@ -258,11 +323,8 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     await until("document.querySelectorAll('.duet-sent-quotes .duet-quote').length === 2"); await show("u1"); await shot("sent");
     const [q, words] = await run("[spot(document.querySelector('.duet-sent-quotes')), spot(document.querySelector('[data-cite=u1]'))]");
     assert.ok(q.bottom <= words.top);
-    await tap(await run("spot(document.querySelectorAll('.duet-sent-quotes button')[1])"));
-    await until("document.body.innerText.includes('original message could not be found')"); await wait(800); // the chat makes room for that line
-    await tap(await run("spot(document.querySelectorAll('.duet-sent-quotes button')[0])")); await wait(700);
-    const seen = await run("spot(document.querySelector('[data-msg=first]'))");
-    assert.ok(seen.top > 60 && seen.top < 400, JSON.stringify(seen));
+    await tapUntil("document.querySelectorAll('.duet-sent-quotes button')[1]", "document.body.innerText.includes('original message could not be found')");
+    await tapUntil("document.querySelectorAll('.duet-sent-quotes button')[0]", "(({ top }) => top > 60 && top < 400)(spot(document.querySelector('[data-msg=first]')))");
   });
 
   await t.test("every finished message has its React control, and the picker opens from it", async () => {
@@ -318,6 +380,9 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     assert.equal(await run("document.querySelector('[data-cite=i2]').innerText.trim()"), "Great, ship it");
     assert.match(await run("document.querySelector('.duet-sent-quotes').innerText"), /Session\s+tests pass/);
     assert.equal(await run("document.querySelectorAll('.duet-react').length"), 0);
+    const { found, ...rest } = await controls();
+    assert.ok(found >= 4, `${found} bars`); assert.deepEqual(rest, { open: [], shut: 0, words: [] });
+    await typing();
     await run(`${box}.focus()`); await type("Which bed?");
     await run("mark('i3', 'the garden')"); await until("button()"); await shot("session");
     await tap(await run("spot(button())")); await until("drafts().length === 1");

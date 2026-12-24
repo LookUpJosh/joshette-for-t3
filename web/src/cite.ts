@@ -49,10 +49,10 @@ function wordsOf(root: Node, keepSpaces: boolean): string {
   return out.trimEnd();
 }
 
-/** What is highlighted in this list, message by message. The buttons and labels between messages are left out. */
-export function passagesIn(list: Element | null, selection: Selection | null): Passage[] {
+/** The highlighted part of each message in the list, wherever the highlight itself begins and ends. */
+function partsIn(list: Element | null, selection: Selection | null): Array<{ el: HTMLElement; part: Range }> {
   if (!list || !selection || selection.isCollapsed || !selection.rangeCount) return [];
-  const range = selection.getRangeAt(0), out: Passage[] = [];
+  const range = selection.getRangeAt(0), out: Array<{ el: HTMLElement; part: Range }> = [];
   if (!range.intersectsNode(list)) return [];
   for (const el of list.querySelectorAll<HTMLElement>("[data-cite]")) {
     if (!range.intersectsNode(el)) continue;
@@ -60,7 +60,21 @@ export function passagesIn(list: Element | null, selection: Selection | null): P
     part.selectNodeContents(el);
     if (range.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
     if (range.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
-    if (part.collapsed) continue;
+    if (!part.collapsed) out.push({ el, part });
+  }
+  return out;
+}
+
+/** Where the highlighted words are. A highlight dragged past a message reaches further than they do. */
+export function markedBox(list: Element | null, selection: Selection | null): { top: number; bottom: number } {
+  const boxes = partsIn(list, selection).map(({ part }) => part.getBoundingClientRect()).filter((b) => b.height);
+  return { top: Math.min(...boxes.map((b) => b.top)), bottom: Math.max(...boxes.map((b) => b.bottom)) };
+}
+
+/** What is highlighted in this list, message by message. The buttons and labels between messages are left out. */
+export function passagesIn(list: Element | null, selection: Selection | null): Passage[] {
+  const out: Passage[] = [];
+  for (const { el, part } of partsIn(list, selection)) {
     const at = part.commonAncestorContainer, within = at instanceof Element ? at : at.parentElement;
     if (within?.closest(SKIP)) continue;
     const text = wordsOf(part.cloneContents(), Boolean(within?.closest("pre, .whitespace-pre-wrap")));

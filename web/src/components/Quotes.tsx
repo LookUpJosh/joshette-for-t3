@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Quote, X } from "lucide-react";
 import type { DuetQuote } from "../../../server/src/types";
-import { citeTop, passagesIn, shortenedNote, type Passage } from "../cite";
+import { citeTop, markedBox, passagesIn, shortenedNote, type Passage } from "../cite";
 
 /** A highlight counts once it has stopped changing for this long. */
 const CALM_MS = 150;
@@ -47,7 +47,7 @@ export const CiteButton: React.FC<{ listRef: React.RefObject<HTMLElement | null>
       const bar = list.parentElement?.querySelector("[data-composer]")?.getBoundingClientRect().top ?? Infinity;
       setFound({
         passages, left: box.left + box.width / 2,
-        top: citeTop(selection!.getRangeAt(0).getBoundingClientRect(), {
+        top: citeTop(markedBox(list, selection), {
           top: Math.max(from, box.top + (parseFloat(getComputedStyle(list).paddingTop) || 0)),
           bottom: Math.min(from + (view?.height ?? window.innerHeight), bar),
         }),

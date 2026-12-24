@@ -165,6 +165,7 @@ export const ReactionPicker: React.FC<PickerProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="React to this message"
+        data-controls
         className="duet-picker"
         style={{ top: place?.top ?? 0, left: place?.left ?? 0, visibility: placed ? "visible" : "hidden" }}
         onClick={(e) => e.stopPropagation()}

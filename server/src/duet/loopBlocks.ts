@@ -1,0 +1,99 @@
+import type { DuetStore } from "../store/db.js";
+import type { DuetLoop } from "../types.js";
+
+/**
+ * Task changes in a reply, as ```duet-loop blocks. The model does not always use the exact field names ("due" for
+ * "dueAt" was seen in a real reply), so near misses are understood, and a change that can't be saved is said out loud.
+ */
+
+const NAMES: Record<string, string> = {
+  due: "dueAt", dueat: "dueAt", duedate: "dueAt", deadline: "dueAt", dueby: "dueAt", dueon: "dueAt",
+  note: "notes", notes: "notes", detail: "notes", details: "notes", description: "notes",
+  loopid: "id", taskid: "id", name: "title", task: "title", state: "status",
+  threadid: "threadId", projectid: "projectId", newtitle: "newTitle", renameto: "newTitle",
+};
+const DONE = ["done", "close", "closed", "complete", "completed", "finish", "finished"];
+const EMPTY = /^(none|null|n\/a|-)?$/i;
+
+type Patch = Partial<Pick<DuetLoop, "title" | "notes" | "status" | "priority" | "owner" | "dueAt" | "threadId" | "projectId">>;
+
+/** Only the fields the block really has. A field that is there but empty is cleared. */
+function readFields(raw: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!["string", "number"].includes(typeof value) && value !== null) continue;
+    const short = key.toLowerCase().replace(/[\s_-]/g, "");
+    const name = NAMES[short] ?? short;
+    // The exact name wins over a near miss in the same block.
+    if (name in out && name !== key) continue;
+    out[name] = value === null ? "" : String(value).trim();
+  }
+  return out;
+}
+
+function toPatch(f: Record<string, string>): Patch {
+  const patch: Patch = {};
+  if ("notes" in f) patch.notes = f.notes.slice(0, 800) || undefined;
+  if ("dueAt" in f) patch.dueAt = EMPTY.test(f.dueAt) ? undefined : f.dueAt.slice(0, 80);
+  if ("threadId" in f) patch.threadId = EMPTY.test(f.threadId) ? undefined : f.threadId.slice(0, 120);
+  if ("projectId" in f) patch.projectId = EMPTY.test(f.projectId) ? undefined : f.projectId.slice(0, 120);
+  const priority = f.priority?.toLowerCase(), owner = f.owner?.toLowerCase(), status = f.status?.toLowerCase().replace("reopened", "open");
+  if (priority === "high" || priority === "normal" || priority === "low") patch.priority = priority;
+  else if (priority === "medium") patch.priority = "normal";
+  else if (priority === "urgent") patch.priority = "high";
+  if (owner === "user" || owner === "zeus" || owner === "t3_session") patch.owner = owner;
+  else if (owner === "joshette") patch.owner = "zeus";
+  if (status === "open" || status === "waiting") patch.status = status;
+  else if (DONE.includes(status)) patch.status = "done";
+  return patch;
+}
+
+/** The text without its task blocks, whether anything was saved, and what could not be. */
+export function applyLoopBlocks(store: DuetStore, text: string, channelId: string): { text: string; saved: boolean; problems: string[] } {
+  const own = channelId === "everything" ? {} : { channelId };
+  const problems: string[] = [];
+  let saved = false;
+
+  const applyOne = (raw: Record<string, unknown>) => {
+    const f = readFields(raw), patch = toPatch(f), title = f.title ?? "";
+    const action = (f.action || "add").toLowerCase();
+    const closing = DONE.includes(action), changing = closing || !["add", "create", "new", "open"].includes(action);
+    if (closing) patch.status = "done";
+    if (action === "reopen") patch.status = "open";
+    const lookDone = closing || action === "reopen" || patch.status !== undefined;
+    const target = (f.id && store.getState().loops.find((l) => l.id === f.id)) || (changing && title ? store.findLoopByTitle(title, channelId, lookDone) : null);
+
+    if (target) {
+      // Without an id the title only says which task is meant. It may be shortened, so it is no new name.
+      const named = f.newTitle || (f.id === target.id ? store.splitChannelTitle(title).title : "");
+      if (named) patch.title = named.slice(0, 200);
+      store.updateLoop(target.id, patch);
+      saved = true;
+    } else if (!title) {
+      problems.push("a task change without a title");
+    } else if (closing) {
+      problems.push(`no open task called “${title.slice(0, 80)}”`);
+    } else {
+      store.addLoop({
+        ...patch, title: store.splitChannelTitle(title).title, ...own, source: "chat",
+        ...(patch.threadId && !patch.owner ? { owner: "t3_session" as const } : {}),
+        ...(patch.threadId && !patch.status && !changing ? { status: "waiting" as const } : {}),
+      });
+      saved = true;
+    }
+  };
+
+  const clean = text.replace(/```duet-loop\s*\r?\n([\s\S]*?)```/g, (_full, inner: string) => {
+    try {
+      const parsed = JSON.parse(inner.trim()) as unknown;
+      for (const one of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (one && typeof one === "object") applyOne(one as Record<string, unknown>);
+        else problems.push("a task change I wrote wrongly");
+      }
+    } catch {
+      problems.push("a task change I wrote wrongly");
+    }
+    return "";
+  });
+  return { text: clean, saved, problems };
+}

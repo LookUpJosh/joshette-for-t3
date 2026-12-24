@@ -47,6 +47,7 @@ import type {
 } from "../types.js";
 import { DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedInBackground, type ReplyLedger, type ReplyPart, type ReplyTurn } from "./replies.js";
 import { Pictures } from "./pictures.js";
+import { applyLoopBlocks } from "./loopBlocks.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { versionList, withoutVersions } from "./documents.js";
 
@@ -2883,93 +2884,10 @@ export class DuetService {
     });
 
     // 2b. Extract ```duet-loop blocks (Master Chief of Staff commitment & follow-up ledger)
-    const loopRegex = /```duet-loop\s*\r?\n([\s\S]*?)```/g;
-    cleanText = cleanText.replace(loopRegex, (_full, inner: string) => {
-      try {
-        const raw = JSON.parse(inner.trim()) as {
-          action?: string;
-          id?: string;
-          title?: string;
-          notes?: string;
-          status?: DuetLoop["status"];
-          priority?: DuetLoop["priority"];
-          owner?: DuetLoop["owner"];
-          dueAt?: string;
-          threadId?: string;
-          projectId?: string;
-        };
-        const action = (raw.action || "add").toLowerCase();
-        const priority: DuetLoop["priority"] =
-          raw.priority === "high" || raw.priority === "low" ? raw.priority : "normal";
-        const owner: DuetLoop["owner"] =
-          raw.owner === "zeus" || raw.owner === ("joshette" as string)
-            ? "zeus"
-            : raw.owner === "t3_session" || raw.owner === "user"
-              ? raw.owner
-              : raw.threadId
-                ? "t3_session"
-                : "user";
-
-        if (action === "done" || action === "close" || action === "complete") {
-          const target =
-            (raw.id ? this.store.getState().loops.find((l) => l.id === raw.id) : null) ??
-            (raw.title ? this.store.findLoopByTitle(raw.title, channelId) : null);
-          if (target) {
-            this.store.updateLoop(target.id, { status: "done" });
-            saved = true;
-          }
-        } else if (action === "update") {
-          const target =
-            (raw.id ? this.store.getState().loops.find((l) => l.id === raw.id) : null) ??
-            (raw.title ? this.store.findLoopByTitle(raw.title, channelId) : null);
-          if (target) {
-            this.store.updateLoop(target.id, {
-              ...(raw.title ? { title: raw.title.trim().slice(0, 200) } : {}),
-              ...(raw.notes !== undefined ? { notes: raw.notes } : {}),
-              ...(raw.status === "open" || raw.status === "waiting" || raw.status === "done"
-                ? { status: raw.status }
-                : {}),
-              ...(raw.priority ? { priority } : {}),
-              ...(raw.owner ? { owner } : {}),
-              ...(raw.dueAt !== undefined ? { dueAt: raw.dueAt } : {}),
-              ...(raw.threadId !== undefined ? { threadId: raw.threadId } : {}),
-            });
-            saved = true;
-          } else if (raw.title?.trim()) {
-            this.store.addLoop({
-              title: raw.title,
-              notes: raw.notes,
-              status: raw.status === "waiting" || raw.status === "done" ? raw.status : "open",
-              priority,
-              owner,
-              dueAt: raw.dueAt,
-              threadId: raw.threadId,
-              projectId: raw.projectId,
-              ...own,
-              source: "chat",
-            });
-            saved = true;
-          }
-        } else if (raw.title?.trim()) {
-          this.store.addLoop({
-            title: raw.title,
-            notes: raw.notes,
-            status: raw.status === "waiting" || raw.status === "done" ? raw.status : raw.threadId ? "waiting" : "open",
-            priority,
-            owner,
-            dueAt: raw.dueAt,
-            threadId: raw.threadId,
-            projectId: raw.projectId,
-            ...own,
-            source: "chat",
-          });
-          saved = true;
-        }
-      } catch {
-        // ignore malformed loop block
-      }
-      return "";
-    });
+    const loops = applyLoopBlocks(this.store, cleanText, channelId);
+    if (loops.saved) saved = true;
+    cleanText = loops.text;
+    if (loops.problems.length) cleanText = `${cleanText.trim()}\n\n**Not saved:** ${loops.problems.join("; ")}. Nothing changed in your tasks for that.`;
 
     // 3. Extract ```duet-approval blocks and evaluate Standing Rules
     const approvalBlocks: Array<Record<string, unknown>> = [];

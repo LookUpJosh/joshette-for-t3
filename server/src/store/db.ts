@@ -253,6 +253,7 @@ export class DuetStore {
   private readonly statePath: string;
   private state: PersistedDuetState;
   private saveTimer: NodeJS.Timeout | null = null;
+  private unsavedSince: number | null = null;
 
   constructor(dataDir?: string) {
     this.dataDir = dataDir || path.resolve(process.cwd(), ".duet-data");
@@ -330,14 +331,22 @@ export class DuetStore {
 
   scheduleSave(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      try {
-        this.writeNow(this.state);
-      } catch (err) {
-        console.error("[DuetStore] Failed to persist state:", err);
-      }
-    }, 350);
+    // Changes that keep coming, like a reply being written, must not push the save away for good.
+    this.unsavedSince ??= Date.now();
+    const wait = Math.max(0, Math.min(350, this.unsavedSince + 2000 - Date.now()));
+    this.saveTimer = setTimeout(() => this.saveOrRetry(), wait);
+  }
+
+  private saveOrRetry(): void {
+    this.saveTimer = null;
+    try {
+      this.writeNow(this.state);
+      this.unsavedSince = null;
+    } catch (err) {
+      console.error("[DuetStore] Failed to persist state, trying again:", err instanceof Error ? err.message : err);
+      this.saveTimer = setTimeout(() => this.saveOrRetry(), 2000);
+      this.saveTimer.unref();
+    }
   }
 
   flush(): void {
@@ -346,6 +355,7 @@ export class DuetStore {
       this.saveTimer = null;
     }
     this.writeNow(this.state);
+    this.unsavedSince = null;
   }
 
   getState(): PersistedDuetState {
@@ -720,15 +730,9 @@ export class DuetStore {
       (l) => l.status !== "done" && l.channelId === (input.channelId || undefined) && l.title.trim().toLowerCase() === cleanTitle.toLowerCase(),
     );
     if (existing) {
-      const updated = this.updateLoop(existing.id, {
-        notes: input.notes ?? existing.notes,
-        priority: input.priority ?? existing.priority,
-        owner: input.owner ?? existing.owner,
-        dueAt: input.dueAt ?? existing.dueAt,
-        threadId: input.threadId ?? existing.threadId,
-        projectId: input.projectId ?? existing.projectId,
-        status: input.status ?? existing.status,
-      });
+      // Only what was given changes: adding a task again must not reset the rest of it.
+      const { title: _title, source: _source, channelId: _channel, ...rest } = input;
+      const updated = this.updateLoop(existing.id, Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)));
       return updated ?? existing;
     }
 
@@ -772,17 +776,30 @@ export class DuetStore {
     return loop;
   }
 
-  /** Tasks of the channel being talked in come before the same title elsewhere. */
-  findLoopByTitle(query: string, channelId?: string): DuetLoop | null {
-    const q = query.trim().toLowerCase();
+  /** The main chat sees a channel's task as "Title (#channel)". */
+  splitChannelTitle(title: string): { title: string; channelId?: string } {
+    const m = /^(.+?)\s*\(#([^()]+)\)$/.exec(title.trim());
+    const channel = m && this.state.channels.find((c) => c.name.toLowerCase() === m[2].trim().toLowerCase());
+    return m && channel ? { title: m[1].trim(), channelId: channel.id } : { title: title.trim() };
+  }
+
+  /**
+   * Tasks of the channel being talked in come before the same title elsewhere, and open ones before finished ones.
+   * A part of a title is enough only when it fits a single task: a guess could close the wrong one.
+   */
+  findLoopByTitle(query: string, channelId?: string, includeDone = false): DuetLoop | null {
+    const named = this.splitChannelTitle(query), home = named.channelId ?? channelId;
+    const norm = (s: string) => s.toLowerCase().replace(/[\s"'“”‘’]+/g, " ").replace(/[.!]+$/, "").trim();
+    const q = norm(named.title);
     if (!q) return null;
-    const open = this.state.loops.filter((l) => l.status !== "done")
-      .sort((a, b) => Number(Boolean(channelId) && b.channelId === channelId) - Number(Boolean(channelId) && a.channelId === channelId));
-    return (
-      open.find((l) => l.title.toLowerCase() === q) ??
-      open.find((l) => l.title.toLowerCase().includes(q) || q.includes(l.title.toLowerCase())) ??
-      null
-    );
+    const rank = (l: DuetLoop) => Number(l.status === "done") * 2 + Number(Boolean(home) && l.channelId !== home);
+    const all = this.state.loops.filter((l) => includeDone || l.status !== "done").sort((a, b) => rank(a) - rank(b));
+    const exact = all.find((l) => norm(l.title) === q);
+    if (exact) return exact;
+    const words = ` ${q} `;
+    const near = all.filter((l) => l.status !== "done" && (` ${norm(l.title)} `.includes(words) || words.includes(` ${norm(l.title)} `)));
+    const mine = near.filter((l) => home && l.channelId === home);
+    return near.length === 1 ? near[0] : mine.length === 1 ? mine[0] : null;
   }
 
   deleteLoop(id: string): boolean {

@@ -103,8 +103,8 @@ function formatThreadLine(t: T3Thread, compact: boolean): string {
 function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, channelId?: string): string[] {
   if (!loops || loops.length === 0) return [];
   const prioRank = { high: 0, normal: 1, low: 2 };
-  return loops
-    .filter((l) => l.status !== "done")
+  const open = loops.filter((l) => l.status !== "done");
+  const lines = open
     // Tasks of the channel being talked in must never fall off the end.
     .sort((a, b) => Number(b.channelId === channelId) - Number(a.channelId === channelId) || prioRank[a.priority] - prioRank[b.priority])
     .slice(0, maxCount)
@@ -115,11 +115,14 @@ function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, ch
         `owner:${l.owner}`,
         l.dueAt ? `due:${l.dueAt}` : "",
         l.threadId ? `thread:${l.threadId}` : "",
+        `id:${l.id}`,
       ]
         .filter(Boolean)
         .join(", ");
       return `- [${meta}] ${l.title}${l.notes ? ` — ${l.notes.slice(0, 120)}` : ""}`;
     });
+  if (open.length > maxCount) lines.push(`- (${open.length - maxCount} more open tasks are not listed here; the Tasks tab has them all.)`);
+  return lines;
 }
 
 function selectRelevantThreads(
@@ -485,8 +488,9 @@ export class CoordinatorContextManager {
       "```",
       `- Track or close commitments / follow-ups (never drop a ball):`,
       "```duet-loop",
-      '{"action":"add|done|update","title":"Short commitment title","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"optional date/time","notes":"optional detail","threadId":"optional"}',
+      '{"action":"add|done|update","id":"only for a task listed above","title":"Short commitment title","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"optional date/time","notes":"optional detail","threadId":"optional"}',
       "```",
+      `To change or close a listed task, give its id and only the fields that change. "dueAt":"" removes a due date.`,
       `- For substantial briefs, docs, plans, digests, or HTML dashboards, wrap in:`,
       "```duet-artifact",
       '{"title":"Title","type":"brief|doc|plan|digest|dashboard|html","summary":"One-line summary"}',
@@ -545,7 +549,7 @@ export class CoordinatorContextManager {
       WAITING_RULES,
       input.lookup ? lookupNote(input.lookup) : "",
       input.pictureFolders?.length ? `${pictureNote(input.pictureFolders)} On a call, put pictures only in the duet-detail block.` : "",
-      `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
+      `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done|update","id":"for a listed task","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
       `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
       `If the user asks for a list, steps, code or the full detail, say the main point in a sentence or two and put the full written version last, in a \`\`\`duet-detail block of Markdown. The user reads it in the chat; it is never spoken. If you ask the user to decide something, you may add a \`\`\`duet-reply block with one or two short tappable answers, like {"replies":["Go ahead"]}, before any duet-detail block.`,
       `Now and then, when a friend would, you may also put a silent \`\`\`duet-react block like {"emoji":"😂"} after your spoken sentences to react to what the user said. Always say something too: on a call a reaction alone is silence.`,

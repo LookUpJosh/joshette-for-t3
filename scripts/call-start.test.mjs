@@ -19,6 +19,9 @@ Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (iPhone; CPU
 Object.defineProperty(navigator, "audioSession", { value: { type: "auto", state: "active" } });
 Object.defineProperty(document, "hidden", { get: () => false });
 window.log = []; window.refuse = 0;
+// Headless Edge almost stops drawing after some seconds (6 frames in 3 s), and the call mark would seem frozen.
+window.requestAnimationFrame = f => setTimeout(() => f(performance.now()), 16);
+window.cancelAnimationFrame = id => clearTimeout(id);
 const { play, pause } = HTMLMediaElement.prototype;
 HTMLMediaElement.prototype.play = function () { if (this.srcObject) log.push("play"); return play.call(this); };
 HTMLMediaElement.prototype.pause = function () { if (this.srcObject && !this.paused) log.push("pause"); return pause.call(this); };
@@ -54,7 +57,7 @@ const wav = seconds => {
   for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, 6000 * Math.sin(i / 9), true);
   return v.buffer;
 };
-const voice = [], still = []; let stream, chats = 0;
+const voice = [], marks = []; let stream, chats = 0;
 window.fetch = async (url, init) => {
   const at = String(url).split("?")[0];
   if (at === "/api/chat") { chats++; return json({ accepted: true }); }
@@ -72,10 +75,13 @@ const turn = async (id, n) => {
   window.mic.onresult({ results: [[{ transcript: "Hello there." }]] });
   await until(() => chats === n); log.push("asked"); await wait(200); log.push("reply text");
   stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: id, channelId: "everything", seq: 0, text: "Hi, good to hear you.", final: true }) }));
-  const looks = [], speaking = () => document.querySelector("[data-call-stage=speaking] svg")?.innerHTML;
+  const looks = [], speaking = () => {
+    const bars = document.querySelector("[data-call-stage=speaking] svg")?.querySelector("path:last-of-type");
+    return bars && { shown: Number(bars.getAttribute("opacity")), shape: bars.getAttribute("d") };
+  };
   await until(speaking);
   for (let look; !window.mic && (look = speaking());) { looks.push(look); await wait(50); }
-  still.push(looks);
+  marks.push(looks);
   await wait(300); await until(() => window.mic?.open);
 };
 window.run = async () => {
@@ -86,7 +92,7 @@ window.run = async () => {
   await turn("m1", 1);
   window.refuse = 1;
   await turn("m2", 2);
-  return { log: window.log, warned, voice, still };
+  return { log: window.log, warned, voice, marks };
 };`;
 
 test("the loudspeaker is settled with the mic closed, and talk-over works from the first reply", { skip: !browser && "no Edge or Chrome", timeout: 90_000 }, async t => {
@@ -123,7 +129,7 @@ test("the loudspeaker is settled with the mic closed, and talk-over works from t
     ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true } }));
   });
   assert.equal(answer.exceptionDetails, undefined, answer.exceptionDetails?.exception?.description);
-  const { log, warned, voice, still } = answer.result.value;
+  const { log, warned, voice, marks } = answer.result.value;
   const at = (what, from = 0) => log.indexOf(what, from), story = log.join("\n") + "\n" + voice.join("\n");
   assert.equal(warned, false, "never says the talk-over mic is unavailable\n" + story);
   assert.ok(!log.some(l => l.startsWith("mic refused playback")), story);
@@ -146,6 +152,9 @@ test("the loudspeaker is settled with the mic closed, and talk-over works from t
   assert.equal(log.filter(l => l === "reply mic").length, 3, "one rehearsal for the whole call\n" + story);
   assert.equal(log.filter(l => l === "reply mic closed").length, 3, "no mic is left open\n" + story);
 
-  // The user turned down a mouth that moves: the mark settles and then stands still.
-  for (const looks of still) assert.ok(looks.length > 20 && new Set(looks.slice(-15)).size === 1, `${looks.length} looks, ${new Set(looks.slice(-15)).size} different`);
+  // Since 19.5 the mark shows that Zeus is speaking: its bars take the place of the line and keep moving with the voice.
+  for (const looks of marks) {
+    const bars = looks.filter(l => l.shown > 0.9), shapes = new Set(bars.map(l => l.shape)).size;
+    assert.ok(bars.length > 20 && shapes > 15, `${looks.length} looks, ${bars.length} with bars, ${shapes} different`);
+  }
 });

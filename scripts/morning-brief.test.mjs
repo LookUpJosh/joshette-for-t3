@@ -22,6 +22,8 @@ function zeus(t, { reply = (n) => `Reply ${n}`, hold = false, status = "complete
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-brief-"));
   const store = new DuetStore(dir), service = new DuetService(store);
   store.updateSettings({ coordinatorThreadId: CHIEF });
+  // Google is the main source and on by default; these tests are about the stored copy, so it is off here.
+  service.calendar.setGoogle({ enabled: false });
   const client = new T3McpClient("http://127.0.0.1:1", "test");
   const runs = [], calls = [];
   t.after(async () => { service.stop(); for (const r of runs) r.status = r.status === "running" ? "completed" : r.status; await new Promise((r) => setTimeout(r, 1500)); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -199,4 +201,40 @@ test("a scheduled brief that fails is tried again later, but not in a loop, and 
   mock.timers.setTime(new Date(2026, 11, 24, 8, 50, 0).getTime());
   await tick();
   assert.equal(z.runs.length, 3, "three tries, then it stops for the day");
+});
+
+test("Google is read before the reminders are chosen, so the brief uses this morning's calendar", async (t) => {
+  const z = zeus(t, { reply: (_n, m) => `Morning.\n${blockFor(m, "It is due tomorrow.", "Want a draft?")}` });
+  z.service.calendar.setGoogle({ enabled: true });
+  const seen = [];
+  z.service.googleCalendar.refresh = async (reason) => {
+    seen.push(reason, z.sent().length);
+    const r = parseUpload(Buffer.from(JSON.stringify({ events: [timesheet(1)] })), { nowMs: Date.now() });
+    z.service.calendar.acceptGoogle(r.upload, { calendars: 1, checked: "replies" });
+    return { ok: true, events: 1 };
+  };
+  const msg = await z.service.runMorningBrief();
+  assert.deepEqual(seen, ["brief", 0], "asked once, before anything was sent to the chief of staff");
+  assert.match(z.sent()[0], /<reminder-data>[\s\S]*Submit timesheet/);
+  const shown = z.chat().find((m) => m.id === msg.id);
+  assert.deepEqual(shown.cards.map((c) => c.kind), ["morning_brief", "reminder"]);
+  assert.equal(shown.content.includes("calendar"), false, "a fresh read needs no calendar line");
+});
+
+test("when Google cannot be read the brief still arrives, and says so in one line, with the reason", async (t) => {
+  const z = zeus(t, { reply: () => "Good morning. Nothing urgent in your sessions." });
+  z.service.calendar.setGoogle({ enabled: true });
+  z.service.googleCalendar.refresh = async () => { z.service.calendar.rejectGoogle("signin", "x"); return { ok: false, code: "signin" }; };
+  const msg = await z.service.runMorningBrief();
+  assert.ok(!msg.failed);
+  const shown = z.chat().find((m) => m.id === msg.id);
+  assert.match(shown.content, /\n\n_I couldn't read your Google Calendar, because Google needs to be connected again, so nothing here is checked against it\._$/);
+  assert.ok(!/nothing is due|no events|calendar is clear|free/i.test(shown.content.replace(/_I couldn't read[^_]*_/, "")), "never implies the calendar is empty");
+  assert.equal(z.store.getState().settings.lastMorningBriefDate, ymd(Date.now()), "and the brief still counts as sent");
+
+  // A read that throws does not stop the brief either.
+  const y = zeus(t, { reply: () => "Good morning." });
+  y.service.calendar.setGoogle({ enabled: true });
+  y.service.googleCalendar.refresh = async () => ({ ok: false, code: "timeout" });
+  assert.ok(!(await y.service.runMorningBrief()).failed);
 });

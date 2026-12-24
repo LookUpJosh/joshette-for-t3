@@ -8,6 +8,7 @@
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type RequestHandler, type Response, type Router } from "express";
 import { getClientIp, SlidingWindowRateLimiter } from "../security.js";
 import { CALENDAR_LIMITS, parseUpload } from "./calendarEvents.js";
+import type { GoogleReader } from "./calendarGoogle.js";
 import type { CalendarStore } from "./calendarStore.js";
 
 export const CALENDAR_UPLOAD_PATH = "/api/calendar/upload";
@@ -83,10 +84,12 @@ export function registerCalendarSettingsRoutes(
   router: Router,
   calendar: CalendarStore,
   wrap: (fn: (req: Request, res: Response) => Promise<void>) => RequestHandler,
+  google?: { reader: GoogleReader; accounts: () => Array<{ id: string; label: string }> },
 ): void {
+  const view = () => ({ ...calendar.status(), uploadPath: CALENDAR_UPLOAD_PATH, googleBusy: google?.reader.running ?? false, accounts: google?.accounts() ?? [] });
   router.get("/calendar/status", wrap(async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    res.json({ ...calendar.status(), uploadPath: CALENDAR_UPLOAD_PATH });
+    res.json(view());
   }));
   router.post("/calendar/key", wrap(async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -99,6 +102,22 @@ export function registerCalendarSettingsRoutes(
     res.setHeader("Cache-Control", "no-store");
     res.json(calendar.status());
   }));
+  if (google) {
+    router.post("/calendar/google", wrap(async (req, res) => {
+      const { enabled, account } = (req.body ?? {}) as { enabled?: unknown; account?: unknown };
+      if (enabled !== undefined && typeof enabled !== "boolean") throw new Error("Say whether to turn it on or off.");
+      if (account !== undefined && typeof account !== "string") throw new Error("Pick an account.");
+      calendar.setGoogle({ ...(enabled === undefined ? {} : { enabled }), ...(account === undefined ? {} : { account }) });
+      res.setHeader("Cache-Control", "no-store");
+      res.json(view());
+    }));
+    // Reads now and waits for the answer. A failure is part of the status, not an error.
+    router.post("/calendar/google/check", wrap(async (_req, res) => {
+      await google.reader.refresh("manual");
+      res.setHeader("Cache-Control", "no-store");
+      res.json(view());
+    }));
+  }
   router.delete("/calendar", wrap(async (_req, res) => {
     calendar.clear();
     res.setHeader("Cache-Control", "no-store");

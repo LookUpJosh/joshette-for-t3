@@ -14,6 +14,12 @@ import type {
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
 
+export interface CalendarExtras {
+  uploadPath: string;
+  googleBusy: boolean;
+  accounts: Array<{ id: string; label: string }>;
+}
+
 export interface ToastNotice {
   questionId?: string;
   session?: boolean;
@@ -86,7 +92,11 @@ export const api = {
     req<{ messages: DuetMessage[]; more: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older${before ? `?before=${encodeURIComponent(before)}` : ""}`),
   /** Totals come from the server. It only needs to know when the day began here. */
   usage: () => req<UsageReport>(`/api/usage?dayStart=${new Date().setHours(0, 0, 0, 0)}`),
-  calendarStatus: () => req<CalendarStatus & { uploadPath: string }>("/api/calendar/status"),
+  calendarStatus: () => req<CalendarStatus & CalendarExtras>("/api/calendar/status"),
+  calendarGoogle: (change: { enabled?: boolean; account?: string }) =>
+    req<CalendarStatus & CalendarExtras>("/api/calendar/google", { method: "POST", body: JSON.stringify(change) }),
+  /** Reads Google now and waits. A failed read is in the status it returns, not an error. */
+  calendarGoogleCheck: () => req<CalendarStatus & CalendarExtras>("/api/calendar/google/check", { method: "POST" }),
   calendarNewKey: () => req<{ key: string; uploadPath: string; status: CalendarStatus }>("/api/calendar/key", { method: "POST" }),
   calendarEnabled: (enabled: boolean) => req<CalendarStatus>("/api/calendar/enabled", { method: "POST", body: JSON.stringify({ enabled }) }),
   calendarForget: () => req<CalendarStatus>("/api/calendar", { method: "DELETE" }),

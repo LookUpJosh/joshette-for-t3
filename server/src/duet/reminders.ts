@@ -14,6 +14,7 @@ import path from "node:path";
 import type { DuetCard, DuetLoop, DuetMemoryItem } from "../types.js";
 import { uid } from "../store/db.js";
 import { cleanText } from "./calendarEvents.js";
+import { problemPhrase } from "./calendarProblems.js";
 import type { CalendarStore, Freshness } from "./calendarStore.js";
 import { addDays, computerTimeZone, dayInZone, dayLabel, daysBetween, longDayLabel, minutesInZone } from "./dates.js";
 import {
@@ -180,15 +181,30 @@ export class Reminders {
 
 /** One line, in the brief's own voice, whenever the calendar could not be used as it should be. Null when it is fine. */
 export function calendarNotice(
-  status: { hasKey: boolean; enabled: boolean }, freshness: Freshness | null, receivedAt: string | null, dropped: number, tz: string,
+  status: { hasKey: boolean; enabled: boolean; google?: { enabled: boolean; lastProblem: { code: string } | null } },
+  freshness: Freshness | null, receivedAt: string | null, dropped: number, tz: string,
 ): string | null {
-  if (!status.hasKey) return "I couldn't read your calendar: it isn't connected yet (Settings, Calendar), so nothing here is checked against it.";
-  if (!status.enabled) return "I couldn't read your calendar: calendar upload is turned off in Settings, so nothing here is checked against it.";
-  if (!freshness || !receivedAt) return "I couldn't read your calendar: nothing has arrived from your iPhone yet, so nothing here is checked against it.";
+  const google = status.google?.enabled ? status.google : null;
+  const why = google?.lastProblem ? `, because ${problemPhrase(google.lastProblem.code)}` : "";
+  // With Google off, the phone is the only source, and a key that is missing or turned off says so first.
+  if (!google) {
+    if (!status.hasKey) return "I couldn't read your calendar: it isn't connected yet (Settings, Calendar), so nothing here is checked against it.";
+    if (!status.enabled) return "I couldn't read your calendar: calendar upload is turned off in Settings, so nothing here is checked against it.";
+  }
+  if (!freshness || !receivedAt) {
+    if (google) return `I couldn't read your Google Calendar${why || ": it hasn't been read yet"}, so nothing here is checked against it.`;
+    return "I couldn't read your calendar: nothing has arrived from your iPhone yet, so nothing here is checked against it.";
+  }
   const when = whenText(Date.parse(receivedAt), tz);
-  if (freshness === "stale") return `I couldn't use your calendar: the last copy from your iPhone is from ${when}, which is too old, so nothing here is checked against it.`;
-  if (freshness === "aging") return `Your calendar copy is from ${when}, not this morning, so anything added or moved since is missing.`;
+  if (freshness === "stale") {
+    return `I couldn't use your calendar: the last copy${google ? "" : " from your iPhone"} is from ${when}, which is too old${why}, so nothing here is checked against it.`;
+  }
+  if (freshness === "aging") {
+    return `Your calendar copy is from ${when}, not this morning${why}, so anything added or moved since is missing.`;
+  }
   if (dropped > 0) return `${dropped} calendar event${dropped === 1 ? "" : "s"} couldn't be read and ${dropped === 1 ? "was" : "were"} left out.`;
+  // A fresh copy that came from the other source: Google failed this morning but the phone's copy is today's.
+  if (google?.lastProblem) return `I couldn't read your Google Calendar this morning${why}, so this uses the copy from ${when}.`;
   return null;
 }
 

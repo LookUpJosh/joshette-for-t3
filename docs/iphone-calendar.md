@@ -1,4 +1,6 @@
-# Send your iPhone calendar to Zeus
+# Send your iPhone calendar to Zeus (optional)
+
+> **This is the optional second source.** Zeus reads **Google Calendar** by itself before each brief (see [google-calendar.md](./google-calendar.md)). Use the iPhone Shortcut only if you also want calendars that are not in Google, such as one that lives only on the phone. It stays off until you make a key. When both are on, an event that is in both is listed once.
 
 A web app cannot read an iPhone's calendar. So a small **Shortcut** on the phone sends your upcoming events to Zeus each morning, and Zeus uses them for the morning brief's reminders.
 

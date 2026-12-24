@@ -4,6 +4,7 @@ import { CheckIns, finishedLine, handedOn, threadIdsIn } from "./checkIns.js";
 import { describeTurnProblem, findTurnError } from "./turnOutcome.js";
 import { SessionPush } from "./push.js";
 import { morningBriefAction } from "./briefSchedule.js";
+import { GoogleReader } from "./calendarGoogle.js";
 import { CalendarStore } from "./calendarStore.js";
 import { isReminderAction, Reminders, type BriefPlan } from "./reminders.js";
 import { execFile } from "node:child_process";
@@ -127,8 +128,10 @@ export class DuetService {
   /** Usage warnings each coordinator has yet to hear about. */
   private usageNews = new Map<"chat" | "voice", string>();
 
-  /** The phone's calendar, as last uploaded. Only the upload route and Settings touch it. */
+  /** The calendar: Google's copy and the phone's, as last read or uploaded. Only the readers, the upload route and Settings touch it. */
   readonly calendar: CalendarStore;
+  /** Reads Google Calendar through one small hidden T3 session. */
+  readonly googleCalendar: GoogleReader;
   private readonly reminders: Reminders;
   /** The reminders chosen for the brief being written, so its reply can be turned into cards. */
   private briefPlan: BriefPlan | null = null;
@@ -138,7 +141,21 @@ export class DuetService {
   constructor(readonly store: DuetStore) {
     this.push = new SessionPush(store);
     this.calendar = new CalendarStore(store.dataDir);
+    this.googleCalendar = new GoogleReader({
+      calendar: this.calendar,
+      client: () => this.client,
+      capabilities: () => this.capabilities,
+      projectId: () => this.store.getState().settings.coordinatorProjectId,
+    });
     this.reminders = new Reminders(store.dataDir, this.calendar);
+  }
+
+  /** The Claude accounts T3 has, which are the ones that can hold the Google connector. */
+  calendarAccounts(): Array<{ id: string; label: string }> {
+    const chosen = this.calendar.googleSettings().account;
+    const list = this.capabilities.filter((c) => c.provider === "claudeAgent" && c.enabled !== false).map((c) => ({ id: c.instanceId, label: c.label || c.instanceId }));
+    if (!list.some((a) => a.id === chosen)) list.unshift({ id: chosen, label: chosen });
+    return list;
   }
 
   setActiveSseClients(count: number): void {
@@ -3006,7 +3023,10 @@ export class DuetService {
    - **Recommended Next Moves** (concrete suggestions I can kick off in T3 Code today)
 3. Also emit a \`\`\`duet-artifact block with type "brief" and title "Morning Brief — ${today}" so it's saved in my Make workspace.`;
 
-    // Reminders: Zeus picks them from the phone's calendar copy, open loops and notes, and the reply is turned into cards.
+    // Read Google first. A read that fails costs the brief nothing: it still arrives, and says the calendar couldn't be read.
+    await this.googleCalendar.refresh("brief").catch(() => {});
+
+    // Reminders: Zeus picks them from the calendar copy, open loops and notes, and the reply is turned into cards.
     const state = this.store.getState();
     const plan = this.reminders.plan({ loops: state.loops, memories: state.memories });
     this.briefPlan = plan;

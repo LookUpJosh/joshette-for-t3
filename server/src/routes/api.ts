@@ -338,7 +338,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     });
   });
 
-  registerCalendarSettingsRoutes(router, duet.calendar, wrap);
+  registerCalendarSettingsRoutes(router, duet.calendar, wrap, { reader: duet.googleCalendar, accounts: () => duet.calendarAccounts() });
 
   router.get(
     "/usage",

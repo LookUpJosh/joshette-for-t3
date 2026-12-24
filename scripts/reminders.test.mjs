@@ -20,6 +20,8 @@ function world(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const clock = { now: MORNING };
   const calendar = new CalendarStore(dir, () => clock.now);
+  // These tests are about the stored copy and its notices; Google, on by default, has its own tests.
+  calendar.setGoogle({ enabled: false });
   const key = calendar.createKey();
   let reminders = new Reminders(dir, calendar, () => clock.now);
   const ev = (title, date, { time = "09:00:00", end, calendar: cal = "Home", allDay } = {}) =>

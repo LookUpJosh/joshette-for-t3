@@ -4,11 +4,11 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 19.0**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches the working tree. The installed iPhone app keeps running its old version until it is fully closed and reopened. The user approved adding it to the Home Screen again for 19.0; the old icon stays until the new one is signed in.
+**Live: voice 19.1**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
-**Last task:** 19.0, the real fix for the blur over the top icons. It only works in an icon added since 19.0. Before that 18.9, four reports from the iPhone. Simulated only so far. Next: the user adds the second icon and reports back. Keep everything under "Must not regress".
+**Last task:** 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
-**Git:** 17.12 to 19.0 are committed as `1f44b1a`. Nothing is pushed; the repo is public. Chat features are on branch `zeus/chat-features` (see "New on branch"). `.duet-data/backups/2026-12-23-pre-v18/` holds the source as of 17.14.
+**Git:** `main` holds everything up to 19.1: 17.12 to 19.0 as `1f44b1a`, then the merge commits of `zeus/chat-features`, `zeus/voice-audio` and `zeus/notifications`, then the 19.1 release commit. Nothing is pushed (`origin/main` is far behind); the repo is public. Not merged: `zeus/visual-polish` (untested, overlaps the 18.9 fix) and `zeus/morning-reminders` (still being built). The branches stay for reference. `.duet-data/backups/` holds a copy of the state before each release.
 
 | Version (all in 1f44b1a) | Files |
 |---|---|
@@ -34,9 +34,15 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
-## New on branch `zeus/chat-features` (simulated only; not confirmed on the iPhone)
+## New in 19.1 (simulated only; not confirmed on the iPhone)
 
-Two commits on top of `1f44b1a` (which holds 17.12 to 19.0). Neither is merged, pushed or deployed. Neither changes `VOICE_VERSION`.
+**Also in 19.1, from the voice and notification branches**
+- Spoken replies no longer go silent on links: `prepareTextForSpeech` removes links, images and bare addresses of any scheme properly, returns "" for punctuation alone, and a streamed chunk is never cut inside a Markdown link (`speech-clean.test.mjs`).
+- Waiting T3 questions, secrets and approvals are also said on a live call (a `call_notice` event, like finished work). The call queues them only while it is open and says them in a real quiet moment, never over the user's words; with no call open they are dropped, not saved for the next one. The notice never contains the question text.
+- One sentence the voice cannot make (or makes empty) is skipped and the rest of the reply plays; only a reply where nothing plays reports an error (`speech-skip.test.mjs`, in `voiceAudio.ts`, both `speak` and the live stream).
+- Known flaky browser tests when the whole suite runs in parallel: `follow-latest` ("late buttons, pictures and the keyboard never hide the end"), `history` ("older messages arrive above...") and `app-failures`. They pass alone; they time chat scrolling against a loaded machine. Do not read one failure in a full run as a regression: rerun it alone.
+
+**The two chat features** are below. They are part of 19.1.
 
 **The wavy "New" line** (`web/src/newLine.ts`, `components/NewLine.tsx`, `FeedView.tsx`, `scripts/new-line.test.mjs`)
 - The server keeps `lastReadMessageId` on each channel (`setLastRead` in `db.ts`, `markRead` in `service.ts`, body `{messageId}` on `POST /channels/:id/read`). It only moves forward and every device gets the snapshot.
@@ -296,7 +302,7 @@ The old code used the short number, which put the nav pill's bottom at 736, exac
 
 ## Not confirmed on the iPhone
 
-- 18.0 to 19.0: everything in "New in 18.0 to 19.0". First check that calls still behave as under "Must not regress", since 18.1 changed the call screen.
+- 19.1: the iPhone list in "New in 19.1" (below). Then 18.0 to 19.0: everything in "New in 18.0 to 19.0". First check that calls still behave as under "Must not regress", since 18.1 changed the call screen.
 - 17.14: see "Fixed in 17.14".
 - 17.13 (the AirPlay part is parked): the second call in one session still has a loud chime, loud first reply and a working mic, now that its audio is rebuilt; Listen reaches its last word on Bluetooth.
 - Reactions: holding a bubble, a card and a link without the iPhone's own menu; "Select text"; Undo; the picker with the keyboard open.

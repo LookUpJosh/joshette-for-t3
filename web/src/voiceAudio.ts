@@ -1071,6 +1071,8 @@ export class ZeusVoicePlayer {
     const rate = opts?.rate ?? 1.04;
 
     let blocked = false;
+    let skipped = 0;
+    let lastFailure = "Could not play voice audio.";
     const queue = this.createChunkQueue(ctx, token, opts?.onLevel);
     try {
       const PREFETCH_AHEAD = 3;
@@ -1110,7 +1112,17 @@ export class ZeusVoicePlayer {
           enqueue(k);
         }
 
-        const decoded = await decodedPromises[i]!;
+        // One sentence the voice could not make is left out; the rest of the reply still plays.
+        let decoded: AudioBuffer;
+        try {
+          decoded = await decodedPromises[i]!;
+        } catch (err) {
+          if (this.runToken !== token || (err instanceof DOMException && err.name === "AbortError")) throw err;
+          decodedPromises[i] = undefined;
+          skipped += 1;
+          lastFailure = err instanceof Error ? err.message : "Could not play voice audio.";
+          continue;
+        }
         decodedPromises[i] = undefined;
         await queue.ready();
         if (!started && opts?.routeReady) await opts.routeReady;
@@ -1135,6 +1147,7 @@ export class ZeusVoicePlayer {
       }
       await queue.drained();
       await this.speakerTail();
+      if (!started && skipped && this.runToken === token) opts?.onError?.(lastFailure);
     } catch (err) {
       // Let the sentence that is already playing finish before reporting a later one's failure
       await queue.drained();
@@ -1263,6 +1276,8 @@ export class ZeusVoicePlayer {
     let nextSeq = 0;
     let started = false;
     let blocked = false;
+    let skipped = 0;
+    let lastFailure = "Could not play voice audio.";
     const queue = session.native ? this.createNativeQueue(session.signal, opts.monitorMic)
       : this.createChunkQueue(ctx, token, opts.onLevel);
 
@@ -1307,7 +1322,16 @@ export class ZeusVoicePlayer {
           continue;
         }
 
-        const decoded = await slot.decodedPromise;
+        // One sentence the voice could not make (or made empty) is left out; the rest of the reply still plays.
+        let decoded: AudioBuffer | NativeClip;
+        try {
+          decoded = await slot.decodedPromise;
+        } catch (err) {
+          if (this.runToken !== token || this.activeStream !== session || (err instanceof DOMException && err.name === "AbortError")) throw err;
+          skipped += 1;
+          lastFailure = err instanceof Error ? err.message : "Could not play voice audio.";
+          continue;
+        }
         await queue.ready();
         if (!started && opts.routeReady) await opts.routeReady;
         if (!started && !session.native) await this.startSpeaker(token, opts.monitorMic);
@@ -1336,6 +1360,8 @@ export class ZeusVoicePlayer {
       }
       await queue.drained();
       await this.speakerTail();
+      // Only when nothing at all could be played is it an error.
+      if (!started && skipped && this.runToken === token) opts.onError?.(lastFailure);
     } catch (err) {
       await queue.drained().catch(() => {});
       if (this.runToken === token && session.native && err instanceof DOMException && err.name === "NotAllowedError") {

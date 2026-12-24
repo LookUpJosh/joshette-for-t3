@@ -205,3 +205,20 @@ test("in a call, finished work waits for a gap and the call goes on", { skip: !b
     chats: ["Hello there.", "So I was thinking about"],
   });
 });
+
+test("a notice is spoken only in a call: with none open it is dropped, and it never waits for the next one", async () => {
+  const { emitCallNotice, subscribeCallNotice } = await import("../web/src/callNews.ts");
+  const heard = [];
+  emitCallNotice({ id: "wait/1", text: "A session has a question for you." });
+  const stop = subscribeCallNotice((n) => heard.push(n.id));
+  assert.deepEqual(heard, [], "sent before the call opened: never heard");
+  emitCallNotice({ id: "wait/2", text: "A session needs your approval." });
+  assert.deepEqual(heard, ["wait/2"]);
+  stop();
+  emitCallNotice({ id: "wait/3", text: "Another one." });
+  assert.deepEqual(heard, ["wait/2"], "after the call ends nothing is heard");
+  // And the call only speaks it in a real quiet moment, never over the user's words.
+  const mid = { phase: "listening", pendingWords: "half a sen", sending: false, replied: true, handsFree: true, hidden: false, settingsOpen: false, listeningSince: 1, lastSoundAt: 1 };
+  assert.equal(isGap(mid, 1 + 2 * GAP_MS), false);
+  assert.equal(isGap({ ...mid, pendingWords: "" }, 1 + 2 * GAP_MS), true);
+});

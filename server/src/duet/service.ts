@@ -327,6 +327,11 @@ export class DuetService {
     }
   }
 
+  /** The user has seen up to this message. Other devices hear of it at once. */
+  markRead(channelId: string, messageId: string): void {
+    if (this.store.setLastRead(channelId, messageId)) this.emitSnapshot();
+  }
+
   /** Messages from before the ones on the phone, oldest first. */
   olderMessages(channelId: string, before?: string): { messages: DuetMessage[]; more: boolean } {
     const live = new Set((this.store.getState().messagesByChannel[channelId] ?? []).map((m) => m.id));

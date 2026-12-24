@@ -1,3 +1,5 @@
+import { NewLine } from "./NewLine";
+import { useNewLine } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -161,6 +163,8 @@ export const FeedView: React.FC<Props> = ({
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef);
   const { messages, olderIds } = history;
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
+  const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId);
+  const withLine = (id: string, row: React.ReactElement) => (id === lineId ? [<NewLine key="new-line" />, row] : [row]);
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
 
@@ -678,7 +682,7 @@ export const FeedView: React.FC<Props> = ({
           )}
 
           {/* Messages */}
-          {messages.map((msg, index) => keptRows.row(msg, () => {
+          {messages.flatMap((msg, index) => withLine(msg.id, keptRows.row(msg, () => {
             const latest = index === messages.length - 1;
             const mine = msg.role === "user";
             const badgeRow = (
@@ -910,7 +914,7 @@ export const FeedView: React.FC<Props> = ({
           }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
             channel.id, inCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id, selectingId === msg.id,
             speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
-          ]))}
+          ])))}
         </div>
       </div>
 

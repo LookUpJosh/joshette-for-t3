@@ -666,7 +666,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/channels/:channelId/read",
     wrap(async (req, res) => {
-      duet.store.markChannelRead(String(req.params.channelId));
+      const channelId = String(req.params.channelId);
+      const { messageId } = (req.body ?? {}) as { messageId?: unknown };
+      duet.store.markChannelRead(channelId);
+      if (typeof messageId === "string" && messageId.length <= 100) duet.markRead(channelId, messageId);
       res.json(duet.getSnapshot());
     }),
   );

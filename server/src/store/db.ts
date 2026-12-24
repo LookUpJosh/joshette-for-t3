@@ -434,6 +434,19 @@ export class DuetStore {
     }
   }
 
+  /** Moves the saved read position forward to `messageId`. It never moves back. True when it changed. */
+  setLastRead(channelId: string, messageId: string): boolean {
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    const list = this.state.messagesByChannel[channelId];
+    const to = list?.findIndex((m) => m.id === messageId) ?? -1;
+    if (!ch || !list || to < 0) return false;
+    // A saved one that has slid out of the live list is older than everything in it.
+    if (ch.lastReadMessageId && to <= list.findIndex((m) => m.id === ch.lastReadMessageId)) return false;
+    ch.lastReadMessageId = messageId;
+    this.scheduleSave();
+    return true;
+  }
+
   // Messages & Cards
   /** Small local log for diagnosing playback. Holds events and measurements, never speech. */
   logVoiceEvent(event: string, detail: string): void {

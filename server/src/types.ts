@@ -179,6 +179,8 @@ export interface DuetChannel {
   linkedThreadIds?: string[];
   systemInstructions?: string;
   unreadCount: number;
+  /** The newest message the user really had on screen. Kept here so the phone and the computer agree. */
+  lastReadMessageId?: string;
   createdAt: string;
   updatedAt: string;
 }

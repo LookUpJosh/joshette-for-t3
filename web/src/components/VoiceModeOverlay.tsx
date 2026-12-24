@@ -302,7 +302,7 @@ function phraseKind(transcript: string): Phrase {
   return isLikelyIncompleteUtterance(trimmed) ? "unfinished" : "finished";
 }
 
-const VOICE_VERSION = "17.10";
+const VOICE_VERSION = "17.11";
 /** Speech recognition lets go of the mic a moment after it is told to. */
 const MIC_RELEASE_MS = 250;
 const isIOS = isIOSDevice();

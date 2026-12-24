@@ -4,7 +4,7 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## What is live
 
-**Voice 17.10** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). To update on the phone, fully close and reopen the app. Do not delete and re-add it to the Home Screen: that most likely drops its alert registration.
+**Voice 17.11** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). To update on the phone, fully close and reopen the app. Do not delete and re-add it to the Home Screen: that most likely drops its alert registration.
 
 **Git:** `main` matches GitHub up to `d9da1cc`. The items under "New in 16.8 to 17.0" came after that; run `git status` and `git log origin/main..` to see whether they are committed or pushed. The repo is public. Committing and pushing each need the user's approval, and a push needs the user's GitHub sign-in: set `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` so it cannot hang.
 
@@ -41,15 +41,21 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - `push.ts` keeps the last 20 alerts per device (kind and times: queued, accepted, received, displayed), never their text. The phone's worker keeps a receipt it could not send, and the app sends it when next opened.
 - On opening, the app checks its registration, renews it if it can, writes a `push-check` line to the voice log, and warns if alerts are off on that device.
 
+## Chat fades that skip the controls (17.11; the user confirmed the bottom darkness)
+
+- See-through glass shows any fade lying behind it, so changing the layer order cannot keep a button clear. `ChatFade.tsx` measures the floating controls and cuts them out of the top cloud and the bottom darkening with a clip path (`fadeHoles.ts`, `fade-holes.test.mjs`). It measures again only when a control moves, never while scrolling.
+- A new floating control is picked up if it uses `.duet-glass`, `.duet-lens` or `.duet-composer-pill` inside an element marked `data-chat-bar`, or in `.duet-nav`.
+- Put the clip on the fade's own layers. On their parent it would switch the blur off.
+
 ## Clearer glass (17.8, not yet confirmed by the user)
 
 - All glass buttons are more see-through (`--glass-bg` and `.duet-glass` in `index.css`). The bottom bar, call button and call controls now use the same `.duet-glass` as the top. The message box has slightly more frost so typing stays readable.
-- Chat runs to the bottom edge of the screen, behind the message box and the icons. `.duet-bottom-fade` adds only a hint of shade there, and more around the moving mark in a call. The list's bottom padding keeps the last reply above the box. The session view is laid out differently: its messages still stop above its message box. Reduce Transparency still gives solid buttons.
+- Chat runs to the bottom edge of the screen, behind the message box and the icons. In 17.11 it darkens gradually towards that edge (near-black in dark mode, the page colour in light mode). The list's bottom padding keeps the last reply above the box. The session view is laid out differently: its messages still stop above its message box. Reduce Transparency still gives solid buttons.
 
-## First sound on the loudspeaker (17.6, not yet confirmed by the user), and interruptions (17.5, confirmed)
+## First sound on the loudspeaker (17.6) and interruptions (17.5), both confirmed by the user
 
 - **Quiet first sound.** The first chime, and sometimes the first reply, came from the earpiece. In the `talk-over` log line, an `echo` near -30 dB is the earpiece and near 0 dB the loudspeaker; the `system speaker` text is wrong in that case. Best explanation, from the speaker test and call logs: the first mic a page opens moves iOS to the earpiece until something has played after that mic closed. 17.5 only played something before the first mic, and one of its calls still had a quiet first reply (-35 dB).
-- **17.6:** `warmSpeaker()` in `voiceAudio.ts` runs twice per call, always with the mic closed. First with the chime itself, before the mic opens (`speaker ready`), then with an inaudible moment while Zeus thinks about the first turn (`speaker again ready`). The mic therefore opens about 0.6 s later at the start of a call, after the chime instead of before it; the call mark brightens when it is open. Only the phone can prove the route.
+- **17.6:** `warmSpeaker()` in `voiceAudio.ts` runs twice per call, always with the mic closed. First with the chime itself, before the mic opens (`speaker ready`), then with an inaudible moment while Zeus thinks about the first turn (`speaker again ready`). The mic therefore opens about 0.6 s later at the start of a call, after the chime instead of before it; the call mark brightens when it is open. The user confirmed the first chime is loud after a full close and reopen.
 - **Interruptions.** 17.4 rejected a mic that opened within 150 ms on every turn, which cost up to 2.5 s after an interruption. That check now ends once the mic has opened in the call, and later restarts show no text. The audio self-check runs once per call.
 
 ## Call start on the iPhone (17.4, calls confirmed by the user)
@@ -96,7 +102,7 @@ The old code used the short number, which put the nav pill's bottom at 736, exac
 
 - The end of replies staying visible: short and long, with reply buttons, after reopening, in a call, and in a session.
 - The moving icon: looks right, runs smoothly, no noticeable battery cost.
-- The call-start chime: heard on the loudspeaker (not the earpiece), on headphones and in the car; quiet enough; never picked up as speech; first words not lost.
+- The call-start chime (loudspeaker confirmed): on headphones and in the car; quiet enough; never picked up as speech; first words not lost.
 - Filling in a real secret card has not been tried from start to finish; cancelling and timing out have.
 - The gap staying away after launch, app switching, typing and rotation.
 - Voice icons hiding while typing. (The user has confirmed that text wraps.)
@@ -124,7 +130,7 @@ Confirmed by the user: talk-over works on the loudspeaker.
 
 ```
 npm run typecheck
-npx tsx --test scripts/*.test.mjs      # 119 tests
+npx tsx --test scripts/*.test.mjs      # 120 tests
 npm run build                           # writes dist/web and dist/server
 npm run status -- --json                # expect healthOk and t3Connected true
 ```

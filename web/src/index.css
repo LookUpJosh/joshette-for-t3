@@ -39,6 +39,7 @@
   --glass-ring: rgba(30, 20, 38, 0.18);
   --glass-shadow: 0 6px 20px rgba(30, 20, 38, 0.07), inset 0 2px 2px rgba(255, 255, 255, 0.95), inset 0 -2px 3px rgba(255, 255, 255, 0.75), inset 3px 0 5px rgba(255, 255, 255, 0.4), inset -3px 0 5px rgba(255, 255, 255, 0.4);
   --glass-shine: rgba(255, 255, 255, 0.85);
+  --chat-end: var(--bg-canvas);
   --lens-edge: rgba(30, 20, 38, 0.42);
   --lens-glow: rgba(142, 74, 212, 0.2);
   --nav-active: rgba(107, 44, 166, 0.1);
@@ -128,6 +129,7 @@
     --glass-ring: rgba(235, 220, 255, 0.2);
     --glass-shadow: 0 8px 26px rgba(0, 0, 0, 0.42), inset 0 1.5px 1.5px rgba(235, 220, 255, 0.16), inset 0 -1.5px 2px rgba(235, 220, 255, 0.07);
     --glass-shine: rgba(235, 220, 255, 0.16);
+    --chat-end: #050307;
     --lens-edge: rgba(6, 3, 10, 0.75);
     --lens-glow: rgba(190, 140, 250, 0.34);
     --nav-active: rgba(235, 220, 255, 0.13);
@@ -213,6 +215,7 @@
   --glass-ring: rgba(235, 220, 255, 0.2);
   --glass-shadow: 0 8px 26px rgba(0, 0, 0, 0.42), inset 0 1.5px 1.5px rgba(235, 220, 255, 0.16), inset 0 -1.5px 2px rgba(235, 220, 255, 0.07);
     --glass-shine: rgba(235, 220, 255, 0.16);
+    --chat-end: #050307;
     --lens-edge: rgba(6, 3, 10, 0.75);
     --lens-glow: rgba(190, 140, 250, 0.34);
     --nav-active: rgba(235, 220, 255, 0.13);
@@ -367,27 +370,50 @@ body,
   will-change: transform;
 }
 
-/* Chat dissolves under the status bar. */
+/*
+ * Chat clouds over under the status bar and darkens towards the bottom edge, but never under the glass controls:
+ * ChatFade.tsx sets --holes to leave them out. The clip goes on each layer, not on the parent, because a clipped
+ * parent would switch the blur off.
+ */
 .duet-top-fade {
   height: calc(max(0.75rem, env(safe-area-inset-top)) + 3.6rem);
-  background: linear-gradient(to bottom, var(--bg-canvas) 0%, color-mix(in srgb, var(--bg-canvas) 78%, transparent) 38%, transparent 100%);
 }
-.duet-top-fade::before {
+.duet-top-fade::before,
+.duet-top-fade::after,
+.duet-bottom-fade::after {
   content: "";
   position: absolute;
-  inset: 0 0 45% 0;
+  inset: 0;
+  clip-path: var(--holes, none);
+}
+.duet-top-fade::before {
+  bottom: 45%;
   backdrop-filter: blur(5px);
   -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent);
   mask-image: linear-gradient(to bottom, #000 40%, transparent);
 }
-
-/* Chat runs to the bottom edge of the screen, behind the message box and the icons. Only a hint of shade. */
-.duet-bottom-fade {
-  background: linear-gradient(to bottom, transparent 0, color-mix(in srgb, var(--bg-canvas) 25%, transparent) 100%);
+.duet-top-fade::after {
+  background: linear-gradient(to bottom, var(--bg-canvas) 0%, color-mix(in srgb, var(--bg-canvas) 78%, transparent) 38%, transparent 100%);
 }
-/* In a call the moving mark sits on the chat, so the text behind it steps back first. */
-.duet-bottom-fade[data-call] {
-  background: linear-gradient(to bottom, transparent 0, color-mix(in srgb, var(--bg-canvas) 80%, transparent) 60px, color-mix(in srgb, var(--bg-canvas) 80%, transparent) 96px, color-mix(in srgb, var(--bg-canvas) 15%, transparent) 134px, color-mix(in srgb, var(--bg-canvas) 25%, transparent) 100%);
+
+/* A little shade runs on behind the glass, so its contents do not glare against the dark around it. */
+.duet-bottom-fade {
+  background: linear-gradient(to bottom, transparent 26px, color-mix(in srgb, var(--chat-end) 35%, transparent) 100%);
+}
+.duet-bottom-fade::after {
+  background: linear-gradient(to bottom, transparent 0, color-mix(in srgb, var(--chat-end) 34%, transparent) 30%, color-mix(in srgb, var(--chat-end) 68%, transparent) 65%, color-mix(in srgb, var(--chat-end) 84%, transparent) 100%);
+}
+/* In a call the moving mark sits on the chat, so the text behind it steps back sooner. */
+.duet-bottom-fade[data-call]::after {
+  background: linear-gradient(to bottom, transparent 0, color-mix(in srgb, var(--chat-end) 78%, transparent) 60px, color-mix(in srgb, var(--chat-end) 84%, transparent) 100%);
+}
+
+/* The top controls stay clear: the cloud around them belongs to the chat only. */
+header[data-chat-bar] .duet-glass {
+  backdrop-filter: blur(1.5px) saturate(180%);
+}
+header[data-chat-bar] .duet-lens:has(svg)::before {
+  backdrop-filter: blur(2.5px) saturate(170%);
 }
 
 /* Full-strength chat passes behind these icons, so it is blurred more, not tinted more. */

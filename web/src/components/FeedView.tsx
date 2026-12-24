@@ -28,6 +28,7 @@ import { sharedVoicePlayer } from "../voiceAudio";
 import { mentionedThread } from "../spokenReply";
 import { AssistantBubble } from "./AssistantBubble";
 import { DuetCardView } from "./DuetCardView";
+import { ChatFade } from "./ChatFade";
 import { WaveformIcon } from "./DuetEmblem";
 import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
@@ -704,13 +705,14 @@ export const FeedView: React.FC<Props> = ({
       {/* Floating Bottom Pill Composer (sleek, hugs mobile keyboard cleanly) */}
       <div
         ref={composerRef}
-        data-call={inCall || undefined}
-        className="duet-bottom-fade pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6"
+        data-chat-bar
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6"
         style={{
           paddingTop: inCall ? 0 : 26,
           paddingBottom: "calc(var(--nav-bottom) + var(--nav-space))",
         }}
       >
+        <ChatFade edge="bottom" inCall={inCall} />
         <JumpToLatest visible={away} onJump={follow} padTop={16} solid="66%" maxWidth="max-w-2xl" cloud={false} />
         {inCall && <div ref={callIndicatorRef} className="mx-auto flex h-[116px] max-w-2xl flex-col items-center pt-5" />}
         <div className="pointer-events-auto relative mx-auto max-w-2xl">

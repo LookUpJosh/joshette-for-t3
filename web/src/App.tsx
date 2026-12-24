@@ -1,3 +1,4 @@
+import { ChatFade } from "./components/ChatFade";
 import { DuetCardView } from "./components/DuetCardView";
 import { checkPush, configurePush, pushEnabled } from "./api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -548,11 +549,12 @@ export const App: React.FC = () => {
         )}
 
         {activeNav.kind === "channel" && (
-          <div aria-hidden className="duet-top-fade pointer-events-none absolute inset-x-0 top-0 z-20" />
+          <ChatFade edge="top" />
         )}
 
         {/* Floating Liquid-Glass Top Bar */}
         <header
+          data-chat-bar
           className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${
             centeredTop && !(voiceModeOpen && !chatInCall)
               ? "grid grid-cols-[1fr_auto_1fr] *:first:justify-self-start *:last:justify-self-end"

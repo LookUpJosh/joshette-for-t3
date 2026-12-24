@@ -7,6 +7,7 @@ import type {
   T3Project,
   T3Thread,
 } from "../types.js";
+import { quoteHint } from "./quotes.js";
 
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
 
@@ -292,7 +293,7 @@ export class CoordinatorContextManager {
       const recentWindow = eligibleMsgs
         .filter((m) => (!isVoice ? true : m.source !== "proactive"))
         .slice(-6)
-        .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${m.content.slice(0, isVoice ? 220 : 280)}`);
+        .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${quoteHint(m)}${m.content.slice(0, isVoice ? 220 : 280)}`);
 
       message = isVoice
         ? this.buildVoiceBootstrap(input, projectMap, threadMap, memoryLines, ruleLines, loopLines, recentWindow)
@@ -375,7 +376,7 @@ export class CoordinatorContextManager {
       if (unseen.length > 0) {
         const lines = unseen
           .slice(-4)
-          .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${m.content.slice(0, isVoice ? 200 : 260)}`);
+          .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${quoteHint(m)}${m.content.slice(0, isVoice ? 200 : 260)}`);
         deltaSections.push(`Recent messages since last turn:\n${lines.join("\n")}`);
         deltaItemsCount += lines.length;
       }

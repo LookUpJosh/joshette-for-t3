@@ -37,7 +37,7 @@ window.EventSource = class extends EventTarget {
   constructor() { super(); streams.push(this); }
   close() { this.readyState = 2; }
 };
-const busy = () => say(400, { error: "Zeus is currently finishing a turn. Wait a moment or tap Stop." });
+const busy = () => say(400, { error: "Zeus is currently finishing a turn. Wait a moment." });
 let root;
 const open = async () => { root?.unmount(); root = createRoot(document.getElementById("root")); root.render(<App />); await wait(600); };
 const text = () => document.body.innerText;
@@ -70,14 +70,14 @@ window.run = async () => {
   out.after = box.value; out.left = pictures(); out.sent = sent.map(m => [m.content, m.attachments?.length]);
   out.reasonGone = !/finishing a turn/.test(text());
 
-  // While Zeus is busy: Stop is there, and so is sending.
+  // While Zeus is busy the message box is as always: no Stop, and sending works.
   const show = patch => streams.at(-1).dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify({ ...SNAPSHOT, ...patch }) }));
   const now = new Date().toISOString(), busyNow = { ...SNAPSHOT.coordinator, busy: true };
   show({ coordinator: busyNow }); await wait(200);
   const button = name => document.querySelector('button[aria-label="' + name + '"]');
-  const from = sent.length; let stopStays = Boolean(button("Stop"));
-  for (const words of ["First extra", "Second extra"]) { await type(words); stopStays &&= Boolean(button("Stop")); button("Send").click(); await wait(150); }
-  out.whileBusy = sent.slice(from).map(m => m.content); out.stopStays = stopStays && !box.disabled;
+  const from = sent.length; let asAlways = !button("Stop") && Boolean(button("Talk to Zeus"));
+  for (const words of ["First extra", "Second extra"]) { await type(words); asAlways &&= !button("Stop"); button("Send").click(); await wait(150); }
+  out.whileBusy = sent.slice(from).map(m => m.content); out.asAlways = asAlways && !box.disabled;
   show({ coordinator: busyNow, messagesByChannel: { ...SNAPSHOT.messagesByChannel, everything: [...SNAPSHOT.messagesByChannel.everything,
     { id: "w1", channelId: "everything", role: "user", source: "chat", content: "First extra", deliveryStatus: "waiting", createdAt: now }] } });
   await wait(200); out.waiting = /First extra\\s*(React\\s*)?Waiting/.test(text());
@@ -142,7 +142,7 @@ test("nothing typed is lost and the app comes back when Zeus fails", { skip: !br
     unreachable: true,
     attached: 1, words: "Do not lose me", pictures: 1, reason: true,
     after: "", left: 0, sent: [["Do not lose me", 1], ["Do not lose me", 1]], reasonGone: true,
-    whileBusy: ["First extra", "Second extra"], stopStays: true, waiting: true, bothKept: "Refused\nTyped since",
+    whileBusy: ["First extra", "Second extra"], asAlways: true, waiting: true, bothKept: "Refused\nTyped since",
     playing: true, listenBack: true, spoke: 1,
     leftToBrowser: true, reopened: true,
   });

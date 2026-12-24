@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import React, { createContext, useContext, useMemo, useRef, useState } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
 import remarkGfm from "remark-gfm";
 import { Check, ChevronDown, Copy, CornerDownRight, MessageCircle, Volume2, VolumeX } from "lucide-react";
 import type { DuetMessage, T3Thread } from "../../../server/src/types";
 import { ReactButton } from "./Reactions";
+import { useSteadyWords } from "../cite";
 import { splitSpoken, threadStatusLabel } from "../spokenReply";
 
 interface Props {
@@ -23,18 +24,27 @@ interface Props {
   badges: React.ReactNode;
   /** The words under them. */
   status: React.ReactNode;
-  selecting: boolean;
   onReact: (el: HTMLElement) => void;
 }
 
+/** The chevron ends a spoken reply's paragraph. One fixed component, so no redraw replaces text the user has highlighted. */
+const Chevron = createContext<React.ReactNode>(null);
+const SpokenLine: Components["p"] = ({ children }) => {
+  const chevron = useContext(Chevron);
+  return <p>{children}{chevron && <> {chevron}</>}</p>;
+};
+const spokenComponents: Components = { ...tableComponents, p: SpokenLine };
+
 export const AssistantBubble: React.FC<Props> = ({
   msg, latest, thread, showActions, speaking, copied, onSpeak, onCopy, onOpenSession, onSuggest,
-  badges, status, selecting, onReact,
+  badges, status, onReact,
 }) => {
   const spoken = msg.source === "voice";
+  const textRef = useRef<HTMLDivElement>(null);
+  const words = useSteadyWords(textRef, msg, !spoken);
   const { lead, detail } = useMemo(
-    () => (spoken ? splitSpoken(msg) : { lead: msg.content, detail: msg.detail ?? "" }),
-    [spoken, msg.content, msg.detail],
+    () => (spoken ? splitSpoken(words) : { lead: words.content, detail: words.detail ?? "" }),
+    [spoken, words.content, words.detail],
   );
   // Text that was on screen while it streamed must not fold away under the reader.
   const [open, setOpen] = useState(() => Boolean(msg.streaming) || (latest && Boolean(msg.detail)));
@@ -72,20 +82,18 @@ export const AssistantBubble: React.FC<Props> = ({
       )}
       <div className="flex w-fit max-w-full flex-col">
       <div
-        data-hold
-        data-selecting={selecting || undefined}
+        ref={textRef}
+        data-cite={msg.id}
+        data-cite-by="assistant"
         className={`duet-prose duet-bubble w-fit max-w-full ${spoken ? "duet-spoken" : ""}`}
         style={{ background: "var(--bg-assistant-card)" }}
         onClick={(e) => {
           if (!(e.target as HTMLElement).closest("a,button") && !window.getSelection()?.toString()) setTapped((v) => !v);
         }}
       >
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={spoken ? { ...tableComponents, p: ({ children }) => <p>{children}{chevron && <> {chevron}</>}</p> } : tableComponents}
-        >
-          {lead}
-        </ReactMarkdown>
+        <Chevron.Provider value={chevron}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={spoken ? spokenComponents : tableComponents}>{lead}</ReactMarkdown>
+        </Chevron.Provider>
         {!spoken && chevron}
         {detail && open && (
           <div className="duet-detail">
@@ -96,9 +104,10 @@ export const AssistantBubble: React.FC<Props> = ({
       {badges}
       </div>
       {status}
-      {!msg.streaming && !actions && <ReactButton shown={tapped} onOpen={onReact} />}
-      {actions && (
-        <div className="mt-1 flex items-center gap-1 pl-1.5">
+      {!msg.streaming && (
+        <div className="mt-1 flex min-h-[30px] items-center gap-1 pl-1.5">
+          <ReactButton onOpen={onReact} />
+          {actions && <>
           <button
             type="button"
             onClick={onSpeak}
@@ -119,7 +128,7 @@ export const AssistantBubble: React.FC<Props> = ({
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             <span>{copied ? "Copied" : "Copy"}</span>
           </button>
-          <ReactButton shown onOpen={onReact} />
+          </>}
         </div>
       )}
       {latest && !msg.streaming && onSuggest && Boolean(msg.suggestions?.length) && (

@@ -146,7 +146,7 @@ export function notAnAnswer(list: DuetMessage[], messageId: string): string | nu
 export function excerpt(msg: DuetMessage, mask: (text: string) => string, max = 120): string {
   const card = msg.cards?.[0];
   const text = mask(msg.content || (card ? [card.title, card.body].filter(Boolean).join(": ") : "") ||
-    (msg.attachments ?? []).map(a => a.name).join(", "))
+    (msg.attachments ?? []).map(a => a.name).join(", ") || (msg.quotes?.[0] ? `a reply to "${msg.quotes[0].text}"` : ""))
     .replace(/!?\[([^\]]+)\]\([^)]+\)/g, "$1").replace(MARKS, "").replace(/\s+/g, " ").trim();
   return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
 }

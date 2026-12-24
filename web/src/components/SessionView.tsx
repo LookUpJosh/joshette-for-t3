@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type {
   DuetAttachment,
+  DuetQuote,
   DuetWorkspaceSnapshot,
   T3PendingRequest,
   T3Thread,
@@ -36,6 +37,9 @@ import type {
 import { api } from "../api";
 import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
+import { splitQuotes } from "../../../server/src/duet/quotes";
+import { showMessage, useQuotes, useSteadyWords } from "../cite";
+import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 interface PendingAttachment {
   localId: string;
@@ -51,6 +55,7 @@ interface PendingAttachment {
 interface OptimisticTurn {
   id: string;
   text: string;
+  quotes: DuetQuote[];
   attachments: Array<{ name: string; type: "image" | "file"; previewUrl?: string }>;
   baselineCount: number;
 }
@@ -67,6 +72,17 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** A reply in the session. It may still be growing while the user highlights part of it. */
+const Reply: React.FC<{ id?: string; text: string }> = ({ id, text }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const { content } = useSteadyWords(ref, { content: text }, true);
+  return (
+    <div ref={ref} data-cite={id ?? ""} data-cite-by="assistant" className="duet-prose min-w-0">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{content}</ReactMarkdown>
+    </div>
+  );
+};
 
 export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, onAfterMutation }) => {
   const [view, setView] = useState<"messages" | "activity">("messages");
@@ -176,6 +192,14 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   }, [awaitingReply, isRunning]);
 
   useGrowingBox(textareaRef, input, { scrollRef: timelineRef, nearBottomRef: followingRef });
+
+  const { quotes, note: quoteNote, cite, take: takeQuotes, giveBack: giveQuotesBack, remove: removeQuote } = useQuotes(textareaRef);
+  const showQuoted = ({ messageId }: DuetQuote) => {
+    const list = timelineRef.current, el = list?.querySelector<HTMLElement>(`[data-cite="${CSS.escape(messageId!)}"]`);
+    if (!list || !el) return;
+    followingRef.current = false;
+    showMessage(list, el);
+  };
 
   // Close "+" popover when clicking outside
   useEffect(() => {
@@ -302,7 +326,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
   const readyAttachments = pendingAttachments.filter((p) => p.uploaded && !p.error);
   const hasUploading = pendingAttachments.some((p) => p.uploading);
-  const hasDraft = Boolean(input.trim() || readyAttachments.length > 0);
+  const hasDraft = Boolean(input.trim() || readyAttachments.length > 0 || quotes.length > 0);
   const canSend = !sending && !hasUploading && hasDraft;
 
   const handleSend = async (e?: React.FormEvent) => {
@@ -326,12 +350,14 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       previewUrl: p.uploaded?.url || p.previewUrl,
     }));
 
+    const cited = takeQuotes();
     setSending(true);
     setAwaitingReply(true);
     follow();
     setOptimisticTurn({
       id: `opt_${Date.now()}`,
       text: trimmed,
+      quotes: cited,
       attachments: previewSnapshots,
       baselineCount: items.length,
     });
@@ -346,6 +372,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         trimmed,
         freshSession,
         attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+        cited,
       );
       sent.forEach((p) => p.previewUrl && URL.revokeObjectURL(p.previewUrl));
       await load(true);
@@ -358,6 +385,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       // Not sent, so give the words and files back, ahead of anything typed since.
       setInput(prev => [trimmed, prev].filter(Boolean).join("\n"));
       setPendingAttachments((prev) => [...sent, ...prev]);
+      giveQuotesBack(cited);
       setFreshSession(freshSession);
     } finally {
       setSending(false);
@@ -638,9 +666,13 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               {items.map((it, idx) => {
                 if (it.role === "user") {
                   const showSeen = idx === lastUserIdx && !optimisticTurn;
+                  const { quotes: cited, words } = splitQuotes(it.text ?? "");
                   return (
                     <div key={it.itemId || idx} className="flex min-w-0 flex-col items-end gap-1">
-                      <div
+                      <SentQuotes quotes={cited} other="Session" onShow={showQuoted} />
+                      {(words || !cited.length) && <div
+                        data-cite={it.itemId ?? ""}
+                        data-cite-by="user"
                         className="min-w-0 max-w-[85%] rounded-[22px] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                         style={{
                           background: "var(--bg-user-bubble)",
@@ -648,8 +680,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                           color: "var(--text-user-bubble)",
                         }}
                       >
-                        {it.text}
-                      </div>
+                        {words}
+                      </div>}
                       {showSeen && (
                         <div className="pr-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                           Seen
@@ -674,9 +706,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                         </span>
                         {it.createdAt && <span className="shrink-0">{new Date(it.createdAt).toLocaleTimeString()}</span>}
                       </div>
-                      <div className="duet-prose min-w-0">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{it.text || ""}</ReactMarkdown>
-                      </div>
+                      <Reply id={it.itemId} text={it.text || ""} />
                     </div>
                   );
                 }
@@ -723,6 +753,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                       )}
                     </div>
                   )}
+                  <SentQuotes quotes={optimisticTurn.quotes} other="Session" />
                   {optimisticTurn.text && (
                     <div
                       className="min-w-0 max-w-[85%] rounded-[22px] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
@@ -766,6 +797,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         </div>
       </div>
 
+      <CiteButton listRef={timelineRef} onCite={cite} />
+
       {/* Bottom Floating Liquid-Glass Composer Pill (with "+" photo/file attachments, voice mic, Stop/Send) */}
       <div
         className="relative z-10 shrink-0 px-3 pt-2.5 sm:px-6"
@@ -775,7 +808,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         }}
       >
         <JumpToLatest visible={away} onJump={follow} padTop={10} solid="72%" maxWidth="max-w-3xl" />
-        <div className="relative mx-auto max-w-3xl">
+        <div data-composer className="relative mx-auto max-w-3xl">
           {/* Fresh Context Indicator Chip (when enabled) */}
           {freshSession && (
             <div className="mb-2 flex items-center gap-1.5 px-1">
@@ -846,6 +879,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               ))}
             </div>
           )}
+
+          <QuoteDrafts quotes={quotes} note={quoteNote} other="Session" onRemove={removeQuote} />
 
           {/* Frosted Liquid-Glass Composer Pill */}
           <form

@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Copy, Plus, SmilePlus, TextSelect } from "lucide-react";
+import { Copy, Plus, SmilePlus } from "lucide-react";
 import type { DuetReaction, ReactionAnswer } from "../../../server/src/types";
 import { MORE, QUICK, badges, emojiName, pickerPlace, type Room } from "../reactions";
 
@@ -69,18 +69,17 @@ export const ReactionStatus: React.FC<{
   );
 };
 
-/** Reacting without pressing and holding. Unseen until it is focused, unless `shown`. */
-export const ReactButton: React.FC<{ shown: boolean; onOpen: (el: HTMLElement) => void }> = ({ shown, onOpen }) => (
+/** The small control under every message. */
+export const ReactButton: React.FC<{ onOpen: (el: HTMLElement) => void }> = ({ onOpen }) => (
   <button
     type="button"
     onClick={(e) => { e.stopPropagation(); onOpen(e.currentTarget); }}
     aria-label="React to this message"
     aria-haspopup="dialog"
-    className={`${shown ? "" : "sr-only focus-visible:not-sr-only"} duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-medium transition active:scale-95`}
-    style={{ color: "var(--text-muted)" }}
+    title="React"
+    className="duet-react duet-hover-subtle transition active:scale-95"
   >
-    <SmilePlus className="h-3.5 w-3.5" />
-    <span>React</span>
+    <SmilePlus className="h-4 w-4" strokeWidth={1.8} />
   </button>
 );
 
@@ -88,19 +87,16 @@ export interface PickerAnchor { top: number; left: number; right: number }
 
 interface PickerProps {
   anchor: PickerAnchor;
-  /** Opened with a button, so the keyboard focus moves in and back out again. */
-  focus: boolean;
   mine: boolean;
   used: string[];
   room: () => Room;
   onPick: (emoji: string) => void;
   onCopy?: () => void;
-  onSelectText?: () => void;
   onClose: () => void;
 }
 
 export const ReactionPicker: React.FC<PickerProps> = ({
-  anchor, focus, mine, used, room, onPick, onCopy, onSelectText, onClose,
+  anchor, mine, used, room, onPick, onCopy, onClose,
 }) => {
   const ref = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false);
@@ -122,12 +118,13 @@ export const ReactionPicker: React.FC<PickerProps> = ({
   }, [anchor, mine, more, room]);
 
   const placed = place !== null;
+  // The keyboard focus moves in, and back out again.
   useEffect(() => {
-    if (!focus || !placed) return;
+    if (!placed) return;
     const from = document.activeElement as HTMLElement | null;
     ref.current?.querySelector("button")?.focus({ preventScroll: true });
     return () => from?.focus?.({ preventScroll: true });
-  }, [focus, placed]);
+  }, [placed]);
 
   const close = useRef(onClose);
   close.current = onClose;
@@ -185,10 +182,9 @@ export const ReactionPicker: React.FC<PickerProps> = ({
           </button>
         </div>
         {more && <div className="duet-pick-grid">{MORE.map(emojiButton)}</div>}
-        {(onCopy || onSelectText) && (
+        {onCopy && (
           <div className="duet-pick-tools">
-            {onCopy && <button type="button" onClick={onCopy}><Copy className="h-4 w-4" />Copy</button>}
-            {onSelectText && <button type="button" onClick={onSelectText}><TextSelect className="h-4 w-4" />Select text</button>}
+            <button type="button" onClick={onCopy}><Copy className="h-4 w-4" />Copy</button>
           </div>
         )}
       </div>

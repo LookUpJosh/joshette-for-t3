@@ -57,7 +57,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 Object.defineProperty(document, "hidden", { get: () => false });
 const WIDE = ${JSON.stringify(WIDE)}, SMALL = ${JSON.stringify(SMALL)};
 const Md = ({ text }) => <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{text}</ReactMarkdown>;
-const Bubble = ({ text }) => <div className="flex w-fit max-w-full flex-col"><div className="duet-prose duet-bubble w-fit max-w-full" data-hold><Md text={text} /></div></div>;
+const Bubble = ({ text }) => <div className="flex w-fit max-w-full flex-col"><div className="duet-prose duet-bubble w-fit max-w-full" data-cite="m"><Md text={text} /></div></div>;
 let setText, follow;
 function Chat() {
   const box = React.useRef(null);

@@ -837,11 +837,8 @@ export const App: React.FC = () => {
               channel={activeChannel}
               messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
               onSnapshot={setSnapshot}
-              onSend={async (content, source = "chat", attachments) => {
-                await api.sendChat(activeChannel.id, content, source, attachments);
-              }}
-              onInterrupt={async () => {
-                await api.interruptCoordinator();
+              onSend={async (content, source = "chat", attachments, quotes) => {
+                await api.sendChat(activeChannel.id, content, source, attachments, quotes);
               }}
               onRunMorningBrief={() => orTell(api.runMorningBrief)}
               onRunEndOfDayWrapUp={() => orTell(api.runEndOfDayWrapUp)}
@@ -1230,7 +1227,7 @@ export const App: React.FC = () => {
           onSendVoice={async (text) => {
             const taken = await callAttachmentsRef.current?.();
             try {
-              await api.sendChat(callChannel.id, text, "voice", taken?.attachments);
+              await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes);
               taken?.settle(true);
             } catch (err) {
               taken?.settle(false);

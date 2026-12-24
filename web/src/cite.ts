@@ -1,0 +1,161 @@
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import type { DuetQuote } from "../../server/src/types";
+import { MAX_QUOTES, MAX_QUOTE_CHARS, cutQuote } from "../../server/src/duet/quotes";
+
+/**
+ * Highlighting part of a message, then copying or citing it. Whatever can be cited sits in an element with
+ * `data-cite` (the message's id) and `data-cite-by` ("user" or "assistant").
+ */
+
+export interface Passage { messageId: string; by: DuetQuote["by"]; text: string }
+
+const SKIP = "button, svg, style, script, .sr-only, [aria-hidden='true']";
+const SPACED = /^(P|H[1-6]|UL|OL|PRE|BLOCKQUOTE|TABLE|HR)$/;
+const BLOCK = /^(DIV|LI|TR|SECTION|DL|DT|DD)$/;
+
+/** The words of a piece of a message as they read on screen: paragraphs apart, cells split by tabs, no buttons. */
+function wordsOf(root: Node, keepSpaces: boolean): string {
+  let out = "", breaks = 0;
+  const add = (text: string, exact: boolean) => {
+    let t = exact ? text : text.replace(/[ \t\r\n\f]+/g, " ");
+    if (!exact && (!out || breaks || /\s$/.test(out))) t = t.replace(/^ /, "");
+    if (!t) return;
+    if (breaks && out) {
+      out = out.replace(/ +$/, "");
+      out += "\n".repeat(Math.max(0, breaks - /\n*$/.exec(out)![0].length));
+    }
+    breaks = 0;
+    out += t;
+  };
+  const walk = (node: Node, exact: boolean) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) { add(child.nodeValue ?? "", exact); continue; }
+      if (child.nodeType !== 1) continue;
+      const el = child as Element, tag = el.tagName;
+      if (el.matches(SKIP)) continue;
+      if (tag === "BR") { out = out.replace(/ +$/, "") + "\n"; continue; }
+      if (tag === "TD" || tag === "TH") {
+        if (el.previousElementSibling) { breaks = 0; out = out.replace(/ +$/, "") + "\t"; }
+        add(wordsOf(el, false).replace(/\s+/g, " "), true);
+        continue;
+      }
+      const gap = SPACED.test(tag) ? 2 : BLOCK.test(tag) ? 1 : 0;
+      breaks = Math.max(breaks, gap);
+      walk(el, exact || tag === "PRE" || el.classList.contains("whitespace-pre-wrap"));
+      breaks = Math.max(breaks, gap);
+    }
+  };
+  walk(root, keepSpaces);
+  return out.trimEnd();
+}
+
+/** What is highlighted in this list, message by message. The buttons and labels between messages are left out. */
+export function passagesIn(list: Element | null, selection: Selection | null): Passage[] {
+  if (!list || !selection || selection.isCollapsed || !selection.rangeCount) return [];
+  const range = selection.getRangeAt(0), out: Passage[] = [];
+  if (!range.intersectsNode(list)) return [];
+  for (const el of list.querySelectorAll<HTMLElement>("[data-cite]")) {
+    if (!range.intersectsNode(el)) continue;
+    const part = document.createRange();
+    part.selectNodeContents(el);
+    if (range.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
+    if (range.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
+    if (part.collapsed) continue;
+    const at = part.commonAncestorContainer, within = at instanceof Element ? at : at.parentElement;
+    if (within?.closest(SKIP)) continue;
+    const text = wordsOf(part.cloneContents(), Boolean(within?.closest("pre, .whitespace-pre-wrap")));
+    if (!text.trim()) continue;
+    const messageId = el.dataset.cite!, last = out.at(-1);
+    // A reply's text and its cards are one message.
+    if (last && messageId && last.messageId === messageId) last.text += `\n\n${text}`;
+    else out.push({ messageId, by: el.dataset.citeBy === "user" ? "user" : "assistant", text });
+  }
+  return out;
+}
+
+export const CITE_HEIGHT = 44;
+/** The round grip at each end of an iPhone selection, and the phone's own menu, which prefers to sit above it. */
+const GRIP = 28, MENU = 64;
+
+/** Just above the message box, or under the top controls when the end of the highlight, with its grip, is down there. */
+export function citeTop(marked: { top: number; bottom: number }, room: { top: number; bottom: number }): number {
+  const low = room.bottom - CITE_HEIGHT - 8, high = room.top + 8;
+  const covers = marked.bottom + GRIP > low && marked.top - GRIP < low + CITE_HEIGHT;
+  const free = marked.top - GRIP - MENU > high + CITE_HEIGHT;
+  return Math.max(8, covers && free ? high : low);
+}
+
+/** The quotes waiting above a message box. They live and die with the text typed in it. */
+export function useQuotes(boxRef: RefObject<HTMLTextAreaElement | null>) {
+  const [quotes, setQuotes] = useState<DuetQuote[]>([]);
+  const [note, setNote] = useState("");
+  const now = useRef(quotes);
+  now.current = quotes;
+
+  const cite = useCallback((passages: Passage[]) => {
+    const fresh = passages.map((p): DuetQuote => ({ ...cutQuote(p.text), by: p.by, messageId: p.messageId || undefined }))
+      .filter((q) => !now.current.some((o) => o.messageId === q.messageId && o.text === q.text));
+    const room = MAX_QUOTES - now.current.length;
+    now.current = [...now.current, ...fresh.slice(0, room)];
+    setQuotes(now.current);
+    setNote(fresh.length > room ? `A message can hold ${MAX_QUOTES} quotes. Remove one to add another.` : "");
+    // Within the tap itself: an iPhone opens its keyboard only then.
+    const box = boxRef.current;
+    box?.focus({ preventScroll: true });
+    box?.setSelectionRange(box.value.length, box.value.length);
+  }, [boxRef]);
+
+  /** Hands over what is there and empties the list. `giveBack` undoes that when the message was not sent. */
+  const take = useCallback(() => {
+    const taken = now.current;
+    now.current = [];
+    setQuotes([]);
+    setNote("");
+    return taken;
+  }, []);
+  const giveBack = useCallback((taken: DuetQuote[]) => setQuotes((cur) => [...taken, ...cur]), []);
+  const remove = useCallback((quote: DuetQuote) => { setNote(""); setQuotes((cur) => cur.filter((q) => q !== quote)); }, []);
+  return { quotes, note, cite, take, giveBack, remove };
+}
+
+export const shortenedNote = `Shortened to the first ${MAX_QUOTE_CHARS.toLocaleString("en-US")} characters`;
+
+const marksIn = (el: Element | null | undefined, selection = window.getSelection()): Selection | null =>
+  el && selection && !selection.isCollapsed && selection.rangeCount && selection.getRangeAt(0).intersectsNode(el) ? selection : null;
+
+export interface Words { content: string; detail?: string }
+
+/**
+ * The words a bubble shows. Redrawing highlighted text clears the highlight, so while the part that would change is
+ * highlighted the bubble keeps what it had, and catches up once the highlight is gone. `ref` holds the drawn text;
+ * `grows` says that new words only ever come after the old ones.
+ */
+export function useSteadyWords(ref: RefObject<HTMLElement | null>, next: Words, grows: boolean): Words {
+  const shown = useRef(next);
+  const [, redraw] = useState(0);
+  const same = next.content === shown.current.content && next.detail === shown.current.detail;
+  let held = false;
+  if (!same) {
+    const marked = marksIn(ref.current);
+    const added = grows && !next.detail && !shown.current.detail && next.content.startsWith(shown.current.content);
+    // Markdown that grows changes only its last block.
+    held = Boolean(marked && !(added && ref.current?.lastElementChild && !marksIn(ref.current.lastElementChild, marked)));
+    if (!held) shown.current = next;
+  }
+  useEffect(() => {
+    if (!held) return;
+    const look = () => { if (!marksIn(ref.current)) redraw((n) => n + 1); };
+    document.addEventListener("selectionchange", look);
+    look();
+    return () => document.removeEventListener("selectionchange", look);
+  }, [held, ref]);
+  return shown.current;
+}
+
+/** Brings a message to the top of what can be read and lights it up for a moment. */
+export function showMessage(list: HTMLElement, el: HTMLElement): void {
+  const pad = parseFloat(getComputedStyle(list).paddingTop) || 0;
+  list.scrollTop += el.getBoundingClientRect().top - list.getBoundingClientRect().top - pad - 8;
+  el.animate?.([{ outlineColor: "var(--accent)" }, { outlineColor: "var(--accent)", offset: 0.6 }, { outlineColor: "transparent" }].map((f) =>
+    ({ ...f, outlineStyle: "solid", outlineWidth: "2px", outlineOffset: "3px" })), 1800);
+}

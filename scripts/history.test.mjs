@@ -160,7 +160,7 @@ window.fetch = async url => {
 let top;
 const Chat = () => {
   const box = React.useRef(null), [live, set] = React.useState(() => range(1000, 1250)); setLive = set;
-  const f = useFollowLatest(box, "everything"), h = useOlderMessages(box, "everything", live, f.followingRef); top = h.top;
+  const f = useFollowLatest(box, "everything"), h = useOlderMessages(box, "everything", live, f.followingRef); top = h.top; window.find = h.find; window.following = f.followingRef;
   return <div ref={box} id="box" onScroll={() => { f.onScroll(); h.onScroll(); }}><div>{h.messages.map(m => <div key={m.id} data-msg={m.id} style={{ height: 40 + (+m.id.slice(1) * 37) % 160 }}>{m.content}</div>)}</div></div>;
 };
 window.run = async () => {
@@ -183,6 +183,11 @@ window.run = async () => {
   out.jumps = jumps; out.stoppedAfterFailure = ids()[0];
   box.scrollTop = box.scrollHeight; for (let i = 0; i < 100 && ids().length !== 250; i++) await wait(100); await wait(200);
   out.letGo = ids().length; out.atEnd = Math.abs(box.scrollHeight - box.scrollTop - box.clientHeight) < 2;
+  // A quote's original, some pages back; one that is gone; one that is already here.
+  window.following.current = false;
+  const sent = i => msg(i).createdAt;
+  out.found = await window.find("m905", sent(905)); out.fetchedTo = ids()[0]; out.drawn = Boolean(box.querySelector("[data-msg=m905]"));
+  out.gone = await window.find("nope", sent(870)); out.stoppedAt = ids()[0]; out.here = await window.find("m1100");
   return out;
 };`;
 
@@ -218,5 +223,6 @@ test("older messages arrive above without moving the line being read", { skip: !
     ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true } }));
   });
   assert.equal(answer.exceptionDetails, undefined, answer.exceptionDetails?.exception?.description);
-  assert.deepEqual(answer.result.value, { quietAtStart: 0, firstPage: 960, held: true, slideHeld: true, failed: "failed", noRepeat: true, jumps: 0, stoppedAfterFailure: 0, letGo: 250, atEnd: true });
+  assert.deepEqual(answer.result.value, { quietAtStart: 0, firstPage: 960, held: true, slideHeld: true, failed: "failed", noRepeat: true, jumps: 0, stoppedAfterFailure: 0, letGo: 250, atEnd: true,
+    found: true, fetchedTo: 880, drawn: true, gone: false, stoppedAt: 840, here: true });
 });

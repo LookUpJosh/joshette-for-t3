@@ -46,6 +46,18 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Highlight, copy and cite (branch `zeus/highlight-cite`, not released, not confirmed on the iPhone)
+
+- **Hold to react is gone.** A long press now selects text the phone's own way. `HoldDetector`, `data-hold` and "Select text" were removed. Each message has a small React control under it (`ReactButton`, `.duet-react`); session messages still have none.
+- **Cite** (`web/src/cite.ts`, `components/Quotes.tsx`, `quotes.css`): anything inside `data-cite="<message id>"` with `data-cite-by` can be cited. `CiteButton` shows just above the message box, or under the top controls when the end of the highlight is down there. It acts on `touchend` and stays while pressed, so it works even if the phone drops the highlight first. Alt+Q does the same. One highlight over several messages gives one quote for each.
+- **Copy** gives plain text only (a `copy` listener in `CiteButton`): no buttons, hidden words or colours.
+- **Quotes** live next to the typed text, so they are lost when it is. At most 6, each cut at 3000 characters, and the quote says so. A failed send gives them back. In a call they go with the next thing said (`CallAttachments.quotes`).
+- **Server** (`server/src/duet/quotes.ts`, also bundled for the web: no Node APIs): `DuetMessage.quotes` is kept apart from `content`. `withQuotes` puts them in front of the user's words for the agent, every line marked with `>`, with the message id. Whose message it was comes from the server's copy. A session gets the same text, and `splitQuotes` reads it back to show quotes there; **changing that wording stops old session messages from showing as quotes**.
+- **Tapping a quote** goes to the message, fetching older pages if needed (`find` in `olderMessages.ts`).
+- **While a reply is being written**, a bubble whose changing part is highlighted waits until the highlight is gone (`useSteadyWords`). Spoken replies no longer redraw their paragraphs with every update.
+- **Stop is gone from the chat's message box** (user request). The box looks the same while Zeus is busy; messages sent then wait their turn as before. The server's interrupt route, Stop in calls, dictation, Listen and T3 sessions stay.
+- Tests: `scripts/quotes.test.mjs`, `scripts/cite.test.mjs` (real app, desktop browser). **Only the iPhone can show:** the long press with its grips and menu, that Cite is clear of both, that a tap on Cite is delivered and opens the keyboard, and that Copy gives clean text.
+
 ## New in 19.6 (simulated only; not confirmed on the iPhone)
 
 **Zeus stopped partway through replies** (user report, 2026-12-24 19:51 to 19:54Z). The text was complete; talk-over stopped the playback.
@@ -264,7 +276,7 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 - **To Zeus:** a reaction starts no turn. `takeReactions` adds each one once, with a masked excerpt, to the next chat or call turn, whichever comes first, and puts it back if the send fails.
 - **Thumbs as answers:** `openAnswer` accepts only the newest open question that is clearly yes or no. It waits 5 s (`answerDelayMs`) with Undo, then sends once: `sendChatMessage` for Zeus, `answerReply` or `respondToPendingRequest` for a session, after `assertNoOpenCard`. Deleting, pushing, deploying, paying, approving and secrets never count as thumb questions, and approval cards are never touched. A restart during the wait sends nothing. A send T3 did not confirm becomes `unsure` and is never repeated.
 - **Zeus reacting:** `duet-react` works in chat and on calls. A reaction alone to a message with a question mark counts as no reply.
-- **Screen:** hold for 0.4 s (touch only) or use the React button. The bubble's own text selection is off on touch; "Copy" and "Select text" are in the picker. Badges take up room below the bubble, so they never cover text or the end of the chat.
+- **Screen:** the React control under each message opens the picker, which also has "Copy". Badges take up room below the bubble, so they never cover text or the end of the chat.
 - **Limits:** no vibration on iPhone, because Safari does not support it. Session-screen messages come from T3 and have no reactions.
 
 ## Phone alerts (17.10, a real question alert was confirmed by the user and by its receipt)
@@ -336,7 +348,7 @@ The old code used the short number, which put the nav pill's bottom at 736, exac
 - 19.1: the iPhone list in "New in 19.1" (below). Then 18.0 to 19.0: everything in "New in 18.0 to 19.0". First check that calls still behave as under "Must not regress", since 18.1 changed the call screen.
 - 17.14: see "Fixed in 17.14".
 - 17.13 (the AirPlay part is parked): the second call in one session still has a loud chime, loud first reply and a working mic, now that its audio is rebuilt; Listen reaches its last word on Bluetooth.
-- Reactions: holding a bubble, a card and a link without the iPhone's own menu; "Select text"; Undo; the picker with the keyboard open.
+- Reactions: the React control under each message; Undo; the picker with the keyboard open.
 - The end of replies staying visible: short and long, with reply buttons, after reopening, in a call, and in a session.
 - The moving icon: looks right, runs smoothly, no noticeable battery cost.
 - The call-start chime (loudspeaker confirmed): on headphones and in the car; quiet enough; never picked up as speech; first words not lost.

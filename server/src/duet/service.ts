@@ -20,11 +20,13 @@ import { autoConnectLocalT3, connectRemoteT3, discoverLocalT3Server, getT3HomeDi
 import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoiceTts } from "../voice.js";
 import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
 import { excerpt, normalizeEmoji, notAnAnswer, openAnswer, thumbAnswer } from "./reactions.js";
+import { withQuotes } from "./quotes.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
   DuetApprovalAction,
   DuetAttachment,
+  DuetQuote,
   DuetCard,
   DuetLoop,
   DuetMessage,
@@ -1736,7 +1738,7 @@ export class DuetService {
    * else that waits once the turn is over. Kept here rather than in T3, whose handling of a message for a running turn
    * depends on the provider.
    */
-  async postChatMessage(params: { channelId: string; content: string; attachments?: DuetAttachment[]; clientId?: string }): Promise<void> {
+  async postChatMessage(params: { channelId: string; content: string; attachments?: DuetAttachment[]; quotes?: DuetQuote[]; clientId?: string }): Promise<void> {
     const { messagesByChannel } = this.store.getState();
     if (!this.client || (!this.coordinatorBusy && !hasWaiting(messagesByChannel))) {
       await this.sendChatMessage({ ...params, source: "chat" });
@@ -1745,6 +1747,7 @@ export class DuetService {
     const message = this.store.addMessage({
       channelId: params.channelId, role: "user", source: "chat", content: params.content,
       attachments: params.attachments?.length ? params.attachments : undefined,
+      ...(params.quotes?.length ? { quotes: params.quotes } : {}),
       deliveryStatus: "waiting", ...(params.clientId ? { clientId: params.clientId } : {}),
     });
     try {
@@ -1764,6 +1767,7 @@ export class DuetService {
     if (!next) return;
     void this.sendChatMessage({
       channelId: next.channelId, content: waitingText(next.messages), source: "chat", waited: next.messages,
+      prompt: waitingText(next.messages, true),
       attachments: next.messages.flatMap((m) => m.attachments ?? []),
     }).catch((err) => console.warn("[Zeus] Waiting messages failed:", err instanceof Error ? err.message : err));
   }
@@ -1772,6 +1776,10 @@ export class DuetService {
     channelId: string;
     content: string;
     attachments?: DuetAttachment[];
+    /** Passages from earlier messages this one replies to. */
+    quotes?: DuetQuote[];
+    /** What T3 is told, when that is more than `content`. */
+    prompt?: string;
     source?: DuetMessage["source"];
     extraDirective?: string;
     skipUserEcho?: boolean;
@@ -1787,7 +1795,7 @@ export class DuetService {
       throw new Error(
         isVoice
           ? "Zeus is currently finishing a voice reply. Wait a moment or tap Stop."
-          : "Zeus is currently finishing a turn. Wait a moment or tap Stop.",
+          : "Zeus is currently finishing a turn. Wait a moment.",
       );
     }
 
@@ -1805,6 +1813,7 @@ export class DuetService {
         source: params.source ?? "chat",
         content: params.content,
         attachments: userAttachments,
+        ...(params.quotes?.length ? { quotes: params.quotes } : {}),
         deliveryStatus: "delivered",
         ...(params.clientId ? { clientId: params.clientId } : {}),
       });
@@ -1936,7 +1945,8 @@ export class DuetService {
           : "";
 
       const promptBody =
-        params.content ||
+        params.prompt ||
+        withQuotes(params.content, params.quotes) ||
         (userAttachments?.length
           ? "Please inspect the attached photo(s)/file(s) and help me with them."
           : "");

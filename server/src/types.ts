@@ -266,12 +266,26 @@ export interface ReactionAnswer {
   note?: string;
 }
 
+/** A passage the user highlighted in an earlier message and replies to. */
+export interface DuetQuote {
+  text: string;
+  by: "user" | "assistant";
+  /** The message it came from, when that is known. */
+  messageId?: string;
+  /** When that message was sent. */
+  at?: string;
+  /** The passage was longer; `text` holds its start. */
+  shortened?: boolean;
+}
+
 export interface DuetMessage {
   id: string;
   channelId: string;
   role: "user" | "assistant" | "system";
   content: string;
   attachments?: DuetAttachment[];
+  /** What the user cited. Never part of `content`. */
+  quotes?: DuetQuote[];
   /** "waiting": sent while Zeus was busy, and not handed to it yet. */
   deliveryStatus?: "waiting" | "delivered" | "seen";
   /** Sender's id, so a retried send is stored once. */

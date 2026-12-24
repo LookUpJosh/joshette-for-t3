@@ -45,7 +45,7 @@ function barsPath(t: number, energy: number, ripple: boolean): string {
 
 /**
  * The call mark above the composer. The line is calm while nobody speaks and breaks into dots and
- * bars while the user is heard. While Zeus speaks it stands still. Paths are written directly, so a
+ * bars while the user is heard. While Zeus speaks its bars follow the voice being played. Paths are written directly, so a
  * frame never re-renders React during audio.
  */
 export function CallIndicator({ stage, level }: { stage: CallStage; level: number }) {
@@ -66,11 +66,16 @@ export function CallIndicator({ stage, level }: { stage: CallStage; level: numbe
     const draw = (now: number) => {
       const { stage: s, level: l } = live.current;
       // The drawing's own clock stops while Zeus speaks, so it goes on from the same shape afterwards.
-      if (!still && s !== "speaking") t += Math.min(0.1, (now - before) / 1000);
+      if (!still) t += Math.min(0.1, (now - before) / 1000);
       before = now;
-      const target = !still && s === "listening" ? Math.min(1, l * 1.25) : 0;
+      // Zeus's bars follow the real playback level, with a floor so the gaps between words do not flicker.
+      // The level is 0 when playback stops or the user interrupts, so the mark settles back to the line.
+      const target = still ? 0
+        : s === "listening" ? Math.min(1, l * 1.25)
+        : s === "speaking" ? (l > 0.015 ? Math.min(1, Math.max(0.3, l * 1.15)) : 0)
+        : 0;
       energy += (target - energy) * (still ? 1 : target > energy ? 0.5 : 0.16);
-      const wantBars = s === "thinking" || (s === "listening" && energy > 0.17) ? 1 : 0;
+      const wantBars = s === "thinking" || ((s === "listening" || s === "speaking") && energy > 0.17) ? 1 : 0;
       mix += (wantBars - mix) * (still ? 1 : 0.3);
       blob.current?.setAttribute("d", blobPath(t, 20.5 + energy * 2.2));
       line.current?.setAttribute("d", linePath(t, s === "muted" || s === "tap" ? 0 : 1.1));

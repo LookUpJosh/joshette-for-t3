@@ -640,6 +640,12 @@ export class DuetService {
     };
     this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive",
       content: text + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), cards: [full] }, true);
+    // Say it on a live call too: a toast alone is easy to miss while talking.
+    const t3Title = t.title;
+    this.emit({ type: "call_notice", payload: { id: "wait/" + full.id, text: prepareTextForSpeech(
+      full.wait === "secret" ? `${t3Title} needs a secret. Answer the card in T3.`
+        : full.wait === "approval" ? `${t3Title} needs your approval. Allow or deny it in T3.`
+        : `${t3Title} has a question for you.`) } });
     // Lock screens show that something waits, never what or where.
     const notice = {
       title: full.wait === "secret" ? "T3 needs a secret" : full.wait === "approval" ? "T3 needs your approval" : "T3 question",
@@ -760,6 +766,8 @@ export class DuetService {
       const notice = { title: "T3 question", body: "Open Zeus to answer a pending question.",
         id: card.id, questionId: card.id, threadId: "", failed: false };
       newQuestion = true;
+      this.emit({ type: "call_notice", payload: { id: "wait/" + card.id, text: prepareTextForSpeech(
+        `${req.threadTitle || "A T3 session"} has paused and needs your input.`) } });
       this.push.enqueue(notice);
       this.emit({ type: "toast", payload: { ...notice, session: true, tone: "warning" } });
     }

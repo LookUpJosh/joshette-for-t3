@@ -98,9 +98,9 @@ test("text, card-only, reaction-only and saved-only replies still succeed", asyn
   assert.equal(m.cards.length, 1);
   assert.equal(m.failed, undefined);
   const x = ok(block("react", '{"emoji":"👍"}'));
-  await x.ask();
+  await x.service.sendChatMessage({ channelId: "everything", content: "Thanks, that is all." });
   assert.equal(x.feed().at(-1).role, "user");
-  assert.deepEqual(x.feed().at(-1).reactions, ["👍"]);
+  assert.deepEqual(x.feed().at(-1).reactions.map(r => [r.by, r.emoji]), [["zeus", "👍"]]);
   m = await ok(block("memory", '{"content":"Likes tea"}')).ask();
   assert.equal(m.content, "Saved.");
   assert.equal(m.failed, undefined);

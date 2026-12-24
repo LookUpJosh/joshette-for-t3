@@ -65,7 +65,7 @@ test("AEC mic frames stop playing and scheduled sources, abort prefetch and reje
       signal.addEventListener("abort", () => reject(signal.reason)));
     return new ArrayBuffer(1);
   });
-  const player = new ZeusVoicePlayer();
+  const player = new ZeusVoicePlayer(); player.inCall = true;
   let release;
   const routeReady = new Promise(resolve => { release = resolve; });
   player.beginStream("reply", { routeReady, onEnd: () => ended++ });
@@ -147,7 +147,7 @@ test("native playback bypasses Web Audio and uses one MP3 for a normal reply", a
   const { mp3Rate } = await import("../web/src/voiceAudio.ts");
   const mp3 = Uint8Array.of(255, 243, 100, 0).buffer;
   assert.equal(mp3Rate(mp3), 24000);
-  const player = new ZeusVoicePlayer();
+  const player = new ZeusVoicePlayer(); player.inCall = true;
   let calls = 0;
   t.mock.method(api, "voiceSpeak", async () => { calls++; return mp3; });
   player.native = { play() { this.onplaying(); this.onended(); return Promise.resolve(); }, pause() {} };
@@ -158,7 +158,7 @@ test("native playback bypasses Web Audio and uses one MP3 for a normal reply", a
 });
 
 test("audio worklet detects talk-over and cancels native playback before the next part", async t => {
-  const player = new ZeusVoicePlayer();
+  const player = new ZeusVoicePlayer(); player.inCall = true;
   let paused = false, fetched = 0, interrupted = 0, naturalEnd = false;
   player.native = {
     play() { this.onplaying(); return Promise.resolve(); },
@@ -308,7 +308,7 @@ test("PCM endpoints, overlap, headroom and lead trimming at device rates", () =>
 
 test("one thousand scheduled joins have no accumulated frame drift, late arrivals count gaps", () => {
   for (const sampleRate of [44100, 48000]) {
-    const player = new ZeusVoicePlayer();
+    const player = new ZeusVoicePlayer(); player.inCall = true;
     const data = new Float32Array(8191).fill(0.25);
     const buffer = { sampleRate, length: data.length, numberOfChannels: 1, getChannelData: () => data };
     const starts = [];
@@ -359,7 +359,7 @@ test("voice PCM retains phase, amplitude and frame count at both output rates", 
       assert.deepEqual([channels,length,hz],[1,pcm.length,rate]);
       return {copyToChannel(data) {samples=data;}};
     }};
-    const player=new ZeusVoicePlayer();
+    const player=new ZeusVoicePlayer(); player.inCall = true;
     await player.decodeAudio(context,packet);
     assert.deepEqual(samples,pcm);
     await assert.rejects(player.decodeAudio({sampleRate:32000},packet),/Invalid speech PCM/);

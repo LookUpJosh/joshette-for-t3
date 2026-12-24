@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as webpush from "web-push";
 import type { PushSubscription } from "web-push";
 import type { DuetStore } from "../store/db.js";
@@ -27,6 +27,8 @@ export interface AlertRecord {
 type Device = PushSubscription & {
   /** Short random name. The phone gets it with each alert, so a receipt says which device it came from. */
   ref: string;
+  /** Which iPhone, by screen size only. Two Home Screen icons on one phone have the same. */
+  phone?: string;
   added?: string;
   /** The last time the app on that device said this registration is its own. */
   seen?: string;
@@ -34,9 +36,12 @@ type Device = PushSubscription & {
 };
 type Notice = { questionId?: string; id: string; title: string; body: string; threadId: string; failed: boolean; kind?: AlertKind };
 const HISTORY = 20;
+const hashed = (endpoint: string) => createHash("sha256").update(endpoint).digest("base64url");
 export interface PushState {
   keys: ReturnType<typeof webpush.generateVAPIDKeys>;
   devices: Device[];
+  /** Icons whose alerts moved to another icon on the same phone. `id` is a hash of the endpoint. */
+  moved?: Array<{ id: string; phone: string }>;
   queue: Array<{ notice: Notice; endpoint: string; expires: number; attempts: number }>;
 }
 
@@ -165,7 +170,39 @@ export class SessionPush {
     return this.status(endpoint);
   }
 
-  subscribe(sub: PushSubscription) {
+  /**
+   * `phone` says which iPhone this is, `auto` that the app did this by itself on opening. One phone gets each alert
+   * once: the icon where alerts were turned on last has them. Apple goes on accepting alerts for a deleted icon, so
+   * waiting for an error would leave it here for good. An icon that lost them never takes them back by itself.
+   * Returns whether this one was refused for that reason.
+   */
+  subscribe(sub: PushSubscription, { phone, auto }: { phone?: unknown; auto?: unknown } = {}): boolean {
+    const model = typeof phone === "string" && /^iPhone [\dx@.]{1,24}$/.test(phone) ? phone : undefined;
+    const data = this.data, id = hashed(String(sub.endpoint));
+    // Without a phone it is an app that has not loaded this version yet, and that only registers by itself.
+    if ((auto === true || !model) && data.moved?.some(m => m.id === id && (!model || m.phone === model))) return true;
+    this.register(sub);
+    data.moved = (data.moved ?? []).filter(m => m.id !== id);
+    const mine = data.devices.find(d => d.endpoint === sub.endpoint)!;
+    if (model) {
+      mine.phone = model;
+      const apple = (d: Device) => new URL(d.endpoint).hostname === "web.push.apple.com";
+      // Registrations from before 19.0 do not say which phone they are on. If that was another one, it signs up again.
+      const old = apple(mine) ? data.devices.filter(d => d !== mine && apple(d) && (!d.phone || d.phone === model)) : [];
+      for (const { endpoint } of old) {
+        // What was on its way goes to the new icon, unless that already has it.
+        data.queue = data.queue.filter(job => job.endpoint !== endpoint ||
+          !data.queue.some(other => other.endpoint === mine.endpoint && other.notice.id === job.notice.id));
+        for (const job of data.queue) if (job.endpoint === endpoint) job.endpoint = mine.endpoint;
+        data.moved = [...data.moved, { id: hashed(endpoint), phone: model }].slice(-32);
+      }
+      data.devices = data.devices.filter(d => !old.includes(d));
+    }
+    this.store.flush();
+    return false;
+  }
+
+  private register(sub: PushSubscription) {
     const { endpoint, keys } = sub;
     const url = new URL(endpoint);
     const hosts = ["web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com"];

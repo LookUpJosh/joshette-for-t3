@@ -16,6 +16,8 @@ export interface BuildEnvelopeInput {
   channel: DuetChannel;
   userMessage: string;
   extraDirective?: string;
+  /** What the user reacted to since Zeus was last told, one line each. */
+  reactions?: string[];
   projects: T3Project[];
   threads: T3Thread[];
   memories: DuetMemoryItem[];
@@ -23,6 +25,8 @@ export interface BuildEnvelopeInput {
   loops?: DuetLoop[];
   channelMessages: DuetMessage[];
   excludeMessageIds?: Set<string>;
+  /** Runs a search through every message ever kept. */
+  lookup?: string;
   coordThreadId?: string | null;
   voiceCoordThreadId?: string | null;
   /** Current timeline item count / latestPosition on the T3 thread (helps detect huge pre-existing threads after restart). */
@@ -91,12 +95,13 @@ function formatThreadLine(t: T3Thread, compact: boolean): string {
   return `- [${t.status}] "${t.title}" (id: ${t.threadId}, project: ${t.projectTitle ?? t.projectId ?? "scratch"}${modelPart}${inputFlag}${prPart}${linkPart})`;
 }
 
-function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number): string[] {
+function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, channelId?: string): string[] {
   if (!loops || loops.length === 0) return [];
   const prioRank = { high: 0, normal: 1, low: 2 };
   return loops
     .filter((l) => l.status !== "done")
-    .sort((a, b) => prioRank[a.priority] - prioRank[b.priority])
+    // Tasks of the channel being talked in must never fall off the end.
+    .sort((a, b) => Number(b.channelId === channelId) - Number(a.channelId === channelId) || prioRank[a.priority] - prioRank[b.priority])
     .slice(0, maxCount)
     .map((l) => {
       const meta = [
@@ -139,6 +144,29 @@ function selectRelevantThreads(
  *   so conversation continuity is preserved without quadratic token snowballing.
  */
 const WAITING_RULES = `Sessions marked NEEDS INPUT are waiting on the user. Say so, say what they ask and name the session, unless you already did. For a question, you can pass the user's answer on: use t3_pending_request (respond) when a request id is given, otherwise t3_thread_send. For SECRET CARD OPEN or APPROVAL OPEN, tell the user to go answer it in T3. Never ask for, accept or repeat a secret, and never message or interrupt that session: any message closes the card and loses what the user typed. Before any t3_thread_send to a running session, check its latest activity with t3_thread_read for a secret_request or approval_request item with status waiting; if there is one, hold the message and tell the user.`;
+
+/**
+ * What a channel is told about: its own tasks and notes first, then those for everyone. The main chat sees every
+ * open task, so nothing is dropped, but only the shared notes.
+ */
+export function channelItems(channelId: string, memories: DuetMemoryItem[], loops: DuetLoop[], channels: DuetChannel[]) {
+  const main = channelId === "everything";
+  const mine = (i: { channelId?: string }) => Number(!main && i.channelId === channelId);
+  const name = (id: string) => channels.find((c) => c.id === id)?.name ?? id;
+  return {
+    memories: memories.filter((m) => !m.channelId || m.channelId === channelId).sort((a, b) => mine(b) - mine(a)),
+    loops: loops.filter((l) => main || !l.channelId || l.channelId === channelId).sort((a, b) => mine(b) - mine(a))
+      .map((l) => (main && l.channelId ? { ...l, title: `${l.title} (#${name(l.channelId)})` } : l)),
+  };
+}
+
+const lookupNote = (command: string) => `You only see recent messages here, but older ones are kept too. When the user brings up something that isn't in this context, search before saying you don't know: run ${command} search "two or three key words". To read what was said around a result, run ${command} around <message id>. Don't do it for anything else.`;
+
+const REACTION_NOTE = "The user reacted to these messages. Take it as feedback, the way a friend's reaction is: most need no reply, so mention one only if it changes what you should do.";
+
+function formatReactions(lines: string[] | undefined): string {
+  return lines?.length ? `${REACTION_NOTE}\n${lines.join("\n")}` : "";
+}
 
 export class CoordinatorContextManager {
   private sessions = new Map<string, CoordinatorSessionState>();
@@ -230,7 +258,7 @@ export class CoordinatorContextManager {
     );
     const rulesSig = ruleLines.join("\n");
 
-    const loopLines = formatOpenLoopLines(input.loops, isVoice ? 6 : 12);
+    const loopLines = formatOpenLoopLines(input.loops, isVoice ? 6 : 12, input.channel.id === "everything" ? undefined : input.channel.id);
     const loopsSig = loopLines.join("\n");
 
     const eligibleMsgs = input.channelMessages.filter(
@@ -327,6 +355,12 @@ export class CoordinatorContextManager {
           .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${m.content.slice(0, isVoice ? 200 : 260)}`);
         deltaSections.push(`Recent messages since last turn:\n${lines.join("\n")}`);
         deltaItemsCount += lines.length;
+      }
+
+      const reactions = formatReactions(input.reactions);
+      if (reactions) {
+        deltaSections.push(reactions);
+        deltaItemsCount += input.reactions!.length;
       }
 
       // 6. Extra directive (e.g. uploaded attachments or explicit brief instruction)
@@ -432,13 +466,15 @@ export class CoordinatorContextManager {
       "```duet-reply",
       '{"replies":["Go with 10 MB"]}',
       "```",
-      `- For quick emoji reactions (emit ONLY this block if no text is needed):`,
+      `- You can react to the user's message with one emoji, the way a friend would. Do it now and then, not on every message. Sent alone it shows you saw the message without adding one. Never react instead of answering: if the user asked something or needs information or a result, reply in words.`,
       "```duet-react",
       '{"emoji":"👍"}',
       "```",
+      input.lookup ? `- ${lookupNote(input.lookup)}` : "",
       `- Be crisp, proactive, and reference T3 threads cleanly by title and link when relevant. Subsequent turns will send only context deltas.`,
       input.extraDirective ? `\nAdditional Directive:\n${input.extraDirective}` : "",
       recentWindow.length > 0 ? `\nRecent channel history:\n${recentWindow.join("\n")}` : "",
+      formatReactions(input.reactions),
       `\n[USER MESSAGE]\n${input.userMessage}`,
     ]
       .filter(Boolean)
@@ -466,12 +502,15 @@ export class CoordinatorContextManager {
         ? `Your own app code lives in project "${ownProject.title}" (id: ${ownProject.id}, root: ${ownProject.workspaceRoot}).`
         : "",
       `Speech comes from phone dictation — naturally infer minor homophones ("Zeus" heard as "Seuss"/"Zues"/"Juice"/"Suess", "Claude Duet" as "Claudet") without getting derailed.`,
-      `Everything you write is read aloud, so write how a friend talks. Usually say one or two short, casual sentences, about 25 words in all, with contractions and everyday words, and lead with the answer. Match the moment: easy for small talk, plain and direct for updates, gentle and straight for bad news. Don't repeat the question, announce what you'll say, list things or close with an offer to help. Say numbers, dates and names the way people say them. No markdown, bullets, tables, raw paths, or code fences in spoken text. Open with a short sentence of under ten words. Put a blank line after every sentence. The user hears silence until your whole message is finished, blocks included, so every extra word delays your first one: stop once the question is answered, and let them ask for more. Before calling a tool, first say one short sentence about what you're checking, followed by a blank line. Don't repeat it afterwards.`,
+      `Everything you write is read aloud, so write how a friend talks. Usually say one or two short, casual sentences, about 25 words in all, with contractions and everyday words, and lead with the answer. Match the moment: easy for small talk, plain and direct for updates, gentle and straight for bad news. Don't repeat the question, announce what you'll say, list things or close with an offer to help. Say numbers, dates and names the way people say them. No markdown, bullets, tables, raw paths, or code fences in spoken text. Open with a short sentence of under ten words. Put a blank line after every sentence. The user hears silence until your whole message is finished, blocks included, so every extra word delays your first one: stop once the question is answered, and let them ask for more. Before calling a tool, first say a few words, like "On it" or "Let me check", followed by a blank line. Don't repeat them afterwards or narrate the steps: Zeus itself says you're still working when it takes long.`,
+      `While your turn runs the user can only wait or stop you. So when something needs more than about half a minute, such as changing code, long research or many steps, don't do it in the call: give it to a T3 session with t3_thread_launch, or t3_thread_send if a session already covers it, unless a rule says to ask first. Then say in one short sentence that it's under way, and stop. Say so only after that call has succeeded; if it failed, say that. Don't wait for the session or check on it: Zeus tells the user in the call when it ends.`,
       `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, create_threads, t3_thread_list, t3_project_list, t3_pending_request). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
       WAITING_RULES,
+      input.lookup ? lookupNote(input.lookup) : "",
       `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
       `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
       `If the user asks for a list, steps, code or the full detail, say the main point in a sentence or two and put the full written version last, in a \`\`\`duet-detail block of Markdown. The user reads it in the chat; it is never spoken. If you ask the user to decide something, you may add a \`\`\`duet-reply block with one or two short tappable answers, like {"replies":["Go ahead"]}, before any duet-detail block.`,
+      `Now and then, when a friend would, you may also put a silent \`\`\`duet-react block like {"emoji":"😂"} after your spoken sentences to react to what the user said. Always say something too: on a call a reaction alone is silence.`,
       ch.systemInstructions ? `Channel note: ${ch.systemInstructions}` : "",
       projectMap.size > 0 ? `Projects:\n${[...projectMap.values()].join("\n")}` : "",
       threadMap.size > 0 ? `Active/Recent Sessions:\n${[...threadMap.values()].join("\n")}` : "",
@@ -480,6 +519,7 @@ export class CoordinatorContextManager {
       ruleLines.length > 0 ? `Rules:\n${ruleLines.join("\n")}` : "",
       input.extraDirective ? `Note: ${input.extraDirective}` : "",
       recentWindow.length > 0 ? `Recent channel history:\n${recentWindow.join("\n")}` : "",
+      formatReactions(input.reactions),
       `[SPOKEN BY USER]\n${input.userMessage}`,
     ]
       .filter(Boolean)

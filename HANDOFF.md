@@ -1,12 +1,182 @@
 # Handoff: Zeus for T3
 
-Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md). This file covers the current state only.
+Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md). This file covers the current state only.
 
-## What is live
+## Start here
 
-**Voice 17.11** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). To update on the phone, fully close and reopen the app. Do not delete and re-add it to the Home Screen: that most likely drops its alert registration.
+**Live: voice 19.0**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches the working tree. The installed iPhone app keeps running its old version until it is fully closed and reopened. The user approved adding it to the Home Screen again for 19.0; the old icon stays until the new one is signed in.
 
-**Git:** `main` matches GitHub up to `d9da1cc`. The items under "New in 16.8 to 17.0" came after that; run `git status` and `git log origin/main..` to see whether they are committed or pushed. The repo is public. Committing and pushing each need the user's approval, and a push needs the user's GitHub sign-in: set `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` so it cannot hang.
+**Last task:** 19.0, the real fix for the blur over the top icons. It only works in an icon added since 19.0. Before that 18.9, four reports from the iPhone. Simulated only so far. Next: the user adds the second icon and reports back. Keep everything under "Must not regress".
+
+**Git:** HEAD is `b28e283` (17.11) on `main`, 3 commits ahead of `origin/main` (`d9da1cc`), not pushed. The repo is public. **17.12 to 17.14 and 18.0 to 19.0 are not committed**; the user has not approved committing them. Never reset, stash or check out over the working tree: it is the only current copy of the source. `.duet-data/backups/2026-12-23-pre-v18/` holds the source as of 17.14.
+
+| Uncommitted work | Files |
+|---|---|
+| 17.12 reactions | `server/src/duet/{reactions,service,contextBuilder}.ts`, `server/src/{types,routes/api,store/db}.ts`, `web/src/{App.tsx,api.ts,reactions.ts,index.css}`, `web/src/components/{Reactions,AssistantBubble,FeedView}.tsx`, `VoiceModeOverlay.tsx` (small part), `scripts/reactions.test.mjs`, `scripts/turn-outcome.test.mjs` |
+| 17.13 audio release | `web/src/{voiceAudio,audioRest}.ts`, `App.tsx`, `FeedView.tsx`, `VoiceModeOverlay.tsx`, `SpeakerTest.tsx`, `scripts/audio-release.test.mjs`; `barge-in`, `buttery`, `echo-model` and `speaker-warmup` tests only gained `player.inCall = true` |
+| 17.14 bug fixes | `server/src/duet/{recovery,service}.ts`, `server/src/store/db.ts`, `web/src/App.tsx`, `web/src/components/{FeedView,SessionView}.tsx`, `VoiceModeOverlay.tsx` (version only), `scripts/session-updates.test.mjs`, `scripts/{reliability,app-failures}.test.mjs` |
+| 18.0 usage | `server/src/duet/{usage,usageRules}.ts`, `web/src/usageText.ts`, `UsagePanel.tsx`, `Modals.tsx`, `scripts/usage.test.mjs` |
+| 18.1 call check-ins | `server/src/duet/checkIns.ts`, `web/src/callNews.ts`, `scripts/call-news.test.mjs` |
+| 18.2 history and channel tasks | `server/src/store/history.ts`, `server/src/lookup.ts`, `web/src/olderMessages.ts`, `ChannelItems.tsx`, `scripts/history.test.mjs` |
+| 18.3 top fade | `index.css`, `ChatFade.tsx`, `scripts/fade-holes.test.mjs` |
+| 18.4 and 18.6 icon moves | `web/src/emblemMotion.ts`, `DuetEmblem.tsx`, `scripts/emblem-motion.test.mjs` |
+| 18.5 sharp top icons | `index.css`, `App.tsx`, `FeedView.tsx`, `ChatFade.tsx`, `scripts/fade-holes.test.mjs` |
+| 18.7 call start, icons, mouth | `web/src/{voiceAudio,micRelease,bargeIn,emblemMotion}.ts`, `VoiceModeOverlay.tsx`, `CallIndicator.tsx`, `index.css`, `App.tsx`, `FeedView.tsx`, `Modals.tsx`, `PluginsSheet.tsx`, `ChatFade.tsx`, `scripts/{call-start,speaker-warmup,fade-holes,emblem-motion}.test.mjs` |
+| 18.8 waiting messages | `server/src/duet/{waiting,service}.ts`, `server/src/{types,routes/api,store/db}.ts`, `FeedView.tsx`, `SessionView.tsx`, `scripts/{waiting,app-failures}.test.mjs` |
+| 18.9 | `web/src/{messageBox,micRehearsal,voiceAudio,emblemMotion}.ts`, `VoiceModeOverlay.tsx`, `CallIndicator.tsx`, `index.css`, `App.tsx`, `Modals.tsx`, `scripts/{chat-bottom,call-start,fade-holes,emblem-motion}.test.mjs` |
+| 19.0 | `web/index.html`, `index.css`, `web/src/{theme,viewport,api}.ts`, `Modals.tsx`, `server/src/duet/push.ts`, `server/src/routes/api.ts`, `scripts/{below-clock,one-icon-alerts,fade-holes}.test.mjs` |
+| Mixed | `HANDOFF.md`. `App.tsx`, `FeedView.tsx`, `VoiceModeOverlay.tsx`, `service.ts` and `db.ts` hold changes from more than one version |
+
+**Rules from the user**
+- Ask before each commit and each push. A push needs the user's GitHub sign-in: set `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` so it cannot hang. The user was asked for a token several times; do not ask again.
+- Building and deploying to the live local app is allowed once tests pass and the restart checks below hold.
+- Never commit names, personal paths, host names, secrets, `.duet-data/`, the chime file or the user's screenshots.
+- Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
+- Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
+
+## New in 18.0 to 19.0 (simulated only; not confirmed on the iPhone)
+
+**19.0 No blur over the top icons, in a newly added icon**
+- `theme.ts` changed the status bar tag to `black-translucent` in dark mode, so an icon added in the dark got the blurred kind whatever `index.html` said. The tag is `default` now and nothing changes it.
+- A new icon's page starts below the clock (safe area 0). `viewport.ts` sets `data-below-clock`, `--bar-top` is then 0, and the controls sit where they were on the screen (53 px on this phone). An old icon looks and works as in 18.9. The `screen-launch` log line says `below clock true` or `false`.
+- `.duet-clock-strip` in `index.html` is what WebKit looks for before it fills the area behind the clock with a colour instead of blurring it. It paints nothing. Keep it fixed, 11 px high, full width, on top of everything, without opacity, filter or transform. The band is always the page colour, also over the menu and windows.
+- The chat fades out over 47 px below that band, ending where 18.3's fade did, with our own light blur.
+- `below-clock.test.mjs` runs both kinds of install and asks WebKit's question on every screen, light and dark. **No iPhone or Simulator was available**, so the blur itself is unproven until the user adds the icon.
+- **Alerts:** one phone gets each alert once. The icon where they were turned on last has them (`subscribe` in `push.ts`, by screen size); the old one is dropped at once, because Apple goes on accepting alerts for a deleted icon. An icon that lost them does not take them back by being opened (`one-icon-alerts.test.mjs`).
+- **A new icon starts empty:** sign-in (Safari's is copied when adding, if there is one; otherwise a pairing code from the old icon), alert permission, theme, and the voice switches (their iPhone defaults apply). Chats, settings, memory and the chosen voice are on the server.
+
+**18.9 Hidden end of a reply.** Typing measured the message box while the bottom bar was away. Closing the keyboard brings the bar back through the box's outer padding, which a `ResizeObserver` does not report by default, so the chat kept 90 px too little room. `useGrowingBox` now watches the `border-box`. `chat-bottom.test.mjs` measures 14 situations in the real app (it gave -47 px without the fix). Session screens were never affected.
+
+**18.9 First reply from the earpiece** (a call on 18.8, 2026-12-24 14:40Z: -38 dB, then -11 and -16)
+- 18.7's explanation was wrong: the mic had closed after 16 ms and the settling had run. Over the whole log, on the loudspeaker path, every quiet reply was the first time that page opened the talk-over mic (5 of about 11 such first times), and none of the later ones was. Where the first opening had failed (18.6), the next was loud.
+- `micRehearsal.ts` therefore opens that mic once unheard while Zeus thinks about the first turn, plays an inaudible moment, closes it, and then settles as before. The log says `rehearsal ready in X ms`.
+- **Not proven.** Why iOS does this is unknown. If a first reply is still quiet with `rehearsal ready` in the log, a real reply may be what cures it, not the opening.
+
+**18.9 Call icon:** the mouth is gone. The mark stands still while Zeus speaks; listening and thinking are as before. The idle `talk` move of the top icon (18.6) is separate and still there.
+
+**18.9 Top buttons** are back right below the clock (53 px on this phone), so iOS blurs them again. **The cause is how the icon was installed:** `black-translucent` (the clock lies over the page) is stored when an app is added to the Home Screen. For such an install iOS reports nothing as covered, so WebKit never swaps its blur for a solid colour, whatever the page does. That is why 18.5's strip failed. Rules and device tests: github.com/rexdotsh/ios-pwa-top-blur.
+
+**18.8 Writing while Zeus thinks**
+- The message box was never locked; the server refused anything sent during a turn. `postChatMessage` now stores it in the chat as `deliveryStatus: "waiting"`, on disk before the phone is told it was accepted. That mark is the whole queue.
+- `sendWaiting` hands them over after each turn, after Stop, at start and on every tick that reaches T3: all from one channel in one turn (at most 8 files or 64,000 characters), the channel that has waited longest first. Zeus holds them rather than T3, because what T3 does with a message for a running turn depends on the provider.
+- They are marked as sent and saved before T3 hears of them, so a crash cannot send them twice. A crash right then shows "Zeus restarted before this reply finished" instead of sending again. If T3 is away before the send, they go back to waiting.
+- Stop ends the reply, then waiting messages go out as the next turn. Stop before a message reached T3 now really keeps it from being sent, and the chat says so.
+- Calls still refuse a second voice turn, as before. Briefs and Make still need Zeus to be free.
+- Session screens had no such block: Zeus passes those messages straight to T3. Send takes Stop's place there only while there is a draft.
+
+**18.7 Call start** (two calls on 18.6 in the voice log, 2026-12-24 14:09Z and 14:14Z)
+- **Talk-over mic unavailable: cause seen in the log.** The first reply came 0.6 s before the loudspeaker settling ended. Settling sets the session type to `playback`, and the mic request made in that time failed at once (`mic 67 ms`, no `route outputs` line). `openReplyMic` now waits for `settlingRef`, and the reply waits with it.
+- **Quiet first reply:** not fixed by this, see 18.9. `MicRelease` waits for the recogniser's `end` event (1 s at most), then 250 ms, then settles. The log line says `speaker again ready in X ms, mic closed after Y ms`.
+- **Quiet first chime: a user report, cause likely.** No mic is open then, so nothing measures it. The chime was itself the first thing played. `warmSpeaker` now plays an inaudible moment, stops, and then plays the chime. A call opens about 0.4 s later.
+- A mic refused before the first word gets one more try, never in mid-reply. `talk-over mic` in the log gives the error name.
+- `call-start.test.mjs` runs the real app through two turns on a fake iPhone (mic closes late, no mic during `playback`). It cannot show where an iPhone really sends the sound.
+
+**18.0 Usage** (Settings > Usage, or ask in chat)
+- Limits are the percentages T3 stores in `~/.t3/caches/*.json`; turns and tokens come read-only from `~/.t3/userdata/statev2.sqlite`. Only named fields are read, never sign-in data. Providers give a percentage, not an amount, and the page says so. T3 offers no way to refresh the figures, so the page shows when T3 last checked. A limit past its reset time shows as "Has reset".
+- One chat post and toast per level at 75, 90 and 100%, checked every 5 minutes. The New Session window warns when the chosen account is close to a limit.
+- At 100%, chat and calls do not switch account by themselves. T3 project sessions may (`recoverCap`).
+- "Chat" includes Zeus's own briefs and check-ins. "Background work" includes sessions the user starts in T3 directly.
+
+**18.1 Call check-ins**
+- `CheckIns` says "On it." only after a real tool call has run for 2.5 s with nothing said yet, then at most three short lines after 20, 45 and 90 s of silence. Quick answers get no filler and no delay. The lines are spoken but not saved in the message.
+- The voice prompt tells Zeus to give work over about half a minute to a T3 session, so the call stays free. This has not been tried with the real model.
+- When a session that a call gave work to ends, the server sends `call_notice` and the phone says it in a gap (`isGap`: 3 s of quiet, mic open, hands-free on). It uses the normal reply path. The list of such sessions is in memory, so a restart forgets it; the chat post still appears.
+- Work inside a voice turn still stops if the user talks over it.
+
+**18.2 One long conversation**
+- `state.json` keeps the newest 250 messages per channel. Older ones move to `.duet-data/history/<channel>.jsonl`, written and flushed before they leave `state.json`. If that write fails, nothing moves. Unfinished replies and pending cards stay live. `state.before-history.json` is the copy from before the first move.
+- 18 main-chat messages found only in backups were added back. Anything trimmed before 2026-12-23 22:56Z is gone.
+- `useOlderMessages` loads 40 at a time near the top, keeps the line being read in place (Safari does not do that by itself) and lets old pages go once the reader is back at the end. `KeptRows` skips redrawing old rows; if an old row gains something new to show, add it to the `uses` list in `FeedView.tsx`.
+- Zeus searches with `node dist/server/lookup.js`, named in the prompt. Only a sentence is added to the context. That Zeus really uses it in chat and on calls has not been tried with the real model.
+- Tasks and notes can belong to a channel (`channelId`). A channel sees its own first, then shared ones. The main chat sees all tasks but only shared notes. Older tasks and notes are shared. Deleting a channel deletes its messages and makes its tasks and notes shared.
+
+**18.3 Top fade**
+- The text gives way at 0 / 15 / 60 / 90 / 100%. It is a layer in the page colour, not a mask: a real mask gave the same picture (at most 3 of 255 apart). In the installed iPhone app it spans the top 100 px and iOS adds the blur; elsewhere it is 54 px with three blur layers of ours.
+- All layers lie under the controls and are cut out with `--holes`. Never add a mask to a clipped layer: the browser ignores it.
+
+**18.6 The third idle move, `talk`**: the zigzag goes flat, opens as two lips and says two short phrases and a last word, then eases back. `Pose` gained `mouth` and `round` (`mouthLines`); `markLines` picks what the line shows. It is only for fun and not tied to real speech.
+
+**18.5 Cloudy top icons: iOS did it, not Zeus** (user report with a screenshot, taken on 18.3)
+- Since iOS 26 the system draws a soft "scroll edge" blur over the top of installed web apps, icons included. On the user's phone (safe area 53) it ends about 88 px down. A screenshot from 17:12 on 2026-12-23, hours before 18.3, has the same softness in the menu icon almost to the pixel value, so 18.3 did not cause it. Desktop browsers never show it.
+- 18.5's fix (a solid strip) failed on the phone; the reason is under 18.9. 18.7 moved the controls lower instead, which the user turned down.
+
+**18.4 Two more idle moves for the top icon**, asked for by the user
+- `pull`: drawn out slowly from both ends, held, let go, with shrinking wobbles. `heartbeat`: the zigzag goes flat, two heart monitor beats run left to right, and it eases back.
+- `Pose` gained `pull` (stretches line and blob) and `trace` (0 to 1; in between, the line is `heartPoints` instead of the zigzag). The line only changes over while flat, so there is no step.
+
+**Test browsers:** headless Edge stops drawing after some seconds when Windows counts its window as covered, and then nothing scrolls. Turn on `Emulation.setFocusEmulationEnabled` and call `Page.bringToFront`, as in `history.test.mjs`.
+
+## Fixed in 17.14 (simulated only; not confirmed on the iPhone)
+
+- **Automatic model fallback could never finish.** T3 answers `t3_thread_configure` with only a sequence number, but `recoverCap` expected the settings in that reply, so it switched the model and then stopped. It now reads the settings back. All safety checks stayed. The old test's fake T3 returned more than the real one does.
+- **Turns no longer fail over one dropped read.** Failed reads are waited out for 60 s in chat and 10 s on a call. A refusal from T3 still ends the turn at once.
+- **A failed refresh no longer turns success into failure** (`refreshAfterChange`): finished replies are kept, and sends, launches and approvals T3 accepted are reported as done.
+- **Approval cards run once**, even when tapped on two devices.
+- **Stop, then send:** the stopped turn no longer unlocks the turn after it (`chatTurn`).
+- **A reply cut off by a Zeus restart** says so instead of thinking forever.
+- **`state.json`:** a damaged file is kept as `state.damaged-<time>.json`. A file that stays unreadable for a second stops the start. Before, both were overwritten with an empty workspace.
+- **T3 sign-in expired (401) or T3 moved to another port:** Zeus reconnects by itself, at most once a minute, local mode only. The saved sign-in expires on 2027-01-21.
+- **Messages that fail to send** come back into the box with their pictures and the reason, in the chat and the session view. Buttons that failed silently now show a message.
+- **Live updates** resume about 3 s after an error page. The browser gives up on those for good, for example while Zeus restarts behind `tailscale serve`.
+- **Zeus unreachable at launch** shows that screen, not the sign-in screen.
+- **Listen** returns from Stop when the sound is blocked or fails, and says so. `voiceAudio.ts` was not changed.
+
+`reliability.test.mjs` covers the server side. `app-failures.test.mjs` runs the real app in Edge or Chrome with a fake server. Both were also run against the old code and failed there. The session view changes are only type-checked.
+
+## Opening Zeus paused a game on AirPlay (parked by the user)
+
+**Status:** the user has set this aside. The 17.13 fix is live but unconfirmed on the iPhone. Do not work on it, research it or ask for the test unless the user brings it up.
+
+**Reported:** with a game streaming from another app over AirPlay, going into Zeus paused it completely, picture and sound. AirPlay stayed connected, and pressing play in that app continued it.
+
+**Observed on the user's phone, all on 17.11**
+- Fresh open with no call yet, then the keyboard: the game kept playing (2026-12-24, 03:28:38Z).
+- Starting a call stopped it (03:28:59Z). Ending the call, pressing play and switching back to the same Zeus page stopped it again.
+- In the voice log, a call opened 10 s after another already said `context running` at 0.0 s; the one after the fresh launch said `suspended`. So the audio outlived its call.
+- **Unexplained:** an earlier stop, possibly at the 03:26:20Z return, with no logged call since that page's launch at 03:08:58Z. Listen may explain it: it left audio running the same way and is not logged. That is a guess.
+
+**Cause: well supported, not proven on the phone.** Read in WebKit's `main` source; the user's Safari 27.0 may differ slightly.
+- `MediaSessionManagerCocoa::updateSessionState` picks the audio category. A page with an audio element that has played audibly gets the exclusive `MediaPlayback` category, **even while that element is paused**, until its source is gone. Web Audio alone gets the mixing `AmbientSound`. An open mic gets `PlayAndRecord`.
+- A running `AudioContext` counts as playing. When the app returns from the background, WebKit activates the session, and activating an exclusive one stops other apps.
+- A context suspended by script is not resumed on return; one that was running is.
+- With `audioSession.type` set to anything but `auto`, WebKit skips giving the session up. That is why idle Zeus is **not** pinned to `ambient`.
+- Before 17.13, Zeus never closed the context or emptied its two elements (reply loudspeaker and native player) after a call or Listen. That gives exactly a running context plus an element that has played.
+
+**Fix** (`voiceAudio.ts`)
+- `inCall` is set by the call screen on every render. During a call nothing changes.
+- Outside a call, every start and end of playback schedules `release()`: 300 ms after the last sound (longer when the output reports a delay, as Bluetooth and AirPlay do), or 2 s after a tap that led to nothing. It closes the context, empties both elements and puts the session type back to `auto`. The next tap builds everything again, the same path as a first call after launch.
+- `ensureRunning()` does nothing outside a call or playback.
+- `audioRest.ts` (iPhone only): leaving the app releases at once without timers, so Listen now ends when the app is left. It logs `audio-launch` and `audio-return`: context, elements and session state, at once and after 1.5 s. Never content.
+- Ending a call while the recording mic is still opening now closes that mic.
+
+**The user's acceptance check** (first fully close and reopen Zeus, and check the version is 17.13 or later): play the game, open Zeus, type: it keeps playing. Make a call: it may stop. End the call, press play in the game's app, go back to Zeus: it keeps playing. Then call again: loud first chime, loud first reply, working mic.
+
+If it still fails, read the `audio-return` line. `context none, speaker none, native none` means this player holds nothing, so look elsewhere. Anything else means a release was missed.
+
+**What to tell the user:** a call or Listen may still pause the game, and releasing does not restart it. Whether an iPhone web app can hold a call with the mic open without pausing another app's video is an open question. Probably not, unverified. Do not risk the confirmed call fixes for it.
+
+## Must not regress (confirmed by the user on the iPhone)
+
+- Loud first chime and loud first reply; the mic opens; talk-over works on the loudspeaker; the call goes on after an interruption.
+- Phone alerts arrive for real questions. The darkness at the bottom of the chat. Text wraps in the message box.
+- Leaving and returning during a live call restarts the mic (simulated only, keep it).
+
+## Known bugs and suspicious spots (seen, not fixed)
+
+- **A session message whose reply from Zeus is lost** shows as unsent although T3 may have it. Unlike chat, that route has no repeat protection.
+- **A chat reply that takes over 5 minutes** never appears in Zeus; the message says the turn may still be running. Changing that is a product decision.
+- **A scheduled morning brief that starts while Zeus is busy** is skipped for the day and only logged.
+- **`ensureCoordinatorThread`** treats any failed read as "thread gone", so one dropped read could start a new Chief of Staff thread. Only possible once that thread is no longer among the 80 most recent.
+- **A failed save of `state.json`** is only retried at the next change.
+- **Tasks forms** (add loop, new schedule) keep the text when they fail but show no reason.
+- **Listen is not logged**, so the voice log cannot tie an audio problem to it.
+- **`speak()` waits for `ctx.resume()` without a time limit.** If iOS never answers, Listen hangs and release waits too, until a stop or leaving the app.
+- **Leaving the app during a call keeps the context running**, even with the mic off or muted. Returning to that open call will probably pause another app. Kept on purpose, but a muted call could let go.
+- **`hintDuplex` can remember the warm-up's `playback` type** and restore it on cleanup, if the two overlap at call start. `release()` now clears it after a call; within a call it is unverified.
+- **`screen-return` is skipped when the sizes have not changed** (`reportViewport` drops repeats). Its absence does not mean there was no return. Use `audio-return`.
+- **Sheets with `fixed inset-0`** may stop 53 px short in the short-height state (see "Bottom gap").
+- **Session screen:** its messages stop above the message box instead of running behind it, and have no reactions.
+- `reactions.test.mjs` takes about 37 s because existing voice code leaves a timer running.
 
 ## New in 16.8 to 17.0
 
@@ -34,6 +204,15 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - **The sound file is not in git.** It is the user's choice, in `.duet-data/sounds/call-start.mp3`. Its name suggests Pixabay, whose license bars passing files on by themselves, so do not commit it unless the user confirms the rights. Without the file, the old short tone plays.
 - Each chime writes a `start-chime` line to the voice log: how long the mic took to open, and the kind of output.
 
+## Reactions (17.12, not yet confirmed by the user)
+
+- **Data:** `DuetMessage.reactions` is a list of `{emoji, by: "user"|"zeus", at, toldAt?}`. Old plain strings load as Zeus's (`loadReactions`). `reactionAnswer` holds a thumb on its way to whoever asked. Rules live in `server/src/duet/reactions.ts`, which the web app also imports, so keep Node and newer regex syntax out of it.
+- **To Zeus:** a reaction starts no turn. `takeReactions` adds each one once, with a masked excerpt, to the next chat or call turn, whichever comes first, and puts it back if the send fails.
+- **Thumbs as answers:** `openAnswer` accepts only the newest open question that is clearly yes or no. It waits 5 s (`answerDelayMs`) with Undo, then sends once: `sendChatMessage` for Zeus, `answerReply` or `respondToPendingRequest` for a session, after `assertNoOpenCard`. Deleting, pushing, deploying, paying, approving and secrets never count as thumb questions, and approval cards are never touched. A restart during the wait sends nothing. A send T3 did not confirm becomes `unsure` and is never repeated.
+- **Zeus reacting:** `duet-react` works in chat and on calls. A reaction alone to a message with a question mark counts as no reply.
+- **Screen:** hold for 0.4 s (touch only) or use the React button. The bubble's own text selection is off on touch; "Copy" and "Select text" are in the picker. Badges take up room below the bubble, so they never cover text or the end of the chat.
+- **Limits:** no vibration on iPhone, because Safari does not support it. Session-screen messages come from T3 and have no reactions.
+
 ## Phone alerts (17.10, a real question alert was confirmed by the user and by its receipt)
 
 - **Likely cause of the missed alerts:** the app had been deleted and re-added to get updates. Old registrations stayed behind, and Apple kept accepting alerts for them. `accepted` therefore never proves delivery; only `displayed` does.
@@ -43,7 +222,7 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Chat fades that skip the controls (17.11; the user confirmed the bottom darkness)
 
-- See-through glass shows any fade lying behind it, so changing the layer order cannot keep a button clear. `ChatFade.tsx` measures the floating controls and cuts them out of the top cloud and the bottom darkening with a clip path (`fadeHoles.ts`, `fade-holes.test.mjs`). It measures again only when a control moves, never while scrolling.
+- See-through glass shows any fade lying behind it, so changing the layer order cannot keep a button clear. `ChatFade.tsx` measures the floating controls and cuts them out of the top fade and the bottom darkening with a clip path (`fadeHoles.ts`, `fade-holes.test.mjs`). It measures again only when a control moves, never while scrolling.
 - A new floating control is picked up if it uses `.duet-glass`, `.duet-lens` or `.duet-composer-pill` inside an element marked `data-chat-bar`, or in `.duet-nav`.
 - Put the clip on the fade's own layers. On their parent it would switch the blur off.
 
@@ -100,6 +279,10 @@ The old code used the short number, which put the nav pill's bottom at 736, exac
 
 ## Not confirmed on the iPhone
 
+- 18.0 to 19.0: everything in "New in 18.0 to 19.0". First check that calls still behave as under "Must not regress", since 18.1 changed the call screen.
+- 17.14: see "Fixed in 17.14".
+- 17.13 (the AirPlay part is parked): the second call in one session still has a loud chime, loud first reply and a working mic, now that its audio is rebuilt; Listen reaches its last word on Bluetooth.
+- Reactions: holding a bubble, a card and a link without the iPhone's own menu; "Select text"; Undo; the picker with the keyboard open.
 - The end of replies staying visible: short and long, with reply buttons, after reopening, in a call, and in a session.
 - The moving icon: looks right, runs smoothly, no noticeable battery cost.
 - The call-start chime (loudspeaker confirmed): on headphones and in the car; quiet enough; never picked up as speech; first words not lost.
@@ -117,25 +300,26 @@ Confirmed by the user: talk-over works on the loudspeaker.
 - **Bluetooth car speaker: parked by the user.** Code exists and passed simulation, but was never proven in the car. Do not work on it unless asked.
 - **Model questions: working, no partial code.** Questions from T3 sessions show as answerable cards in chat, tasks and the session view (`QuestionForm.tsx`, covered by `questions.test.mjs`).
 - **Phone alerts:** see "Phone alerts" above. Keep the existing push key; the user chose not to replace it.
-- **Voice step 2, not started:** check-ins while long work runs, staying available during lookups, and announcing finished work only in gaps. Ask before starting.
+- **Voice step 2:** built in 18.1. Left: whether the real model hands long work to a session as told.
 - **Open question:** should the SAML account be excluded from automatic account switching?
 
 ## Next steps
 
-1. Get the user's iPhone result for the items under "Not confirmed". For the gap, compare it with the `screen-*` lines in the voice log. If it is back, fix that first.
-2. If it holds, remove `reportViewport` and check whether any sheet stops short of the bottom.
-3. After that, ask the user which comes next: voice step 2 or the listening-test choice. Start neither unasked.
+1. Get the iPhone result for 18.0 to 19.0, then ask whether to commit 17.12 to 19.0. Take further bugs from the list only if the user wants them.
+2. Get the user's iPhone result for the other items under "Not confirmed". For the gap, compare it with the `screen-*` lines in the voice log. If it is back, fix that first.
+3. If it holds, remove `reportViewport` and check whether any sheet stops short of the bottom.
+4. After that, ask for the listening-test choice. Do not start on it unasked.
 
 ## Build, test, deploy
 
 ```
 npm run typecheck
-npx tsx --test scripts/*.test.mjs      # 120 tests
+npx tsx --test scripts/*.test.mjs      # 194 tests, allow a few minutes
 npm run build                           # writes dist/web and dist/server
 npm run status -- --json                # expect healthOk and t3Connected true
 ```
 
-`npm run build` replaces the live web files at once. Server changes also need a restart. To try a build first, send it elsewhere inside the repo (the server needs `node_modules`), then delete it:
+`npm run build` replaces the live web files at once. A web-only change is live after that, with no restart, but do not build during a call. Server changes also need a restart. Bump `VOICE_VERSION` in `VoiceModeOverlay.tsx` with each release so the user can see which one the phone runs. To try a build first, send it elsewhere inside the repo (the server needs `node_modules`), then delete it:
 
 ```
 npx vite build --config web/vite.config.ts --outDir "<repo>/dist-test/web" --emptyOutDir
@@ -151,6 +335,8 @@ Before restarting:
 
 ## Pitfalls
 
+- A test that simulates a call must set `player.inCall = true`, or the player closes its audio 300 ms after each sound.
+- `reactions.ts` and `usageRules.ts` in the server are also bundled for the web: no Node APIs, and no newer regex syntax that older iOS cannot load.
 - A restart just before a call broke voice once: the first turn asks T3 for fresh context, which T3 refuses if it thinks the session has background work. It now falls back, but still avoid restarting near a call.
 - T3 delivers Claude replies whole, not streamed. Model start time and the phone's mic opening (about 1.2 s) are the main delays left.
 - Headless Edge cannot reproduce iPhone sound routing or the short-height state. For layout tests turn on focus and touch emulation, or `focusout` and `pointer: coarse` silently do nothing.

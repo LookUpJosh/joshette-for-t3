@@ -24,6 +24,9 @@ export function watchViewport(): () => void {
   root.toggleAttribute("data-installed", installed());
   const timers = new Set<number>();
   const sync = () => {
+    // Which kind of install this is, upright: iOS keeps the page below the clock, or lets it run behind.
+    root.toggleAttribute("data-below-clock", installed() && window.innerHeight > window.innerWidth &&
+      parseFloat(getComputedStyle(root).getPropertyValue("--safe-top")) === 0);
     const height = keyboardHeight({
       layout: window.innerHeight,
       visual: vv.height,
@@ -43,6 +46,7 @@ export function watchViewport(): () => void {
     }
   };
   sync();
+  settle();
   const events: [EventTarget, string, () => void][] = [
     [vv, "resize", sync], [vv, "scroll", sync], [window, "resize", sync],
     [window, "pageshow", settle], [window, "orientationchange", settle],
@@ -54,6 +58,7 @@ export function watchViewport(): () => void {
     timers.forEach((t) => window.clearTimeout(t));
     root.style.removeProperty("--app-height");
     root.removeAttribute("data-keyboard");
+    root.removeAttribute("data-below-clock");
   };
 }
 
@@ -80,7 +85,7 @@ function measure(): string {
     `visual ${Math.round(vv?.height ?? 0)}+${Math.round(vv?.offsetTop ?? 0)}@${(vv?.scale ?? 1).toFixed(2)}`,
     `client ${document.documentElement.clientHeight}`, `dvh ${d}`, `svh ${s}`, `lvh ${l}`, `fixed ${fixed}`,
     `safe ${top}/${bottom}`, `app ${box(document.getElementById("root"))}`, `nav ${box(document.querySelector(".duet-nav"))}`,
-    `mode ${mode}`, `installed ${installed()}`,
+    `mode ${mode}`, `installed ${installed()}`, `below clock ${document.documentElement.hasAttribute("data-below-clock")}`,
     `bar ${bar}`, `keyboard ${document.documentElement.hasAttribute("data-keyboard")}`,
   ].join(" / ");
 }

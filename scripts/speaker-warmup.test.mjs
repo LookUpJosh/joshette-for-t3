@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sharedVoicePlayer as player, WARM_LIMIT_MS, WARM_MS } from "../web/src/voiceAudio.ts";
+import { sharedVoicePlayer as player, WARM_GAP_MS, WARM_LIMIT_MS, WARM_MS } from "../web/src/voiceAudio.ts";
+import { LET_GO_LIMIT_MS, MicRelease } from "../web/src/micRelease.ts";
 
 const log = [];
 let play = async () => {};
@@ -23,7 +24,7 @@ globalThis.AudioContext = class {
 };
 
 test("a new call settles on the loudspeaker before its mic opens", async () => {
-  player.streamToSpeaker = true;
+  player.inCall = player.streamToSpeaker = true;
   const began = performance.now();
   const both = [player.warmSpeaker(), player.warmSpeaker()];
   assert.equal(both[0], both[1]);
@@ -56,6 +57,50 @@ test("the chime plays in full with the mic still closed, and a failed one costs 
   assert.ok(log.indexOf("play playback") < log.indexOf("chime playback") && log.at(-1) === "pause");
   assert.match(await player.warmSpeaker(async () => { throw new Error("x"); }), /^failed/);
   assert.equal(session.type, "auto");
+});
+
+test("the chime is never the first thing the loudspeaker plays", async () => {
+  play = async () => {};
+  log.length = 0;
+  const began = performance.now();
+  let after = 0;
+  await player.warmSpeaker(async () => { after = performance.now() - began; log.push("chime"); return 500; });
+  const steps = log.filter((l) => /^(play|pause|chime)/.test(l));
+  assert.deepEqual(steps, ["play playback", "pause", "play playback", "chime", "pause"]);
+  assert.ok(after >= WARM_MS + WARM_GAP_MS - 30, "a whole inaudible moment came before it");
+});
+
+test("the first reply can be settled while it is being fetched, never while it is heard", async () => {
+  player.speaking = true;
+  assert.equal(player.warmSpeaker(), null);
+  log.length = 0;
+  assert.match(await player.warmSpeaker(undefined, true), /^ready/);
+  assert.equal(log.at(-1), "pause", "it has really stopped before the reply's mic opens");
+  player.speakerOn = true;
+  assert.equal(player.warmSpeaker(undefined, true), null);
+  player.speaking = player.speakerOn = false;
+});
+
+test("settling waits until the phone says the mic is closed, but not for ever", async () => {
+  const mic = new MicRelease(), rec = {};
+  assert.equal(await mic.done(), true, "no mic was open");
+  mic.watch(rec);
+  let told;
+  const wait = mic.done().then((v) => { told = v; });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(told, undefined, "asking the mic to close is not enough");
+  rec.onend();
+  await wait;
+  assert.equal(told, true);
+  mic.watch({});
+  const began = performance.now();
+  assert.equal(await mic.done(), false);
+  assert.ok(performance.now() - began < LET_GO_LIMIT_MS + 200);
+  const gone = {};
+  const fresh = new MicRelease();
+  fresh.ended(gone);
+  fresh.watch(gone);
+  assert.equal(await fresh.done(), true, "one that ended by itself has nothing more to say");
 });
 
 test("the earpiece setting, cars and other devices are left alone", () => {

@@ -64,12 +64,6 @@ function syncMetaThemeColor(pref: ThemePreference, resolved: ResolvedTheme): voi
   }
   managed.setAttribute("content", targetColor);
   managed.setAttribute("data-theme-pref", pref);
-
-  // Sync iOS standalone PWA status bar style
-  const statusBar = head.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
-  if (statusBar) {
-    statusBar.setAttribute("content", resolved === "dark" ? "black-translucent" : "default");
-  }
 }
 
 export function applyTheme(pref: ThemePreference): ResolvedTheme {

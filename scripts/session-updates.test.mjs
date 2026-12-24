@@ -385,7 +385,7 @@ function limited(t) {
         raw.model = args.modelSelection.model;
         raw.providerInstanceId = args.modelSelection.instanceId;
         client.afterConfigure?.();
-        return config();
+        return {sequence:1}; // All that T3 returns for a change. Only a read has the settings.
       }
       if (name === "t3_thread_send") {
         if (client.timeout) throw Error("timeout");
@@ -427,7 +427,9 @@ test("ordinary failures, spoofed chat, pending work and races never send", async
     x=>x.raw.status="running", x=>x.raw.activeRunId="4", x=>x.pending.push("approval"),
     x=>x.raw.parentThreadId="parent", x=>x.client.afterConfigure=()=>x.raw.activeRunId="4",
     x=>x.client.afterConfigure=()=>x.raw.runtimeMode="full-access",
-    x=>x.client.afterConfigure=()=>x.pending.push("secret")
+    x=>x.client.afterConfigure=()=>x.pending.push("secret"),
+    x=>x.client.afterConfigure=()=>x.raw.model="gpt-6-luna", // the user picked another model meanwhile
+    x=>x.client.afterConfigure=()=>x.raw.latestRunId="9"
   ]) {
     const x=limited(t);
     patch(x);

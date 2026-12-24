@@ -187,8 +187,89 @@ export function mp3Rate(data: ArrayBuffer): number | null {
 /** How long the loudspeaker plays while the mic is closed, and the most a call may wait for it to start. */
 export const WARM_MS = 250;
 export const WARM_LIMIT_MS = 700;
+/** Between the inaudible moment and the chime, so iOS sees one end and another begin. */
+export const WARM_GAP_MS = 100;
+
+/** After the last sound, how long to let its fade and tail finish before the phone's audio is given up. */
+export const RELEASE_MS = 300;
+/** After a tap got audio ready, how long the call or reply it was for may take to begin. */
+const UNUSED_MS = 2000;
+
+/**
+ * Empty a media element. iOS counts a page as "playing" for as long as an element that has ever played
+ * keeps its sound, even when paused, and then stops other apps when the page comes back.
+ */
+export function emptyAudio(audio: HTMLAudioElement | null | undefined): void {
+  if (!audio) return;
+  audio.onplaying = audio.onerror = audio.onended = null;
+  try {
+    audio.pause();
+    audio.srcObject = null;
+    audio.removeAttribute("src");
+    audio.load();
+  } catch { /* nothing left to empty */ }
+}
 
 export class ZeusVoicePlayer {
+  /** A call is on screen. It keeps the audio between replies; anything else gives it up when it ends. */
+  inCall = false;
+  /** speak() is waiting for the audio to wake. */
+  private starting = false;
+  private releaseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Give the phone's audio back once nothing needs it, so opening Zeus never stops another app's sound.
+   * Does nothing during a call. Every start and end of playback comes through here.
+   */
+  private settle(ms = RELEASE_MS): void {
+    if (this.releaseTimer) clearTimeout(this.releaseTimer);
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = null;
+      this.release();
+    }, ms);
+  }
+
+  /** Bluetooth and AirPlay play well behind the clock, so the last word needs longer to come out. */
+  private settleAfterSpeech(): void {
+    this.settle(RELEASE_MS + Math.min(2500, 1000 * (this.ctx?.outputLatency || 0)));
+  }
+
+  /** Close everything that holds the phone's audio. The next tap builds it afresh, as after a launch. */
+  private release(): boolean {
+    if (this.inCall || this.speaking || this.starting || this.warming) return false;
+    if (this.releaseTimer) clearTimeout(this.releaseTimer);
+    if (this.speakerPause) clearTimeout(this.speakerPause);
+    this.releaseTimer = this.speakerPause = null;
+    const speaker = this.speakerOut?.audio, native = this.native;
+    this.rebuildAudio();
+    this.native = null;
+    emptyAudio(speaker);
+    emptyAudio(native);
+    // A type left over from playback would keep the claim, and iOS never lets go while one is set.
+    const session = typeof navigator === "undefined" ? undefined
+      : (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    try { if (session && session.type !== "auto") session.type = "auto"; } catch { /* only a hint */ }
+    return true;
+  }
+
+  /**
+   * The app is going to the background. Outside a call, stop and let go at once: timers may not run again until the
+   * user is back, and a reply cut off by leaving must not start again over another app then.
+   */
+  leaveApp(): void {
+    if (this.inCall) return;
+    this.stop();
+    this.release();
+  }
+
+  /** What holds the phone's audio, for the voice log. Looks without creating anything. */
+  audioHeld(): string {
+    const session = (navigator as Navigator & { audioSession?: { type: string; state?: string } }).audioSession;
+    const el = (audio?: HTMLAudioElement | null) => !audio ? "none" : audio.paused ? "paused" : "playing";
+    return `context ${this.contextState()}, speaker ${el(this.speakerOut?.audio)}, native ${el(this.native)}, session ${
+      session?.type ?? "unsupported"} ${session?.state ?? ""}`.trim() + (this.inCall ? ", in call" : "");
+  }
+
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   /** Per-session output gain: stays at 1 until stop() ramps it to 0. */
@@ -252,17 +333,23 @@ export class ZeusVoicePlayer {
    * mic closed. So this runs twice in a call: before the mic opens, with the chime as `sound`, and again while Zeus
    * thinks about the first turn, so the first reply is loud too.
    *
+   * The first thing played may itself still come from the earpiece (18.6, the chime). So with a `sound`, an inaudible
+   * moment plays and stops first, and the sound follows as the second.
+   *
+   * `beforeReply` allows it while a reply is being fetched. The caller must hold that reply's mic until this is done.
+   *
+   * `micOpen` plays as a reply does, for the rehearsal in micRehearsal.ts: a session set to playback would cut its mic.
+   *
    * Plays through the reply element: `sound`, which returns how many ms it needs, or else an inaudible moment.
    * Null when there is nothing to do. Never rejects, and gives up after WARM_LIMIT_MS if the element will not start.
    */
-  warmSpeaker(sound?: (out: AudioNode, ctx: AudioContext) => Promise<number>): Promise<string> | null {
-    if (!this.streamToSpeaker || this.speaking) return null;
-    return this.warming ??= this.playWarmup(sound).finally(() => { this.warming = null; });
+  warmSpeaker(sound?: (out: AudioNode, ctx: AudioContext) => Promise<number>, beforeReply = false, micOpen = false): Promise<string> | null {
+    if (!this.streamToSpeaker || this.speakerOn || (this.speaking && !beforeReply)) return null;
+    return this.warming ??= this.playWarmup(sound, beforeReply, micOpen).finally(() => { this.warming = null; this.settle(); });
   }
 
-  private async playWarmup(sound?: (out: AudioNode, ctx: AudioContext) => Promise<number>): Promise<string> {
+  private async playWarmup(sound?: (out: AudioNode, ctx: AudioContext) => Promise<number>, beforeReply = false, micOpen = false): Promise<string> {
     const began = performance.now();
-    const left = () => Math.max(0, WARM_LIMIT_MS - (performance.now() - began));
     const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
     const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
     const before = session?.type;
@@ -271,7 +358,7 @@ export class ZeusVoicePlayer {
     try {
       const ctx = this.ensureContext();
       if (!ctx) return "no audio";
-      try { if (session) session.type = "playback"; } catch { /* only a hint */ }
+      try { if (session && !micOpen) session.type = "playback"; } catch { /* only a hint */ }
       const out = this.speakerElement(ctx);
       audio = out.audio;
       tone = ctx.createOscillator();
@@ -280,9 +367,18 @@ export class ZeusVoicePlayer {
       level.gain.value = 0.0004;
       tone.connect(level).connect(out.node);
       tone.start();
-      const playing = Promise.all([audio.play(), ctx.state === "running" ? null : ctx.resume()]).then(() => "", (e) =>
-        "refused " + (e instanceof Error ? e.name : ""));
-      const failed = await Promise.race([playing, pause(left()).then(() => "timed out")]);
+      const start = () => Promise.race([
+        Promise.all([out.audio.play(), ctx.state === "running" ? null : ctx.resume()]).then(() => "", (e) =>
+          "refused " + (e instanceof Error ? e.name : "")),
+        pause(WARM_LIMIT_MS).then(() => "timed out"),
+      ]);
+      let failed = await start();
+      if (!failed && sound) {
+        await pause(WARM_MS);
+        audio.pause();
+        await pause(WARM_GAP_MS);
+        failed = await start();
+      }
       if (failed) result = failed;
       else {
         await pause(Math.max(WARM_MS, (await sound?.(out.node, ctx)) ?? 0));
@@ -294,7 +390,7 @@ export class ZeusVoicePlayer {
       try { tone?.stop(); } catch { /* never started */ }
       tone?.disconnect();
       level?.disconnect();
-      if (!this.speaking) audio?.pause();
+      if (!this.speaking || (beforeReply && !this.speakerOn)) audio?.pause();
       try { if (session && before && session.type === "playback") session.type = before; } catch { /* only a hint */ }
     }
     return `${result} in ${Math.round(performance.now() - began)} ms`;
@@ -490,6 +586,7 @@ export class ZeusVoicePlayer {
         this.nativeReference = null;
         audio.onplaying = audio.onerror = audio.onended = null;
         if (!opts.monitorMic) this.ensureRunning();
+        this.settleAfterSpeech();
         if (!blocked) opts.onEnd?.();
       }
     }
@@ -568,6 +665,8 @@ export class ZeusVoicePlayer {
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.72;
       this.analyser.connect(this.ctx.destination);
+      // Whoever asked may never use it, for example when the call has just closed.
+      this.settle(UNUSED_MS);
     }
     return this.ctx;
   }
@@ -628,8 +727,10 @@ export class ZeusVoicePlayer {
 
   /**
    * Resume the AudioContext if iOS WebKit briefly suspended it during an audio-session transition.
+   * Only for a call or a reply: waking it at any other time would stop another app's sound.
    */
   ensureRunning(): void {
+    if (!this.inCall && !this.speaking) return;
     const ctx = this.ctx;
     if (ctx && ctx.state !== "running" && ctx.state !== "closed") {
       void ctx.resume().catch(() => {});
@@ -657,6 +758,7 @@ export class ZeusVoicePlayer {
    * tapping Listen) to permanently unlock iOS Safari's Web Audio playback pipeline.
    */
   unlock(): void {
+    this.settle(UNUSED_MS);
     if (nativePreferred()) this.primeNative();
     if (this.audioDead && !this.speaking) this.rebuildAudio();
     const ctx = this.ensureContext();
@@ -729,6 +831,7 @@ export class ZeusVoicePlayer {
   stop(): void {
     if (this.speaking) this.report("stopped");
     this.runToken += 1;
+    this.starting = false;
     this.nativeReference = null;
     this.echoClips = [];
     this.echoSettledAt = 0;
@@ -751,6 +854,7 @@ export class ZeusVoicePlayer {
     }
     this.fadeOutBus();
     this.stopSpeaker();
+    this.settle();
   }
 
   /**
@@ -945,6 +1049,7 @@ export class ZeusVoicePlayer {
     }
 
     if (ctx.state === "suspended") {
+      this.starting = true;
       try {
         await ctx.resume();
       } catch {
@@ -952,7 +1057,9 @@ export class ZeusVoicePlayer {
       }
     }
     if (this.runToken !== token) return;
+    this.starting = false;
     if (ctx.state !== "running") {
+      this.settle();
       opts?.onBlocked?.();
       return;
     }
@@ -1039,6 +1146,7 @@ export class ZeusVoicePlayer {
         this.report(blocked ? "blocked" : "finished");
         this.speaking = false;
         this.stopSpeaker();
+        this.settleAfterSpeech();
         this.stopLevelPump();
         opts?.onLevel?.(0);
         if (!blocked) {
@@ -1242,9 +1350,10 @@ export class ZeusVoicePlayer {
         if (this.activeStream === session) {
           this.activeStream = null;
         }
-        if (session.native && !opts.monitorMic) this.ensureRunning();
         this.speaking = false;
+        if (session.native && !opts.monitorMic) this.ensureRunning();
         this.stopSpeaker();
+        this.settleAfterSpeech();
         this.stopLevelPump();
         opts.onLevel?.(0);
         if (!blocked) {

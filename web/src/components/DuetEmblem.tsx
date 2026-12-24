@@ -6,7 +6,7 @@ const FRAME_MS = 1000 / 30;
 
 /**
  * The Zeus mark: an uneven Plum Crazy blob (#A665E2 -> #6B2CA6) crossed by a resistor zigzag, always
- * gently moving, with a blink, tilt or bounce now and then while idle. It holds still under Reduce Motion, in the background and off screen. Paths are
+ * gently moving, with a blink, tilt, tug or heartbeat now and then while idle. It holds still under Reduce Motion, in the background and off screen. Paths are
  * written directly, so a frame never re-renders React.
  */
 export const DuetEmblem: React.FC<{
@@ -43,12 +43,12 @@ export const DuetEmblem: React.FC<{
       for (const k of ["pace", "peaks", "breath"] as const) mood[k] += (target[k] - mood[k]) * ease;
       t += dt * mood.pace;
       const pose = moves.step(dt, stateRef.current === "idle");
-      const d = blobPath(t, mood.breath);
+      const d = blobPath(t, mood.breath, pose.pull);
       all.current?.setAttribute("transform", pose === REST ? emblemTransform(t) : `${poseTransform(pose)} ${emblemTransform(t)}`);
       blob.current?.setAttribute("d", d);
       shine.current?.setAttribute("d", d);
       shine.current?.setAttribute("opacity", emblemShine(t));
-      line.current?.setAttribute("d", zigzagPath(t, mood.peaks, pose.open));
+      line.current?.setAttribute("d", zigzagPath(t, mood.peaks, pose));
     };
     const update = () => {
       cancelAnimationFrame(frame);

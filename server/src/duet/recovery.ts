@@ -157,8 +157,10 @@ export async function recoverCap(client: T3McpClient, t: T3Thread, records: Reco
     state.tried.push(triedKey(account,alternate));
     records[key] = state;
     persist(); // Claim before either mutation, including across crashes and ambiguous transport errors.
-    const configured = await client.callTool<Item>("t3_thread_configure",{threadId:id,
+    // T3 answers a change with a sequence number only, so read the settings back.
+    await client.callTool<Item>("t3_thread_configure",{threadId:id,
       modelSelection:{instanceId:account,model:alternate,...(nextOptions ? {options:nextOptions} : {})}},30000,false);
+    const configured = await client.configureThread(id);
     if (configured.threadId !== id || (configured.modelSelection as Item)?.instanceId !== account ||
         (configured.modelSelection as Item)?.model !== alternate || configured.runtimeMode !== t.runtimeMode ||
         configured.interactionMode !== t.interactionMode || !await idle(alternate,account) || !connected())

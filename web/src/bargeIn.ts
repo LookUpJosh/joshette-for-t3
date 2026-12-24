@@ -470,6 +470,8 @@ export class EchoCancelledBargeInMonitor {
       (this.processor ? " / audio frames" : " / analyser") +
       " / " + Math.round(20 * Math.log10(Math.max(0.00001, this.lastLevel))) + " dBFS";
   }
+  /** Why the mic did not open: the name of the error only. */
+  failure = "";
   private runId = 0;
   private active = false;
   private elevated = false;
@@ -497,7 +499,8 @@ export class EchoCancelledBargeInMonitor {
     let stream: MediaStream;
     try {
       stream = await requestPlaybackMic(this.softwareEcho, this.deviceId);
-    } catch {
+    } catch (e) {
+      this.failure = e instanceof Error ? e.name : "unknown";
       return false;
     }
 

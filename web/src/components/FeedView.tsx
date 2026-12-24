@@ -2,6 +2,7 @@ import { JumpToLatest } from "./JumpToLatest";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  Copy,
   Download,
   File as FileIcon,
   Image as ImageIcon,
@@ -25,12 +26,17 @@ import type {
 } from "../../../server/src/types";
 import { api } from "../api";
 import { sharedVoicePlayer } from "../voiceAudio";
+import { isIOSDevice } from "../voiceOutput";
 import { mentionedThread } from "../spokenReply";
 import { AssistantBubble } from "./AssistantBubble";
 import { DuetCardView } from "./DuetCardView";
 import { ChatFade } from "./ChatFade";
 import { WaveformIcon } from "./DuetEmblem";
 import { useFollowLatest } from "../followLatest";
+import { KeptRows, useOlderMessages } from "../olderMessages";
+import { ChannelItems } from "./ChannelItems";
+import { HoldDetector, ReactionSaver, emojiName } from "../reactions";
+import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 
 interface PendingAttachment {
@@ -53,11 +59,13 @@ interface Props {
   snapshot: DuetWorkspaceSnapshot;
   channel: DuetChannel;
   messages: DuetMessage[];
+  onSnapshot: (snapshot: DuetWorkspaceSnapshot) => void;
   onSend: (
     content: string,
     source?: "chat" | "voice",
     attachments?: DuetAttachment[],
   ) => Promise<void>;
+  onReact: (messageId: string, emoji: string, on: boolean) => Promise<{ note?: string; message?: DuetMessage }>;
   onInterrupt: () => Promise<void>;
   onRunMorningBrief: () => Promise<void>;
   onRunEndOfDayWrapUp: () => Promise<void>;
@@ -101,8 +109,10 @@ function formatBytes(bytes: number): string {
 export const FeedView: React.FC<Props> = ({
   snapshot,
   channel,
-  messages,
+  messages: live,
+  onSnapshot,
   onSend,
+  onReact,
   onInterrupt,
   onRunMorningBrief,
   onRunEndOfDayWrapUp,
@@ -125,6 +135,7 @@ export const FeedView: React.FC<Props> = ({
   const [listening, setListening] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const listenTurnRef = useRef(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const pendingRef = useRef(pendingAttachments);
@@ -147,8 +158,105 @@ export const FeedView: React.FC<Props> = ({
       : null;
 
   const { followingRef, away, onScroll, follow } = useFollowLatest(scrollRef, channel.id);
+  const history = useOlderMessages(scrollRef, channel.id, live, followingRef);
+  const { messages, olderIds } = history;
+  const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
+
+  // Reactions
+  const [, redraw] = useState(0);
+  const [picker, setPicker] = useState<{ id: string; anchor: PickerAnchor; focus: boolean } | null>(null);
+  const [remark, setRemark] = useState<{ id: string; text: string } | null>(null);
+  const [tappedId, setTappedId] = useState<string | null>(null);
+  const [selectingId, setSelectingId] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState("");
+  const onReactRef = useRef(onReact);
+  onReactRef.current = onReact;
+  const replaceRef = useRef(history.replace);
+  replaceRef.current = history.replace;
+  const [saver] = useState(() => new ReactionSaver(
+    async (...args) => {
+      const done = await onReactRef.current(...args);
+      if (done.message) replaceRef.current(done.message);
+      return done;
+    }, () => redraw((n) => n + 1), (id, text) => setRemark({ id, text })));
+  const [hold] = useState(() => new HoldDetector());
+
+  useEffect(() => () => hold.cancel(), [hold]);
+  useEffect(() => {
+    if (!remark) return;
+    const timer = window.setTimeout(() => setRemark(null), 7000);
+    return () => window.clearTimeout(timer);
+  }, [remark]);
+
+  const toggleReaction = (id: string, emoji: string, on: boolean) => {
+    setRemark((r) => (r?.id === id ? null : r));
+    setAnnounce(on ? `You reacted with ${emojiName(emoji)}` : `You removed ${emojiName(emoji)}`);
+    // Not on iPhone: Safari has no vibration for web apps.
+    navigator.vibrate?.(12);
+    void saver.set(id, emoji, on);
+  };
+
+  const openPicker = (id: string, el: Element, focus: boolean) => {
+    const { top, left, right } = el.getBoundingClientRect();
+    setSelectingId(null);
+    setPicker({ id, anchor: { top, left, right }, focus });
+  };
+
+  /** Between the controls at the top and the message box, or the keyboard when that is higher. */
+  const pickerRoom = useRef(() => {
+    const list = scrollRef.current, view = window.visualViewport;
+    const box = composerRef.current?.querySelector(".duet-composer-pill") ?? composerRef.current;
+    const top = view?.offsetTop ?? 0;
+    return {
+      top: top + (list ? parseFloat(getComputedStyle(list).paddingTop) : 0),
+      bottom: Math.min(top + (view?.height ?? window.innerHeight), box?.getBoundingClientRect().top ?? Infinity) - 8,
+      width: window.innerWidth,
+    };
+  }).current;
+
+  const onPress = (e: React.PointerEvent) => {
+    const target = e.target as HTMLElement;
+    const el = target.closest<HTMLElement>("[data-hold]");
+    const id = el?.closest<HTMLElement>("[data-msg]")?.dataset.msg;
+    if (selectingId && id !== selectingId) setSelectingId(null);
+    // Buttons and text boxes on a card keep their own behaviour.
+    if (!el || !id || id === selectingId || target.closest("input,textarea,select,label,button:not([data-hold])")) {
+      return hold.cancel();
+    }
+    hold.down(e, () => {
+      navigator.vibrate?.(12);
+      openPicker(id, el, false);
+      // Lifting the finger must not also open a link or a photo underneath.
+      const swallow = (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      };
+      const lifted = () => {
+        window.removeEventListener("pointerup", lifted, true);
+        window.removeEventListener("pointercancel", lifted, true);
+        window.setTimeout(() => window.removeEventListener("click", swallow, true), 60);
+      };
+      window.addEventListener("click", swallow, true);
+      window.addEventListener("pointerup", lifted, true);
+      window.addEventListener("pointercancel", lifted, true);
+    });
+  };
+
+  /** A tap on a message shows its buttons. */
+  const onTap = (e: React.MouseEvent, id: string) => {
+    if ((e.target as HTMLElement).closest("a,button,input,textarea,label") || window.getSelection()?.toString()) return;
+    setTappedId((cur) => (cur === id ? null : id));
+  };
+
+  const selectText = (id: string) => {
+    setSelectingId(id);
+    window.setTimeout(() => {
+      const el = document.querySelector(`[data-msg="${CSS.escape(id)}"] [data-selecting]`);
+      if (el) window.getSelection()?.selectAllChildren(el);
+    }, 50);
+  };
 
   // Close popover menu when clicking outside
   useEffect(() => {
@@ -175,6 +283,14 @@ export const FeedView: React.FC<Props> = ({
     };
   }, []);
 
+  // Leaving the iPhone app ends Listen (audioRest.ts), so its button must not still say Stop on return.
+  useEffect(() => {
+    if (!speakingMsgId || !isIOSDevice()) return;
+    const left = () => { if (document.hidden) setSpeakingMsgId(null); };
+    document.addEventListener("visibilitychange", left);
+    return () => document.removeEventListener("visibilitychange", left);
+  }, [speakingMsgId]);
+
   const handleSpeakMessage = (msg: DuetMessage) => {
     if (speakingMsgId === msg.id) {
       sharedVoicePlayer.stop();
@@ -183,12 +299,16 @@ export const FeedView: React.FC<Props> = ({
     }
     sharedVoicePlayer.unlock();
     setSpeakingMsgId(msg.id);
+    setDictationError(null);
+    const turn = ++listenTurnRef.current;
+    // onEnd stays silent when the sound is blocked or stopped from elsewhere, so go by the call itself.
     void sharedVoicePlayer.speak(msg.content, {
       voiceId: snapshot.settings.voiceId,
       rate: snapshot.settings.voiceRate ?? 1.04,
-      onEnd: () => {
-        setSpeakingMsgId((cur) => (cur === msg.id ? null : cur));
-      },
+      onBlocked: () => setDictationError("The phone blocked the sound. Tap Listen again."),
+      onError: () => setDictationError("Could not play that reply. Tap Listen to try again."),
+    }).finally(() => {
+      if (listenTurnRef.current === turn) setSpeakingMsgId(null);
     });
   };
 
@@ -285,6 +405,10 @@ export const FeedView: React.FC<Props> = ({
     !hasUploading &&
     (Boolean(input.trim()) || readyAttachments.length > 0);
 
+  /** For messages sent by a button, which have no text to give back. */
+  const sendOrSay = (work: Promise<void>) => void work.catch((err) =>
+    setDictationError(err instanceof Error ? err.message : String(err)));
+
   const handleSubmit = async (e?: React.FormEvent, source: "chat" | "voice" = "chat") => {
     e?.preventDefault();
     if (!canSend) return;
@@ -316,13 +440,18 @@ export const FeedView: React.FC<Props> = ({
 
     follow();
     setInput("");
-    for (const p of pendingAttachments) {
-      if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
-    }
+    const sent = pendingAttachments;
     setPendingAttachments([]);
     setSending(true);
+    setDictationError(null);
     try {
       await onSend(text, source, atts);
+      for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+    } catch (err) {
+      // Not sent, so give the words and files back, ahead of anything typed since.
+      setInput((cur) => [text, cur].filter(Boolean).join("\n"));
+      setPendingAttachments((prev) => [...sent, ...prev]);
+      setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
     }
@@ -409,6 +538,9 @@ export const FeedView: React.FC<Props> = ({
     "Create a Make dashboard summarizing my active T3 Code projects.",
   ];
 
+  const pickerMsg = picker && messages.find((m) => m.id === picker.id);
+  const pickerUsed = pickerMsg ? saver.view(pickerMsg).filter((r) => r.by === "user").map((r) => r.emoji) : [];
+
   const typing = Boolean(input.trim());
   const composerPlaceholder = snapshot.connected
     ? channel.id === "everything"
@@ -472,14 +604,25 @@ export const FeedView: React.FC<Props> = ({
       {/* Scrollable Main Feed Canvas */}
       <div
         ref={scrollRef}
-        onScroll={onScroll}
+        onScroll={() => { onScroll(); history.onScroll(); }}
         className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
         style={{
-          paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.75rem)",
+          paddingTop: "calc(var(--bar-top) + 4.75rem)",
           paddingBottom: `calc(var(--composer-height, ${inCall ? 170 : 80}px + var(--nav-bottom) + var(--nav-space)) + 12px)`,
         }}
       >
-        <div className="mx-auto max-w-2xl space-y-[18px]">
+        <div
+          className="mx-auto max-w-2xl space-y-[18px]"
+          onPointerDown={onPress}
+          onPointerMove={(e) => hold.move(e)}
+          onPointerUp={() => hold.cancel()}
+          onPointerCancel={() => hold.cancel()}
+          onContextMenu={(e) => {
+            // Android opens its own menu on a hold. A mouse keeps its right-click menu.
+            if (window.matchMedia("(pointer: coarse)").matches && !selectingId &&
+              (e.target as HTMLElement).closest("[data-hold]")) e.preventDefault();
+          }}
+        >
           {/* Subtle Channel Banner when in a sub-channel */}
           {channel.id !== "everything" && (
             <div className="pb-1 text-center">
@@ -491,6 +634,7 @@ export const FeedView: React.FC<Props> = ({
                   {channel.description}
                 </p>
               )}
+              <ChannelItems key={channel.id} channel={channel} snapshot={snapshot} onSnapshot={onSnapshot} />
             </div>
           )}
 
@@ -510,7 +654,7 @@ export const FeedView: React.FC<Props> = ({
                 {quickPrompts.map((prompt) => (
                   <button
                     key={prompt}
-                    onClick={() => void onSend(prompt)}
+                    onClick={() => sendOrSay(onSend(prompt))}
                     className="rounded-2xl border p-3.5 text-left text-[13px] transition hover:shadow-xs"
                     style={{
                       background: "var(--bg-surface)",
@@ -525,15 +669,41 @@ export const FeedView: React.FC<Props> = ({
             </div>
           )}
 
+          {history.top && (
+            <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
+              {history.top === "more" ? <span role="status">Loading older messages…</span>
+                : history.top === "start" ? <span>This is the oldest message Zeus has kept.</span>
+                  : <button type="button" onClick={history.retry} className="min-h-8 underline">Couldn't load older messages. Try again</button>}
+            </div>
+          )}
+
           {/* Messages */}
-          {messages.map((msg, index) => {
+          {messages.map((msg, index) => keptRows.row(msg, () => {
             const latest = index === messages.length - 1;
+            const mine = msg.role === "user";
+            const badgeRow = (
+              <ReactionBadges
+                reactions={saver.view(msg)}
+                mine={mine}
+                onToggle={(emoji, on) => toggleReaction(msg.id, emoji, on)}
+              />
+            );
+            const statusRow = (
+              <ReactionStatus
+                answer={msg.reactionAnswer}
+                remark={remark?.id === msg.id ? remark.text : undefined}
+                mine={mine}
+                onUndo={(emoji) => toggleReaction(msg.id, emoji, false)}
+              />
+            );
+            const reactTo = (el: HTMLElement) =>
+              openPicker(msg.id, el.closest("[data-msg]")?.querySelector("[data-hold]") ?? el, true);
             if (msg.role === "user") {
               const imageAtts = (msg.attachments ?? []).filter((a) => a.type === "image");
               const fileAtts = (msg.attachments ?? []).filter((a) => a.type === "file");
 
               return (
-                <div key={msg.id} className="flex flex-col items-end gap-2">
+                <div key={msg.id} data-msg={msg.id} className="flex flex-col items-end gap-2" onClick={(e) => onTap(e, msg.id)}>
                   {/* Right-aligned rounded photo previews */}
                   {imageAtts.length > 0 && (
                     <div className="flex w-full flex-col items-end gap-2">
@@ -541,6 +711,7 @@ export const FeedView: React.FC<Props> = ({
                         <button
                           key={img.id}
                           type="button"
+                          data-hold
                           onClick={() => setLightboxImage({ url: img.url, name: img.name })}
                           className="group relative max-w-[84%] overflow-hidden rounded-[26px] border shadow-xs transition active:scale-[0.99] sm:max-w-[380px]"
                           style={{ borderColor: "var(--border-subtle)" }}
@@ -548,7 +719,7 @@ export const FeedView: React.FC<Props> = ({
                           <img
                             src={img.url}
                             alt={img.name}
-                            className="block max-h-[380px] w-full object-cover"
+                            className={olderIds.has(msg.id) ? "block h-60 w-full object-cover" : "block max-h-[380px] w-full object-cover"}
                             loading="lazy"
                           />
                         </button>
@@ -562,6 +733,7 @@ export const FeedView: React.FC<Props> = ({
                       {fileAtts.map((f) => (
                         <a
                           key={f.id}
+                          data-hold
                           href={f.url}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -592,19 +764,40 @@ export const FeedView: React.FC<Props> = ({
 
                   {/* User Text Bubble */}
                   {msg.content && (
+                    <div className="flex w-fit max-w-[86%] flex-col items-end sm:max-w-[78%]">
                     <div
-                      className={`duet-bubble duet-user-bubble max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%] ${msg.source === "voice" ? "duet-spoken-text" : ""}`}
+                      data-hold
+                      data-selecting={selectingId === msg.id || undefined}
+                      className={`duet-bubble duet-user-bubble max-w-full whitespace-pre-wrap break-words ${msg.source === "voice" ? "duet-spoken-text" : ""}`}
                       style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}
                     >
                       {msg.source === "voice" && <span className="sr-only">Spoken: </span>}
                       {msg.content}
                     </div>
+                    {badgeRow}
+                    </div>
                   )}
+                  {!msg.content && badgeRow}
+                  {statusRow}
+                  <div className="!-mt-1 flex items-center empty:hidden">
+                    {tappedId === msg.id && msg.content && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMessage(msg)}
+                        className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-medium transition active:scale-95"
+                        style={{ color: copiedMsgId === msg.id ? "var(--ok)" : "var(--text-muted)" }}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        {copiedMsgId === msg.id ? "Copied" : "Copy"}
+                      </button>
+                    )}
+                    <ReactButton shown={tappedId === msg.id || !msg.content} onOpen={reactTo} />
+                  </div>
 
                   {/* Subtle right-aligned delivery status */}
                   {!inCall && index >= messages.length - 2 && !messages.slice(index + 1).some((m) => m.role === "user" || m.content) && (
                     <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                      {msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
+                      {msg.deliveryStatus === "waiting" ? "Waiting" : msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
                     </div>
                   )}
                 </div>
@@ -614,8 +807,10 @@ export const FeedView: React.FC<Props> = ({
             // Assistant Message
             const activePill = msg.activities?.find((a) => a.status === "running") ?? msg.activities?.[msg.activities.length - 1];
 
+            const bubble = Boolean(msg.content) && !isCardOnly(msg);
+
             return (
-              <div key={msg.id} className="space-y-3">
+              <div key={msg.id} data-msg={msg.id} className="space-y-3">
                 {/* Claude Duet iMessage-style 3-Dot Typing Bubble while thinking/streaming */}
                 {msg.streaming && (
                   <div className="flex items-center gap-2">
@@ -643,19 +838,24 @@ export const FeedView: React.FC<Props> = ({
                 {msg.cards
                   ?.filter((c) => c.kind === "morning_brief")
                   .map((card) => (
-                    <DuetCardView
-                      key={card.id}
-                      card={card}
-                      onResolveCard={onResolveCard}
-                      onOpenSession={onOpenSession}
-                      onOpenArtifact={onOpenArtifact}
-                      onPinArtifact={onPinArtifact}
-                    />
+                    <div key={card.id} data-hold>
+                      <DuetCardView
+                        card={card}
+                        onResolveCard={onResolveCard}
+                        onOpenSession={onOpenSession}
+                        onOpenArtifact={onOpenArtifact}
+                        onPinArtifact={onPinArtifact}
+                      />
+                    </div>
                   ))}
 
                 {/* A post that only repeats its card shows the card alone. */}
-                {msg.content && !isCardOnly(msg) && (
+                {bubble && (
                   <AssistantBubble
+                    badges={badgeRow}
+                    status={statusRow}
+                    selecting={selectingId === msg.id}
+                    onReact={reactTo}
                     msg={msg}
                     latest={latest}
                     thread={index >= messages.length - 12 && !msg.streaming && (msg.source === "chat" || msg.source === "voice")
@@ -670,8 +870,7 @@ export const FeedView: React.FC<Props> = ({
                     onOpenSession={onOpenSession}
                     onSuggest={snapshot.connected && !sending ? (text) => {
                       follow();
-                      void (inCall ? onSendInCall(text) : onSend(text)).catch((err) =>
-                        setDictationError(err instanceof Error ? err.message : String(err)));
+                      sendOrSay(inCall ? onSendInCall(text) : onSend(text));
                     } : undefined}
                   />
                 )}
@@ -680,27 +879,65 @@ export const FeedView: React.FC<Props> = ({
                 {msg.cards
                   ?.filter((c) => c.kind !== "morning_brief")
                   .map((card) => (
+                    <div key={card.id} data-hold onClick={(e) => onTap(e, msg.id)}>
                     <DuetCardView
-                      key={card.id}
                       card={card}
                       onResolveCard={onResolveCard}
                       onOpenSession={onOpenSession}
                       onOpenArtifact={onOpenArtifact}
                       onPinArtifact={onPinArtifact}
                       onAskAboutSession={(tid, title) =>
-                        void onSend(
+                        sendOrSay(onSend(
                           card.status === "failed"
                             ? `Diagnose why "${title}" (${tid}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
                             : `Summarize what happened in "${title}" (${tid}) and recommend next steps.`,
-                        )
+                        ))
                       }
                     />
+                    </div>
                   ))}
+                {!bubble && !msg.streaming && (
+                  <div className="!mt-0 flex flex-col">
+                    {badgeRow}
+                    {statusRow}
+                    <div className="flex">
+                      <ReactButton shown={tappedId === msg.id} onOpen={reactTo} />
+                    </div>
+                  </div>
+                )}
               </div>
             );
-          })}
+          }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
+            channel.id, inCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id, selectingId === msg.id,
+            speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
+          ]))}
         </div>
       </div>
+
+      <div aria-live="polite" className="sr-only">{announce}</div>
+      {picker && pickerMsg && (
+        <ReactionPicker
+          anchor={picker.anchor}
+          focus={picker.focus}
+          mine={pickerMsg.role === "user"}
+          used={pickerUsed}
+          room={pickerRoom}
+          onPick={(emoji) => {
+            setPicker(null);
+            toggleReaction(picker.id, emoji, !pickerUsed.includes(emoji));
+          }}
+          onCopy={pickerMsg.content ? () => {
+            setPicker(null);
+            handleCopyMessage(pickerMsg);
+            setAnnounce("Copied");
+          } : undefined}
+          onSelectText={pickerMsg.content && !isCardOnly(pickerMsg) ? () => {
+            setPicker(null);
+            selectText(picker.id);
+          } : undefined}
+          onClose={() => setPicker(null)}
+        />
+      )}
 
       {/* Floating Bottom Pill Composer (sleek, hugs mobile keyboard cleanly) */}
       <div
@@ -1034,7 +1271,7 @@ export const FeedView: React.FC<Props> = ({
         >
           <div
             className="absolute top-4 right-4 flex items-center gap-2"
-            style={{ top: "max(1rem, env(safe-area-inset-top))" }}
+            style={{ top: "max(1rem, var(--bar-top))" }}
           >
             <a
               href={lightboxImage.url}

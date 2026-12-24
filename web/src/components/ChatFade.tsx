@@ -61,5 +61,7 @@ export const ChatFade: React.FC<{ edge: "top" | "bottom"; inCall?: boolean }> = 
   }, []);
 
   return <div ref={ref} aria-hidden data-call={inCall || undefined}
-    className={`duet-${edge}-fade pointer-events-none absolute inset-x-0 ${edge === "top" ? "top-0 z-20" : "inset-y-0 -z-10"}`} />;
+    className={`duet-${edge}-fade pointer-events-none absolute inset-x-0 ${edge === "top" ? "top-0 z-20" : "inset-y-0 -z-10"}`}>
+    {edge === "top" && <><i /><i /><i /></>}
+  </div>;
 };

@@ -1,5 +1,6 @@
 import type {
   DuetAttachment,
+  DuetMessage,
   DuetSettings,
   DuetWorkspaceSnapshot,
   MakeArtifact,
@@ -9,6 +10,8 @@ import type {
   T3Thread,
   T3TimelineItem,
 } from "../../server/src/types";
+
+import type { UsageReport } from "../../server/src/duet/usage";
 
 export interface ToastNotice {
   questionId?: string;
@@ -78,6 +81,10 @@ export const api = {
   authRotate: () => req<{ token: string }>("/api/auth/rotate", { method: "POST" }),
 
   getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),
+  olderMessages: (channelId: string, before?: string) =>
+    req<{ messages: DuetMessage[]; more: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older${before ? `?before=${encodeURIComponent(before)}` : ""}`),
+  /** Totals come from the server. It only needs to know when the day began here. */
+  usage: () => req<UsageReport>(`/api/usage?dayStart=${new Date().setHours(0, 0, 0, 0)}`),
   connectLocal: () => req<DuetWorkspaceSnapshot>("/api/connection/local", { method: "POST" }),
   connectRemote: (origin: string, pairingCode: string, access = "full-access") =>
     req<DuetWorkspaceSnapshot>("/api/connection/remote", {
@@ -151,6 +158,13 @@ export const api = {
   runEndOfDayWrapUp: () => req<{ accepted: boolean }>("/api/proactive/eod-wrap", { method: "POST" }),
   runCheckIn: () => req<{ accepted: boolean }>("/api/proactive/checkin", { method: "POST" }),
 
+  react: (messageId: string, emoji: string, on: boolean) =>
+    req<{ message: DuetMessage; note?: string }>(`/api/messages/${encodeURIComponent(messageId)}/reactions`, {
+      method: "POST",
+      body: JSON.stringify({ emoji, on }),
+      signal: AbortSignal.timeout?.(12_000),
+    }),
+
   resolveCard: (
     cardId: string,
     decision: "allow_once" | "always_allow" | "deny" | "respond",
@@ -217,10 +231,10 @@ export const api = {
   deleteRule: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
-  addMemory: (category: "preference" | "project" | "workflow" | "fact", content: string) =>
+  addMemory: (category: "preference" | "project" | "workflow" | "fact", content: string, channelId?: string) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>("/api/memories", {
       method: "POST",
-      body: JSON.stringify({ category, content }),
+      body: JSON.stringify({ category, content, channelId }),
     }),
   deleteMemory: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -234,6 +248,7 @@ export const api = {
     dueAt?: string;
     threadId?: string;
     projectId?: string;
+    channelId?: string;
   }) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>("/api/loops", {
       method: "POST",
@@ -422,6 +437,8 @@ export function pushEnabled() {
 
 type PushStatus = {
   registered: boolean;
+  /** Alerts go to another Zeus icon on this phone now. */
+  moved?: boolean;
   ref?: string;
   last?: { test: boolean; accepted?: string; displayed?: string; error?: string };
 };
@@ -479,7 +496,10 @@ export async function checkPush(): Promise<boolean> {
   let result = "ok", ref = "none";
   try {
     if (Notification.permission !== "granted") throw Error("permission " + Notification.permission);
-    await configurePush(true);
+    if (await configurePush(true, undefined, true)) {
+      api.voiceEvent("push-check", "alerts moved to another icon on this phone");
+      return true;
+    }
     const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
     ref = (sub && (await pushStatus(sub)).ref) || "none";
   } catch (e) {
@@ -510,7 +530,14 @@ export async function preparePush(): Promise<PushSetup> {
   return { manager, key: bytes, sub, status };
 }
 
-export async function configurePush(enable: boolean, prepared?: PushSetup) {
+/** Which iPhone this is, by its screen only. It is the same for every Zeus icon on one phone. */
+const phoneModel = () => /iPhone/.test(navigator.userAgent) && typeof screen !== "undefined" ? `iPhone ${screen.width}x${screen.height}@${devicePixelRatio}` : undefined;
+
+/**
+ * `auto`: the app does this by itself on opening, without the user having asked. Returns whether another Zeus icon on
+ * this phone has the alerts now, so this one gave up its own.
+ */
+export async function configurePush(enable: boolean, prepared?: PushSetup, auto = false): Promise<boolean> {
   const setup = prepared ?? await preparePush();
   let sub = setup.sub;
   if (!enable) {
@@ -521,7 +548,7 @@ export async function configurePush(enable: boolean, prepared?: PushSetup) {
     setup.sub = null;
     setup.status = { registered: false };
     try { localStorage.removeItem(pushFlag); } catch {}
-    return;
+    return false;
   }
   if (Notification.permission === "denied") {
     throw Error("Allow Zeus in Settings > Notifications, then reopen the Home Screen app.");
@@ -541,9 +568,17 @@ export async function configurePush(enable: boolean, prepared?: PushSetup) {
     setup.sub = sub;
   }
   const status = await pushStep("Saving device", req<PushStatus>("/api/push", {
-    method: "POST", body: JSON.stringify(sub.toJSON()),
+    method: "POST", body: JSON.stringify({ ...sub.toJSON(), phone: phoneModel(), auto }),
   }));
+  if (status.moved) {
+    await pushStep("Unsubscribing", sub.unsubscribe());
+    setup.sub = null;
+    setup.status = { registered: false };
+    try { localStorage.removeItem(pushFlag); } catch {}
+    return true;
+  }
   if (!status.registered) throw Error("Zeus did not confirm registration. Reload and retry.");
   setup.status = status;
   try { localStorage.setItem(pushFlag, "yes"); } catch {}
+  return false;
 }

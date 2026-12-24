@@ -7,6 +7,8 @@
     <meta name="theme-color" content="#120E17" media="(prefers-color-scheme: dark)" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <!-- iOS stores this when the app is added to the Home Screen. Never "black-translucent", and never change it from a
+         script: that kind of install has a blur over the top icons that nothing can remove. -->
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Zeus" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg?v=3" />
@@ -22,6 +24,7 @@
     />
   </head>
   <body>
+    <div class="duet-clock-strip" aria-hidden="true"></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

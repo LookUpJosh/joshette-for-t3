@@ -245,16 +245,37 @@ export interface DuetAttachment {
   t3AttachmentId?: string;
 }
 
+export interface DuetReaction {
+  emoji: string;
+  by: "user" | "zeus";
+  at: string;
+  /** When Zeus was told about the user's reaction. */
+  toldAt?: string;
+}
+
+export interface ReactionAnswer {
+  id: string;
+  answer: "Yes" | "No";
+  emoji: string;
+  /** "waiting" can still be undone. "unsure" may have arrived, so it is never sent again. */
+  state: "waiting" | "sending" | "sent" | "failed" | "unsure";
+  to: "zeus" | "session";
+  note?: string;
+}
+
 export interface DuetMessage {
   id: string;
   channelId: string;
   role: "user" | "assistant" | "system";
   content: string;
   attachments?: DuetAttachment[];
-  deliveryStatus?: "delivered" | "seen";
+  /** "waiting": sent while Zeus was busy, and not handed to it yet. */
+  deliveryStatus?: "waiting" | "delivered" | "seen";
   /** Sender's id, so a retried send is stored once. */
   clientId?: string;
-  reactions?: string[];
+  reactions?: DuetReaction[];
+  /** A thumb on a yes-or-no question, on its way to whoever asked. */
+  reactionAnswer?: ReactionAnswer;
   streaming?: boolean;
   /** The turn failed, stopped, timed out or came back empty; content says why. */
   failed?: boolean;
@@ -296,6 +317,8 @@ export interface StandingRule {
 
 export interface DuetMemoryItem {
   id: string;
+  /** The channel this note belongs to. Without one it is for every channel. */
+  channelId?: string;
   category: "preference" | "project" | "workflow" | "fact";
   content: string;
   pinned?: boolean;
@@ -308,6 +331,8 @@ export type DuetLoopOwner = "user" | "zeus" | "t3_session";
 
 export interface DuetLoop {
   id: string;
+  /** The channel this task belongs to. The main chat still sees them all. */
+  channelId?: string;
   title: string;
   notes?: string;
   status: DuetLoopStatus;

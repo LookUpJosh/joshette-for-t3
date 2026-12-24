@@ -9,6 +9,7 @@ import {
   FileText,
   FolderGit2,
   GitBranch,
+  Gauge,
   Globe,
   Hash,
   Layers,
@@ -41,9 +42,10 @@ import type { ThemePreference } from "../theme";
 import { sharedVoicePlayer } from "../voiceAudio";
 import { DEFAULT_VOICE_ID, VOICE_OPTIONS } from "../voices";
 import { AppearanceControl } from "./AppearanceControl";
+import { LimitNotice, UsagePanel } from "./UsagePanel";
 import type { ActiveNav } from "./Sidebar";
 
-export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memory";
+export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memory" | "usage";
 
 /* ============================================================================
  * Shared Modal Shell
@@ -443,6 +445,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             )}
           </div>
         )}
+
+        <LimitNotice accountId={selectedProvider?.instanceId} model={modelSlug} />
 
         <div className="flex items-center justify-end gap-2 pt-2">
           <button
@@ -881,6 +885,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
     { id: "connection", label: "T3 & Security", icon: Wifi },
+    { id: "usage", label: "Usage", icon: Gauge },
     { id: "brain", label: "Zeus Brain", icon: Cpu },
     { id: "rules", label: "Standing Rules", icon: ShieldCheck },
     { id: "proactive", label: "Proactive & Brief", icon: Bell },
@@ -935,6 +940,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {err}
             </div>
           )}
+
+          {tab === "usage" && <UsagePanel />}
 
           {/* TAB 1: T3 CONNECTION */}
           {tab === "connection" && (
@@ -1910,7 +1917,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button type="button" className="rounded-full border px-3 py-2" disabled={!!pushBusy}
                     onClick={() => setPushAttempt(n => n + 1)}>Recheck device</button>
                 </div>
-                <p className="text-xs">On iPhone, open Zeus from the Home Screen over HTTPS. Alerts may show result text on your lock screen.</p>
+                <p className="text-xs">On iPhone, open Zeus from the Home Screen over HTTPS. With two Zeus icons on one iPhone, alerts go to the one where you turned them on last. Alerts may show result text on your lock screen.</p>
               </div>
             </div>
           )}
@@ -2129,6 +2136,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         run: () => {
           onClose();
           onOpenSettings("rules");
+        },
+      },
+      {
+        id: "act-usage",
+        section: "Actions",
+        label: "Show Usage",
+        meta: "Limits, reset times and where it went",
+        icon: <Gauge className="h-4 w-4" />,
+        run: () => {
+          onClose();
+          onOpenSettings("usage");
         },
       },
       {

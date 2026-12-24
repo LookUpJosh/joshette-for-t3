@@ -4,6 +4,7 @@ import { checkPush, configurePush, pushEnabled } from "./api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
+import { emitCallNotice, type CallNotice } from "./callNews";
 import { api, ApiAuthError, type ToastNotice } from "./api";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
@@ -25,7 +26,12 @@ import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
+import { restAudioInBackground } from "./audioRest";
+import { isIOSDevice } from "./voiceOutput";
 import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
+
+/** The same empty list each time, so nothing sees a change. */
+const NO_MESSAGES: DuetMessage[] = [];
 
 export const App: React.FC = () => {
   const {
@@ -160,8 +166,11 @@ export const App: React.FC = () => {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : String(err);
           setLoadError(msg);
-          setAuthError(msg);
-          setAuthState("locked");
+          // Signing in again cannot help when Zeus itself did not answer.
+          if (err instanceof ApiAuthError) {
+            setAuthError(msg);
+            setAuthState("locked");
+          }
         }
       }
     };
@@ -225,6 +234,13 @@ export const App: React.FC = () => {
 
 
     const es = new EventSource("/api/events");
+    // The browser retries a dropped stream, but gives up for good on an error page, as while Zeus restarts.
+    let reopen = 0;
+    es.onerror = () => {
+      if (closed || es.readyState !== EventSource.CLOSED) return;
+      window.clearTimeout(reopen);
+      reopen = window.setTimeout(() => setStreamGeneration((n) => n + 1), 3000);
+    };
 
     es.addEventListener("snapshot", (ev) => {
       try {
@@ -247,6 +263,8 @@ export const App: React.FC = () => {
           if (!prev) return prev;
           const list = prev.messagesByChannel[msg.channelId] ?? [];
           const idx = list.findIndex((m) => m.id === msg.id);
+          // A reaction to a message that has already moved to the history: it must not come back as the newest.
+          if (idx < 0 && list.length && msg.createdAt < list[list.length >> 1].createdAt) return prev;
           const nextList =
             idx >= 0 ? [...list.slice(0, idx), msg, ...list.slice(idx + 1)] : [...list, msg];
           return {
@@ -283,6 +301,15 @@ export const App: React.FC = () => {
       }
     });
 
+    es.addEventListener("call_notice", (ev) => {
+      try {
+        const notice = JSON.parse((ev as MessageEvent).data) as CallNotice;
+        if (!closed && notice?.id && notice.text) emitCallNotice(notice);
+      } catch {
+        // ignore
+      }
+    });
+
     es.addEventListener("voice_sentence", (ev) => {
       try {
         const payload = JSON.parse((ev as MessageEvent).data) as VoiceSentenceEvent;
@@ -296,6 +323,7 @@ export const App: React.FC = () => {
 
     return () => {
       closed = true;
+      window.clearTimeout(reopen);
       es.close();
     };
   }, [authState, pushToast, streamGeneration]);
@@ -306,6 +334,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (authState !== "authenticated") return;
     return reportViewport(api.voiceEvent);
+  }, [authState]);
+
+  useEffect(() => {
+    if (authState !== "authenticated" || !isIOSDevice()) return;
+    return restAudioInBackground(sharedVoicePlayer, api.voiceEvent);
   }, [authState]);
 
   // Global Ctrl+K / Cmd+K and Ctrl+Shift+V / Cmd+Shift+V shortcuts
@@ -377,6 +410,29 @@ export const App: React.FC = () => {
     },
     [setThemePreference, snapshot],
   );
+
+  const handleReact = useCallback(async (messageId: string, emoji: string, on: boolean) => {
+    const { message, note } = await api.react(messageId, emoji, on);
+    // The live stream says the same, but it may be down.
+    setSnapshot((prev) => prev && {
+      ...prev,
+      messagesByChannel: {
+        ...prev.messagesByChannel,
+        [message.channelId]: (prev.messagesByChannel[message.channelId] ?? []).map((m) =>
+          m.id === message.id ? { ...m, reactions: message.reactions, reactionAnswer: message.reactionAnswer } : m),
+      },
+    });
+    return { note, message };
+  }, []);
+
+  /** For actions with no error message of their own. */
+  const orTell = useCallback(async (work: () => Promise<unknown>) => {
+    try {
+      await work();
+    } catch (err) {
+      pushToast({ title: "Zeus could not do that", body: err instanceof Error ? err.message : String(err), tone: "error" });
+    }
+  }, [pushToast]);
 
   const handleResolveCard = useCallback(
     async (
@@ -560,7 +616,7 @@ export const App: React.FC = () => {
               ? "grid grid-cols-[1fr_auto_1fr] *:first:justify-self-start *:last:justify-self-end"
               : "flex justify-between"
           }`}
-          style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
+          style={{ paddingTop: "var(--bar-top)" }}
         >
           {/* Left: Circular Frosted Menu Button with Unread Dot */}
           <button
@@ -734,7 +790,7 @@ export const App: React.FC = () => {
           <div
             className="z-20 mx-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs"
             style={{
-              marginTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)",
+              marginTop: "calc(var(--bar-top) + 4.25rem)",
               background: "var(--warn-soft)",
               borderColor: "var(--warn)",
               color: "var(--warn)",
@@ -779,22 +835,18 @@ export const App: React.FC = () => {
             <FeedView
               snapshot={snapshot}
               channel={activeChannel}
-              messages={snapshot.messagesByChannel[activeChannel.id] ?? []}
+              messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
+              onSnapshot={setSnapshot}
               onSend={async (content, source = "chat", attachments) => {
                 await api.sendChat(activeChannel.id, content, source, attachments);
               }}
               onInterrupt={async () => {
                 await api.interruptCoordinator();
               }}
-              onRunMorningBrief={async () => {
-                await api.runMorningBrief();
-              }}
-              onRunEndOfDayWrapUp={async () => {
-                await api.runEndOfDayWrapUp();
-              }}
-              onRunCheckIn={async () => {
-                await api.runCheckIn();
-              }}
+              onRunMorningBrief={() => orTell(api.runMorningBrief)}
+              onRunEndOfDayWrapUp={() => orTell(api.runEndOfDayWrapUp)}
+              onRunCheckIn={() => orTell(api.runCheckIn)}
+              onReact={handleReact}
               onResolveCard={handleResolveCard}
               onOpenSession={(threadId) => setActiveNav({ kind: "session", threadId })}
               onOpenArtifact={handleOpenArtifact}
@@ -820,56 +872,56 @@ export const App: React.FC = () => {
           {activeNav.kind === "tasks" && (
             <div
               className="h-full"
-              style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)" }}
+              style={{ paddingTop: "calc(var(--bar-top) + 4.25rem)" }}
             >
               <TasksView
                 snapshot={snapshot}
                 onResolveCard={handleResolveCard}
                 onOpenSession={(threadId) => setActiveNav({ kind: "session", threadId })}
                 onOpenArtifact={handleOpenArtifact}
-                onInterruptSession={async (threadId) => {
+                onInterruptSession={(threadId) => orTell(async () => {
                   await api.interruptThread(threadId);
                   await api.syncNow().then(setSnapshot);
-                }}
+                })}
                 onOpenNewSession={() => setNewSessionOpen(true)}
-                onRunMorningBrief={async () => {
+                onRunMorningBrief={() => orTell(async () => {
                   await api.runMorningBrief();
                   setActiveNav({ kind: "channel", channelId: "everything" });
-                }}
-                onRunEndOfDayWrapUp={async () => {
+                })}
+                onRunEndOfDayWrapUp={() => orTell(async () => {
                   await api.runEndOfDayWrapUp();
                   setActiveNav({ kind: "channel", channelId: "everything" });
-                }}
+                })}
                 onAddLoop={async (payload) => {
                   const res = await api.addLoop(payload);
                   setSnapshot(res.snapshot);
                 }}
-                onUpdateLoop={async (id, patch) => {
+                onUpdateLoop={(id, patch) => orTell(async () => {
                   const res = await api.updateLoop(id, patch);
                   setSnapshot(res.snapshot);
-                }}
-                onDeleteLoop={async (id) => {
+                })}
+                onDeleteLoop={(id) => orTell(async () => {
                   const next = await api.deleteLoop(id);
                   setSnapshot(next);
-                }}
+                })}
                 onCreateScheduledTask={async (payload) => {
                   const res = await api.createScheduledTask(payload);
                   setSnapshot(res.snapshot);
                   pushToast({ title: "Scheduled task created in T3 Code", tone: "success" });
                 }}
-                onDeleteScheduledTask={async (id) => {
+                onDeleteScheduledTask={(id) => orTell(async () => {
                   const next = await api.deleteScheduledTask(id);
                   setSnapshot(next);
-                }}
-                onRunScheduledTaskNow={async (id) => {
+                })}
+                onRunScheduledTaskNow={(id) => orTell(async () => {
                   const res = await api.runScheduledTaskNow(id);
                   setSnapshot(res.snapshot);
                   pushToast({ title: "Scheduled task triggered", tone: "info" });
-                }}
-                onSyncNow={async () => {
+                })}
+                onSyncNow={() => orTell(async () => {
                   const next = await api.syncNow();
                   setSnapshot(next);
-                }}
+                })}
               />
             </div>
           )}
@@ -877,7 +929,7 @@ export const App: React.FC = () => {
           {activeNav.kind === "make" && (
             <div
               className="h-full"
-              style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)" }}
+              style={{ paddingTop: "calc(var(--bar-top) + 4.25rem)" }}
             >
               <MakeView
                 artifacts={snapshot.artifacts}
@@ -909,7 +961,7 @@ export const App: React.FC = () => {
           {activeNav.kind === "session" && (
             <div
               className="h-full"
-              style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)" }}
+              style={{ paddingTop: "calc(var(--bar-top) + 4.25rem)" }}
             >
               <SessionView
                 key={activeNav.threadId}
@@ -917,7 +969,7 @@ export const App: React.FC = () => {
                 threadId={activeNav.threadId}
                 onAskDuet={(prompt) => {
                   setActiveNav({ kind: "channel", channelId: "everything" });
-                  void api.sendChat("everything", prompt, "chat");
+                  void orTell(() => api.sendChat("everything", prompt, "chat"));
                 }}
                 onAfterMutation={async () => {
                   const next = await api.syncNow();
@@ -1125,18 +1177,18 @@ export const App: React.FC = () => {
           onOpenNewSession={() => setNewSessionOpen(true)}
           onOpenNewChannel={() => setNewChannelOpen(true)}
           onOpenSettings={(tab) => setSettingsTab(tab ?? "connection")}
-          onRunMorningBrief={async () => {
+          onRunMorningBrief={() => orTell(async () => {
             await api.runMorningBrief();
             setActiveNav({ kind: "channel", channelId: "everything" });
-          }}
-          onRunEndOfDayWrapUp={async () => {
+          })}
+          onRunEndOfDayWrapUp={() => orTell(async () => {
             await api.runEndOfDayWrapUp();
             setActiveNav({ kind: "channel", channelId: "everything" });
-          }}
-          onRunCheckIn={async () => {
+          })}
+          onRunCheckIn={() => orTell(async () => {
             await api.runCheckIn();
             setActiveNav({ kind: "channel", channelId: "everything" });
-          }}
+          })}
           onToggleTheme={cycleThemePreference}
         />
       )}

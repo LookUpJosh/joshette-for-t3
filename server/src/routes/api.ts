@@ -141,6 +141,9 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       });
     };
 
+  const ownChannel = (id: unknown) =>
+    typeof id === "string" && id !== "everything" && duet.store.getState().channels.some((c) => c.id === id) ? { channelId: id } : {};
+
   // Turns run in the background. Report an immediate refusal (busy, disconnected) to the
   // sender, and never let a later one become an unhandled rejection, which ends the process.
   const startTurn = async (turn: Promise<unknown>) => {
@@ -285,8 +288,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   }));
   router.post("/push", (req, res) => {
     try {
-      duet.push.subscribe(req.body);
-      res.json(duet.push.status(req.body.endpoint));
+      const moved = duet.push.subscribe(req.body, req.body);
+      res.json({ ...duet.push.status(req.body.endpoint), moved });
     } catch {
       res.status(400).json({ error: "Could not register this push subscription." });
     }
@@ -333,6 +336,23 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       duet.events.off("event", onEvent);
     });
   });
+
+  router.get(
+    "/usage",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.json(await duet.usage(Number(req.query.dayStart) || undefined));
+    }),
+  );
+
+  router.get(
+    "/channels/:id/older",
+    wrap(async (req, res) => {
+      const before = typeof req.query.before === "string" ? req.query.before.slice(0, 80) : undefined;
+      res.setHeader("Cache-Control", "no-store");
+      res.json(duet.olderMessages(String(req.params.id), before));
+    }),
+  );
 
   // Full snapshot
   router.get("/snapshot", (_req, res) => {
@@ -534,13 +554,13 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         res.json({ accepted: true });
         return;
       }
-      await startTurn(duet.sendChatMessage({
+      const message = {
         clientId: id,
         channelId: typeof channelId === "string" && channelId ? channelId : "everything",
         content: cleanContent,
-        source: source === "voice" ? "voice" : "chat",
         attachments: verifiedAttachments.length > 0 ? verifiedAttachments : undefined,
-      }));
+      };
+      await startTurn(source === "voice" ? duet.sendChatMessage({ ...message, source }) : duet.postChatMessage(message));
       res.json({ accepted: true });
     }),
   );
@@ -588,6 +608,15 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         ruleName: typeof ruleName === "string" ? ruleName.slice(0, 120) : undefined,
       });
       res.json({ card });
+    }),
+  );
+
+  router.post(
+    "/messages/:messageId/reactions",
+    wrap(async (req, res) => {
+      const { emoji, on } = (req.body ?? {}) as { emoji?: unknown; on?: unknown };
+      if (typeof on !== "boolean") throw new Error("Invalid reaction.");
+      res.json(duet.react(String(req.params.messageId), emoji, on));
     }),
   );
 
@@ -740,7 +769,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/memories",
     wrap(async (req, res) => {
-      const { category, content, pinned } = (req.body ?? {}) as {
+      const { category, content, pinned, channelId } = (req.body ?? {}) as {
+        channelId?: unknown;
         category?: string;
         content?: string;
         pinned?: boolean;
@@ -753,6 +783,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         category: safeCategory,
         content: content.trim().slice(0, 2000),
         pinned: Boolean(pinned),
+        ...ownChannel(channelId),
       });
       res.json({ memory, snapshot: duet.getSnapshot() });
     }),
@@ -794,6 +825,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         dueAt: typeof body.dueAt === "string" ? body.dueAt.trim().slice(0, 80) : undefined,
         threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 120) : undefined,
         projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 120) : undefined,
+        ...ownChannel(body.channelId),
         source: "manual",
       });
       res.json({ loop, snapshot: duet.getSnapshot() });

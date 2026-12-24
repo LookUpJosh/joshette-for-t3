@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { requestPlaybackMic } from "../bargeIn";
-import { sharedVoicePlayer } from "../voiceAudio";
+import { emptyAudio, sharedVoicePlayer } from "../voiceAudio";
 import { outputKind } from "../voiceOutput";
 
 const OPTIONS = ["Web Audio", "Native", "Native, speaker selected", "Native, play-and-record session",
@@ -148,8 +148,7 @@ export const SpeakerTest: React.FC<{ disabled: boolean; voiceId: string; onStart
       facts.push("play " + errorName(e));
     } finally {
       cancel.current = null;
-      audio.pause();
-      audio.srcObject = null;
+      emptyAudio(audio);
       try { (node as AudioBufferSourceNode | null)?.stop(); } catch { /* already ended */ }
       node = null;
     }

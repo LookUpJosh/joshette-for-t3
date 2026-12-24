@@ -15,13 +15,15 @@ const n = (v: number) => v.toFixed(2);
 /** Uneven on purpose: how far each point of the outline sits from a true circle, and its loop in seconds. */
 const OUTLINE = [[0.025, 6.1], [-0.02, 7.4], [0.03, 5.3], [-0.03, 6.7], [0.015, 7.9], [0.035, 5.7], [-0.025, 7.1]];
 
-export function blobPath(t: number, breath: number): string {
+/** `pull` draws the blob out sideways, most at the two ends. Below 0 it is squeezed instead. */
+export function blobPath(t: number, breath: number, pull = 0): string {
   const size = 11.6 * (1 + breath * sway(t, 5.9));
   const turn = 0.1 * sway(t, 7.7, 0.2);
   const p = OUTLINE.map(([rest, seconds], i) => {
     const a = turn + (i / OUTLINE.length) * Math.PI * 2;
     const r = size * (1 + rest + 0.028 * sway(t, seconds, i * 0.37));
-    return [24 + Math.cos(a) * r, 24 + Math.sin(a) * r];
+    const x = Math.cos(a);
+    return [24 + x * r * (1 + pull * (0.1 + 0.17 * x * x)), 24 + Math.sin(a) * r * (1 - 0.2 * pull)];
   });
   const at = (i: number) => p[(i + p.length) % p.length];
   // A closed curve through every point. The handle length is the one that makes a circle of seven points round.
@@ -40,18 +42,76 @@ const ZIGZAG = [
   [28, -6.4, 1.15, 5.8], [32, 6.5, 1.35, 6.9], [34.5, 0, 1.25, 0], [43, -0.2, 0.9, 0],
 ];
 
-/** Peaks only rise and fall. They never move sideways, which would make the corners jitter. `open` is 0 in mid-blink. */
-export function zigzagPoints(t: number, peaks: number, open = 1): { x: number; y: number; w: number }[] {
+interface LinePoint { x: number; y: number; w: number }
+
+/**
+ * Peaks only rise and fall. Sideways they move only with `pull`, as anything else would make the corners jitter.
+ * `open` is 0 in mid-blink. `pull` at 1 is the line drawn tight from both ends, below 0 it is bunched up.
+ */
+export function zigzagPoints(t: number, peaks: number, open = 1, pull = 0): LinePoint[] {
   return ZIGZAG.map(([x, h, w, seconds], i) => ({
-    x,
-    y: 24 - h * open * (seconds ? 1 + peaks * sway(t, seconds, i * 0.19) : 1),
-    w: w * (1 + 0.07 * sway(t, 7.3, i * 0.23)),
+    // The two ends have little room before the edge of the box; the zigzag between them opens like a spring.
+    x: 24 + (x - 24) * (1 + pull * (i % (ZIGZAG.length - 1) ? 0.36 : 0.11)),
+    y: 24 - h * open * (1 - 0.55 * pull) * (seconds ? 1 + peaks * sway(t, seconds, i * 0.19) : 1),
+    w: w * (1 - 0.14 * pull) * (1 + 0.07 * sway(t, 7.3, i * 0.23)),
   }));
 }
 
+/** The line's thickness at any spot along it. */
+const thickness = (line: LinePoint[], x: number): number => {
+  const i = Math.max(1, line.findIndex((p) => p.x >= x)), [a, b] = [line[i - 1], line[i]];
+  return a.w + (b.w - a.w) * ((x - a.x) / (b.x - a.x));
+};
+
+/** One heartbeat on a monitor: how far each corner is from the tall spike, and its height. */
+const HEARTBEAT = [[-7.4, 0], [-5.7, 1.7], [-4, 0], [-2.5, 0], [-1.5, -1.9], [0, 11], [1.7, -5.2], [3, 0], [4.6, 0], [6.3, 2.2], [8, 0]];
+/** Two beats, this far apart, run from left to right. */
+const BEAT_GAP = 27;
+const FROM = ZIGZAG[0][0], TO = ZIGZAG[ZIGZAG.length - 1][0];
+const RUN = TO - FROM + 16 + BEAT_GAP;
+/** Where the tall spike of each beat is. `trace` runs from 0 to 1, and at both ends the beats are off the line. */
+export const beatSpots = (trace: number): number[] => [0, 1].map((i) => FROM - 8 + trace * RUN - i * BEAT_GAP);
+
+/** The line as a heart monitor. It is as thick as the zigzag at every spot, so a flat zigzag can turn into it unseen. */
+export function heartPoints(t: number, trace: number): LinePoint[] {
+  const flat = zigzagPoints(t, 0, 0);
+  const beats = beatSpots(trace).flatMap((spot) => HEARTBEAT.map(([dx, h]) => {
+    const x = spot + dx;
+    // A beat grows as it comes in and shrinks as it leaves, so it never pops up at an end.
+    return { x, y: 24 - h * glide(Math.min(x - FROM, TO - x) / 7), w: thickness(flat, x) };
+  }));
+  return [...flat, ...beats.filter((p) => p.x > FROM + 0.01 && p.x < TO - 0.01)].sort((a, b) => a.x - b.x)
+    // The flat line's own points would cut through a beat passing over them.
+    .filter((p) => !flat.includes(p) || p === flat[0] || p === flat[flat.length - 1] ||
+      !beatSpots(trace).some((spot) => p.x > spot + HEARTBEAT[0][0] && p.x < spot + HEARTBEAT[HEARTBEAT.length - 1][0]));
+}
+
+const LIP = 10;
+/**
+ * The line as two lips, the upper one running on to both ends. Shut, they lie on the flat zigzag, so it can turn
+ * into them unseen. `round` draws the corners in, as in "oh".
+ */
+export function mouthLines(t: number, mouth: number, round: number): [LinePoint[], LinePoint[]] {
+  const flat = zigzagPoints(t, 0, 0), half = 10.5 * (1 - 0.34 * round * mouth);
+  const lip = (height: (u: number) => number) => Array.from({ length: LIP + 1 }, (_, i) => {
+    const u = i / LIP, x = 24 - half + 2 * half * u;
+    return { x, y: 24 - mouth * height(u), w: thickness(flat, x) };
+  });
+  // The dip in the middle of the upper lip makes it a mouth, not an eye.
+  const upper = lip((u) => 5 * Math.sin(u * Math.PI) ** 0.8 - 1.7 * hump(u, 0.3, 0.7));
+  return [[flat[0], ...upper, flat[flat.length - 1]], lip((u) => -7.6 * Math.sin(u * Math.PI) ** 0.8)];
+}
+
+/** What the line looks like in this pose: the zigzag, the heart monitor or the mouth. */
+export function markLines(t: number, peaks: number, { open, pull, trace, mouth, round }: Pose = REST): LinePoint[][] {
+  if (mouth > 0) return mouthLines(t, mouth, round);
+  return [trace > 0 && trace < 1 ? heartPoints(t, trace) : zigzagPoints(t, peaks, open, pull)];
+}
+
 /** One rounded, tapering stroke per segment. Together they read as a pen line with round corners. */
-export function zigzagPath(t: number, peaks: number, open = 1): string {
-  const p = zigzagPoints(t, peaks, open);
+export const zigzagPath = (t: number, peaks: number, pose: Pose = REST): string => markLines(t, peaks, pose).map(stroke).join("");
+
+function stroke(p: LinePoint[]): string {
   let d = "";
   for (let i = 1; i < p.length; i++) {
     const [a, b] = [p[i - 1], p[i]];
@@ -72,14 +132,42 @@ export const emblemTransform = (t: number): string =>
 export const emblemShine = (t: number): string => n(0.35 + 0.35 * sway(t, 7));
 
 /** What a small move adds to the resting drawing. */
-export interface Pose { up: number; turn: number; wide: number; tall: number; open: number }
-export const REST: Pose = { up: 0, turn: 0, wide: 1, tall: 1, open: 1 };
+export interface Pose {
+  up: number; turn: number; wide: number; tall: number; open: number;
+  /** Drawn out from both ends (1), at rest (0) or bunched up (below 0). */
+  pull: number;
+  /** How far the heartbeats have run. Between 0 and 1 the line is a heart monitor instead of the zigzag. */
+  trace: number;
+  /** How far the mouth is open, 0 to 1. Above 0 the line is two lips. */
+  mouth: number;
+  /** How far its corners are drawn in, 0 to 1. */
+  round: number;
+}
+export const REST: Pose = { up: 0, turn: 0, wide: 1, tall: 1, open: 1, pull: 0, trace: 0, mouth: 0, round: 0 };
 
 /** Rises and falls gently between `from` and `to`, and is 0 outside. */
 const hump = (p: number, from = 0, to = 1) => p <= from || p >= to ? 0 : Math.sin(((p - from) / (to - from)) * Math.PI) ** 2;
 /** 0 to 1, starting and stopping gently. */
 const glide = (p: number) => { const x = Math.min(1, Math.max(0, p)); return x * x * x * (x * (x * 6 - 15) + 10); };
 const blink = (p: number, from: number, to: number) => 1 - 0.94 * hump(p, from, to);
+
+/** Two short phrases: when each syllable starts and how long it lasts, in seconds, how wide it opens, how round it is. */
+const SYLLABLES = [
+  [0.42, 0.31, 0.8, 0], [0.64, 0.27, 0.5, 0.3], [0.82, 0.4, 1, 0.9],
+  [1.34, 0.28, 0.6, 0], [1.53, 0.32, 0.95, 0.2], [1.77, 0.25, 0.5, 0], [1.93, 0.4, 0.85, 1],
+  [2.5, 0.42, 0.75, 0.1],
+];
+
+/** The mouth `s` seconds into those phrases. */
+function speech(s: number): { mouth: number; round: number } {
+  let mouth = 0, round = 0;
+  for (const [from, long, wide, o] of SYLLABLES) {
+    const h = wide * hump(s, from, from + long);
+    mouth += h;
+    round += h * o;
+  }
+  return { mouth: Math.min(1, mouth), round: mouth ? round / mouth : 0 };
+}
 
 /**
  * Little things the mark does now and then while idle. `p` runs from 0 to 1, `side` is 1 or -1 at random.
@@ -100,6 +188,24 @@ export const EMBLEM_MOVES: Record<string, { seconds: number; often: number; pose
     return { wide: 1 + 0.09 * s, tall: 1 - 0.09 * s };
   } },
   spin: { seconds: 3.8, often: 1, pose: (p, side) => ({ turn: side * 360 * glide(p) }) },
+  // Two hands draw it out slowly, hold it trembling, and let go.
+  pull: { seconds: 3, often: 2, pose: (p) => {
+    const s = p * 3, free = s - 1.75;
+    if (free <= 0) return { pull: glide(s / 1.25) + 0.025 * Math.sin(s * 50) * hump(s, 1.1, 1.75) };
+    return { pull: Math.exp(-2.6 * free) * Math.cos(free * Math.PI * 2 * 2.8) * (1 - glide((free - 0.6) / 0.65)) };
+  } },
+  // The zigzag settles into a flat line, two heartbeats run across it, and the blob beats with them.
+  heartbeat: { seconds: 3.8, often: 2, pose: (p) => {
+    const trace = Math.min(1, Math.max(0, (p - 0.14) / 0.72));
+    const beat = beatSpots(trace).reduce((sum, spot) => sum + hump(spot, 19, 31), 0);
+    return { trace, open: 1 - glide(p / 0.14) + glide((p - 0.86) / 0.14), wide: 1 + 0.06 * beat, tall: 1 + 0.06 * beat };
+  } },
+  // The zigzag settles into a mouth and says something.
+  talk: { seconds: 3.4, often: 2, pose: (p) => {
+    const s = p * 3.4;
+    const { mouth, round } = speech(s);
+    return { mouth, round, open: 1 - glide(s / 0.42) + glide((s - 2.94) / 0.46), tall: 1 + 0.04 * mouth, wide: 1 - 0.02 * mouth };
+  } },
 };
 
 /** Seconds of quiet between two moves. */

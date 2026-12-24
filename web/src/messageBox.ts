@@ -52,7 +52,8 @@ export function useGrowingBox(boxRef: RefObject<HTMLTextAreaElement | null>, val
       if (list && nearBottomRef.current) list.scrollTop = list.scrollHeight;
     });
     observer.observe(box);
-    if (composer !== box) observer.observe(composer);
+    // With its padding: that is what changes when the phone's keyboard closes and the bottom bar returns.
+    if (composer !== box) observer.observe(composer, { box: "border-box" });
     return () => observer.disconnect();
   }, []);
 }

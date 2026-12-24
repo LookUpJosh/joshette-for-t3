@@ -128,7 +128,7 @@ test("mic worklet hands over consecutive blocks only when asked", () => {
 test("native streaming speaks the first sentence before the reply is finished, in order, to the end", async t => {
   const spoken = [], events = [];
   t.mock.method(api, "voiceSpeak", async (text, opts) => { assert.equal(opts.playbackHz, undefined); return new TextEncoder().encode(text).buffer; });
-  const player = new ZeusVoicePlayer();
+  const player = new ZeusVoicePlayer(); player.inCall = true;
   player.onEvent = event => events.push(event);
   player.ctx = { state: "running", sampleRate: RATE, suspend: async () => {}, resume: async () => {} };
   player.ensureContext = () => player.ctx;
@@ -162,7 +162,7 @@ test("native streaming speaks the first sentence before the reply is finished, i
 
 test("blocked native streaming offers the whole reply for tap to play", async t => {
   t.mock.method(api, "voiceSpeak", async () => new ArrayBuffer(4));
-  const player = new ZeusVoicePlayer();
+  const player = new ZeusVoicePlayer(); player.inCall = true;
   player.ctx = { state: "running", sampleRate: RATE, suspend: async () => {}, resume: async () => {} };
   player.ensureContext = () => player.ctx;
   player.native = { paused: true, pause() {}, play: () => Promise.reject(new DOMException("tap", "NotAllowedError")) };
@@ -203,7 +203,7 @@ function streamPlayer(t, play) {
   const context = { state: "running", currentTime: 0, sampleRate: 48000, baseLatency: 0.01, destination: node("direct"),
     createMediaStreamDestination: () => Object.assign(node("stream"), { stream: {} }),
     createGain: () => ({ ...node("gain"), gain: { setValueAtTime() {}, linearRampToValueAtTime() {} } }) };
-  const player = new ZeusVoicePlayer();
+  const player = new ZeusVoicePlayer(); player.inCall = true;
   player.onEvent = (e, d) => events.push(e + " " + d);
   player.ctx = context;
   player.analyser = node("analyser");

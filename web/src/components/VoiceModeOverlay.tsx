@@ -3,6 +3,7 @@ import { SpeakerTest } from "./SpeakerTest";
 import { DEFAULT_PAUSE_MS, PAUSE_CHOICES, onlyShortAnswers, remainingAfterReopen, saidMore, silenceFor, type Phrase } from "../turnPause";
 import { accessoryBypassed, currentOutput, hardwareRate, hintDuplex, isIOSDevice, loadOutputMode, loadVoiceToggle, saveOutputMode, saveVoiceToggle } from "../voiceOutput";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BEFORE_NEWS_MS, isGap, subscribeCallNotice, type CallNotice } from "../callNews";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -21,6 +22,8 @@ import type {
 } from "../../../server/src/types";
 import { api } from "../api";
 import { CHIME_SECONDS, callChime } from "../callChime";
+import { rehearseMic } from "../micRehearsal";
+import { LET_GO_LIMIT_MS, MicRelease } from "../micRelease";
 import { ListenGuard, micPermission, type MicPermission, type MicState } from "../listenGuard";
 import {
   EchoCancelledBargeInMonitor,
@@ -302,9 +305,11 @@ function phraseKind(transcript: string): Phrase {
   return isLikelyIncompleteUtterance(trimmed) ? "unfinished" : "finished";
 }
 
-const VOICE_VERSION = "17.11";
-/** Speech recognition lets go of the mic a moment after it is told to. */
+const VOICE_VERSION = "19.0";
+/** After the phone says the mic is closed, how long its sound needs to follow. */
 const MIC_RELEASE_MS = 250;
+/** The most the first reply waits for the loudspeaker to be settled and its mic to open after that. */
+const SETTLE_LIMIT_MS = 5000;
 const isIOS = isIOSDevice();
 const EARLY_MIC_DELAY_MS = 250;
 /** Time for iOS to leave the call route after the mic closes. */
@@ -394,11 +399,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   phaseRef.current = phase;
   const busyRef = useRef(coordinatorBusy);
   busyRef.current = coordinatorBusy;
+  const settingsOpenRef = useRef(voicePickerOpen);
+  settingsOpenRef.current = voicePickerOpen;
   const openRef = useRef(open);
   openRef.current = open;
   const autoListenRef = useRef(autoListen);
   autoListenRef.current = autoListen;
   sharedVoicePlayer.onEvent = api.voiceEvent;
+  sharedVoicePlayer.inCall = open;
   sharedVoicePlayer.trackEcho = softwareEcho && talkOver;
   // The native player goes to the earpiece while the mic is open, so these replies use the media stream.
   sharedVoicePlayer.streamToSpeaker = isIOS && softwareEcho && talkOver && outputMode === "speaker";
@@ -441,6 +449,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const bargeInEchoPrefixRef = useRef("");
   const bargeInTriggeredRef = useRef(false);
   const postBargeInGraceRef = useRef(false);
+
+  // Finished work waiting for a gap
+  const newsRef = useRef<CallNotice[]>([]);
+  /** The mic has just closed for an update that has not begun. */
+  const tellingRef = useRef(false);
+  const repliedRef = useRef(false);
+  const listeningSinceRef = useRef(0);
+  const lastSoundAtRef = useRef(0);
 
   // Desktop mic level meter & optional Whisper MediaRecorder refs
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -493,6 +509,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const audioCheckedRef = useRef(false);
   /** The first mic of the call has closed and the loudspeaker was settled again. */
   const settledRef = useRef(false);
+  /** That settling, while it runs. The first reply's mic must not open before it is over. */
+  const settlingRef = useRef<Promise<void> | null>(null);
+  const [micRelease] = useState(() => new MicRelease());
+  /** Closes the mic of the rehearsal before the first reply, if it is running. */
+  const stopRehearsalRef = useRef<(() => void) | null>(null);
   /** Leaves a trace of each step of listening, so a silent call can be explained. Never what was said. */
   const micStep = useCallback((step: string) => {
     const session = (navigator as Navigator & { audioSession?: { type: string; state?: string } }).audioSession;
@@ -583,6 +604,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
   const stopSpeechRecognition = useCallback(() => {
     clearTimers();
+    stopRehearsalRef.current?.();
     bargeInEchoPrefixRef.current = "";
     const rec = recognitionRef.current;
     recognitionRef.current = null;
@@ -591,7 +613,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       rec.onspeechstart = null;
       rec.onresult = null;
       rec.onerror = null;
-      rec.onend = null;
+      micRelease.watch(rec);
       try {
         rec.abort();
       } catch {
@@ -602,7 +624,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         }
       }
     }
-  }, [clearTimers]);
+  }, [clearTimers, micRelease]);
 
   const stopAllCapture = useCallback(() => {
     stopBargeInWatch();
@@ -624,6 +646,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const micReadyRef = useRef<(() => void) | null>(null);
   /** The talk-over mic is open and the output is chosen, so speech can start at once. */
   const micLiveRef = useRef(false);
+  /** The talk-over mic got its second try for this reply. */
+  const micRetriedRef = useRef(false);
   /** The car's own mic. Opening it makes iOS play through the car over the hands-free link. */
   const carMicRef = useRef<string | null>(null);
   const micSwitchUntilRef = useRef(0);
@@ -632,6 +656,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   /** When the last word was recognised; 0 for typed or recorded turns. */
   const speechEndedAtRef = useRef(0);
   const waitForMicRoute = useCallback(() => {
+    micRetriedRef.current = false;
     if (!isIOS || !bargeInEnabledRef.current || micLiveRef.current) return undefined;
     micReadyRef.current?.();
     return new Promise<void>(resolve => {
@@ -794,6 +819,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
       try {
         const stream = await requestEchoCancelledMicStream();
+        // The call ended while the mic was opening. Nothing else would close it.
+        if (!openRef.current) {
+          for (const track of stream.getTracks()) track.stop();
+          return;
+        }
         mediaStreamRef.current = stream;
         const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
           ? "audio/webm;codecs=opus"
@@ -895,6 +925,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
       rec.onspeechstart = () => {
         guard.sound();
+        lastSoundAtRef.current = Date.now();
         iosHangRetriesRef.current = 0;
       };
 
@@ -911,6 +942,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           sessionText = stripped.cleanedUserText;
         }
         if (!sessionText || callChime.heardAsWords(sessionText)) return;
+        lastSoundAtRef.current = Date.now();
         callChime.stop();
         guard.heard();
         if (!hadSpeech) micStep("first words");
@@ -949,6 +981,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       };
 
       rec.onend = () => {
+        micRelease.ended(rec);
         guard.clear();
         if (openRef.current) micStep(hadSpeech ? "end" : "end, nothing heard");
         if (!openRef.current || phaseRef.current !== "listening") return;
@@ -1011,7 +1044,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         setAudioLevel(0);
       };
     },
-    [guard, micOpened, micStep, stopAllCapture, submitSpokenText],
+    [guard, micOpened, micRelease, micStep, stopAllCapture, submitSpokenText],
   );
 
   const waitingForT3Ref = useRef(false);
@@ -1319,6 +1352,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           });
           return;
         }
+        // Refused before the first word: try once more while the reply still waits. Never in mid-reply, as opening
+        // a mic then can move the sound to the earpiece.
+        const early = phaseRef.current === "speaking" && !micLiveRef.current && micReadyRef.current !== null;
+        const again = isIOS && early && !micRetriedRef.current && monitor.failure !== "NotAllowedError";
+        api.voiceEvent("talk-over mic", `${micLiveRef.current ? "lost" : "did not open"} ${monitor.failure}`.trim() + (again ? ", trying again" : ""));
+        if (again) {
+          micRetriedRef.current = true;
+          bargeInRetryTimerRef.current = window.setTimeout(() => startWatchRef.current(), MIC_RELEASE_MS);
+          return;
+        }
         micReadyRef.current?.();
         micLiveRef.current = false;
         // Lost while thinking: the reply opens it again.
@@ -1456,29 +1499,55 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   // filter can do that: it ignores the room until Zeus is heard, where the loudness check would not.
   const micWanted = open && talkOver && longTest !== "off" &&
     (phase === "speaking" || (phase === "thinking" && isIOS && earlyMic && softwareEcho && !previewingVoiceId));
+  const micWantedRef = useRef(micWanted);
+  micWantedRef.current = micWanted;
+  const openReplyMic = useCallback(() => {
+    const start = () => { if (micWantedRef.current && !bargeInMonitorRef.current) startWatchRef.current(); };
+    if (settlingRef.current) void settlingRef.current.then(start);
+    else start();
+  }, []);
   useEffect(() => {
     if (!micWanted) return;
     // Speech recognition needs a moment to release the mic first.
-    const timer = window.setTimeout(() => { if (!bargeInMonitorRef.current) startWatchRef.current(); }, phaseRef.current === "thinking" ? EARLY_MIC_DELAY_MS : 0);
+    const timer = window.setTimeout(openReplyMic, phaseRef.current === "thinking" ? EARLY_MIC_DELAY_MS : 0);
     return () => {
       window.clearTimeout(timer);
       stopBargeInWatch();
     };
-  }, [micWanted, stopBargeInWatch, softwareEcho]);
-  // While Zeus thinks about the first turn no mic is open, so the reply need not wait for this.
+  }, [micWanted, openReplyMic, stopBargeInWatch, softwareEcho]);
+  // While Zeus thinks about the first turn no mic is open. Mostly this is over before the reply comes; if not, the
+  // reply waits, as it would be quiet otherwise.
   useEffect(() => {
-    if (!open || phase !== "thinking" || settledRef.current || earlyMic) return;
-    const timer = window.setTimeout(() => {
-      const warm = sharedVoicePlayer.warmSpeaker();
-      if (!warm) return;
-      settledRef.current = true;
-      void warm.then((how) => { if (openRef.current) micStep(`speaker again ${how}`); });
-    }, MIC_RELEASE_MS);
-    return () => window.clearTimeout(timer);
-  }, [open, phase, earlyMic, micStep]);
+    if (!open || phase !== "thinking" || settledRef.current || earlyMic || !sharedVoicePlayer.streamToSpeaker) return;
+    settledRef.current = true;
+    const call = callOpenedAtRef.current, began = performance.now();
+    micSwitchUntilRef.current = Math.max(micSwitchUntilRef.current, began + SETTLE_LIMIT_MS);
+    const settle = async () => {
+      const told = await micRelease.done();
+      const closed = told ? `mic closed after ${Math.round(performance.now() - began)} ms` : `mic silent for ${LET_GO_LIMIT_MS} ms`;
+      await new Promise((resolve) => window.setTimeout(resolve, MIC_RELEASE_MS));
+      if (!openRef.current || callOpenedAtRef.current !== call) return;
+      const waiting = () => openRef.current && callOpenedAtRef.current === call && !recognitionRef.current &&
+        (phaseRef.current === "thinking" || phaseRef.current === "speaking");
+      if (waiting() && isIOS && bargeInEnabledRef.current) {
+        const rehearsal = rehearseMic(sharedVoicePlayer, softwareEcho);
+        stopRehearsalRef.current = rehearsal.cancel;
+        const how = await rehearsal.done;
+        stopRehearsalRef.current = null;
+        micStep(`rehearsal ${how}`);
+        await new Promise((resolve) => window.setTimeout(resolve, MIC_RELEASE_MS));
+      }
+      const warm = waiting() ? sharedVoicePlayer.warmSpeaker(undefined, true) : null;
+      // A tap opened the mic again: the next turn is the first one then.
+      if (!warm) settledRef.current = false;
+      else micStep(`speaker again ${await warm}, ${closed}`);
+    };
+    const settling = settle().catch(() => {}).finally(() => { if (settlingRef.current === settling) settlingRef.current = null; });
+    settlingRef.current = settling;
+  }, [open, phase, earlyMic, micRelease, micStep, softwareEcho]);
   useEffect(() => {
-    if (micWanted && phase === "speaking" && !bargeInMonitorRef.current) startWatchRef.current();
-  }, [micWanted, phase]);
+    if (micWanted && phase === "speaking" && !bargeInMonitorRef.current) openReplyMic();
+  }, [micWanted, openReplyMic, phase]);
 
   useEffect(() => {
     if (!open) return;
@@ -1519,6 +1588,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         messagesRef.current.filter((m) => m.role === "assistant").map((m) => m.id),
       );
       callOpenedAtRef.current = performance.now();
+      repliedRef.current = tellingRef.current = false;
+      newsRef.current = [];
       guard.newCall();
       audioCheckedRef.current = settledRef.current = false;
       micStep(`call opened, voice ${VOICE_VERSION}, ${(navigator as Navigator & { standalone?: boolean }).standalone ? "installed app" : "browser"}`);
@@ -1545,6 +1616,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       stopAllCapture();
+      sharedVoicePlayer.inCall = false;
       sharedVoicePlayer.stop();
     };
   }, [stopAllCapture]);
@@ -1658,6 +1730,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           activeStreamMessageIdRef.current = null;
           waitingForReplyRef.current = false;
           streamStillGeneratingRef.current = false;
+          repliedRef.current ||= heard;
           setAudioLevel(0);
           if (autoListenRef.current) {
             restartTimerRef.current = window.setTimeout(
@@ -1730,6 +1803,45 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       }
     });
   }, [messages, open, speakReply, startListening]);
+
+  // Work that a call started has ended. Say so in a gap, on the same path as any reply: the mic closes, Zeus speaks
+  // with talk-over on, and listening goes on. Mute, tap-to-talk and hanging up keep it quiet; the chat has it anyway.
+  useEffect(() => { listeningSinceRef.current = phase === "listening" ? Date.now() : 0; }, [phase]);
+  const tellRef = useRef<(notice: CallNotice) => void>(() => {});
+  tellRef.current = (notice) => {
+    stopAllCapture();
+    tellingRef.current = true;
+    setPhase("thinking");
+    restartTimerRef.current = window.setTimeout(() => {
+      tellingRef.current = false;
+      if (!openRef.current || phaseRef.current !== "thinking" || submittingRef.current) return;
+      api.voiceEvent("call-news", "said in a gap");
+      speakReply(notice.text, () => {
+        if (!autoListenRef.current) return setPhase("muted");
+        restartTimerRef.current = window.setTimeout(() => {
+          if (openRef.current && phaseRef.current === "speaking") startListening(!isIOS);
+        }, isIOS ? 320 : 240);
+      });
+    }, BEFORE_NEWS_MS);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const known = new Set<string>();
+    const stop = subscribeCallNotice((notice) => {
+      if (known.has(notice.id)) return;
+      known.add(notice.id);
+      newsRef.current.push(notice);
+    });
+    const timer = window.setInterval(() => {
+      if (!newsRef.current.length || !isGap({
+        phase: phaseRef.current, pendingWords: transcriptRef.current, sending: submittingRef.current || waitingForReplyRef.current,
+        replied: repliedRef.current, handsFree: autoListenRef.current && !useWhisperModeRef.current, hidden: document.hidden,
+        settingsOpen: settingsOpenRef.current, listeningSince: listeningSinceRef.current, lastSoundAt: lastSoundAtRef.current,
+      }, Date.now())) return;
+      tellRef.current(newsRef.current.shift()!);
+    }, 400);
+    return () => { stop(); window.clearInterval(timer); };
+  }, [open]);
 
   const stopTalkTest = () => {
     if (!talkTestRef.current) return false;
@@ -1816,6 +1928,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   // Bottom Mic / Mute control handler
   const handleMicToggle = () => {
     sharedVoicePlayer.unlock();
+
+    if (phase === "thinking" && tellingRef.current) {
+      tellingRef.current = false;
+      stopAllCapture();
+      setPhase("muted");
+      return;
+    }
 
     if (phase === "thinking") {
       if (activeStreamMessageIdRef.current) {
@@ -2087,7 +2206,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
       {/* Subtle Voice Picker Popover */}
       {voicePickerOpen && (
-        <div className="fixed inset-0 z-50 px-5" style={{ paddingTop: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.75rem)" }}
+        <div className="fixed inset-0 z-50 px-5" style={{ paddingTop: "calc(var(--bar-top) + 4.75rem)" }}
           onClick={(e) => { if (e.target === e.currentTarget) setVoicePickerOpen(false); }}>
           <div
             role="dialog"

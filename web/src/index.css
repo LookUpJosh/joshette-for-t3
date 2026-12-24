@@ -275,6 +275,31 @@ a:focus-visible,
    strip at the bottom. Add the bar back, but never go past the full screen. */
 :root {
   --screen-height: 100dvh;
+  /* Where the controls at the top of the screen begin: right below the clock, as the user wants. In an app added to the
+     Home Screen before 19.0 the page runs behind the clock and iOS blurs the top, icons included. No page can stop it. */
+  --safe-top: env(safe-area-inset-top);
+  --bar-top: max(0.75rem, env(safe-area-inset-top));
+}
+/* An app added since 19.0: the page itself starts below the clock, so the same spot on the screen is its top edge. */
+:root[data-below-clock] {
+  --bar-top: 0px;
+}
+/*
+ * What makes iOS fill the area behind the clock with the page's colour instead of its blur. WebKit looks for a fixed
+ * box over 10px high and at least 90% wide, 4px below the top edge and above everything else, and reads its declared
+ * background. Clipped to text it paints nothing, so it hides no button. No opacity, filter or transform here.
+ */
+.duet-clock-strip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 11px;
+  z-index: 2147483647;
+  pointer-events: none;
+  background-color: var(--bg-canvas);
+  -webkit-background-clip: text;
+  background-clip: text;
 }
 :root[data-installed] {
   --screen-height: min(100lvh, calc(100dvh + env(safe-area-inset-top)));
@@ -375,10 +400,23 @@ body,
  * ChatFade.tsx sets --holes to leave them out. The clip goes on each layer, not on the parent, because a clipped
  * parent would switch the blur off.
  */
+/*
+ * The text gives way at the top in steps: gone at the very edge, 15% at 37% of the way, 60% at 61%, 90% at 85%. In
+ * the installed iPhone app that ends 100px down the screen. Where the page runs behind the clock, iOS adds the blur by itself.
+ * The page behind the chat is one flat colour, so laying that colour over it looks the same as a mask on the
+ * scrolling box, and costs nothing while scrolling. Elsewhere three blurs of different heights add up towards the
+ * edge. Every layer lies under the controls and is cut out around them. None may have a mask as well: browsers drop it.
+ */
 .duet-top-fade {
-  height: calc(max(0.75rem, env(safe-area-inset-top)) + 3.6rem);
+  height: 54px;
 }
-.duet-top-fade::before,
+:root[data-installed] .duet-top-fade {
+  height: calc(var(--bar-top) + 47px);
+}
+:root[data-installed]:not([data-below-clock]) .duet-top-fade > i {
+  display: none;
+}
+.duet-top-fade > i,
 .duet-top-fade::after,
 .duet-bottom-fade::after {
   content: "";
@@ -386,14 +424,20 @@ body,
   inset: 0;
   clip-path: var(--holes, none);
 }
-.duet-top-fade::before {
-  bottom: 45%;
-  backdrop-filter: blur(5px);
-  -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent);
-  mask-image: linear-gradient(to bottom, #000 40%, transparent);
+.duet-top-fade > i {
+  bottom: 39%;
+  backdrop-filter: blur(0.8px);
+}
+.duet-top-fade > i:nth-child(2) {
+  bottom: 52%;
+  backdrop-filter: blur(1.8px);
+}
+.duet-top-fade > i:nth-child(3) {
+  bottom: 66%;
+  backdrop-filter: blur(4px);
 }
 .duet-top-fade::after {
-  background: linear-gradient(to bottom, var(--bg-canvas) 0%, color-mix(in srgb, var(--bg-canvas) 78%, transparent) 38%, transparent 100%);
+  background: linear-gradient(to bottom, var(--bg-canvas) 0%, color-mix(in srgb, var(--bg-canvas) 85%, transparent) 37%, color-mix(in srgb, var(--bg-canvas) 40%, transparent) 61%, color-mix(in srgb, var(--bg-canvas) 10%, transparent) 85%, transparent 100%);
 }
 
 /* A little shade runs on behind the glass, so its contents do not glare against the dark around it. */
@@ -467,6 +511,149 @@ div.duet-spoken-text::before {
 }
 :root {
   --spoken-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M2 12v.01M7 9v6M12 3v18M17 9v6M22 12v.01'/%3E%3C/svg%3E");
+}
+
+/* Holding a message opens the reactions, so the phone's own text menu stays out of the way.
+   "Select text" in the picker turns it back on for one message. */
+@media (pointer: coarse) {
+  [data-hold]:not([data-selecting]),
+  [data-hold]:not([data-selecting]) :not(input, textarea) {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+[data-hold][data-selecting] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.duet-reactions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: -7px 10px 0;
+}
+.duet-reaction {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 27px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1;
+  box-shadow: 0 0 0 2px var(--bg-canvas);
+}
+.duet-reaction-mine {
+  border-color: var(--accent);
+}
+.duet-reaction-count {
+  font-size: 12px;
+  font-weight: 600;
+}
+/* A finger-sized target around the small badge */
+.duet-reaction::after {
+  content: "";
+  position: absolute;
+  inset: -4px -2px -12px;
+}
+.duet-reaction-new {
+  animation: duet-pop 260ms ease-out;
+}
+@keyframes duet-pop {
+  from { scale: 0.3; opacity: 0; }
+  65% { scale: 1.18; opacity: 1; }
+  to { scale: 1; }
+}
+.duet-reaction-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 4px 6px 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.duet-undo {
+  position: relative;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.duet-undo::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+
+.duet-picker {
+  position: absolute;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  border-radius: 26px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 10px 34px rgba(20, 10, 30, 0.28);
+  animation: duet-picker-in 130ms ease-out;
+}
+@keyframes duet-picker-in {
+  from { scale: 0.92; opacity: 0; }
+}
+.duet-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 999px;
+  font-size: 26px;
+  line-height: 1;
+}
+.duet-pick[data-used] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.duet-pick:active {
+  scale: 0.9;
+}
+.duet-pick-more {
+  color: var(--text-secondary);
+}
+.duet-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 46px);
+  max-height: min(230px, 34vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.duet-pick-tools {
+  display: flex;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.duet-pick-tools button {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  border-radius: 999px;
+  font-size: 14.5px;
+  font-weight: 500;
 }
 
 .duet-chevron {

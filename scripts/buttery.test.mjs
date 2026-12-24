@@ -61,7 +61,7 @@ test("a reply on the earpiece moves to the loudspeaker unless headphones are in"
     t.after(() => d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k]); };
   set("window", { AudioContext: Ctx });
   set("navigator", { userAgent: "iPhone", mediaDevices: { enumerateDevices: async () => devices } });
-  const player = new ZeusVoicePlayer(), events = [];
+  const player = new ZeusVoicePlayer(), events = []; player.inCall = true;
   player.getAudioContext();
   assert.equal(opts.latencyHint, "playback");
   player.onEvent = (e, d) => events.push(e + " " + d);

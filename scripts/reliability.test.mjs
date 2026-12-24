@@ -1,0 +1,215 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DuetStore } from "../server/src/store/db.ts";
+import { DuetService } from "../server/src/duet/service.ts";
+import { T3McpClient, T3McpError } from "../server/src/t3/mcpClient.ts";
+
+const CHIEF = "chief-1";
+const tempDir = t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-rel-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+const until = async (check, ms = 8000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (check()) return; await new Promise(r => setTimeout(r, 20)); }
+  assert.fail("timed out waiting");
+};
+
+/** A T3 whose Chief of Staff answers each message with "Reply N", once told to finish. */
+function zeus(t, { failRead = () => false, sync = async () => {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-rel-"));
+  const store = new DuetStore(dir), service = new DuetService(store);
+  t.after(() => { store.flush(); fs.rmSync(dir, { recursive: true, force: true }); });
+  store.updateSettings({ coordinatorThreadId: CHIEF });
+  const client = new T3McpClient("http://127.0.0.1:1", "test");
+  const runs = [], calls = [];
+  let reads = 0;
+  client.callTool = async (name, args) => {
+    calls.push({ name, args });
+    if (name === "t3_thread_send") {
+      const runId = `run-${runs.length + 1}`;
+      runs.push({ runId, status: "running", at: runs.length * 10 + 1 });
+      return { threadId: args.threadId, runId };
+    }
+    if (name === "t3_thread_interrupt") return { ok: true };
+    if (name === "t3_thread_launch") return { threadId: "launched-1" };
+    if (name === "t3_pending_request") return { requests: [] };
+    if (name !== "t3_thread_read") return {};
+    reads++;
+    const err = runs.length ? failRead(args, runs) : false;
+    if (err) throw err;
+    const items = runs.filter(r => r.status === "completed").map(r => ({ position: r.at, itemId: "i" + r.at, runId: r.runId,
+      type: "assistant_message", role: "assistant", status: "completed", text: "Reply " + r.runId.slice(4) }))
+      .filter(i => i.position > (args.afterPosition ?? -1));
+    return { thread: { threadId: CHIEF, status: runs.at(-1)?.status ?? "idle" }, recentRuns: runs.map(r => ({ ...r })),
+      items, nextPosition: items.at(-1)?.position ?? args.afterPosition ?? 0, hasMore: false };
+  };
+  Object.assign(service, { client, ensureCoordinatorThread: async () => CHIEF, ensureVoiceCoordinatorThread: async () => CHIEF,
+    syncFromT3: sync });
+  const ask = (content = "Hello?", source = "chat") => service.sendChatMessage({ channelId: "everything", content, source });
+  return { store, service, client, runs, calls, ask, count: name => calls.filter(c => c.name === name).length };
+}
+
+test("a reply is kept when only the refresh after it fails", async t => {
+  const z = zeus(t, { sync: async () => { throw Error("fetch failed"); } });
+  const asked = z.ask();
+  await until(() => z.runs.length);
+  z.runs[0].status = "completed";
+  const m = await asked;
+  assert.equal(m.content, "Reply 1");
+  assert.notEqual(m.failed, true);
+});
+
+test("a dropped read does not end a turn T3 is still working on", async t => {
+  for (const source of ["chat", "voice"]) {
+    let drops = 2;
+    const z = zeus(t, { failRead: () => drops-- > 0 && new TypeError("fetch failed") });
+    const asked = z.ask("Hello?", source);
+    await until(() => drops <= 0);
+    z.runs[0].status = "completed";
+    const m = await asked;
+    assert.equal(m.content, "Reply 1", source);
+    assert.notEqual(m.failed, true);
+    assert.equal(z.runs.length, 1, "the message is never sent again");
+  }
+});
+
+test("a dropped read of the finished reply is tried again", async t => {
+  let dropped = false;
+  const z = zeus(t, { failRead: (args) => args.view === "messages" && !dropped && (dropped = true) && new TypeError("fetch failed") });
+  const asked = z.ask();
+  await until(() => z.runs.length);
+  z.runs[0].status = "completed";
+  assert.equal((await asked).content, "Reply 1");
+  assert.ok(dropped);
+});
+
+test("reads that keep failing, or that T3 refuses, still end the turn with the reason", async t => {
+  const real = Date.now;
+  let skew = 0;
+  Date.now = () => real() + skew;
+  t.after(() => { Date.now = real; });
+  const lost = await zeus(t, { failRead: () => { skew += 40_000; return new TypeError("fetch failed"); } }).ask();
+  assert.equal(lost.failed, true);
+  assert.match(lost.content, /fetch failed/);
+  assert.ok(skew < 5 * 60_000);
+  let refusals = 0;
+  const refused = await zeus(t, { failRead: () => { refusals++; return Object.assign(new T3McpError("Thread not found"), { refused: true }); } }).ask();
+  assert.equal(refused.failed, true);
+  assert.equal(refusals, 1);
+});
+
+test("a stopped turn winding down does not unlock the turn after it", async t => {
+  const z = zeus(t);
+  const first = z.ask("One?");
+  await until(() => z.runs.length === 1);
+  await z.service.interruptCoordinator("text");
+  const second = z.ask("Two?");
+  await until(() => z.runs.length === 2);
+  z.runs[0].status = "interrupted";
+  await first;
+  assert.equal(z.service.getSnapshot().coordinator.busy, true);
+  await assert.rejects(z.ask("Three?"), /finishing a turn/);
+  z.runs[1].status = "completed";
+  assert.equal((await second).content, "Reply 2");
+  assert.equal(z.service.getSnapshot().coordinator.busy, false);
+});
+
+test("a reply cut off by a restart says so instead of thinking forever", t => {
+  const dir = tempDir(t), store = new DuetStore(dir);
+  const add = content => store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content, streaming: true,
+    activities: [{ id: "a", label: "Thinking…", status: "running" }] }).id;
+  const empty = add(""), partial = add("I checked the first file.");
+  store.flush();
+  const list = new DuetStore(dir).getState().messagesByChannel.everything;
+  for (const id of [empty, partial]) {
+    const m = list.find(x => x.id === id);
+    assert.equal(m.streaming, false);
+    assert.equal(m.failed, true);
+    assert.match(m.content, /Zeus restarted/);
+    assert.ok(m.activities.every(a => a.status !== "running"));
+  }
+  assert.match(list.find(x => x.id === partial).content, /^I checked the first file\./);
+});
+
+test("work T3 accepted is reported as done when only the refresh fails", async t => {
+  const z = zeus(t, { sync: async () => { throw Error("fetch failed"); } });
+  await z.service.sendToSession("s1", "Carry on");
+  await z.service.launchSession({ title: "New", scratch: true });
+  await z.service.interruptSession("s1");
+  assert.equal(z.count("t3_thread_send"), 1);
+});
+
+test("an approval runs once however many devices tap it", async t => {
+  const z = zeus(t);
+  const card = { id: "c1", kind: "approval", title: "Launch", status: "pending", createdAt: new Date().toISOString(),
+    action: { type: "launch_session", summary: "Launch", payload: { title: "X", scratch: true } } };
+  z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "", cards: [card] });
+  const tap = (decision = "allow_once") => z.service.resolveCard({ cardId: "c1", decision });
+  const taps = await Promise.allSettled([tap(), tap(), tap("deny")]);
+  assert.deepEqual(taps.map(r => r.status), ["fulfilled", "rejected", "rejected"]);
+  await assert.rejects(tap(), /already/);
+  assert.equal(z.count("t3_thread_launch"), 1);
+  assert.equal(z.store.findCard("c1").card.status, "approved");
+});
+
+test("an approval T3 turned down can be tried again", async t => {
+  const z = zeus(t);
+  z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "", cards: [{ id: "c1", kind: "approval",
+    title: "Send", status: "pending", createdAt: "", action: { type: "launch_session", summary: "x", payload: {} } }] });
+  const launch = z.client.launchThread;
+  z.client.launchThread = async () => { throw Error("no"); };
+  await assert.rejects(z.service.resolveCard({ cardId: "c1", decision: "allow_once" }), /no/);
+  z.client.launchThread = launch;
+  await z.service.resolveCard({ cardId: "c1", decision: "allow_once" });
+  assert.equal(z.store.findCard("c1").card.status, "approved");
+});
+
+test("damaged saved data is set aside, never overwritten", t => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, "state.json"), '{"version":1,"messagesByCh');
+  new DuetStore(dir);
+  const kept = fs.readdirSync(dir).filter(f => f.startsWith("state.damaged-"));
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, kept[0]), "utf8"), '{"version":1,"messagesByCh');
+});
+
+test("saved data that cannot be read stops the start instead of being replaced", t => {
+  const dir = tempDir(t), file = path.join(dir, "state.json");
+  new DuetStore(dir);
+  const before = fs.readFileSync(file, "utf8"), read = fs.readFileSync;
+  let failures = Infinity;
+  fs.readFileSync = (p, ...rest) => {
+    if (p === file && failures-- > 0) throw Object.assign(Error("EBUSY: locked"), { code: "EBUSY" });
+    return read(p, ...rest);
+  };
+  t.after(() => { fs.readFileSync = read; });
+  assert.throws(() => new DuetStore(dir), /EBUSY/);
+  failures = 2;
+  assert.ok(new DuetStore(dir), "a short lock is waited out");
+  fs.readFileSync = read;
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
+test("an expired sign-in or a moved T3 reconnects without a restart", async t => {
+  const http = new T3McpError("T3 MCP HTTP 401", 401), gone = new TypeError("fetch failed");
+  for (const [name, err, origin, mode, expected] of [
+    ["expired", http, "http://127.0.0.1:1", "local", 1],
+    ["moved", gone, "http://127.0.0.1:2", "local", 1],
+    ["just down", gone, null, "local", 0],
+    ["same place, passing fault", gone, "http://127.0.0.1:1", "local", 0],
+    ["remote", http, "http://127.0.0.1:1", "remote", 0],
+  ]) {
+    const z = zeus(t, { sync: async () => { throw err; } });
+    z.store.setConnection({ mode, origin: "http://127.0.0.1:1", accessToken: "test" });
+    let connects = 0;
+    Object.assign(z.service, { discoverLocal: async () => origin && { origin, port: 1, pid: 1 },
+      tryAutoConnectLocal: async () => { connects++; return false; } });
+    await z.service.tick();
+    await z.service.tick();
+    assert.equal(connects, expected, name);
+  }
+});

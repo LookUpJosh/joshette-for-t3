@@ -336,12 +336,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     });
     setInput("");
     setFreshSession(false);
-    setPendingAttachments((prev) => {
-      prev.forEach((p) => {
-        if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
-      });
-      return [];
-    });
+    const sent = pendingAttachments;
+    setPendingAttachments([]);
 
     try {
       await api.sendToThread(
@@ -350,14 +346,18 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         freshSession,
         attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
       );
+      sent.forEach((p) => p.previewUrl && URL.revokeObjectURL(p.previewUrl));
       await load(true);
-      await onAfterMutation();
+      // It was sent, whatever happens to this refresh.
+      await onAfterMutation().catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setOptimisticTurn(null);
       setAwaitingReply(false);
-      // Not sent, so give the words back.
-      setInput(prev => prev || trimmed);
+      // Not sent, so give the words and files back, ahead of anything typed since.
+      setInput(prev => [trimmed, prev].filter(Boolean).join("\n"));
+      setPendingAttachments((prev) => [...sent, ...prev]);
+      setFreshSession(freshSession);
     } finally {
       setSending(false);
     }
@@ -377,9 +377,13 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const handleModelChange = async (value: string) => {
     const [instanceId, model] = value.split("::");
     if (!instanceId || !model) return;
-    await api.configureThread(threadId, { instanceId, model });
-    await load(true);
-    await onAfterMutation();
+    try {
+      await api.configureThread(threadId, { instanceId, model });
+      await load(true);
+      await onAfterMutation();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   // Find last user item index so we show a crisp "Seen" receipt directly below it (Claude Duet style)

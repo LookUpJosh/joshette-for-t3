@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, ChevronDown, Copy, CornerDownRight, MessageCircle, Volume2, VolumeX } from "lucide-react";
 import type { DuetMessage, T3Thread } from "../../../server/src/types";
+import { ReactButton } from "./Reactions";
 import { splitSpoken, threadStatusLabel } from "../spokenReply";
 
 interface Props {
@@ -17,10 +18,17 @@ interface Props {
   onCopy: () => void;
   onOpenSession: (threadId: string) => void;
   onSuggest?: (text: string) => void;
+  /** The reaction badges, laid over the bubble's lower corner. */
+  badges: React.ReactNode;
+  /** The words under them. */
+  status: React.ReactNode;
+  selecting: boolean;
+  onReact: (el: HTMLElement) => void;
 }
 
 export const AssistantBubble: React.FC<Props> = ({
   msg, latest, thread, showActions, speaking, copied, onSpeak, onCopy, onOpenSession, onSuggest,
+  badges, status, selecting, onReact,
 }) => {
   const spoken = msg.source === "voice";
   const { lead, detail } = useMemo(
@@ -30,6 +38,8 @@ export const AssistantBubble: React.FC<Props> = ({
   // Text that was on screen while it streamed must not fold away under the reader.
   const [open, setOpen] = useState(() => Boolean(msg.streaming) || (latest && Boolean(msg.detail)));
   const [tapped, setTapped] = useState(false);
+
+  const actions = !msg.streaming && showActions && (latest || tapped || speaking);
 
   const chevron = detail && !msg.streaming ? (
     <button
@@ -59,7 +69,10 @@ export const AssistantBubble: React.FC<Props> = ({
           <span className="shrink-0">· {threadStatusLabel(thread)}</span>
         </button>
       )}
+      <div className="flex w-fit max-w-full flex-col">
       <div
+        data-hold
+        data-selecting={selecting || undefined}
         className={`duet-prose duet-bubble w-fit max-w-full ${spoken ? "duet-spoken" : ""}`}
         style={{ background: "var(--bg-assistant-card)" }}
         onClick={(e) => {
@@ -79,7 +92,11 @@ export const AssistantBubble: React.FC<Props> = ({
           </div>
         )}
       </div>
-      {!msg.streaming && showActions && (latest || tapped || speaking) && (
+      {badges}
+      </div>
+      {status}
+      {!msg.streaming && !actions && <ReactButton shown={tapped} onOpen={onReact} />}
+      {actions && (
         <div className="mt-1 flex items-center gap-1 pl-1.5">
           <button
             type="button"
@@ -101,6 +118,7 @@ export const AssistantBubble: React.FC<Props> = ({
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             <span>{copied ? "Copied" : "Copy"}</span>
           </button>
+          <ReactButton shown onOpen={onReact} />
         </div>
       )}
       {latest && !msg.streaming && onSuggest && Boolean(msg.suggestions?.length) && (

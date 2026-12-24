@@ -330,7 +330,7 @@ export const PluginsSheet: React.FC<Props> = ({
       {/* Top Floating Bar */}
       <div
         className="mx-auto flex w-full max-w-2xl shrink-0 items-center justify-between px-4 pb-3"
-        style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
+        style={{ paddingTop: "var(--bar-top)" }}
       >
         <button
           onClick={onClose}

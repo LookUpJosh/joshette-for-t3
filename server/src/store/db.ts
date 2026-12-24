@@ -1,7 +1,9 @@
+import { LIVE_MESSAGES, MessageHistory } from "./history.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_VOICE_ID, resolveVoiceId } from "../voice.js";
+import { loadReactions, withReaction } from "../duet/reactions.js";
 import type {
   DuetAttachment,
   DuetCard,
@@ -10,6 +12,7 @@ import type {
   DuetLoop,
   DuetMemoryItem,
   DuetMessage,
+  DuetReaction,
   DuetSettings,
   MakeArtifact,
   StandingRule,
@@ -18,6 +21,7 @@ import type {
 
 export interface PersistedDuetState {
   recoveries?: Record<string, import("../duet/recovery.js").Recovery>;
+  usageWarned?: import("../duet/usage.js").UsageWarned;
   watch?: {
     at: string;
     threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
@@ -37,6 +41,28 @@ export interface PersistedDuetState {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+/** Brings saved reactions up to date. An answer cut off by a restart is never sent later, unseen. */
+function loadMessages(channels: Record<string, DuetMessage[]>): Record<string, DuetMessage[]> {
+  for (const list of Object.values(channels)) {
+    for (const msg of Array.isArray(list) ? list : []) {
+      if (msg.streaming) {
+        // Nothing is left waiting for this reply, so it would show as thinking forever.
+        const note = "**Zeus restarted before this reply finished.** The work may have carried on in T3.";
+        Object.assign(msg, { streaming: false, failed: true, content: [msg.content, note].filter(Boolean).join("\n\n"),
+          activities: msg.activities?.map((a) => a.status === "running" ? { ...a, status: "error" as const } : a) });
+      }
+      if (msg.reactions) msg.reactions = loadReactions(msg.reactions, msg.updatedAt ?? msg.createdAt);
+      const answer = msg.reactionAnswer;
+      if (answer?.state === "waiting") {
+        Object.assign(answer, { state: "failed", note: "Zeus restarted first, so no answer was sent." });
+      } else if (answer?.state === "sending") {
+        Object.assign(answer, { state: "unsure", note: "Zeus restarted while sending this. Check whether it arrived." });
+      }
+    }
+  }
+  return channels;
 }
 
 export function uid(prefix: string): string {
@@ -217,6 +243,7 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
 
 export class DuetStore {
   readonly dataDir: string;
+  readonly history: MessageHistory;
   private readonly statePath: string;
   private state: PersistedDuetState;
   private saveTimer: NodeJS.Timeout | null = null;
@@ -225,13 +252,34 @@ export class DuetStore {
     this.dataDir = dataDir || path.resolve(process.cwd(), ".duet-data");
     this.statePath = path.join(this.dataDir, "state.json");
     fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+    this.history = new MessageHistory(this.dataDir);
+    this.keepCopyBeforeHistory();
     this.state = this.load();
   }
 
+  /** Once, before the first message ever moves out of state.json. */
+  private keepCopyBeforeHistory(): void {
+    const copy = path.join(this.dataDir, "state.before-history.json");
+    if (fs.existsSync(this.statePath) && !fs.existsSync(copy)) fs.copyFileSync(this.statePath, copy);
+  }
+
+  /** Waits out a short lock, as from a file sync or a virus scan. */
+  private readState(): string {
+    for (let tries = 5; ; tries--) {
+      try {
+        return fs.readFileSync(this.statePath, "utf8");
+      } catch (err) {
+        if (!tries) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      }
+    }
+  }
+
   private load(): PersistedDuetState {
+    let raw: string | null = null;
     try {
       if (fs.existsSync(this.statePath)) {
-        const raw = fs.readFileSync(this.statePath, "utf8");
+        raw = this.readState();
         const parsed = JSON.parse(raw) as Partial<PersistedDuetState>;
         const defaults = createDefaultState();
         return {
@@ -244,7 +292,7 @@ export class DuetStore {
           },
           groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
           channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
-          messagesByChannel: parsed.messagesByChannel ?? defaults.messagesByChannel,
+          messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel),
           artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
           rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
           memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
@@ -252,7 +300,11 @@ export class DuetStore {
         };
       }
     } catch (err) {
-      console.warn("[ZeusStore] Failed to load state.json, starting fresh:", err);
+      // Saving over a file that is only out of reach would lose every chat and setting in it.
+      if (raw === null) throw err;
+      const kept = path.join(this.dataDir, `state.damaged-${Date.now()}.json`);
+      fs.copyFileSync(this.statePath, kept);
+      console.warn(`[ZeusStore] state.json is damaged. Kept it as ${path.basename(kept)} and started fresh:`, err);
     }
     const fresh = createDefaultState();
     this.writeNow(fresh);
@@ -367,6 +419,9 @@ export class DuetStore {
     if (!ch || ch.isSystem) return false;
     this.state.channels = this.state.channels.filter((c) => c.id !== channelId);
     delete this.state.messagesByChannel[channelId];
+    this.history.remove(channelId);
+    // Its tasks and notes stay, for everyone.
+    for (const item of [...this.state.loops, ...this.state.memories]) if (item.channelId === channelId) delete item.channelId;
     this.scheduleSave();
     return true;
   }
@@ -402,12 +457,7 @@ export class DuetStore {
       this.state.messagesByChannel[full.channelId] = [];
     }
     this.state.messagesByChannel[full.channelId].push(full);
-    // Keep last 250 messages per channel
-    if (this.state.messagesByChannel[full.channelId].length > 250) {
-      const list = this.state.messagesByChannel[full.channelId];
-      this.state.messagesByChannel[full.channelId] = list.filter((m, index) =>
-        index >= list.length - 250 || m.cards?.some(c => c.kind === "t3_question" && c.status === "pending"));
-    }
+    this.moveToHistory(full.channelId);
     const ch = this.state.channels.find((c) => c.id === full.channelId);
     if (ch) {
       ch.updatedAt = full.createdAt;
@@ -415,6 +465,22 @@ export class DuetStore {
     }
     this.scheduleSave();
     return full;
+  }
+
+  /** Only the newest messages stay in state.json. The rest go to the history file, never away. */
+  private moveToHistory(channelId: string): void {
+    const list = this.state.messagesByChannel[channelId], cut = list.length - LIVE_MESSAGES;
+    if (cut <= 0) return;
+    // Anything still changing or waiting for the user has to stay within reach.
+    const stays = (m: DuetMessage, index: number) => index >= cut || m.streaming || m.deliveryStatus === "waiting" || m.cards?.some((c) => c.status === "pending");
+    const old = list.filter((m, i) => !stays(m, i));
+    try {
+      this.history.add(channelId, old);
+    } catch (err) {
+      console.error("[Zeus] Could not write the history, so nothing was moved:", err instanceof Error ? err.message : err);
+      return;
+    }
+    this.state.messagesByChannel[channelId] = list.filter(stays);
   }
 
   updateMessage(
@@ -451,21 +517,24 @@ export class DuetStore {
     return null;
   }
 
-  addMessageReaction(channelId: string, messageId: string, emoji: string): DuetMessage | null {
-    const list = this.state.messagesByChannel[channelId];
-    if (!list) return null;
-    const msg = list.find((m) => m.id === messageId);
-    if (!msg) return null;
-    const clean = emoji.trim();
-    if (!clean) return msg;
-    const current = Array.isArray(msg.reactions) ? [...msg.reactions] : [];
-    if (!current.includes(clean)) {
-      current.push(clean);
-      msg.reactions = current.slice(-6);
-      msg.updatedAt = nowIso();
-      this.scheduleSave();
+  findMessage(messageId: string): { channelId: string; message: DuetMessage } | null {
+    for (const [channelId, messages] of Object.entries(this.state.messagesByChannel)) {
+      const message = messages.find((m) => m.id === messageId);
+      if (message) return { channelId, message };
     }
-    return msg;
+    for (const channelId of Object.keys(this.state.messagesByChannel)) {
+      const message = this.history.all(channelId).find((m) => m.id === messageId);
+      if (message) return { channelId, message };
+    }
+    return null;
+  }
+
+  setReaction(message: DuetMessage, by: DuetReaction["by"], emoji: string, on: boolean): void {
+    const next = withReaction(message.reactions, by, emoji, on, nowIso());
+    message.reactions = next.length ? next : undefined;
+    message.updatedAt = nowIso();
+    if (!this.state.messagesByChannel[message.channelId]?.includes(message)) this.history.add(message.channelId, [message]);
+    this.scheduleSave();
   }
 
   findCard(cardId: string): { channelId: string; message: DuetMessage; card: DuetCard } | null {
@@ -603,7 +672,7 @@ export class DuetStore {
     const cleanTitle = input.title.trim().slice(0, 200);
     // Avoid duplicate open loops with identical normalized titles
     const existing = this.state.loops.find(
-      (l) => l.status !== "done" && l.title.trim().toLowerCase() === cleanTitle.toLowerCase(),
+      (l) => l.status !== "done" && l.channelId === (input.channelId || undefined) && l.title.trim().toLowerCase() === cleanTitle.toLowerCase(),
     );
     if (existing) {
       const updated = this.updateLoop(existing.id, {
@@ -629,6 +698,7 @@ export class DuetStore {
       dueAt: input.dueAt?.trim() || undefined,
       threadId: input.threadId || undefined,
       projectId: input.projectId || undefined,
+      channelId: input.channelId || undefined,
       source: input.source ?? "manual",
       createdAt: now,
       updatedAt: now,
@@ -657,10 +727,12 @@ export class DuetStore {
     return loop;
   }
 
-  findLoopByTitle(query: string): DuetLoop | null {
+  /** Tasks of the channel being talked in come before the same title elsewhere. */
+  findLoopByTitle(query: string, channelId?: string): DuetLoop | null {
     const q = query.trim().toLowerCase();
     if (!q) return null;
-    const open = this.state.loops.filter((l) => l.status !== "done");
+    const open = this.state.loops.filter((l) => l.status !== "done")
+      .sort((a, b) => Number(Boolean(channelId) && b.channelId === channelId) - Number(Boolean(channelId) && a.channelId === channelId));
     return (
       open.find((l) => l.title.toLowerCase() === q) ??
       open.find((l) => l.title.toLowerCase().includes(q) || q.includes(l.title.toLowerCase())) ??

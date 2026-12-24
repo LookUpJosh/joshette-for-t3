@@ -1,8 +1,10 @@
 /**
- * The sound that says a call is ready. It plays once per call, the moment the mic opens, and nothing waits for it.
+ * The sound that says a call is ready. It plays once per call.
  *
- * It goes straight to the output, never through the reply path, so it cannot change the speaker or car routing and
- * the talk-over echo filter never learns from it. That mic is closed while listening anyway.
+ * On the iPhone it plays through the reply loudspeaker just before the mic opens. After it, the first one came from the
+ * earpiece, whichever way it was played (17.4, 17.5). Everywhere else, and when that loudspeaker will not start, it
+ * plays when the mic opens, straight to the output. It joins after the reply analyser, so the talk-over echo filter
+ * never learns from it.
  *
  * The sound itself is the user's own file, `.duet-data/sounds/call-start.mp3`. Without one the short listening tone stays.
  */
@@ -10,6 +12,7 @@ export const CHIME_SECONDS = 0.8;
 /** Speech-loud as recorded, so this leaves it well under Zeus's voice. */
 export const CHIME_LEVEL = 0.4;
 const FADE_FROM = 0.5;
+const WAKE_WITHIN_MS = 400;
 /** The longest a recogniser takes to report what it made of the sound. */
 const HEARD_WITHIN_MS = 2500;
 
@@ -23,6 +26,7 @@ export class CallChime {
   private armed = false;
   private playing: { gain: GainNode; source: AudioBufferSourceNode; ctx: Ctx } | null = null;
   private playedAt = -Infinity;
+  private turn = 0;
 
   constructor(private fetchSound: () => Promise<AudioBuffer | null>, private now = () => performance.now()) {}
 
@@ -40,12 +44,17 @@ export class CallChime {
     return this.armed;
   }
 
-  /** The mic is open. Plays the first time in each call; true when it did. */
-  ready(ctx: Ctx | null): boolean {
+  /** The mic is open, or `out` is a loudspeaker to use before that. Plays once per call; true when it did. */
+  async ready(ctx: Ctx | null, out?: AudioNode): Promise<boolean> {
     if (!this.armed) return false;
     this.armed = false;
-    // Never queue it for later: a chime over the user's first words is worse than none.
-    if (!ctx || !this.sound || ctx.state !== "running") return false;
+    if (!ctx || !this.sound) return false;
+    if (ctx.state !== "running") {
+      // Opening the mic can pause sound for a moment. Any longer and it would play over the user's first words.
+      const turn = this.turn;
+      await Promise.race([ctx.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, WAKE_WITHIN_MS))]);
+      if ((ctx.state as string) !== "running" || this.turn !== turn) return false;
+    }
     try {
       const at = ctx.currentTime;
       const gain = ctx.createGain();
@@ -55,7 +64,7 @@ export class CallChime {
       gain.gain.linearRampToValueAtTime(0, at + CHIME_SECONDS);
       source.buffer = this.sound;
       source.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out ?? ctx.destination);
       const playing = { gain, source, ctx };
       source.onended = () => {
         gain.disconnect();
@@ -79,6 +88,7 @@ export class CallChime {
   /** The user is talking, or the call ended: get out of the way. */
   stop(): void {
     this.armed = false;
+    this.turn++;
     const p = this.playing;
     this.playing = null;
     if (!p) return;

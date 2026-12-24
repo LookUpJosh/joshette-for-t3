@@ -422,6 +422,7 @@ export function pushEnabled() {
 
 type PushStatus = {
   registered: boolean;
+  ref?: string;
   last?: { test: boolean; accepted?: string; displayed?: string; error?: string };
 };
 export type PushSetup = {
@@ -448,8 +449,44 @@ async function pushStep<T>(label: string, work: Promise<T>): Promise<T> {
 
 export function pushStatus(sub: PushSubscription, test = false) {
   return pushStep(test ? "Test alert" : "Checking device", req<PushStatus>(test ? "/api/push/test" : "/api/push/status", {
-    method: "POST", body: JSON.stringify({ endpoint: sub.endpoint }),
+    method: "POST", body: JSON.stringify({ endpoint: sub.endpoint, mine: true }),
   }));
+}
+
+/** Receipts the worker could not send at the time, because the phone was not connected to Zeus. */
+export async function sendLateReceipts(): Promise<void> {
+  if (typeof caches === "undefined" || !(await caches.has("zeus-push-receipts"))) return;
+  const kept = await caches.open("zeus-push-receipts");
+  for (const key of await kept.keys()) {
+    const receipt = await (await kept.match(key))?.json();
+    await req("/api/push/displayed", { method: "POST", body: JSON.stringify({ ...receipt, late: true }) });
+    await kept.delete(key);
+  }
+}
+
+/**
+ * On opening the app: make sure this device can still get alerts, and write down what was found. iOS can drop a
+ * registration without telling the app. Returns false when alerts were on here and could not be brought back.
+ */
+export async function checkPush(): Promise<boolean> {
+  void sendLateReceipts().catch(() => {});
+  if (typeof Notification === "undefined" || !navigator.serviceWorker) return true;
+  let wanted = false;
+  try { wanted = localStorage.getItem(pushFlag) === "yes"; } catch { /* private mode */ }
+  const reg = await navigator.serviceWorker.getRegistration();
+  const had = await reg?.pushManager?.getSubscription();
+  if (!wanted && !had) return true;
+  let result = "ok", ref = "none";
+  try {
+    if (Notification.permission !== "granted") throw Error("permission " + Notification.permission);
+    await configurePush(true);
+    const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+    ref = (sub && (await pushStatus(sub)).ref) || "none";
+  } catch (e) {
+    result = "failed: " + (e instanceof Error ? e.message : String(e));
+  }
+  api.voiceEvent("push-check", `device ${ref} / subscription ${had ? "kept" : "missing"} / permission ${Notification.permission} / switch ${wanted ? "on" : "unset"} / ${result}`);
+  return result === "ok";
 }
 
 export async function preparePush(): Promise<PushSetup> {
@@ -473,7 +510,7 @@ export async function preparePush(): Promise<PushSetup> {
   return { manager, key: bytes, sub, status };
 }
 
-export async function configurePush(enable: boolean, restore = false, prepared?: PushSetup) {
+export async function configurePush(enable: boolean, prepared?: PushSetup) {
   const setup = prepared ?? await preparePush();
   let sub = setup.sub;
   if (!enable) {
@@ -496,7 +533,7 @@ export async function configurePush(enable: boolean, restore = false, prepared?:
     throw Error("Old key removed. Tap the checkbox again to register this device.");
   }
   if (!sub) {
-    if (restore) throw Error("Re-enable session alerts on this device.");
+    // With permission already given, iOS may still allow this without a tap. If not, the caller asks for one.
     // Enter the browser permission flow directly in the checkbox gesture.
     sub = await pushStep("Subscribing", setup.manager.subscribe({
       userVisibleOnly: true, applicationServerKey: setup.key,

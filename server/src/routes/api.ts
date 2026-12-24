@@ -273,10 +273,11 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
 
   router.get("/push/key", (_req, res) => res.json({ key: duet.push.publicKey }));
   router.post("/push/status", (req, res) => {
+    if (req.body?.mine === true) duet.push.seen(req.body?.endpoint);
     res.json(duet.push.status(req.body?.endpoint));
   });
   router.post("/push/displayed", (req, res) => {
-    duet.push.acknowledge(req.body?.id);
+    duet.push.acknowledge(req.body);
     res.json({ ok: true });
   });
   router.post("/push/test", wrap(async (req, res) => {

@@ -859,7 +859,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           pushSetup.status = await pushStatus(pushSetup.sub);
         }
       } else {
-        await configurePush(enable, false, pushSetup);
+        await configurePush(enable, pushSetup);
       }
       setPushSetup({ ...pushSetup });
     } catch (e) {

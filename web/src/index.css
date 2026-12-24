@@ -34,11 +34,10 @@
   --orb-bg: #1e1426;
   --orb-fg: #ffffff;
 
-  --glass-bg: rgba(252, 251, 249, 0.6);
+  --glass-bg: rgba(252, 251, 249, 0.18);
   --glass-border: rgba(255, 255, 255, 0.96);
   --glass-ring: rgba(30, 20, 38, 0.18);
   --glass-shadow: 0 6px 20px rgba(30, 20, 38, 0.07), inset 0 2px 2px rgba(255, 255, 255, 0.95), inset 0 -2px 3px rgba(255, 255, 255, 0.75), inset 3px 0 5px rgba(255, 255, 255, 0.4), inset -3px 0 5px rgba(255, 255, 255, 0.4);
-  --glass-flat: linear-gradient(180deg, #ffffff 0%, #f7f6f3 30%, #fbfaf8 100%);
   --glass-shine: rgba(255, 255, 255, 0.85);
   --lens-edge: rgba(30, 20, 38, 0.42);
   --lens-glow: rgba(142, 74, 212, 0.2);
@@ -124,11 +123,10 @@
     --orb-bg: #f5efe6;
     --orb-fg: #120e17;
 
-    --glass-bg: rgba(32, 25, 42, 0.62);
+    --glass-bg: rgba(60, 48, 78, 0.2);
     --glass-border: rgba(235, 220, 255, 0.12);
     --glass-ring: rgba(235, 220, 255, 0.2);
     --glass-shadow: 0 8px 26px rgba(0, 0, 0, 0.42), inset 0 1.5px 1.5px rgba(235, 220, 255, 0.16), inset 0 -1.5px 2px rgba(235, 220, 255, 0.07);
-    --glass-flat: linear-gradient(180deg, #2a2235 0%, #1e1828 35%, #221b2d 100%);
     --glass-shine: rgba(235, 220, 255, 0.16);
     --lens-edge: rgba(6, 3, 10, 0.75);
     --lens-glow: rgba(190, 140, 250, 0.34);
@@ -210,11 +208,10 @@
   --orb-bg: #f5efe6;
   --orb-fg: #120e17;
 
-  --glass-bg: rgba(32, 25, 42, 0.62);
+  --glass-bg: rgba(60, 48, 78, 0.2);
   --glass-border: rgba(235, 220, 255, 0.12);
   --glass-ring: rgba(235, 220, 255, 0.2);
   --glass-shadow: 0 8px 26px rgba(0, 0, 0, 0.42), inset 0 1.5px 1.5px rgba(235, 220, 255, 0.16), inset 0 -1.5px 2px rgba(235, 220, 255, 0.07);
-    --glass-flat: linear-gradient(180deg, #2a2235 0%, #1e1828 35%, #221b2d 100%);
     --glass-shine: rgba(235, 220, 255, 0.16);
     --lens-edge: rgba(6, 3, 10, 0.75);
     --lens-glow: rgba(190, 140, 250, 0.34);
@@ -317,14 +314,14 @@ body,
 /* Frosted Warm Vanilla Glass Chrome */
 .duet-glass {
   background: var(--glass-bg);
-  backdrop-filter: blur(5px) saturate(170%);
+  backdrop-filter: blur(4px) saturate(190%);
   border: 0.5px solid var(--glass-ring);
   box-shadow: var(--glass-shadow);
 }
 
-/* Glass over plain canvas. Nothing scrolls behind it, so it needs no live blur. */
+/* A button that sits inside a glass pill. The pill already blurs what is behind it. */
 .duet-glass-flat {
-  background: var(--glass-flat);
+  background: var(--glass-bg);
   border: 0.5px solid var(--glass-ring);
   box-shadow: var(--glass-shadow);
 }
@@ -346,7 +343,7 @@ body,
   pointer-events: none;
 }
 .duet-lens::before {
-  background: color-mix(in srgb, var(--glass-bg) 45%, transparent);
+  background: color-mix(in srgb, var(--glass-bg) 60%, transparent);
   backdrop-filter: blur(2.5px) saturate(180%);
 }
 .duet-lens::after {
@@ -360,7 +357,7 @@ body,
 
 /* With the Zeus mark inside, a little more frost keeps it readable. */
 .duet-lens:has(svg)::before {
-  background: color-mix(in srgb, var(--glass-bg) 78%, transparent);
+  background: var(--glass-bg);
   backdrop-filter: blur(6px) saturate(170%);
 }
 
@@ -382,6 +379,20 @@ body,
   backdrop-filter: blur(5px);
   -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent);
   mask-image: linear-gradient(to bottom, #000 40%, transparent);
+}
+
+/* Chat runs to the bottom edge of the screen, behind the message box and the icons. Only a hint of shade. */
+.duet-bottom-fade {
+  background: linear-gradient(to bottom, transparent 0, color-mix(in srgb, var(--bg-canvas) 25%, transparent) 100%);
+}
+/* In a call the moving mark sits on the chat, so the text behind it steps back first. */
+.duet-bottom-fade[data-call] {
+  background: linear-gradient(to bottom, transparent 0, color-mix(in srgb, var(--bg-canvas) 80%, transparent) 60px, color-mix(in srgb, var(--bg-canvas) 80%, transparent) 96px, color-mix(in srgb, var(--bg-canvas) 15%, transparent) 134px, color-mix(in srgb, var(--bg-canvas) 25%, transparent) 100%);
+}
+
+/* Full-strength chat passes behind these icons, so it is blurred more, not tinted more. */
+.duet-nav .duet-glass {
+  backdrop-filter: blur(8px) saturate(190%);
 }
 
 /* Room for the phone navigation; the keyboard takes its place while typing. */
@@ -503,15 +514,11 @@ div.duet-spoken-text::before {
     scroll-behavior: auto !important;
   }
 }
-@media (prefers-reduced-transparency: reduce) {
-  .duet-glass,
-  .duet-lens {
-    background: var(--bg-surface);
-  }
-}
 
 .duet-composer-pill {
-  background: var(--glass-flat);
+  /* The same glass with more frost, so what is typed stays readable over the chat behind it. */
+  background: color-mix(in srgb, var(--bg-surface) 30%, transparent);
+  backdrop-filter: blur(8px) saturate(180%);
   border: 0.5px solid var(--glass-ring);
   box-shadow: var(--glass-shadow);
   transition: border-color 160ms ease, box-shadow 160ms ease;
@@ -811,3 +818,11 @@ div.duet-spoken-text::before {
   animation: duet-thinking-pulse 1.8s ease-in-out infinite;
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  .duet-glass,
+  .duet-glass-flat,
+  .duet-lens,
+  .duet-composer-pill {
+    background: var(--bg-surface);
+  }
+}

@@ -852,6 +852,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               <div
                 onClick={(e) => e.stopPropagation()}
                 className="duet-glass absolute bottom-full left-0 z-40 mb-2 w-56 rounded-2xl p-1.5 shadow-xl"
+                style={{ background: "var(--bg-surface)" }}
               >
                 <button
                   type="button"

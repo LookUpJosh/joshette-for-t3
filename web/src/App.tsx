@@ -1,5 +1,5 @@
 import { DuetCardView } from "./components/DuetCardView";
-import { configurePush, pushEnabled } from "./api";
+import { checkPush, configurePush, pushEnabled } from "./api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
@@ -178,10 +178,11 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (authState === "authenticated" && pushEnabled()) {
-      void configurePush(true, true).catch(() => console.warn("Push registration failed"));
-    }
-  }, [authState]);
+    if (authState !== "authenticated") return;
+    checkPush().then((ok) => {
+      if (!ok) pushToast({ title: "Alerts are off on this device", body: "Open Settings, then alerts, to turn them back on.", tone: "error" });
+    }, () => console.warn("Push check failed"));
+  }, [authState, pushToast]);
 
   // Mobile browsers can resume with an apparently open but frozen SSE connection.
   const [streamGeneration, setStreamGeneration] = useState(0);

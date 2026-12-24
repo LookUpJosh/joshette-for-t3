@@ -4,7 +4,7 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## What is live
 
-**Voice 17.0** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). Close and reopen the app to load a new build.
+**Voice 17.10** runs on the user's PC at `127.0.0.1:4310` and reaches the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). To update on the phone, fully close and reopen the app. Do not delete and re-add it to the Home Screen: that most likely drops its alert registration.
 
 **Git:** `main` matches GitHub up to `d9da1cc`. The items under "New in 16.8 to 17.0" came after that; run `git status` and `git log origin/main..` to see whether they are committed or pushed. The repo is public. Committing and pushing each need the user's approval, and a push needs the user's GitHub sign-in: set `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` so it cannot hang.
 
@@ -25,6 +25,7 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 **3. Always-moving top icon** (`web/src/emblemMotion.ts`, `DuetEmblem.tsx`, `.duet-lens` in `index.css`, `emblem-motion.test.mjs`)
 
 - Uneven purple blob, resistor zigzag, still glass button at 56 px (menu button is 48). About 30 drawings a second. It stops under Reduce Motion, in the background and off screen. `thinking` and `active` run faster and wider than idle. Tune it in `EMBLEM_MOOD`.
+- Since 17.9, every 5 to 13 seconds while idle it also does one small move at random: blink, double blink, wobble, tilt, bounce, stretch or a slow spin. They use the same drawing loop, so the same pauses apply. Tune them in `EMBLEM_MOVES` and `MOVE_GAP`.
 - In `index.css`, write only `backdrop-filter`. Adding the `-webkit-` line by hand makes the build drop the standard one, which removed the blur on desktop browsers.
 
 **4. Call-start chime** (`web/src/callChime.ts`, `/api/voice/start-sound`, `call-chime.test.mjs`)
@@ -32,6 +33,35 @@ Updated 2026-12-23. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Plays once per call, when the mic opens. Trimmed to 0.8 s and lowered to 40% of the recording in code; the file itself is unchanged. It bypasses the reply path, so talk-over and speaker routing are not involved. It stops when the user speaks, and nothing waits for it.
 - **The sound file is not in git.** It is the user's choice, in `.duet-data/sounds/call-start.mp3`. Its name suggests Pixabay, whose license bars passing files on by themselves, so do not commit it unless the user confirms the rights. Without the file, the old short tone plays.
 - Each chime writes a `start-chime` line to the voice log: how long the mic took to open, and the kind of output.
+
+## Phone alerts (17.10, a real question alert was confirmed by the user and by its receipt)
+
+- **Likely cause of the missed alerts:** the app had been deleted and re-added to get updates. Old registrations stayed behind, and Apple kept accepting alerts for them. `accepted` therefore never proves delivery; only `displayed` does.
+- On 2026-12-24 two old registrations without a single receipt were removed with the user's approval. One remains, and its test alert was confirmed by the user. The push key was not changed.
+- `push.ts` keeps the last 20 alerts per device (kind and times: queued, accepted, received, displayed), never their text. The phone's worker keeps a receipt it could not send, and the app sends it when next opened.
+- On opening, the app checks its registration, renews it if it can, writes a `push-check` line to the voice log, and warns if alerts are off on that device.
+
+## Clearer glass (17.8, not yet confirmed by the user)
+
+- All glass buttons are more see-through (`--glass-bg` and `.duet-glass` in `index.css`). The bottom bar, call button and call controls now use the same `.duet-glass` as the top. The message box has slightly more frost so typing stays readable.
+- Chat runs to the bottom edge of the screen, behind the message box and the icons. `.duet-bottom-fade` adds only a hint of shade there, and more around the moving mark in a call. The list's bottom padding keeps the last reply above the box. The session view is laid out differently: its messages still stop above its message box. Reduce Transparency still gives solid buttons.
+
+## First sound on the loudspeaker (17.6, not yet confirmed by the user), and interruptions (17.5, confirmed)
+
+- **Quiet first sound.** The first chime, and sometimes the first reply, came from the earpiece. In the `talk-over` log line, an `echo` near -30 dB is the earpiece and near 0 dB the loudspeaker; the `system speaker` text is wrong in that case. Best explanation, from the speaker test and call logs: the first mic a page opens moves iOS to the earpiece until something has played after that mic closed. 17.5 only played something before the first mic, and one of its calls still had a quiet first reply (-35 dB).
+- **17.6:** `warmSpeaker()` in `voiceAudio.ts` runs twice per call, always with the mic closed. First with the chime itself, before the mic opens (`speaker ready`), then with an inaudible moment while Zeus thinks about the first turn (`speaker again ready`). The mic therefore opens about 0.6 s later at the start of a call, after the chime instead of before it; the call mark brightens when it is open. Only the phone can prove the route.
+- **Interruptions.** 17.4 rejected a mic that opened within 150 ms on every turn, which cost up to 2.5 s after an interruption. That check now ends once the mic has opened in the call, and later restarts show no text. The audio self-check runs once per call.
+
+## Call start on the iPhone (17.4, calls confirmed by the user)
+
+Calls in the installed app were sometimes silent on 2026-12-24. The voice log shows a pattern: all four calls where the mic claimed to open at once (0.0 s) heard nothing; calls that worked took 0.4 s or more. One silent call opened normally (1.3 s) and one never logged an open, so there may be more than one cause.
+
+- `web/src/listenGuard.ts` watches every mic start (`listen-guard.test.mjs`): opened too fast, never opened, open without words for 7 s on a new call, cut off by an error. It restarts the mic by itself, then says what is wrong. The time limits are at the top of the file.
+- `checkAlive` in `voiceAudio.ts` tests that the audio clock moves each time the mic opens, and wakes or replaces dead audio. `unlock` now also wakes the iOS "interrupted" state.
+- Leaving the app releases the mic; coming back restarts it. A call opened before T3 is connected starts once it is.
+- The call mark is dim until the mic is really open. On the iPhone the chime now comes before that (17.6).
+- Each step writes a `mic` line to the voice log, with version and app or browser, never what was said. Read those first if a call is silent. A `start-chime` line without `mic` lines means the phone still runs 17.0.
+- The installed app keeps running an old version until it is fully closed.
 
 ## Shipped earlier
 
@@ -67,7 +97,7 @@ The old code used the short number, which put the nav pill's bottom at 736, exac
 - The end of replies staying visible: short and long, with reply buttons, after reopening, in a call, and in a session.
 - The moving icon: looks right, runs smoothly, no noticeable battery cost.
 - The call-start chime: heard on the loudspeaker (not the earpiece), on headphones and in the car; quiet enough; never picked up as speech; first words not lost.
-- An alert arriving when a session waits. Filling in a real secret card has not been tried from start to finish either; cancelling and timing out have.
+- Filling in a real secret card has not been tried from start to finish; cancelling and timing out have.
 - The gap staying away after launch, app switching, typing and rotation.
 - Voice icons hiding while typing. (The user has confirmed that text wraps.)
 - Adding a picture during a call.
@@ -80,7 +110,7 @@ Confirmed by the user: talk-over works on the loudspeaker.
 
 - **Bluetooth car speaker: parked by the user.** Code exists and passed simulation, but was never proven in the car. Do not work on it unless asked.
 - **Model questions: working, no partial code.** Questions from T3 sessions show as answerable cards in chat, tasks and the session view (`QuestionForm.tsx`, covered by `questions.test.mjs`).
-- **Phone alerts: working code, no partial code.** Web Push for finished, failed and waiting sessions (`server/src/duet/push.ts`, `web/public/push-worker.js`, covered by `session-updates.test.mjs`). Two devices are registered and Apple's push service accepted the latest alert for both, but the last alert has no receipt from the phone, so whether it was shown is unconfirmed. If alerts arrive twice, one registration may be an old install. Keep the existing push key; the user chose not to replace it.
+- **Phone alerts:** see "Phone alerts" above. Keep the existing push key; the user chose not to replace it.
 - **Voice step 2, not started:** check-ins while long work runs, staying available during lookups, and announcing finished work only in gaps. Ask before starting.
 - **Open question:** should the SAML account be excluded from automatic account switching?
 
@@ -94,7 +124,7 @@ Confirmed by the user: talk-over works on the loudspeaker.
 
 ```
 npm run typecheck
-npx tsx --test scripts/*.test.mjs      # 97 tests
+npx tsx --test scripts/*.test.mjs      # 119 tests
 npm run build                           # writes dist/web and dist/server
 npm run status -- --json                # expect healthOk and t3Connected true
 ```

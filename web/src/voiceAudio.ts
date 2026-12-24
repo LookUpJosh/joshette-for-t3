@@ -184,6 +184,10 @@ export function mp3Rate(data: ArrayBuffer): number | null {
   return null;
 }
 
+/** How long the loudspeaker plays while the mic is closed, and the most a call may wait for it to start. */
+export const WARM_MS = 250;
+export const WARM_LIMIT_MS = 700;
+
 export class ZeusVoicePlayer {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
@@ -237,6 +241,63 @@ export class ZeusVoicePlayer {
       this.speakerOut = { ctx, node, audio };
     }
     return this.speakerOut!;
+  }
+
+  private warming: Promise<string> | null = null;
+
+  /**
+   * Settle the iPhone on the loudspeaker. Call it only while the mic is closed.
+   *
+   * The first mic a page opens moves iOS to the earpiece, and it stays there until something has played after that
+   * mic closed. So this runs twice in a call: before the mic opens, with the chime as `sound`, and again while Zeus
+   * thinks about the first turn, so the first reply is loud too.
+   *
+   * Plays through the reply element: `sound`, which returns how many ms it needs, or else an inaudible moment.
+   * Null when there is nothing to do. Never rejects, and gives up after WARM_LIMIT_MS if the element will not start.
+   */
+  warmSpeaker(sound?: (out: AudioNode, ctx: AudioContext) => Promise<number>): Promise<string> | null {
+    if (!this.streamToSpeaker || this.speaking) return null;
+    return this.warming ??= this.playWarmup(sound).finally(() => { this.warming = null; });
+  }
+
+  private async playWarmup(sound?: (out: AudioNode, ctx: AudioContext) => Promise<number>): Promise<string> {
+    const began = performance.now();
+    const left = () => Math.max(0, WARM_LIMIT_MS - (performance.now() - began));
+    const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    const before = session?.type;
+    let tone: OscillatorNode | null = null, level: GainNode | null = null, audio: HTMLAudioElement | null = null;
+    let result = "timed out";
+    try {
+      const ctx = this.ensureContext();
+      if (!ctx) return "no audio";
+      try { if (session) session.type = "playback"; } catch { /* only a hint */ }
+      const out = this.speakerElement(ctx);
+      audio = out.audio;
+      tone = ctx.createOscillator();
+      level = ctx.createGain();
+      tone.frequency.value = 60;
+      level.gain.value = 0.0004;
+      tone.connect(level).connect(out.node);
+      tone.start();
+      const playing = Promise.all([audio.play(), ctx.state === "running" ? null : ctx.resume()]).then(() => "", (e) =>
+        "refused " + (e instanceof Error ? e.name : ""));
+      const failed = await Promise.race([playing, pause(left()).then(() => "timed out")]);
+      if (failed) result = failed;
+      else {
+        await pause(Math.max(WARM_MS, (await sound?.(out.node, ctx)) ?? 0));
+        result = "ready";
+      }
+    } catch (e) {
+      result = "failed " + (e instanceof Error ? e.name : "");
+    } finally {
+      try { tone?.stop(); } catch { /* never started */ }
+      tone?.disconnect();
+      level?.disconnect();
+      if (!this.speaking) audio?.pause();
+      try { if (session && before && session.type === "playback") session.type = before; } catch { /* only a hint */ }
+    }
+    return `${result} in ${Math.round(performance.now() - began)} ms`;
   }
 
   /** Loudspeaker and earpiece echo differ by some 25 dB: never carry one over to the other. */
@@ -519,6 +580,52 @@ export class ZeusVoicePlayer {
     return this.ensureContext();
   }
 
+  private audioDead = false;
+
+  /** A new context, for when the old one stays silent whatever it is told. */
+  private rebuildAudio(): void {
+    this.audioDead = false;
+    const old = this.ctx;
+    this.speakerOn = false;
+    this.speakerOut?.audio.pause();
+    this.speakerOut = null;
+    this.ctx = null;
+    this.analyser = null;
+    this.bus = null;
+    this.sources.clear();
+    this.resetEcho();
+    if (old && old.state !== "closed") void old.close().catch(() => {});
+  }
+
+  /**
+   * Check that sound can come out: the context runs and its clock moves. Wakes it, or replaces it, when not.
+   * Says what it had to do, or "" when all was well. Leaves a reply that is playing alone.
+   */
+  async checkAlive(): Promise<string> {
+    const ctx = this.ctx;
+    if (!ctx || this.speaking) return "";
+    const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const moves = async () => {
+      const from = ctx.currentTime;
+      await pause(350);
+      return ctx.state === "running" && ctx.currentTime > from;
+    };
+    if (await moves()) return "";
+    const was = ctx.state;
+    await Promise.race([ctx.resume().catch(() => {}), pause(500)]);
+    if (await moves()) return `woken from ${was}`;
+    if (this.ctx !== ctx || this.speaking) return "";
+    this.rebuildAudio();
+    const fresh = this.ensureContext();
+    if (fresh && fresh.state !== "running") await Promise.race([fresh.resume().catch(() => {}), pause(500)]);
+    // Without a tap iOS may refuse. The next tap then starts from a clean one again.
+    this.audioDead = fresh?.state !== "running";
+    return `rebuilt from ${was}, now ${fresh?.state ?? "none"}`;
+  }
+
+  /** For the voice log. Looks without creating anything. */
+  contextState(): string { return this.ctx?.state ?? "none"; }
+
   /**
    * Resume the AudioContext if iOS WebKit briefly suspended it during an audio-session transition.
    */
@@ -551,17 +658,19 @@ export class ZeusVoicePlayer {
    */
   unlock(): void {
     if (nativePreferred()) this.primeNative();
+    if (this.audioDead && !this.speaking) this.rebuildAudio();
     const ctx = this.ensureContext();
     if (!ctx) return;
     if (this.streamToSpeaker && this.speakerOut?.ctx !== ctx) {
       // Later replies start without a tap, so allow this element during one.
       try {
         const { audio } = this.speakerElement(ctx);
-        void audio.play().then(() => { if (!this.speaking) audio.pause(); }).catch(() => {});
+        void audio.play().then(() => { if (!this.speaking && !this.warming) audio.pause(); }).catch(() => {});
       } catch { this.speakerOut = null; }
     }
     try {
-      if (ctx.state === "suspended") {
+      // iOS also has "interrupted", after a lock, a phone call or another app.
+      if (ctx.state !== "running") {
         void ctx.resume().catch(() => {});
       }
       // Play a 1-sample silent buffer synchronously to unlock iOS WebKit audio hardware

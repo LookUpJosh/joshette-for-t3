@@ -20,53 +20,71 @@ async function chime(sound = {}) {
 test("the chime plays once per call, when the mic opens, quiet and short", async () => {
   const { c } = await chime();
   const ctx = audio();
-  assert.equal(c.ready(ctx), false, "no call, no chime");
+  assert.equal(await c.ready(ctx), false, "no call, no chime");
   assert.equal(c.arm(), true);
   assert.deepEqual(ctx.log.started, [], "opening alone is silent");
-  assert.equal(c.ready(ctx), true);
-  assert.equal(c.ready(ctx), false, "the mic reopens every turn, the chime does not");
+  assert.equal(await c.ready(ctx), true);
+  assert.equal(await c.ready(ctx), false, "the mic reopens every turn, the chime does not");
   assert.deepEqual(ctx.log.started, [5]);
   assert.deepEqual(ctx.log.stopped, [5 + CHIME_SECONDS]);
   assert.equal(Math.max(...ctx.log.ramps.map(([v]) => v)), CHIME_LEVEL);
   assert.deepEqual(ctx.log.ramps.at(-1), [0, 5 + CHIME_SECONDS], "fades instead of being cut");
-  assert.equal(ctx.log.out, "out", "straight to the output, not through the reply path");
+  assert.equal(ctx.log.out, "out", "without a loudspeaker to borrow, straight to the output");
   c.arm();
-  assert.equal(c.ready(ctx), true, "the next call gets its own");
+  assert.equal(await c.ready(ctx), true, "the next call gets its own");
 });
 
 test("no file, no network or sleeping audio never holds up a call", async () => {
   const none = await chime(null);
   assert.equal(none.c.arm(), false, "the caller keeps its own tone");
-  assert.equal(none.c.ready(audio()), false);
+  assert.equal(await none.c.ready(audio()), false);
   const failed = new CallChime(async () => { throw new Error("offline"); });
   await failed.load();
   assert.equal(failed.arm(), false);
   const { c } = await chime();
   c.arm();
-  assert.equal(c.ready(audio("suspended")), false);
-  assert.equal(c.ready(audio()), false, "never late, over the user's words");
+  assert.equal(await c.ready(audio("suspended")), false);
+  assert.equal(await c.ready(audio()), false, "never late, over the user's words");
+  const waking = audio("interrupted");
+  waking.resume = async () => { waking.state = "running"; };
+  c.arm();
+  assert.equal(await c.ready(waking), true, "opening the mic can pause sound for a moment");
+  const slow = audio("interrupted");
+  slow.resume = async () => { c.stop(); slow.state = "running"; };
+  c.arm();
+  assert.equal(await c.ready(slow), false, "the user spoke while it was waking");
 });
 
 test("it gets out of the way when the user talks or the call ends", async () => {
   const { c } = await chime();
   const ctx = audio();
   c.arm();
-  c.ready(ctx);
+  await c.ready(ctx);
   c.stop();
   assert.equal(ctx.log.targets[0][0], 0);
   assert.ok(ctx.log.stopped.at(-1) < 5.2);
   c.arm();
   c.stop();
-  assert.equal(c.ready(ctx), false, "a call that closed before the mic opened stays silent");
+  assert.equal(await c.ready(ctx), false, "a call that closed before the mic opened stays silent");
 });
 
 test("the chime is not taken for speech, and real words always are", async () => {
   const { c, clock } = await chime();
   assert.equal(c.heardAsWords("ding"), false, "nothing played");
   c.arm();
-  c.ready(audio());
+  await c.ready(audio());
   for (const heard of ["Ding", "ding dong", "[Music]", "Bong.", "♪"]) assert.equal(c.heardAsWords(heard), true, heard);
   for (const said of ["ping the server", "ding what's running", "hey", "no", "stop the music app"]) assert.equal(c.heardAsWords(said), false, said);
   clock.ms += 3000;
   assert.equal(c.heardAsWords("bell"), false, "later on it is the user");
+});
+
+test("on the iPhone the chime plays on the reply loudspeaker, and not again when the mic opens", async () => {
+  const { c } = await chime();
+  const ctx = audio();
+  c.arm();
+  assert.equal(await c.ready(ctx, "loud"), true);
+  assert.equal(ctx.log.out, "loud");
+  assert.equal(await c.ready(ctx), false);
+  assert.equal(ctx.log.started.length, 1);
 });

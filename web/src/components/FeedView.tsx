@@ -704,11 +704,11 @@ export const FeedView: React.FC<Props> = ({
       {/* Floating Bottom Pill Composer (sleek, hugs mobile keyboard cleanly) */}
       <div
         ref={composerRef}
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6"
+        data-call={inCall || undefined}
+        className="duet-bottom-fade pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6"
         style={{
           paddingTop: inCall ? 0 : 26,
           paddingBottom: "calc(var(--nav-bottom) + var(--nav-space))",
-          background: `linear-gradient(to bottom, transparent 0, var(--bg-canvas) ${inCall ? 64 : 26}px)`,
         }}
       >
         <JumpToLatest visible={away} onJump={follow} padTop={16} solid="66%" maxWidth="max-w-2xl" cloud={false} />
@@ -989,7 +989,7 @@ export const FeedView: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => void onInterrupt()}
-              className="duet-glass-flat flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
+              className="duet-glass flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
               style={{ color: "var(--text-primary)" }}
               title="Stop coordinator turn"
               aria-label="Stop"
@@ -1012,7 +1012,7 @@ export const FeedView: React.FC<Props> = ({
                 sharedVoicePlayer.unlock();
                 onOpenVoiceMode();
               }}
-              className="duet-glass-flat flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
+              className="duet-glass flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
               style={{ color: "var(--text-primary)" }}
               title="Talk to Zeus (live voice mode)"
               aria-label="Talk to Zeus"

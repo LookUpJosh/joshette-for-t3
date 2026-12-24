@@ -533,6 +533,7 @@ export class DuetService {
       title: full.wait === "secret" ? "T3 needs a secret" : full.wait === "approval" ? "T3 needs your approval" : "T3 question",
       body: full.wait === "reply" ? "Open Zeus to answer a question." : "Open Zeus to see which session is waiting.",
       id: full.id, questionId: full.id, threadId: "", failed: false,
+      kind: full.wait === "secret" || full.wait === "approval" ? full.wait : "question" as const,
     };
     this.push.enqueue(notice);
     this.emit({ type: "toast", payload: { ...notice, session: true, tone: "warning" } });

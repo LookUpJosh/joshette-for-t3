@@ -122,19 +122,123 @@ test("closed app, signed encrypted request, retry, preferences and expired endpo
   assert.equal(store.getState().push.devices.length, 0);
 });
 
-test("worker displays tagged notification and opens matching session", async () => {
-  const handlers = {};
-  let notice, url, receipt, pending;
+/** The real worker, with a phone's storage and a connection that can be cut. */
+function worker({ online = true, show = async () => {} } = {}) {
+  const handlers = {}, kept = new Map(), sent = [], shown = [], opened = [];
+  const phone = { online, kept, sent, shown, opened };
+  const cache = { put: async (k, r) => kept.set(k, await r.text()), delete: async k => kept.delete(k),
+    keys: async () => [...kept.keys()], match: async k => new Response(kept.get(k)) };
+  phone.caches = { open: async () => cache, has: async () => kept.size > 0 };
   const self = { addEventListener: (name, fn) => handlers[name] = fn,
-    location: { origin: "https://zeus.test" }, clients: { openWindow: href => url = href },
-    registration: { showNotification: async (_, options) => notice = options } };
-  vm.runInNewContext(fs.readFileSync("web/public/push-worker.js", "utf8"), { self, URL, fetch: async (path, opts) => { receipt = [path, JSON.parse(opts.body).id]; } });
-  handlers.push({ data: { json: () => ({ threadId: "a&b", id: "once" }) }, waitUntil(p) { pending = p; } });
-  await pending;
-  assert.deepEqual(receipt, ["/api/push/displayed", "once"]);
-  assert.equal(notice.tag, "once");
-  handlers.notificationclick({ notification: { ...notice, close() {} }, waitUntil() {} });
-  assert.equal(url, "https://zeus.test/?session=a%26b");
+    location: { origin: "https://zeus.test" }, clients: { openWindow: href => opened.push(href) },
+    registration: { showNotification: async (title, options) => { await show(); shown.push({ title, ...options }); } } };
+  vm.runInNewContext(fs.readFileSync("web/public/push-worker.js", "utf8"), { self, URL, Response, caches: phone.caches,
+    fetch: async (path, opts) => {
+      if (!phone.online) throw new TypeError("Load failed");
+      sent.push([path, JSON.parse(opts.body)]);
+      return { ok: true };
+    } });
+  phone.push = async data => {
+    let pending;
+    handlers.push({ data: { json: () => data }, waitUntil(p) { pending = p; } });
+    await pending;
+  };
+  phone.tap = i => handlers.notificationclick({ notification: { ...shown[i], close() {} }, waitUntil() {} });
+  return phone;
+}
+
+test("worker displays tagged notification, reports as its own device and opens matching session", async () => {
+  const phone = worker();
+  await phone.push({ threadId: "a&b", id: "once", device: "d1" });
+  const [path, receipt] = phone.sent[0];
+  assert.equal(path, "/api/push/displayed");
+  assert.equal(receipt.id, "once");
+  assert.equal(receipt.device, "d1");
+  assert.ok(receipt.received && receipt.displayed);
+  assert.equal(phone.kept.size, 0, "nothing left to send");
+  assert.equal(phone.shown[0].tag, "once");
+  phone.tap(0);
+  assert.equal(phone.opened[0], "https://zeus.test/?session=a%26b");
+});
+
+test("an alert shown while the phone cannot reach Zeus is reported when the app is next opened", async t => {
+  const phone = worker({ online: false });
+  await phone.push({ id: "card", device: "d1", title: "T3 question", body: "secret words" });
+  assert.equal(phone.shown.length, 1);
+  assert.equal(phone.kept.size, 1);
+  assert.doesNotMatch([...phone.kept.values()].join(), /secret words|T3 question/);
+  const { sendLateReceipts } = await import("../web/src/api.ts");
+  const posts = [];
+  for (const [key, value] of Object.entries({ caches: phone.caches,
+    fetch: async (path, opts) => { posts.push([path, JSON.parse(opts.body)]); return Response.json({ ok: true }); } })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  await sendLateReceipts();
+  assert.equal(posts[0][0], "/api/push/displayed");
+  assert.equal(posts[0][1].device, "d1");
+  assert.equal(posts[0][1].late, true);
+  assert.equal(phone.kept.size, 0);
+});
+
+test("a phone that refuses to show an alert says so", async () => {
+  const phone = worker({ show: async () => { throw new TypeError("no permission"); } });
+  await phone.push({ id: "card", device: "d1" });
+  assert.equal(phone.sent[0][1].error, "TypeError");
+  assert.equal(phone.sent[0][1].displayed, undefined);
+});
+
+const deviceSub = name => ({ endpoint: "https://web.push.apple.com/" + name, keys: {
+  p256dh: webpush.generateVAPIDKeys().publicKey, auth: Buffer.alloc(16).toString("base64url") } });
+
+test("each device keeps its own alert history, and a question alert survives later ones", async t => {
+  const { store, dir } = setup(t);
+  const payloads = [];
+  const push = new SessionPush(store, async (sub, body) => { payloads.push([sub.endpoint, JSON.parse(body)]); });
+  const [phone, old] = [deviceSub("phone"), deviceSub("old")];
+  push.subscribe(phone);
+  push.subscribe(old);
+  const card = { id: "q1", kind: "t3_question", title: "Which color?", status: "pending", createdAt: "" };
+  store.addMessage({ channelId: "everything", role: "assistant", content: "x", cards: [card] });
+  push.enqueue({ id: "q1", questionId: "q1", title: "T3 question", body: "Open Zeus.", threadId: "", failed: false, kind: "question" });
+  await push.drain();
+  push.enqueue({ id: "f1", title: "Session completed", body: "Private result text", threadId: "t", failed: false });
+  await push.drain();
+
+  const refs = [phone, old].map(d => push.status(d.endpoint).ref);
+  assert.notEqual(refs[0], refs[1]);
+  assert.deepEqual(payloads.map(([e, p]) => [e, p.id, p.device]), [
+    [phone.endpoint, "q1", refs[0]], [old.endpoint, "q1", refs[1]], [phone.endpoint, "f1", refs[0]], [old.endpoint, "f1", refs[1]]]);
+
+  push.acknowledge({ id: "q1", device: refs[0], received: Date.now(), displayed: Date.now() });
+  push.acknowledge({ id: "q1" });
+  push.acknowledge({ id: "q1", device: "nobody" });
+  push.acknowledge({ id: { $ne: 1 } });
+  push.acknowledge(null);
+  store.flush();
+  const [a, b] = new DuetStore(dir).getState().push.devices;
+  assert.deepEqual(a.history.map(h => [h.id, h.kind, !!h.accepted, !!h.displayed]), [["q1", "question", true, true], ["f1", "finished", true, false]]);
+  assert.deepEqual(b.history.map(h => !!h.displayed), [false, false], "the other device never answered");
+  assert.doesNotMatch(JSON.stringify([a.history, b.history]), /color|Private|Open Zeus|push\.apple/);
+
+  for (let i = 0; i < 30; i++) push.enqueue({ id: "n" + i, title: "t", body: "b", threadId: "", failed: true });
+  assert.equal(push.data.devices[0].history.length, 20);
+});
+
+test("history says why an alert was not sent, and older saved devices are carried over", async t => {
+  const { store } = setup(t);
+  const push = new SessionPush(store, async () => {});
+  push.subscribe(deviceSub("phone"));
+  push.enqueue({ id: "q", questionId: "q", title: "t", body: "b", threadId: "", failed: false });
+  push.cancelQuestion("q");
+  assert.equal(push.data.devices[0].history[0].skipped, "answered");
+  store.getState().push.devices = [{ ...deviceSub("old"), last: { id: "x", test: false, accepted: "2026-01-01T00:00:00.000Z" } }];
+  push.seen("https://web.push.apple.com/old");
+  const [device] = store.getState().push.devices;
+  assert.ok(device.ref && device.seen);
+  assert.equal(device.history[0].accepted, "2026-01-01T00:00:00.000Z");
+  assert.equal(device.last, undefined);
 });
 
 test("Home Screen gesture, registration, durable restore, provider acceptance and worker receipt", async t => {
@@ -179,10 +283,10 @@ test("Home Screen gesture, registration, durable restore, provider acceptance an
   nav.standalone = true;
   const ready = await preparePush();
   notification.permission = "denied";
-  await assert.rejects(configurePush(true, false, ready), /Settings/);
+  await assert.rejects(configurePush(true, ready), /Settings/);
   notification.permission = "default";
   gesture = true;
-  const registration = configurePush(true, false, ready);
+  const registration = configurePush(true, ready);
   gesture = false;
   await registration;
   assert.ok(ready.status.registered);
@@ -192,10 +296,55 @@ test("Home Screen gesture, registration, durable restore, provider acceptance an
   const accepted = await pushStatus(sub, true);
   assert.ok(accepted.last.accepted);
   assert.equal(accepted.last.displayed, undefined);
-  push.acknowledge(accepted.last.id);
+  push.acknowledge({ id: accepted.last.id, device: accepted.ref });
   assert.ok((await pushStatus(sub)).last.displayed);
-  await configurePush(false, false, restored);
+  await configurePush(false, restored);
   assert.equal(push.status(endpoint).registered, false);
+});
+
+test("opening the app restores a registration iOS dropped, or says alerts are off", async t => {
+  const { store } = setup(t);
+  const push = new SessionPush(store, async () => {});
+  const { checkPush } = await import("../web/src/api.ts");
+  const fresh = deviceSub("fresh"), events = [];
+  let sub = null, refuse = false;
+  const flags = new Map([["zeus.sessionPush", "yes"]]);
+  const pushManager = { getSubscription: async () => sub, subscribe: async () => {
+    if (refuse) throw new Error("needs a tap");
+    return sub = { ...fresh, toJSON: () => fresh };
+  } };
+  const registration = { pushManager };
+  const globals = {
+    navigator: { userAgent: "iPhone", standalone: true, serviceWorker: { register: async () => {}, ready: Promise.resolve(registration), getRegistration: async () => registration } },
+    window: { isSecureContext: true, matchMedia: () => ({ matches: false }) }, Notification: { permission: "granted" }, caches: undefined,
+    localStorage: { getItem: k => flags.get(k) ?? null, setItem: (k, v) => flags.set(k, v), removeItem: k => flags.delete(k) },
+    fetch: async (path, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : {};
+      if (path === "/api/push/key") return Response.json({ key: push.publicKey });
+      if (path === "/api/voice/event") { events.push(body); return Response.json({}); }
+      if (path === "/api/push") push.subscribe(body);
+      if (body.mine) push.seen(body.endpoint);
+      return Response.json(push.status(body.endpoint));
+    },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  refuse = true;
+  assert.equal(await checkPush(), false, "the user is told");
+  refuse = false;
+  assert.equal(await checkPush(), true);
+  assert.equal(push.data.devices.length, 1);
+  assert.ok(push.data.devices[0].seen);
+  Notification.permission = "denied";
+  assert.equal(await checkPush(), false);
+  flags.clear();
+  sub = null;
+  assert.equal(await checkPush(), true, "never turned on here, so nothing to report");
+  assert.deepEqual(events.map(e => /subscription (\w+) .* (ok|failed)/.exec(e.detail).slice(1).join()), ["missing,failed", "missing,ok", "kept,failed"]);
+  assert.doesNotMatch(JSON.stringify(events), /https?:/, "no endpoint in the log");
 });
 
 test("Apple sender rejection preserves the phone subscription and reports the reason", async t => {

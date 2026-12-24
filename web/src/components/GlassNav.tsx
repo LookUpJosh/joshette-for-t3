@@ -37,7 +37,7 @@ export function GlassNav({ tab, needsYou, computerOpen, onSelect, onComputer }: 
       className="relative flex h-full flex-1 items-center justify-center rounded-full transition-colors duration-200"
       style={{
         background: tab === id ? "var(--nav-active)" : "transparent",
-        color: tab === id ? "var(--text-primary)" : "var(--text-secondary)",
+        color: "var(--text-primary)",
       }}
     >
       <span className="relative">
@@ -52,7 +52,7 @@ export function GlassNav({ tab, needsYou, computerOpen, onSelect, onComputer }: 
       className="duet-nav pointer-events-none absolute inset-x-0 z-20 flex gap-2 px-4 lg:hidden"
       style={{ bottom: "var(--nav-bottom)" }}
     >
-      <div className="duet-glass-flat pointer-events-auto flex h-[60px] flex-1 rounded-full p-[5px]">
+      <div className="duet-glass pointer-events-auto flex h-[60px] flex-1 rounded-full p-[5px]">
         {item("chat", "Chat", tab === "chat" ? <ChatIcon /> : <ChatOutline />)}
         {item("tasks", "Tasks", <ListTodo className="h-6 w-6" strokeWidth={1.8} />, needsYou)}
         {item("cards", "Make", <CardsIcon />)}
@@ -62,8 +62,8 @@ export function GlassNav({ tab, needsYou, computerOpen, onSelect, onComputer }: 
         onClick={onComputer}
         aria-label="Sessions on your computer"
         aria-expanded={computerOpen}
-        className="duet-glass-flat pointer-events-auto flex h-[60px] w-[60px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
-        style={{ color: "var(--text-secondary)" }}
+        className="duet-glass pointer-events-auto flex h-[60px] w-[60px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
+        style={{ color: "var(--text-primary)" }}
       >
         <Laptop className="h-6 w-6" strokeWidth={1.7} />
       </button>

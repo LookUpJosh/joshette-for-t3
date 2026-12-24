@@ -7,10 +7,33 @@ import type { DuetStore } from "../store/db.js";
 // Use a stable HTTPS project contact without exposing the private tailnet host.
 const PUSH_CONTACT = process.env.ZEUS_PUSH_CONTACT?.trim() || "https://github.com/LookUpJosh/joshette-for-t3";
 
+type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "test";
+/** What became of one alert on one device. Never holds its text, or anything that identifies the device. */
+export interface AlertRecord {
+  id: string;
+  kind: AlertKind;
+  test: boolean;
+  queued: string;
+  /** The provider took it. That does not mean the phone got it: Apple also accepts alerts for a removed app. */
+  accepted?: string;
+  /** The phone's worker ran, and iOS took the alert to show. */
+  received?: string;
+  displayed?: string;
+  /** The phone could not reach Zeus at the time, and said so when the app was next opened. */
+  late?: boolean;
+  error?: string;
+  skipped?: "answered" | "expired" | "turned off";
+}
 type Device = PushSubscription & {
-  last?: { id: string; accepted?: string; displayed?: string; error?: string; test: boolean };
+  /** Short random name. The phone gets it with each alert, so a receipt says which device it came from. */
+  ref: string;
+  added?: string;
+  /** The last time the app on that device said this registration is its own. */
+  seen?: string;
+  history: AlertRecord[];
 };
-type Notice = { questionId?: string; id: string; title: string; body: string; threadId: string; failed: boolean };
+type Notice = { questionId?: string; id: string; title: string; body: string; threadId: string; failed: boolean; kind?: AlertKind };
+const HISTORY = 20;
 export interface PushState {
   keys: ReturnType<typeof webpush.generateVAPIDKeys>;
   devices: Device[];
@@ -27,7 +50,20 @@ export class SessionPush {
       state.push = { keys: webpush.generateVAPIDKeys(), devices: [], queue: [] };
       this.store.flush();
     }
-    return state.push;
+    return this.upgrade(state.push);
+  }
+
+  /** Registrations saved before devices had names and histories. */
+  private upgrade(push: PushState): PushState {
+    for (const d of push.devices as Array<Device & { last?: Partial<AlertRecord> & { id: string } }>) {
+      d.ref ??= randomUUID().slice(0, 8);
+      d.history ??= [];
+      if (d.last) {
+        d.history.push({ kind: d.last.test ? "test" : "finished", test: false, queued: d.last.accepted ?? "", ...d.last });
+        delete d.last;
+      }
+    }
+    return push;
   }
 
   get publicKey() { return this.data.keys.publicKey; }
@@ -40,23 +76,56 @@ export class SessionPush {
   }
 
   status(endpoint: string) {
-    const device = this.store.getState().push?.devices.find(d => d.endpoint === endpoint);
-    return { registered: !!device, last: device?.last };
+    const device = this.store.getState().push && this.data.devices.find(d => d.endpoint === endpoint);
+    return { registered: !!device, ref: device?.ref, last: device?.history.at(-1) };
   }
 
-  acknowledge(id: string) {
-    const last = this.store.getState().push?.devices.find(d => d.last?.id === id)?.last;
-    if (last) {
-      last.displayed = new Date().toISOString();
-      this.store.scheduleSave();
+  /** The app on a device is open and says which registration is its own. */
+  seen(endpoint: unknown) {
+    const device = this.store.getState().push && this.data.devices.find(d => d.endpoint === endpoint);
+    if (!device) return;
+    device.seen = new Date().toISOString();
+    this.store.scheduleSave();
+  }
+
+  /** A device's worker reports on an alert, at once or when the app is next opened. */
+  acknowledge(raw: unknown) {
+    const { id, device: ref, received, displayed, error, late } = (raw ?? {}) as Record<string, unknown>;
+    if (!this.store.getState().push || typeof id !== "string") return;
+    const holders = this.data.devices.filter(d => d.history.some(a => a.id === id));
+    // A worker from before devices had names cannot say which one it is, so it counts only when there is no doubt.
+    const device = typeof ref === "string" ? holders.find(d => d.ref === ref) : holders.length === 1 ? holders[0] : undefined;
+    const record = device?.history.find(a => a.id === id);
+    if (!record) return;
+    const now = new Date();
+    const time = (v: unknown) => {
+      const t = typeof v === "number" ? new Date(v) : now;
+      return (t.getTime() > 0 && t <= now ? t : now).toISOString();
+    };
+    record.received ??= time(received);
+    if (typeof error === "string" && error) record.error = "display " + error.replace(/[^A-Za-z]/g, "").slice(0, 40);
+    else record.displayed ??= time(displayed);
+    if (late === true) record.late = true;
+    this.store.scheduleSave();
+  }
+
+  /** The alert's line in a device's history. Retries stay on the same line. */
+  private record(device: Device, notice: Notice, test = false): AlertRecord {
+    let record = device.history.find(a => a.id === notice.id);
+    if (!record) {
+      record = { id: notice.id, kind: test ? "test" : notice.kind ?? (notice.questionId ? "question" : notice.failed ? "failed" : "finished"),
+        test, queued: new Date().toISOString() };
+      device.history = [...device.history, record].slice(-HISTORY);
     }
+    return record;
   }
 
   private async deliver(device: Device, notice: Notice, ttl: number, test = false) {
-    const last: NonNullable<Device["last"]> = { id: notice.id, test };
-    device.last = last;
+    const last = this.record(device, notice, test);
+    delete last.error;
     try {
-      await this.send({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify(notice), {
+      const { kind: _kind, ...shown } = notice;
+      await this.send({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify({ ...shown, device: device.ref }), {
         vapidDetails: { subject: PUSH_CONTACT, ...this.data.keys },
         TTL: ttl, timeout: 10000, urgency: "high",
       });
@@ -76,7 +145,7 @@ export class SessionPush {
   }
 
   async test(endpoint: string) {
-    const device = this.store.getState().push?.devices.find(d => d.endpoint === endpoint);
+    const device = this.store.getState().push && this.data.devices.find(d => d.endpoint === endpoint);
     if (!device) throw Error("Device not registered. Enable session alerts again.");
     if (!this.store.getState().settings.browserNotifications) throw Error("Enable browser notifications first.");
     try {
@@ -88,7 +157,7 @@ export class SessionPush {
         throw Error("Subscription expired. Turn alerts off and back on.");
       }
       if (code === 403) {
-        throw Error("Push provider rejected Zeus sender authentication (" + device.last?.error +
+        throw Error("Push provider rejected Zeus sender authentication (" + device.history.at(-1)?.error +
           "). Check the server contact URL and clock. Leave device alerts enabled.");
       }
       throw Error("Push provider failed (" + (code ?? "network") + "). Check server connectivity and retry.");
@@ -110,7 +179,9 @@ export class SessionPush {
     const previous = devices[index];
     if (previous?.keys.auth === keys.auth && previous.keys.p256dh === keys.p256dh) return;
     const slot = index < 0 ? devices.length : index;
-    devices[slot] = { endpoint, keys: { auth: keys.auth, p256dh: keys.p256dh } };
+    const now = new Date().toISOString();
+    devices[slot] = { endpoint, keys: { auth: keys.auth, p256dh: keys.p256dh }, ref: previous?.ref ?? randomUUID().slice(0, 8),
+      added: previous?.added ?? now, seen: now, history: previous?.history ?? [] };
     try {
       this.store.flush();
     } catch (error) {
@@ -123,19 +194,28 @@ export class SessionPush {
   enqueue(notice: Notice) {
     const { settings, push } = this.store.getState();
     if (!settings.browserNotifications || !push) return;
-    for (const { endpoint } of push.devices) {
+    for (const device of this.data.devices) {
+      const { endpoint } = device;
+      this.record(device, notice);
       push.queue.push({ notice, endpoint, expires: Date.now() + 3600000, attempts: 0 });
     }
   }
 
   cancelQuestion(cardId: string) {
     const data = this.store.getState().push;
-    if (data) data.queue = data.queue.filter(job => job.notice.questionId !== cardId);
+    if (!data) return;
+    for (const job of data.queue) if (job.notice.questionId === cardId) this.skip(job, "answered");
+    data.queue = data.queue.filter(job => job.notice.questionId !== cardId);
+  }
+
+  private skip(job: PushState["queue"][number], why: AlertRecord["skipped"]) {
+    const record = this.data.devices.find(d => d.endpoint === job.endpoint)?.history.find(a => a.id === job.notice.id);
+    if (record && !record.accepted) record.skipped = why;
   }
 
   async drain() {
     const state = this.store.getState();
-    const data = state.push;
+    const data = state.push && this.upgrade(state.push);
     if (!data?.queue.length || this.sending) return;
     this.sending = true;
     try {
@@ -157,6 +237,9 @@ export class SessionPush {
             if (code === 410 || code === 404) this.remove(endpoint);
             else if ((!code || code >= 500 || code === 429) && ++job.attempts < 5) continue;
           }
+        } else {
+          this.skip(job, expires <= Date.now() ? "expired"
+            : notice.questionId && this.store.findCard(notice.questionId)?.card.status !== "pending" ? "answered" : "turned off");
         }
         data.queue = data.queue.filter(q => q !== job);
         this.store.scheduleSave();

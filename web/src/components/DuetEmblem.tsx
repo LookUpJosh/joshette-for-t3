@@ -1,12 +1,12 @@
 import React, { useEffect, useId, useRef } from "react";
-import { blobPath, emblemShine, emblemTransform, EMBLEM_MOOD, zigzagPath, type EmblemState } from "../emblemMotion";
+import { blobPath, EmblemMoves, emblemShine, emblemTransform, EMBLEM_MOOD, poseTransform, REST, zigzagPath, type EmblemState } from "../emblemMotion";
 
 /** The motion is slow, so 30 drawings a second look the same as 60 and cost half. */
 const FRAME_MS = 1000 / 30;
 
 /**
  * The Zeus mark: an uneven Plum Crazy blob (#A665E2 -> #6B2CA6) crossed by a resistor zigzag, always
- * gently moving. It holds still under Reduce Motion, in the background and off screen. Paths are
+ * gently moving, with a blink, tilt or bounce now and then while idle. It holds still under Reduce Motion, in the background and off screen. Paths are
  * written directly, so a frame never re-renders React.
  */
 export const DuetEmblem: React.FC<{
@@ -29,6 +29,7 @@ export const DuetEmblem: React.FC<{
     let frame = 0;
     let last = 0;
     let t = 0;
+    const moves = new EmblemMoves();
     const mood = { ...EMBLEM_MOOD[stateRef.current] };
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
@@ -41,12 +42,13 @@ export const DuetEmblem: React.FC<{
       const ease = 1 - Math.exp(-dt * 3);
       for (const k of ["pace", "peaks", "breath"] as const) mood[k] += (target[k] - mood[k]) * ease;
       t += dt * mood.pace;
+      const pose = moves.step(dt, stateRef.current === "idle");
       const d = blobPath(t, mood.breath);
-      all.current?.setAttribute("transform", emblemTransform(t));
+      all.current?.setAttribute("transform", pose === REST ? emblemTransform(t) : `${poseTransform(pose)} ${emblemTransform(t)}`);
       blob.current?.setAttribute("d", d);
       shine.current?.setAttribute("d", d);
       shine.current?.setAttribute("opacity", emblemShine(t));
-      line.current?.setAttribute("d", zigzagPath(t, mood.peaks));
+      line.current?.setAttribute("d", zigzagPath(t, mood.peaks, pose.open));
     };
     const update = () => {
       cancelAnimationFrame(frame);

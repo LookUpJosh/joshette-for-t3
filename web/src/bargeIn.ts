@@ -641,7 +641,7 @@ export class EchoCancelledBargeInMonitor {
               this.spectral = null;
               const { lag, gain, heard } = reference.path;
               const detail = `lag ${lag ?? "none"} / echo ${Math.round(gain.reduce((a, b) => a + b, 0) / gain.length)} dB / ` +
-                `heard ${heard} / bands ${result.excessBands}`;
+                `heard ${heard} / bands ${result.excessBands} / ${detector.stopped}`;
               const micRms = this.lastLevel;
               this.stop();
               cb.onBargeIn({ micRms, ttsRms: cb.getTtsLevel(), detail });

@@ -119,6 +119,12 @@ interface ActiveStreamSession {
   };
 }
 
+/**
+ * Silence kept after the last word of a sentence. The voice adds about a second, which made every reply sound
+ * finished after its first sentence. With the next sentence's own lead-in, the pause is about half a second.
+ */
+const TAIL_SEC = 0.35;
+
 // Apply the envelope directly to the private decoded PCM. This makes both
 // endpoints exactly silent even when the audio thread starts a source late.
 const EDGE_FADE_SEC = 0.012;
@@ -126,7 +132,15 @@ export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean) {
   const rate = buffer.sampleRate;
   const first = trimLead ? buffer.getChannelData(0).findIndex(v => Math.abs(v) > 0.003) : 0;
   const offset = Math.max(0, first - Math.round(rate * 0.02));
-  const frames = buffer.length - offset;
+  let last = -1;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const pcm = buffer.getChannelData(c);
+    let i = pcm.length - 1;
+    while (i > last && Math.abs(pcm[i]) <= 0.003) i--;
+    last = Math.max(last, i);
+  }
+  const end = last < 0 ? buffer.length : Math.min(buffer.length, last + 1 + Math.round(rate * TAIL_SEC));
+  const frames = end - offset;
   const fade = Math.min(Math.round(rate * EDGE_FADE_SEC), Math.floor(frames / 2));
   let peak = 0;
   for (let c = 0; c < buffer.numberOfChannels; c++) {
@@ -135,9 +149,10 @@ export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean) {
       // Complementary raised cosines have zero slope at each end.
       const gain = 0.5 - 0.5 * Math.cos(Math.PI * i / Math.max(1, fade - 1));
       pcm[offset + i] *= gain;
-      pcm[pcm.length - 1 - i] *= gain;
+      pcm[end - 1 - i] *= gain;
     }
-    for (let i = offset; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
+    pcm.fill(0, end);
+    for (let i = offset; i < end; i++) peak = Math.max(peak, Math.abs(pcm[i]));
   }
   // Leave headroom for intersample peaks. Never boost quiet sentences.
   if (peak > 0.89) {
@@ -280,6 +295,8 @@ export class ZeusVoicePlayer {
   private lastFade = 0;
   private underrunBaseline?: number;
   private chunkCount = 0;
+  /** When each sentence of this reply sounds, in frames of the context clock. */
+  private played: Array<{ from: number; to: number }> = [];
   private activeStream: ActiveStreamSession | null = null;
   private levelRaf: number | null = null;
   private abortCtrl: AbortController | null = null;
@@ -509,6 +526,18 @@ export class ZeusVoicePlayer {
     clip.start = [...clip.clock].sort((a, b) => a - b)[clip.clock.length >> 1];
     // Echo of audio placed by the rough estimate must die away before judging.
     if (clip.clock.length === 6) this.echoSettledAt = ctx.currentTime + 0.35;
+  }
+
+  /** Where in the reply playback is now, for the voice log: a false stop is one that follows a gap or sits in a pause. */
+  place(): string {
+    const ctx = this.ctx;
+    if (!ctx || !this.played.length) return "";
+    const now = ctx.currentTime * ctx.sampleRate, sec = (frames: number) => (frames / ctx.sampleRate).toFixed(1);
+    const i = this.played.findLastIndex(s => s.from <= now);
+    if (i < 0) return "before the first sentence";
+    const { from, to } = this.played[i], gap = i ? Math.max(0, from - this.played[i - 1].to) : 0;
+    return `sentence ${i + 1}, ${sec(now - from)} of ${sec(to - from)} s` + (now > to ? ", waiting for the next" : "") +
+      (gap ? `, ${sec(gap)} s gap before it` : "");
   }
 
   diagnostics() {
@@ -872,6 +901,7 @@ export class ZeusVoicePlayer {
     this.endFrame = 0;
     this.lastFade = 0;
     this.chunkCount = 0;
+    this.played = [];
     this.underrunBaseline = underruns(ctx);
     return bus;
   }
@@ -980,7 +1010,8 @@ export class ZeusVoicePlayer {
         source.disconnect();
         resolve();
       };
-      source.start(start / rate, chunk.offset / rate);
+      source.start(start / rate, chunk.offset / rate, chunk.frames / rate);
+      this.played.push({ from: start, to: start + chunk.frames });
       if (this.trackEcho) {
         this.echoClips = this.echoClips.slice(-3);
         this.echoClips.push({ start: (start - chunk.offset) / rate, rate, bands: analyseClip(audioBuffer.getChannelData(0), rate) });

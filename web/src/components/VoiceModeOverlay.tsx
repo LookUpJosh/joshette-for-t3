@@ -305,7 +305,7 @@ function phraseKind(transcript: string): Phrase {
   return isLikelyIncompleteUtterance(trimmed) ? "unfinished" : "finished";
 }
 
-const VOICE_VERSION = "19.5";
+const VOICE_VERSION = "19.6";
 /** After the phone says the mic is closed, how long its sound needs to follow. */
 const MIC_RELEASE_MS = 250;
 /** The most the first reply waits for the loudspeaker to be settled and its mic to open after that. */
@@ -449,6 +449,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const bargeInEchoPrefixRef = useRef("");
   const bargeInTriggeredRef = useRef(false);
   const postBargeInGraceRef = useRef(false);
+  /** When talk-over last stopped a reply, until it is known whether words followed. */
+  const talkedOverAtRef = useRef(0);
+  const settleTalkOver = useCallback((how: string) => {
+    if (!talkedOverAtRef.current) return;
+    api.voiceEvent("talk-over result", `${how} after ${((performance.now() - talkedOverAtRef.current) / 1000).toFixed(1)}s`);
+    talkedOverAtRef.current = 0;
+  }, []);
 
   // Finished work waiting for a gap
   const newsRef = useRef<CallNotice[]>([]);
@@ -946,6 +953,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         callChime.stop();
         guard.heard();
         if (!hadSpeech) micStep("first words");
+        settleTalkOver("words");
         const prefix = committedPrefixRef.current.trim();
         const combined = prefix ? `${prefix} ${sessionText}` : sessionText;
         hadSpeech = true;
@@ -984,6 +992,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         micRelease.ended(rec);
         guard.clear();
         if (openRef.current) micStep(hadSpeech ? "end" : "end, nothing heard");
+        if (!hadSpeech) settleTalkOver("no words");
         if (!openRef.current || phaseRef.current !== "listening") return;
         const pending = transcriptRef.current.trim();
         if (pending && (hadSpeech || committedPrefixRef.current)) {
@@ -1044,7 +1053,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         setAudioLevel(0);
       };
     },
-    [guard, micOpened, micRelease, micStep, stopAllCapture, submitSpokenText],
+    [guard, micOpened, micRelease, micStep, settleTalkOver, stopAllCapture, submitSpokenText],
   );
 
   const waitingForT3Ref = useRef(false);
@@ -1410,7 +1419,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       getEchoReference: () => sharedVoicePlayer.echoReference(),
       onBargeIn: ({ detail }) => {
         if (!openRef.current || phaseRef.current !== "speaking") return;
-        api.voiceEvent("talk-over", detail ?? "system echo cancellation");
+        api.voiceEvent("talk-over", `${detail ?? "system echo cancellation"} / ${sharedVoicePlayer.place()}`);
+        talkedOverAtRef.current = performance.now();
         const liveRec = !isIOS ? bargeInRecRef.current : null;
         triggerBargeIn({ adoptRec: liveRec });
       },
@@ -1605,6 +1615,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       blockedReplyTextRef.current = null;
       bargeInTriggeredRef.current = false;
       postBargeInGraceRef.current = false;
+      settleTalkOver("call closed");
+      if (phaseRef.current === "speaking") api.voiceEvent("call closed", "during a reply");
       stopAllCapture();
       sharedVoicePlayer.stop();
       setPhase("muted");
@@ -1882,6 +1894,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
     if (phase === "speaking") {
       if (stopTalkTest()) return;
+      api.voiceEvent("tap", "stopped the reply");
       if (activeStreamMessageIdRef.current) {
         interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
       }
@@ -1953,6 +1966,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
     if (phase === "speaking") {
       if (stopTalkTest()) return;
+      api.voiceEvent("tap", "stopped the reply");
       if (activeStreamMessageIdRef.current) {
         interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
       }

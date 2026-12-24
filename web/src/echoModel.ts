@@ -87,6 +87,12 @@ const WARM = 140;
 /** Hops of Zeus's own speech to recalibrate on in every reply, about 0.75 s: volume and output change between replies. */
 const ARM = 70;
 const HISTORY = 190; // hops, 1.5 to 2.2 s
+/**
+ * What a suspicion must still show before Zeus stops, within the last `span` ms. The suspicion itself needs only some
+ * 55 ms of loud sound, so a knock, a breath or a click in the pause between two sentences used to end the reply.
+ * `heard`: ms of unexplained sound. `voiced`: ms of it with a pitch, which knocks and rustling lack.
+ */
+const CONFIRM = { span: 480, heard: 100, voiced: 50, pitch: 0.45 };
 
 /** Learned echo path. Keep one per output path so later replies start calibrated. */
 export class EchoPath {
@@ -102,6 +108,30 @@ export class EchoPath {
     this.gain.fill(-6);
     this.noise.fill(1e-7);
   }
+}
+
+/** How clearly the last 43 ms or so repeat at the pitch of a voice, 75 to 400 Hz: 0 to 1. */
+export function pitchStrength(pcm: Float32Array, rate: number): number {
+  const by = Math.max(1, Math.round(rate / 12000)), n = Math.floor(pcm.length / by), low = rate / by;
+  const x = new Float32Array(n), keep = Math.exp(-2 * Math.PI * 200 / low);
+  // Without the rumble below 200 Hz, mains hum does not count. The harmonics still show the pitch.
+  let base = 0;
+  for (let i = 0; i < n; i++) {
+    let v = 0;
+    for (let j = 0; j < by; j++) v += pcm[i * by + j];
+    v /= by;
+    if (!i) base = v;
+    base = keep * base + (1 - keep) * v;
+    x[i] = v - base;
+  }
+  const from = Math.floor(low / 400), to = Math.min(Math.ceil(low / 75), n >> 1);
+  let best = 0;
+  for (let lag = from; lag <= to; lag++) {
+    let xy = 0, xx = 0, yy = 0;
+    for (let i = lag; i < n; i++) { xy += x[i] * x[i - lag]; xx += x[i] * x[i]; yy += x[i - lag] * x[i - lag]; }
+    if (xx > 0 && yy > 0) best = Math.max(best, xy / Math.sqrt(xx * yy));
+  }
+  return best;
 }
 
 export interface TalkFrame { triggered: boolean; speechMs: number; excessBands: number }
@@ -125,6 +155,14 @@ export class SpectralTalkDetector {
   private hopMs = 10.7;
   private peakMs = 0;
   private wasReady = false;
+  /** The last CONFIRM.span: which hops held unexplained sound, and which of those had a pitch. */
+  private readonly recent: Array<{ heard: boolean; voiced: boolean; pause: boolean }> = [];
+  private readonly wave = new Float32Array(4096);
+  /** Suspicions that came to nothing in this reply, by reason, for the voice log. */
+  private held: Record<string, number> = {};
+  private last = "";
+  /** What the stop was based on. */
+  stopped = "";
 
   private readonly path: EchoPath;
 
@@ -132,15 +170,19 @@ export class SpectralTalkDetector {
 
   /** Best delay by correlating level changes in every band. Null when the echo is not audible. */
   private findLag(): number | null {
-    const MAX_LAG = this.maxLag, span = this.refs.length - MAX_LAG, n = Math.floor(span / 2);
-    if (span < 60) return null;
-    let best = 0.35, lag: number | null = null;
-    for (let l = 0; l <= MAX_LAG; l++) {
+    const span = this.refs.length - this.maxLag;
+    return span < 60 ? null : this.follow(this.maxLag, Math.floor(span / 2), 0.35).lag;
+  }
+
+  /** How well the mic follows Zeus's speech, and at which delay, over `n` pairs of hops from `start`. */
+  private follow(start: number, n: number, least: number): { lag: number | null; score: number } {
+    let best = least, lag: number | null = null;
+    for (let l = 0; l <= this.maxLag; l++) {
       let score = 0, used = 0;
       for (let b = 1; b < BANDS; b += 2) {
         let x = 0, y = 0, xx = 0, yy = 0, xy = 0;
         for (let i = 0; i < n * 2; i += 2) {
-          const a = this.refDb[MAX_LAG + i - l][b], m = this.micDb[MAX_LAG + i][b];
+          const a = this.refDb[start + i - l][b], m = this.micDb[start + i][b];
           x += a; y += m; xx += a * a; yy += m * m; xy += a * m;
         }
         const vx = xx - x * x / n, vy = yy - y * y / n;
@@ -150,7 +192,7 @@ export class SpectralTalkDetector {
       }
       if (used > 3 && score / used > best) { best = score / used; lag = l; }
     }
-    return lag;
+    return { lag, score: best };
   }
 
   /** `block` is the last two hops, ending at `time`. `hold` pauses judgement while the reference clock settles. */
@@ -167,6 +209,9 @@ export class SpectralTalkDetector {
     if (this.refs.length > HISTORY) for (const list of [this.refs, this.mics, this.refDb, this.micDb]) list.shift();
     const p = this.path;
     this.frames++;
+    const hop = hopFor(rate), wave = this.wave.subarray(0, hop * 4);
+    wave.copyWithin(0, hop);
+    wave.set(block.subarray(hop), hop * 3);
 
     if (this.frames % 24 === 0 && this.speechMs === 0) {
       const lag = this.findLag();
@@ -230,7 +275,10 @@ export class SpectralTalkDetector {
     const isSpeech = !louder && excess >= TUNE.bands && over >= TUNE.over;
 
     // Learn only while nothing unexplained is going on, so the user's voice is never taken for echo.
+    const voiced = isSpeech && pitchStrength(wave, rate) >= CONFIRM.pitch;
     if (!hold && (!isSpeech || !learned)) this.learn(mic, learned);
+    // Something without a pitch that goes on while Zeus is silent, such as a fan, is the room now.
+    else if (!hold && !voiced && !playing) for (let b = 0; b < BANDS; b++) if (mic[b] > p.noise[b]) p.noise[b] *= 1.05;
     if (playing) p.heard++;
 
     // Judge nothing until the echo delay is known, or enough was played to know none is audible.
@@ -238,17 +286,45 @@ export class SpectralTalkDetector {
     this.speechMs = isSpeech && ready ? this.speechMs + dt * (1 + TUNE.boost * Math.min(1, over / 60)) : Math.max(0, this.speechMs - dt * TUNE.decay);
     this.peakMs = Math.max(this.peakMs, this.speechMs);
     if (ready) this.wasReady = true;
-    const triggered = !this.done && this.speechMs >= TUNE.need;
+    this.recent.push({ heard: isSpeech && ready, voiced: voiced && ready, pause: active < 4 });
+    if (this.recent.length > CONFIRM.span / dt) this.recent.shift();
+    const triggered = !this.done && this.speechMs >= TUNE.need && this.confirm(dt);
     if (triggered) this.done = true;
+    else if (this.last && this.speechMs < TUNE.need) {
+      this.held[this.last] = (this.held[this.last] ?? 0) + 1;
+      this.last = "";
+    }
+    // Enough to stay suspicious for a moment, without a long noise keeping it so for seconds.
+    this.speechMs = Math.min(this.speechMs, TUNE.need * 1.5);
     return { triggered, speechMs: this.speechMs, excessBands: excess };
   }
 
-  /** Why a reply was or was not interrupted, for the voice log. Empty if Zeus was never heard. */
+  /** Why a reply was not interrupted, for the voice log. Empty if Zeus was never heard. */
   summary() {
     if (!this.audible) return "";
-    const { lag, gain, heard } = this.path;
+    const { lag, gain, heard } = this.path, held = { ...this.held };
+    if (this.last) held[this.last] = (held[this.last] ?? 0) + 1;
+    const ignored = Object.entries(held).map(([why, times]) => `${why} ${times}`).join(", ");
     return `${this.wasReady ? "ready" : "never ready"} / peak ${Math.round(this.peakMs)} of ${TUNE.need} ms / lag ${lag ?? "none"} / ` +
-      `echo ${Math.round(gain.reduce((a, b) => a + b, 0) / gain.length)} dB / heard ${heard}`;
+      `echo ${Math.round(gain.reduce((a, b) => a + b, 0) / gain.length)} dB / heard ${heard}` + (ignored && ` / ignored ${ignored}`);
+  }
+
+  /** The sound is loud enough. Stop only if it also lasts and has a voice's pitch. */
+  private confirm(dt: number): boolean {
+    const heard = this.recent.filter(f => f.heard), voiced = heard.filter(f => f.voiced).length;
+    const pause = heard.filter(f => f.pause).length * 2 >= heard.length;
+    const why = heard.length * dt < CONFIRM.heard ? "short" : voiced * dt < CONFIRM.voiced ? "no pitch" : "";
+    if (why) {
+      this.last = why;
+      return false;
+    }
+    // For the log. A good match at a delay well away from the known `lag` means his echo had moved, so the stop was false.
+    // At the known delay it says little: his echo is there under a real voice too.
+    const n = Math.max(0, Math.floor(Math.min(64, this.refs.length - this.maxLag) / 2));
+    const { lag, score } = this.follow(this.refs.length - n * 2, n, 0);
+    this.stopped = `${pause ? "in a pause" : "over speech"} / unexplained ${Math.round(heard.length * dt)} ms / voiced ${Math.round(voiced * dt)} ms / ` +
+      `like Zeus ${score.toFixed(2)} at ${lag ?? "none"}`;
+    return true;
   }
 
   /** Tracks the upper range of the mic-to-reference ratio, and the noise floor between words. */

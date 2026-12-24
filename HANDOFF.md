@@ -4,7 +4,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 19.5**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
+**Live: voice 19.6**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
 **Last task:** 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
@@ -45,6 +45,18 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Never commit names, personal paths, host names, secrets, `.duet-data/`, the chime file or the user's screenshots.
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
+
+## New in 19.6 (simulated only; not confirmed on the iPhone)
+
+**Zeus stopped partway through replies** (user report, 2026-12-24 19:51 to 19:54Z). The text was complete; talk-over stopped the playback.
+- **Cause, proven in simulation:** a loud 40 ms sound was enough to count as the user talking (the 160 ms limit counts loud sound up to three times). Voicing the real replies again and placing nine stops of 2026-12-24 on them put five in the silence between two sentences, where Zeus's echo cannot be the reason. What made the sound on the phone is not known; the log keeps none.
+- **Fix** (`CONFIRM` in `echoModel.ts`): a stop also needs 100 ms of unexplained sound with 50 ms of voice pitch, within 480 ms. In simulation 82 of 129 noises stopped Zeus before, 2 now; a real voice takes about 50 ms longer. A voice quieter than Zeus's echo may need its second word. A steady noise that starts in a pause is learned as the room.
+- **Pauses:** the voice adds about 1 s of silence to every sentence. `prepareSpeechBuffer` keeps 0.35 s, so sentences follow after about half a second. Longer gaps (1.9, 4.3 and 9 s in the log) come from the reply text itself: the model says a sentence, runs a tool, and the rest arrives only then.
+- **Open:** 5 of 12 replies with a gap on the loudspeaker were stopped, often 0.6 to 1.5 s after the sound came back. If iOS plays sooner after a gap (50 ms or more), Zeus's own echo still stops him in simulation. Nothing in the log shows that it does. The new log lines can.
+- **Also open, older:** until Zeus has spoken for 0.75 s in a reply, talk-over is not ready. After a very short first sentence a long gap cannot be interrupted by voice, only by a tap.
+- **Reading the log:** `talk-over` now says in a pause or over speech, ms unexplained and voiced, the best delay match (`like Zeus 0.80 at 7` with `lag 12` means his echo had moved), the sentence, and any gap before it. `talk-over result` says whether words followed: none, or only after many seconds, means a false stop. `talk-over unused` lists ignored sounds. `tap` and `call closed` mark the other ways a reply ends.
+- Test: `scripts/false-talk-over.test.mjs`. **Known failing since 19.5:** the last check of `call-start.test.mjs` wants the call mark to stand still while Zeus speaks, which 19.5 changed on purpose.
+- iPhone check: a call with replies of two or more sentences, some knocks and rustling meanwhile, then real talk-over in a pause and in mid-sentence.
 
 ## New in 19.3 (simulated only; not confirmed on the iPhone)
 

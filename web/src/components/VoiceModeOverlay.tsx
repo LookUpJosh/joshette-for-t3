@@ -305,7 +305,7 @@ function phraseKind(transcript: string): Phrase {
   return isLikelyIncompleteUtterance(trimmed) ? "unfinished" : "finished";
 }
 
-const VOICE_VERSION = "19.2";
+const VOICE_VERSION = "19.3";
 /** After the phone says the mic is closed, how long its sound needs to follow. */
 const MIC_RELEASE_MS = 250;
 /** The most the first reply waits for the loudspeaker to be settled and its mic to open after that. */

@@ -4,7 +4,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 19.2**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
+**Live: voice 19.3**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
 **Last task:** 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
@@ -33,6 +33,10 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Never commit names, personal paths, host names, secrets, `.duet-data/`, the chime file or the user's screenshots.
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
+
+## New in 19.3 (simulated only; not confirmed on the iPhone)
+
+**Confirmed on the iPhone (user, with the new Home Screen icon): the top icons are sharp, so 19.0's clock-area fix works. Keep it.** What was left: a visible line where the cloudy effect starts. Cause: the first of three blur layers in `.duet-top-fade > i` ended in a hard lower edge (about 245px in their 3x screenshot). Fix: ten thin blur layers (`ChatFade.tsx`, `nth-child` rules in `index.css`), each a little stronger and reaching a little higher; sizes add as the root of the sum of squares, so the blur grows from nothing at the bottom of the zone. Same zone height, colour gradient, cut-outs around the controls (each layer still has its own clip-path, no mask). Test: `scripts/top-fade-smooth.test.mjs` renders stripes through the zone at 3x in Chrome/Edge and fails on the old three layers. Only the iPhone confirms: no visible line at any scroll position, the look over text, bubbles, pictures and tables in light and dark, and that scrolling is still smooth (ten small backdrop layers cost more than three; if it stutters, go to five layers, same method).
 
 ## New in 19.2 (simulated only; not confirmed on the iPhone)
 

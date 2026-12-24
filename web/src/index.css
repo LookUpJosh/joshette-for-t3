@@ -404,8 +404,7 @@ body,
  * The text gives way at the top in steps: gone at the very edge, 15% at 37% of the way, 60% at 61%, 90% at 85%. In
  * the installed iPhone app that ends 100px down the screen. Where the page runs behind the clock, iOS adds the blur by itself.
  * The page behind the chat is one flat colour, so laying that colour over it looks the same as a mask on the
- * scrolling box, and costs nothing while scrolling. Elsewhere three blurs of different heights add up towards the
- * edge. Every layer lies under the controls and is cut out around them. None may have a mask as well: browsers drop it.
+ * scrolling box, and costs nothing while scrolling. Elsewhere ten thin blurs, each a little stronger and reaching a little higher, add up (their sizes combine as the root of the sum of squares) to a blur that grows evenly from nothing at the bottom of the zone, so no layer's lower edge shows as a line. The three-layer version (0.8, 1.8 and 4px) left a visible line at its first layer's edge. Every layer lies under the controls and is cut out around them. None may have a mask as well: browsers drop it.
  */
 .duet-top-fade {
   height: 54px;
@@ -424,17 +423,45 @@ body,
   inset: 0;
   clip-path: var(--holes, none);
 }
-.duet-top-fade > i {
-  bottom: 39%;
-  backdrop-filter: blur(0.8px);
+.duet-top-fade > i:nth-child(1) {
+  bottom: 93.9%;
+  backdrop-filter: blur(2.380px);
 }
 .duet-top-fade > i:nth-child(2) {
-  bottom: 52%;
-  backdrop-filter: blur(1.8px);
+  bottom: 87.8%;
+  backdrop-filter: blur(1.995px);
 }
 .duet-top-fade > i:nth-child(3) {
-  bottom: 66%;
-  backdrop-filter: blur(4px);
+  bottom: 81.7%;
+  backdrop-filter: blur(1.634px);
+}
+.duet-top-fade > i:nth-child(4) {
+  bottom: 75.6%;
+  backdrop-filter: blur(1.298px);
+}
+.duet-top-fade > i:nth-child(5) {
+  bottom: 69.5%;
+  backdrop-filter: blur(0.989px);
+}
+.duet-top-fade > i:nth-child(6) {
+  bottom: 63.4%;
+  backdrop-filter: blur(0.709px);
+}
+.duet-top-fade > i:nth-child(7) {
+  bottom: 57.3%;
+  backdrop-filter: blur(0.464px);
+}
+.duet-top-fade > i:nth-child(8) {
+  bottom: 51.2%;
+  backdrop-filter: blur(0.257px);
+}
+.duet-top-fade > i:nth-child(9) {
+  bottom: 45.1%;
+  backdrop-filter: blur(0.098px);
+}
+.duet-top-fade > i:nth-child(10) {
+  bottom: 39.0%;
+  backdrop-filter: blur(0.011px);
 }
 .duet-top-fade::after {
   background: linear-gradient(to bottom, var(--bg-canvas) 0%, color-mix(in srgb, var(--bg-canvas) 85%, transparent) 37%, color-mix(in srgb, var(--bg-canvas) 40%, transparent) 61%, color-mix(in srgb, var(--bg-canvas) 10%, transparent) 85%, transparent 100%);

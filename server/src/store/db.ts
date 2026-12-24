@@ -28,6 +28,8 @@ export interface PersistedDuetState {
     threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
   };
   push?: import("../duet/push.js").PushState;
+  /** Which replies have reached the chat, by thread. */
+  replies?: Record<string, import("../duet/replies.js").ReplyLedger>;
   version: 1;
   connection: T3ConnectionConfig | null;
   settings: DuetSettings;
@@ -45,13 +47,16 @@ function nowIso(): string {
 }
 
 /** Brings saved reactions up to date. An answer cut off by a restart is never sent later, unseen. */
-function loadMessages(channels: Record<string, DuetMessage[]>): Record<string, DuetMessage[]> {
+function loadMessages(channels: Record<string, DuetMessage[]>, replies: PersistedDuetState["replies"]): Record<string, DuetMessage[]> {
+  const coming = new Set(Object.values(replies ?? {}).flatMap((r) => r.turns.filter((t) => !t.done).map((t) => t.messageId)));
   for (const list of Object.values(channels)) {
     for (const msg of Array.isArray(list) ? list : []) {
       if (msg.streaming) {
         // Nothing is left waiting for this reply, so it would show as thinking forever.
-        const note = "**Zeus restarted before this reply finished.** The work may have carried on in T3.";
-        Object.assign(msg, { streaming: false, failed: true, content: [msg.content, note].filter(Boolean).join("\n\n"),
+        const late = coming.has(msg.id);
+        const note = late ? "**Zeus restarted before this reply finished.** If T3 finished it, it will appear here."
+          : "**Zeus restarted before this reply finished.** The work may have carried on in T3.";
+        Object.assign(msg, { streaming: false, failed: true, ...(late ? { late } : {}), content: [msg.content, note].filter(Boolean).join("\n\n"),
           activities: msg.activities?.map((a) => a.status === "running" ? { ...a, status: "error" as const } : a) });
       }
       if (msg.reactions) msg.reactions = loadReactions(msg.reactions, msg.updatedAt ?? msg.createdAt);
@@ -293,7 +298,7 @@ export class DuetStore {
           },
           groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
           channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
-          messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel),
+          messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel, parsed.replies),
           artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
           rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
           memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
@@ -486,7 +491,7 @@ export class DuetStore {
     const list = this.state.messagesByChannel[channelId], cut = list.length - LIVE_MESSAGES;
     if (cut <= 0) return;
     // Anything still changing or waiting for the user has to stay within reach.
-    const stays = (m: DuetMessage, index: number) => index >= cut || m.streaming || m.deliveryStatus === "waiting" || m.cards?.some((c) => c.status === "pending");
+    const stays = (m: DuetMessage, index: number) => index >= cut || m.streaming || m.late || m.deliveryStatus === "waiting" || m.cards?.some((c) => c.status === "pending");
     const old = list.filter((m, i) => !stays(m, i));
     try {
       this.history.add(channelId, old);
@@ -495,6 +500,21 @@ export class DuetStore {
       return;
     }
     this.state.messagesByChannel[channelId] = list.filter(stays);
+  }
+
+  /** Puts a message where it belongs by the time its reply was finished. */
+  placeMessage(channelId: string, messageId: string, createdAt: string): void {
+    const list = this.state.messagesByChannel[channelId], from = list?.findIndex((m) => m.id === messageId) ?? -1;
+    if (from < 0) return;
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    const [msg] = list.splice(from, 1);
+    msg.createdAt = createdAt;
+    let to = list.length;
+    while (to > 0 && list[to - 1].createdAt > createdAt) to--;
+    // What the user has read stays where it was, or everything in between would count as read.
+    if (ch?.lastReadMessageId === messageId && to > from && from > 0) ch.lastReadMessageId = list[from - 1].id;
+    list.splice(to, 0, msg);
+    this.scheduleSave();
   }
 
   updateMessage(

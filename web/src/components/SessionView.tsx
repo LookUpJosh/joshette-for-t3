@@ -3,7 +3,7 @@ import { DuetCardView } from "./DuetCardView";
 import { QuestionForm } from "./QuestionForm";
 import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { tableComponents } from "./MarkdownTable";
+import { liveComponents, tableComponents } from "./MarkdownTable";
 import remarkGfm from "remark-gfm";
 import {
   Activity,
@@ -74,12 +74,13 @@ function formatBytes(bytes: number): string {
 }
 
 /** A reply in the session. It may still be growing while the user highlights part of it. */
-const Reply: React.FC<{ id?: string; text: string }> = ({ id, text }) => {
+const Reply: React.FC<{ id?: string; text: string; status?: string }> = ({ id, text, status }) => {
   const ref = useRef<HTMLDivElement>(null);
-  const { content } = useSteadyWords(ref, { content: text }, true);
+  const live = ["running", "working", "in_progress", "streaming"].includes(status ?? "");
+  const words = useSteadyWords(ref, { content: text, live }, true);
   return (
     <div ref={ref} data-cite={id ?? ""} data-cite-by="assistant" className="duet-prose min-w-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={words.live ? liveComponents : tableComponents}>{words.content}</ReactMarkdown>
     </div>
   );
 };
@@ -707,7 +708,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                         </span>
                         {it.createdAt && <span className="shrink-0">{new Date(it.createdAt).toLocaleTimeString()}</span>}
                       </div>
-                      <Reply id={it.itemId} text={it.text || ""} />
+                      <Reply id={it.itemId} text={it.text || ""} status={it.status} />
                     </div>
                   );
                 }

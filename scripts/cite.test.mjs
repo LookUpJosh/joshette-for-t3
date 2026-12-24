@@ -356,6 +356,24 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     await run("getSelection().removeAllRanges()");
   });
 
+  await t.test("a highlight outlasts the end of a reply with a picture, and the picture shows afterwards", async () => {
+    const own = "/api/uploads/att_0a/cat.png#w=40&h=30", raw = "C:/pics/cat.png";
+    const reply = (source, streaming, at) => run(`show([{ id: "pic", channelId: "everything", role: "assistant", source: "${source}", createdAt: "2026-02-01T00:00:02Z", streaming: ${streaming}, content: "Look at this cat. ![A cat](${at})" }])`);
+    const state = () => run("(e => [marked(), e.innerText.includes('on its way'), Boolean(e.querySelector('img')) || /not shown/.test(e.innerText)])(document.querySelector('[data-cite=pic]'))");
+    for (const source of ["chat", "voice"]) {
+      await run("show([])"); await until("!document.querySelector('[data-cite=pic]')");
+      await reply(source, true, raw); await until("document.querySelector('[data-cite=pic]')?.innerText.includes('on its way')");
+      await run("mark('pic', 'this cat')");
+      await reply(source, true, raw); await wait(100);
+      assert.deepEqual(await state(), ["this cat", true, false], source);
+      await reply(source, false, own); await wait(300);
+      assert.deepEqual(await state(), ["this cat", true, false], source);
+      await run("getSelection().removeAllRanges()"); await until("document.querySelector('[data-cite=pic] img, [data-cite=pic] .duet-no-picture:not(:empty)') && !document.querySelector('[data-cite=pic]').innerText.includes('on its way')");
+      assert.equal((await state())[2], true, source);
+    }
+    await run("show([])");
+  });
+
   await t.test("the message box looks the same while Zeus is busy", async () => {
     const look = () => run(`[...document.querySelectorAll("[data-composer] button, [data-composer] form")].map(e => { const r = e.getBoundingClientRect(); return [e.ariaLabel, r.left, r.top, r.width]; })`);
     await run("busy(false)"); await wait(400); const idle = await look();
@@ -388,6 +406,13 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     await tap(await run("spot(button())")); await until("drafts().length === 1");
     // The session is read again every few seconds; the same text must not cost a highlight.
     await run("mark('i1', 'tests')"); await wait(6500); assert.equal(await run("marked()"), "tests");
+    // The reply ends while part of it is highlighted: the picture takes its place once the highlight is gone.
+    const last = (status, at) => run(`thread = { ...thread, items: [...thread.items.slice(0, 3), { ...thread.items[2], itemId: "i4", position: 4, status: "${status}", text: "A new cat. ![A cat](${at})" }] }`);
+    await run("getSelection().removeAllRanges()"); await last("running", "C:/pics/cat.png");
+    await until("document.querySelector('[data-cite=i4]')?.innerText.includes('on its way')"); await run("mark('i4', 'new cat')");
+    await last("completed", "/api/uploads/att_0a/cat.png#w=40&h=30"); await wait(6500);
+    assert.deepEqual(await run("[marked(), document.querySelector('[data-cite=i4]').innerText.includes('on its way')]"), ["new cat", true]);
+    await run("getSelection().removeAllRanges()"); await until("!document.querySelector('[data-cite=i4]').innerText.includes('on its way')");
     await run("document.querySelector('[aria-label=Send]').click()"); await until("posts.length === 1");
     const [sent] = await run("posts");
     assert.equal(sent.at, "/api/t3/threads/s1/send"); assert.equal(sent.message, "Which bed?");

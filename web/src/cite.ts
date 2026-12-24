@@ -137,7 +137,8 @@ export const shortenedNote = `Shortened to the first ${MAX_QUOTE_CHARS.toLocaleS
 const marksIn = (el: Element | null | undefined, selection = window.getSelection()): Selection | null =>
   el && selection && !selection.isCollapsed && selection.rangeCount && selection.getRangeAt(0).intersectsNode(el) ? selection : null;
 
-export interface Words { content: string; detail?: string }
+/** `live`: still being written, so its pictures are not there yet. It belongs to these words and waits with them. */
+export interface Words { content: string; detail?: string; live: boolean }
 
 /**
  * The words a bubble shows. Redrawing highlighted text clears the highlight, so while the part that would change is
@@ -147,7 +148,7 @@ export interface Words { content: string; detail?: string }
 export function useSteadyWords(ref: RefObject<HTMLElement | null>, next: Words, grows: boolean): Words {
   const shown = useRef(next);
   const [, redraw] = useState(0);
-  const same = next.content === shown.current.content && next.detail === shown.current.detail;
+  const same = next.content === shown.current.content && next.detail === shown.current.detail && next.live === shown.current.live;
   let held = false;
   if (!same) {
     const marked = marksIn(ref.current);

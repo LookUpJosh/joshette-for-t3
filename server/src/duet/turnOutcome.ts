@@ -33,8 +33,8 @@ export function describeTurnProblem(end: TurnEnd): string | null {
   if (status === null) {
     const partial = hasReply ? "This reply may be incomplete." : "I don't have a reply yet.";
     return end.threadStatus === "waiting"
-      ? `**${partial}** The turn is waiting for an answer or approval in T3 Code. Open the Zeus thread there to respond.`
-      : `**${partial}** I stopped waiting after 5 minutes, and the turn may still be running in T3 Code. Check the Zeus thread there before asking again.`;
+      ? `**${partial}** The turn is waiting for an answer or approval in T3 Code. Open the Zeus thread there to respond. The rest will appear ${voice ? "in our chat" : "here"} when it is done.`
+      : `**${hasReply ? "I'm not finished with this yet." : "I'm still working on this."}** It is taking longer than 5 minutes. The full reply will appear ${voice ? "in our chat" : "here"} when it is done, so there is no need to ask again.`;
   }
 
   const error = findTurnError(end.items);

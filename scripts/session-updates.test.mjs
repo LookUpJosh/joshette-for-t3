@@ -45,6 +45,23 @@ test("short run between polls, duplicate status, restart and next run", async t 
   fresh.store.flush();
 });
 
+test("a helper at work is not reported at every step, but the session it works for is, once", async t => {
+  const { service, poll, feed, items } = setup(t);
+  const alerts = [];
+  service.push.enqueue = a => alerts.push(a);
+  await service.detectProactiveEvents([], []);
+  items.push({ role: "assistant", text: "Looking" }, { role: "assistant", runId: "9", text: "Child done" });
+  const helper = { threadId: "helper", title: "Helper", parentThreadId: "app", latestRunId: null, status: "idle", createdAt: new Date().toISOString() };
+  for (const itemCount of [1, 2, 5, 9]) await poll({ ...helper, itemCount });
+  assert.equal(feed().length, 0);
+  assert.equal(alerts.length, 0);
+  await poll({ latestRunId: "2", status: "running" });
+  await poll({ latestRunId: "2" });
+  assert.equal(feed().length, 1);
+  await poll({ ...helper, createdAt: new Date().toISOString(), threadId: "task", latestRunId: "9", status: "completed", itemCount: 3 });
+  assert.equal(feed().length, 2, "a delegated task has runs of its own and is still reported");
+});
+
 test("newly seen completion, delayed reply, no stale result", async t => {
   const { service, poll, feed, items } = setup(t);
   await service.detectProactiveEvents([], []);

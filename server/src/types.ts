@@ -296,6 +296,8 @@ export interface DuetMessage {
   streaming?: boolean;
   /** The turn failed, stopped, timed out or came back empty; content says why. */
   failed?: boolean;
+  /** Zeus stopped waiting, but T3 may still finish. The reply takes this message's place when it does. */
+  late?: boolean;
   /** Written detail behind a short spoken line. Shown in the chat, never read aloud. */
   detail?: string;
   /** Short replies the user can send with one tap. */

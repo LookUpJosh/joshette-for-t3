@@ -4,11 +4,11 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 19.6**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
+**Live: voice 19.9**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
-**Last task:** 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
+**Last task:** 19.9, repeated "Finished" notices (see "New in 19.9"). Before it: 19.8, pictures from the PC in replies (see "New in 19.8"). Before it: 19.7, replies that never appeared in the chat (see "New in 19.7"). Earlier: 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
-**Git:** `main` holds everything up to 19.6: 17.12 to 19.0 as `1f44b1a`, then the merge commits of `zeus/chat-features`, `zeus/voice-audio` and `zeus/notifications`, then the 19.1 release commit, the 19.2 to 19.5 releases (19.4 merges `zeus/morning-reminders`) and 19.6. The user approved pushing `main` up to here on 2026-12-24, for that one push; ask again before the next. The repo is public, so search the new commits for private details first, including words from real calls and chats. Never push `backup/` branches. Not merged: `zeus/visual-polish` (untested, overlaps the 18.9 fix). The branches stay for reference. `.duet-data/backups/` holds a copy of the state before each release.
+**Git:** `main` holds everything up to 19.6: 17.12 to 19.0 as `1f44b1a`, then the merge commits of `zeus/chat-features`, `zeus/voice-audio` and `zeus/notifications`, then the 19.1 release commit, the 19.2 to 19.5 releases (19.4 merges `zeus/morning-reminders`) and 19.6. The user approved pushing `main` up to 19.6 on 2026-12-24, for that one push. 19.7 to 19.9 are committed locally only; ask before pushing them. The repo is public, so search the new commits for private details first, including words from real calls and chats. Never push `backup/` branches. Not merged: `zeus/visual-polish` (untested, overlaps the 18.9 fix). The branches stay for reference. `.duet-data/backups/` holds a copy of the state before each release.
 
 **Morning reminders (branch `zeus/morning-reminders`, simulated only, never run against the real iPhone calendar or a real model)**
 - The brief now picks at most 3 reminders from calendar events, dated open loops and saved notes. The server finds, dates and ranks them; the model only writes the short "why" and "next step", and any date or day count it writes that the server cannot explain is replaced by plain words. Cards (`kind: "reminder"`) have Done, Remind me later and Start this.
@@ -58,6 +58,32 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - **While a reply is being written**, a bubble whose changing part is highlighted waits until the highlight is gone (`useSteadyWords`). Spoken replies no longer redraw their paragraphs with every update.
 - **Stop is gone from the chat's message box** (user request). The box looks the same while Zeus is busy; messages sent then wait their turn as before. The server's interrupt route, Stop in calls, dictation, Listen and T3 sessions stay.
 - Tests: `scripts/quotes.test.mjs`, `scripts/cite.test.mjs` (real app, desktop browser). **Only the iPhone can show:** the long press with its grips and menu, that the controls stay uncoloured when a grip is dragged over them, that typing, pasting and moving the cursor still work in every text box, that Cite is clear of both, that a tap on Cite is delivered and opens the keyboard, and that Copy gives clean text.
+## New in 19.9
+
+**A working helper no longer posts "Finished" again and again.** T3 gives a session's own helpers (Claude's `Agent` tool) no runs, and their status always reads "idle". `watchOutcomes` took every new step as an end, with a chat notice and a phone alert each time. Threads with a parent and no run are now left out: T3 never says when they end, and the session they work for is reported. Delegated tasks have runs and are still reported. Test: `scripts/session-updates.test.mjs`.
+
+## New in 19.8 (simulated with a fake T3 and made-up files; not confirmed on the iPhone)
+
+**Pictures from the PC show up by themselves.** A finished reply may hold `![what it shows](C:/folder/file.gif)`. Zeus saves its own copy in `uploads` and puts `/api/uploads/<id>/<name>#w=..&h=..` in the text; the page keeps the place free from that size.
+- **Files:** `server/src/duet/pictures.ts` (which files may be read, copies, space), `pictureText.ts` (pictures in Markdown, what a file really is), `web/src/components/Picture.tsx`. Hooks in `service.ts`: the end of a chat turn, `readReply` (late and background replies), `getThreadDetail` (session pages) and `fetchFinalReply` (copies when a session ends, before its page is opened).
+- **Allowed folders** are in `.duet-data/pictures.json` (`folders`, `maxTotalMB`), only editable on the PC; no route reads or changes it. New installs start with T3's projects, scratch, worktrees and attachments folders. The whole user folder, or anything above it, is ignored even if listed. A damaged file means no folders.
+- **Paths are untrusted.** Network and device paths are refused from the text alone, since even asking about one sends a sign-in. Links are followed one step at a time and every step must stay inside. Folders starting with a dot and Zeus's data folder are closed. Folders that are only marked hidden in Windows are not recognised: Node cannot see that mark.
+- PNG, JPEG, GIF, WebP and AVIF by content, 20 MB, 100 million pixels, 20 per reply. A picture that can't be shown is replaced by one line that says why, without the path.
+- **Space:** 1000 MB for these copies. When full, only copies that no message, history or document mentions and that were not shown for an hour are removed, oldest first; otherwise the new picture is refused. The user's own uploads are not counted or touched. `uploads/pictures.json` lists the copies and which session message uses which.
+- **Not done:** pictures inside documents (Make) are not copied. Pictures attached to session messages: `t3_thread_read` does not list attachments, so there is no supported way to show them. Linked machines: `keep` takes bytes from anywhere, so only a reader is missing.
+- Test: `scripts/pictures.test.mjs`.
+
+## New in 19.7 (simulated with a fake T3; not confirmed on the iPhone)
+
+**Some replies never appeared in the chat.** Only the turn that sent a message read the thread, and only while it ran.
+- **Causes, confirmed in the code and in T3's records:** (1) T3 starts a run by itself when a background command ends, and nothing read that run: seen once on the chat thread, never yet on the voice thread, which had the same gap. (2) A turn was followed for 5 minutes and its reply never read after that: seen twice. (3) The same after a Zeus restart or a minute of failed reads.
+- **Fix:** `server/src/duet/replies.ts` plus `collectReplies` in `service.ts`. `state.json` keeps, per Zeus thread, how far the chat has come (`from`) and the turns whose reply is still owed. Each tick, each start, and each chat message before it is sent collect what has finished. Turns match by the `duetreq_` id T3 keeps in the message's own id; files have no id and match by run or place.
+- A late reply replaces its own note ("still working on this", "Zeus restarted") and moves to the time it finished. Blocks of a slow reply are applied only at its end. A background reply goes to the channel of the turn that left a command running, else that of the latest turn. T3's own notice is never shown.
+- **Safe start:** a thread without a record begins at its latest place, once idle. Nothing older comes in. Linking another thread starts over the same way.
+- **Unchanged on purpose:** a run the user starts in T3, or on the session screen of a Zeus thread (`zeusdirect_` id), stays there. Chat replies send no phone alert, late ones neither. Late replies are not spoken in a call.
+- After a crash while a reply's automatic actions ran, those are offered as cards, not run again.
+- The brief and the wrap-up wait for a late reply before they finish.
+- Test: `scripts/late-replies.test.mjs`.
 
 ## New in 19.6 (simulated only; not confirmed on the iPhone)
 
@@ -232,7 +258,6 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 ## Known bugs and suspicious spots (seen, not fixed)
 
 - **A session message whose reply from Zeus is lost** shows as unsent although T3 may have it. Unlike chat, that route has no repeat protection.
-- **A chat reply that takes over 5 minutes** never appears in Zeus; the message says the turn may still be running. Changing that is a product decision.
 - **`ensureCoordinatorThread`** treats any failed read as "thread gone", so one dropped read could start a new Chief of Staff thread. Only possible once that thread is no longer among the 80 most recent.
 - **A failed save of `state.json`** is only retried at the next change.
 - **Tasks forms** (add loop, new schedule) keep the text when they fail but show no reason.

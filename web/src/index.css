@@ -913,6 +913,10 @@ div.duet-spoken-text::before {
   border-radius: 0.75rem;
 }
 
+.duet-prose .duet-no-picture {
+  color: var(--text-secondary);
+}
+
 .duet-prose blockquote {
   border-left: 3px solid var(--accent);
   padding-left: 0.9rem;

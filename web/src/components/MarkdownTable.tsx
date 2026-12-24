@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { Components } from "react-markdown";
+import { ComingPicture, Picture } from "./Picture";
 
 /** Which edges of a sideways-scrolling box still have something hidden behind them. */
 export function hiddenEdges(scrollLeft: number, width: number, scrollWidth: number): { left: boolean; right: boolean } {
@@ -58,4 +59,6 @@ const cell = (Tag: "th" | "td") => ({ node: _node, children, style, colSpan, row
 );
 
 /** Pass to ReactMarkdown wherever replies and documents are shown. */
-export const tableComponents: Components = { table: ScrollTable, th: cell("th"), td: cell("td") };
+export const tableComponents: Components = { table: ScrollTable, th: cell("th"), td: cell("td"), img: Picture };
+/** The same for a reply that is still being written. */
+export const liveComponents: Components = { ...tableComponents, img: ComingPicture };

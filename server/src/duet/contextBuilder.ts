@@ -32,6 +32,8 @@ export interface BuildEnvelopeInput {
   documents?: string[];
   coordThreadId?: string | null;
   voiceCoordThreadId?: string | null;
+  /** Folders whose pictures Zeus may copy into the chat. */
+  pictureFolders?: string[];
   /** Current timeline item count / latestPosition on the T3 thread (helps detect huge pre-existing threads after restart). */
   existingThreadItemCount?: number;
   /** Attachments use t3_thread_send_attachments which does not support freshContext. */
@@ -164,6 +166,9 @@ export function channelItems(channelId: string, memories: DuetMemoryItem[], loop
   };
 }
 
+const pictureNote = (folders: string[] | undefined) => folders?.length
+  ? `To show a picture or GIF from this PC, put it in your reply by its full path: ![what it shows](C:/folder/file.gif). Zeus saves its own copy and shows it, so never copy files into Zeus's data folder yourself. PNG, JPEG, GIF, WebP and AVIF up to 20 MB, not in hidden folders, from: ${folders.join("; ")}. Pictures from the web don't load.`
+  : "";
 const lookupNote = (command: string) => `You only see recent messages here, but older ones are kept too. When the user brings up something that isn't in this context, search before saying you don't know: run ${command} search "two or three key words". To read what was said around a result, run ${command} around <message id>. Use it only for that and for reading documents.`;
 
 /** How Zeus changes a document it made, instead of making a copy. */
@@ -215,6 +220,11 @@ export class CoordinatorContextManager {
 
   getTurnCount(coordId: string): number {
     return this.sessions.get(coordId)?.turnsInSession ?? 0;
+  }
+
+  /** A reply that came in outside a turn. The thread wrote it, so it is not told of it, but still hears of what came before. */
+  markOwnReply(coordId: string, messageId: string): void {
+    this.sessions.get(coordId)?.handledMessageIds.add(messageId);
   }
 
   /** Record message IDs produced/consumed by this coordinator turn so they aren't echoed back on turn N+1. */
@@ -498,6 +508,7 @@ export class CoordinatorContextManager {
       '{"emoji":"👍"}',
       "```",
       input.lookup ? `- ${lookupNote(input.lookup)}` : "",
+      input.pictureFolders?.length ? `- ${pictureNote(input.pictureFolders)}` : "",
       `- Be crisp, proactive, and reference T3 threads cleanly by title and link when relevant. Subsequent turns will send only context deltas.`,
       input.extraDirective ? `\nAdditional Directive:\n${input.extraDirective}` : "",
       recentWindow.length > 0 ? `\nRecent channel history:\n${recentWindow.join("\n")}` : "",
@@ -534,6 +545,7 @@ export class CoordinatorContextManager {
       `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, create_threads, t3_thread_list, t3_project_list, t3_pending_request). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
       WAITING_RULES,
       input.lookup ? lookupNote(input.lookup) : "",
+      input.pictureFolders?.length ? `${pictureNote(input.pictureFolders)} On a call, put pictures only in the duet-detail block.` : "",
       `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
       `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
       `If the user asks for a list, steps, code or the full detail, say the main point in a sentence or two and put the full written version last, in a \`\`\`duet-detail block of Markdown. The user reads it in the chat; it is never spoken. If you ask the user to decide something, you may add a \`\`\`duet-reply block with one or two short tappable answers, like {"replies":["Go ahead"]}, before any duet-detail block.`,

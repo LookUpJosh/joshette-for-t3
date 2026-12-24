@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
-import { tableComponents } from "./MarkdownTable";
+import { liveComponents, tableComponents } from "./MarkdownTable";
 import remarkGfm from "remark-gfm";
 import { Check, ChevronDown, Copy, CornerDownRight, MessageCircle, Volume2, VolumeX } from "lucide-react";
 import type { DuetMessage, T3Thread } from "../../../server/src/types";
@@ -34,6 +34,7 @@ const SpokenLine: Components["p"] = ({ children }) => {
   return <p>{children}{chevron && <> {chevron}</>}</p>;
 };
 const spokenComponents: Components = { ...tableComponents, p: SpokenLine };
+const liveSpokenComponents: Components = { ...liveComponents, p: SpokenLine };
 
 export const AssistantBubble: React.FC<Props> = ({
   msg, latest, thread, showActions, speaking, copied, onSpeak, onCopy, onOpenSession, onSuggest,
@@ -41,7 +42,7 @@ export const AssistantBubble: React.FC<Props> = ({
 }) => {
   const spoken = msg.source === "voice";
   const textRef = useRef<HTMLDivElement>(null);
-  const words = useSteadyWords(textRef, msg, !spoken);
+  const words = useSteadyWords(textRef, { content: msg.content, detail: msg.detail, live: Boolean(msg.streaming) }, !spoken);
   const { lead, detail } = useMemo(
     () => (spoken ? splitSpoken(words) : { lead: words.content, detail: words.detail ?? "" }),
     [spoken, words.content, words.detail],
@@ -49,6 +50,8 @@ export const AssistantBubble: React.FC<Props> = ({
   // Text that was on screen while it streamed must not fold away under the reader.
   const [open, setOpen] = useState(() => Boolean(msg.streaming) || (latest && Boolean(msg.detail)));
   const [tapped, setTapped] = useState(false);
+  const components = words.live ? liveComponents : tableComponents;
+  const leadComponents = !spoken ? components : words.live ? liveSpokenComponents : spokenComponents;
 
   const actions = !msg.streaming && showActions && (latest || tapped || speaking);
 
@@ -92,12 +95,12 @@ export const AssistantBubble: React.FC<Props> = ({
         }}
       >
         <Chevron.Provider value={chevron}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={spoken ? spokenComponents : tableComponents}>{lead}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={leadComponents}>{lead}</ReactMarkdown>
         </Chevron.Provider>
         {!spoken && chevron}
         {detail && open && (
           <div className="duet-detail">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{detail}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{detail}</ReactMarkdown>
           </div>
         )}
       </div>

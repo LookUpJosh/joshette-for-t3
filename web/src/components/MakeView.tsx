@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useDraft } from "../drafts";
 import { useDocDraft } from "../docDraft";
 import { useDocument } from "../documentText";
+import { LostEdit } from "./LostEdit";
 import { useCopy } from "../useCopy";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
@@ -45,7 +46,8 @@ export const MakeView: React.FC<Props> = ({
   onUpdate,
   onDelete,
 }) => {
-  const picked = artifacts.find((a) => a.id === selectedId) ?? artifacts[0] ?? null;
+  // One that was deleted elsewhere is not swapped for another under the user's hands.
+  const picked = (selectedId ? artifacts.find((a) => a.id === selectedId) : artifacts[0]) ?? null;
   const { doc: active, problem: notHere } = useDocument(picked);
   const [mode, setMode] = useState<"preview" | "edit">("preview");
   // Without an unsaved edit the document shows as it is now, also when Zeus has just changed it.
@@ -67,6 +69,8 @@ export const MakeView: React.FC<Props> = ({
 
   const edit = (patch: { title?: string; content?: string }) => {
     if (!active) return;
+    // From here on it is this document, also when another one becomes the newest.
+    if (!selectedId) onSelect(active.id);
     setDraft((cur) => {
       const next = { title: active.title, content: active.content, base: active.updatedAt, ...cur, ...patch };
       return next.title === active.title && next.content === active.content ? null : next;
@@ -98,12 +102,11 @@ export const MakeView: React.FC<Props> = ({
     if (!newTitle.trim()) return;
     setBusy(true);
     await attempt("Not made.", async () => {
-      const created = await onCreate({
+      await onCreate({
         title: newTitle.trim(),
         type: newType,
         generatePrompt: newPrompt.trim() || undefined,
       });
-      onSelect(created.id);
       setNewTitle("");
       setNewPrompt("");
       setCreatingOpen(false);
@@ -249,7 +252,7 @@ export const MakeView: React.FC<Props> = ({
               onBlur={() => void handleSave()}
               className="font-serif-duet min-w-[10rem] flex-1 bg-transparent text-lg font-semibold outline-none"
             />
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <div
                 className="flex rounded-lg border p-0.5"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
@@ -309,7 +312,7 @@ export const MakeView: React.FC<Props> = ({
                 <Download className="h-3.5 w-3.5" />
               </button>
               <button
-                onClick={() => void attempt("Not deleted.", () => onDelete(active.id))}
+                onClick={() => void attempt("Not deleted.", async () => { await onDelete(active.id); setDraft(null); })}
                 className="rounded-lg border p-1.5 transition hover:opacity-80"
                 style={{ borderColor: "var(--border-subtle)", color: "var(--err)" }}
                 title="Delete artifact"
@@ -366,6 +369,8 @@ export const MakeView: React.FC<Props> = ({
         </div>
       ) : picked ? (
         <div role="status" className={`${selectedId ? "flex" : "hidden lg:flex"} flex-1 items-center justify-center p-8 text-center text-[13px]`} style={{ color: "var(--text-muted)" }}>{notHere ?? "Loading…"}</div>
+      ) : selectedId ? (
+        <div className="flex flex-1 flex-col items-center justify-center p-6 text-center" style={{ color: "var(--text-muted)" }}><LostEdit key={selectedId} id={selectedId} onKeep={onCreate} /></div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <FileText className="mb-3 h-8 w-8" style={{ color: "var(--text-muted)" }} />

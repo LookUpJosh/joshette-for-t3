@@ -60,6 +60,8 @@ export function splitIntoSpeechChunks(raw: string): string[] {
   return chunks;
 }
 
+export const END_MISSING = "The voice stopped, so the end of this reply is only in the chat.";
+
 export interface VoiceSentenceEvent {
   messageId: string;
   channelId: string;
@@ -1111,6 +1113,8 @@ export class ZeusVoicePlayer {
 
     let blocked = false;
     let skipped = 0;
+    /** Nothing after this could be voiced. */
+    let endMissing = false;
     let lastFailure = "Could not play voice audio.";
     const queue = this.createChunkQueue(ctx, token, opts?.onLevel);
     try {
@@ -1159,10 +1163,12 @@ export class ZeusVoicePlayer {
           if (this.runToken !== token || (err instanceof DOMException && err.name === "AbortError")) throw err;
           decodedPromises[i] = undefined;
           skipped += 1;
+          endMissing = true;
           lastFailure = err instanceof Error ? err.message : "Could not play voice audio.";
           continue;
         }
         decodedPromises[i] = undefined;
+        endMissing = false;
         await queue.ready();
         if (!started && opts?.routeReady) await opts.routeReady;
         if (!started) await this.startSpeaker(token, opts?.monitorMic);
@@ -1186,7 +1192,7 @@ export class ZeusVoicePlayer {
       }
       await queue.drained();
       await this.speakerTail();
-      if (!started && skipped && this.runToken === token) opts?.onError?.(lastFailure);
+      if ((!started || endMissing) && skipped && this.runToken === token) opts?.onError?.(started ? END_MISSING : lastFailure);
     } catch (err) {
       // Let the sentence that is already playing finish before reporting a later one's failure
       await queue.drained();
@@ -1326,6 +1332,8 @@ export class ZeusVoicePlayer {
     let started = false;
     let blocked = false;
     let skipped = 0;
+    /** Nothing after this could be voiced. */
+    let endMissing = false;
     let lastFailure = "Could not play voice audio.";
     const queue = session.native ? this.createNativeQueue(session.signal, opts.monitorMic)
       : this.createChunkQueue(ctx, token, opts.onLevel);
@@ -1378,9 +1386,11 @@ export class ZeusVoicePlayer {
         } catch (err) {
           if (this.runToken !== token || this.activeStream !== session || (err instanceof DOMException && err.name === "AbortError")) throw err;
           skipped += 1;
+          endMissing = true;
           lastFailure = err instanceof Error ? err.message : "Could not play voice audio.";
           continue;
         }
+        endMissing = false;
         await queue.ready();
         if (!started && opts.routeReady) await opts.routeReady;
         if (!started && !session.native) await this.startSpeaker(token, opts.monitorMic);
@@ -1409,8 +1419,8 @@ export class ZeusVoicePlayer {
       }
       await queue.drained();
       await this.speakerTail();
-      // Only when nothing at all could be played is it an error.
-      if (!started && skipped && this.runToken === token) opts.onError?.(lastFailure);
+      // Only when nothing at all, or not the end, could be played is it an error.
+      if ((!started || endMissing) && skipped && this.runToken === token) opts.onError?.(started ? END_MISSING : lastFailure);
     } catch (err) {
       await queue.drained().catch(() => {});
       if (this.runToken === token && session.native && err instanceof DOMException && err.name === "NotAllowedError") {

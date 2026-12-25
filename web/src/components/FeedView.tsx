@@ -39,11 +39,11 @@ import { KeptRows, useOlderMessages } from "../olderMessages";
 import { ChannelItems } from "./ChannelItems";
 import { ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
-import { holdSending, useDraft, withoutSent } from "../drafts";
-import { addFiles as addTo, dropFile, readyFiles, takeFiles, takeFilesForCall, useFiles } from "../files";
+import { holdSending, tryDone, tryId, useDraft, withoutSent } from "../drafts";
+import { addFiles as addTo, dropFile, readyFiles, takenIds, takeFiles, takeFilesForCall, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { dropArrivedDraft, holdQuotes, showMessage, useQuotes } from "../cite";
+import { dropArrivedDraft, holdQuotes, maybeArrived, showMessage, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 
@@ -175,7 +175,13 @@ export const FeedView: React.FC<Props> = ({
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
   const { messages, olderIds } = history;
   // The page closed right after a send, and Zeus had the message: it must not stand in the box as well.
-  useEffect(() => dropArrivedDraft(channel.id, (id) => messages.some((m) => m.clientId === id)), [channel.id, messages]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  /** A message in the chat was sent, whatever the phone was told about it. */
+  const settleArrived = (key: string) => {
+    if (openRef.current === key && dropArrivedDraft(key, (id) => messagesRef.current.some((m) => m.clientId === id))) setDictationError(null);
+  };
+  useEffect(() => settleArrived(channel.id), [channel.id, messages]);
   // News about a session does not make the last reply an old one: its suggestions stay.
   const newestOwn = messages.findLastIndex((m) => m.source !== "proactive");
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
@@ -342,7 +348,7 @@ export const FeedView: React.FC<Props> = ({
     return () => { if (callAttachmentsRef.current === take) callAttachmentsRef.current = null; };
   }, [inCall, callAttachmentsRef, takeQuotes, giveQuotesBack, channel.id]);
 
-  const addFiles = (list: FileList | File[]) => addTo(channel.id, list);
+  const addFiles = (list: FileList | File[]) => { const note = addTo(channel.id, list); if (note) setDictationError(note); };
   const removePending = (localId: string) => dropFile(channel.id, localId);
   const hasUploading = pendingAttachments.some((p) => p.uploading);
   const canSend =
@@ -397,19 +403,23 @@ export const FeedView: React.FC<Props> = ({
     follow();
     setInput((cur) => withoutSent(cur, text));
     const cited = takeQuotes();
-    const id = newId(), sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
+    const files = takenIds(here), { id } = tryId(here, JSON.stringify([text, files, cited])), sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
     try {
       await onSend(text, source, sent.files.length ? sent.files : undefined, cited, id);
+      tryDone(here);
     } catch (err) {
       // Not sent, so give the words and files back, ahead of anything typed since.
       setInput((cur) => [text, cur].filter(Boolean).join("\n"));
       sent.giveBack();
       giveQuotesBack(cited);
       if (openRef.current === channel.id) setDictationError(err instanceof Error ? err.message : String(err));
+      if ((err as { unsure?: boolean }).unsure) maybeArrived(here, id, text, cited, sent.packed);
+      else tryDone(here);
     } finally {
       settled();
       quotesSettled();
       sent.settled();
+      settleArrived(here);
       setSendingIn((list) => list.filter((c) => c !== here));
     }
   };
@@ -576,7 +586,7 @@ export const FeedView: React.FC<Props> = ({
           {channel.id !== "everything" && (
             <div className="pb-1 text-center">
               <div className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
-                <span>#{channel.name}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">#{channel.name}</span>
               </div>
               {channel.description && (
                 <p className="mt-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
@@ -590,7 +600,7 @@ export const FeedView: React.FC<Props> = ({
           {/* Empty State */}
           {messages.length === 0 && (
             <div className="pt-6 text-center">
-              <h2 className="font-serif-duet text-2xl font-medium tracking-tight">
+              <h2 className="font-serif-duet text-2xl font-medium tracking-tight [overflow-wrap:anywhere]">
                 {channel.id === "everything" ? "What can I orchestrate?" : `Start in #${channel.name}`}
               </h2>
               <p

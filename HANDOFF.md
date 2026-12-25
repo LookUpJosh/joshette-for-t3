@@ -48,12 +48,38 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Round 4 of five (on `zeus/five-rounds`; simulated only; not released)
+
+Three testers again: messages and approvals, calls, the rest of the app. Four of the worst were new in round 3.
+
+**Sent and allowed once** (`service.ts`)
+- A photo sent to a session with the same words as an earlier one was taken for that one and lost. Zeus now writes down where the session ended before the first try (`fileSends`) and looks only after that. This also covers files without words.
+- A yes to something only the model can do settles its card at once and is told once, also after a restart. An automatic action that failed stays open, with the reason, so it can be allowed again.
+- An answer T3 took without confirming is looked up (`closeMovedOn`, `metadata.unsure`, `metadata.arrived`); the card no longer calls it unsent. A choice that lost to another phone is named.
+- A brief finished just before a restart is not written again.
+- Forms (task, memory, rule, document, schedule) carry a `formId` and are carried out once (`once`).
+
+**Typed words** (`web/src/drafts.ts`, `cite.ts`)
+- A message keeps its id until it is settled, also over a reopened screen or a reload (`tryId`). Words that came back although the message had arrived leave the box again (`dropArrivedDraft`), in chats and sessions.
+- Half-filled task, schedule, rule and memory forms are kept. Words too long are refused, not cut. More than 8 files, and why a file was refused, are said.
+- A document deleted elsewhere is not swapped for another one; an unsaved edit of it can become a new document (`LostEdit.tsx`). A document that takes long to write does not pull the user back into Make.
+
+**What a model writes** (`processStructuredOutputs`): lists in memory and approval blocks work, odd types cannot break the app, and a time already over is refused. Pictures in documents Zeus writes are copied like those in replies. If drawing the app fails there is a message and a button (`Broken.tsx`).
+
+**Calls**
+- A reply whose end could not be voiced says so. The note under the small call bar has its own ground. A double tap counts once on the circle and the mic button. Noise holds a message once, not again and again.
+- Speech does not stop at "Sept.", "J." or "December 24, 2026", and says "less than", "more than", "to" and "times" for signs.
+
+**Checked:** type check, build and the full suite (544 of 544) on this code. New tests, failing on the code before: `written`, `kept-forms`, and additions to `once`, `typed-kept`, `call-hold`. Two older tests were changed on purpose: a missing end of a spoken reply is now said (`speech-skip`), and a picture from another site in a document shows words, since the page never could load it (`document-sheet`).
+
+**Without a test:** wrapping of long names and buttons at 320 px, and pictures in documents Zeus writes.
+
 ## Round 3 of five (on `zeus/five-rounds`; simulated only; not released)
 
 Three testers, on messages, calls and the rest of the app.
 
 **Sent and allowed once** (`service.ts`)
-- What goes to a session has an id from the phone (`id`, `again` in `POST /t3/threads/:id/send`; `sendOnce`). After a lost answer Zeus looks in the thread before it says "not sent" or sends again. T3 takes no id with files, so there the words decide; a file without words can still go twice.
+- What goes to a session has an id from the phone (`id`, `again` in `POST /t3/threads/:id/send`; `sendOnce`). After a lost answer Zeus looks in the thread before it says "not sent" or sends again. T3 takes no id with files, so there the words decide (see round 4).
 - Approval cards keep their id over a restart, and T3 gets `zeus-<card>` as the request id. `metadata.tried` is on disk before the action runs. Allowed again, Zeus looks first. An automatic action cut off by a crash comes back as a card that says so.
 - A schedule without a task or a readable time makes no card, and the chat says why; it used to run hourly with an empty task. Cards and rows say when it runs (`schedules.ts`, `sayWhen`). A yes to a kind of action Zeus cannot do by itself goes to the model.
 - A brief asked for just before a restart is made after it (`briefAskedAt`). An end-of-day wrap-up gets its card after a restart too.

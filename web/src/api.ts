@@ -42,6 +42,16 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+/** The id a filled-in form goes out under, until Zeus has it. Sending the same again after a lost answer is then once. */
+const forms = new Map<string, string>();
+async function sendForm<T>(url: string, payload: object): Promise<T> {
+  const form = `${url} ${JSON.stringify(payload)}`, formId = forms.get(form) ?? newId();
+  forms.set(form, formId);
+  const res = await req<T>(url, { method: "POST", body: JSON.stringify({ ...payload, formId }) });
+  forms.delete(form);
+  return res;
+}
+
 /** Tries again while Zeus cannot be reached, as in a restart. What is sent must carry an id, so that twice is once. */
 async function keepTrying<T>(work: () => Promise<T>, delays: number[], signal?: AbortSignal): Promise<T> {
   for (;; delays = delays.slice(1)) {
@@ -51,7 +61,7 @@ async function keepTrying<T>(work: () => Promise<T>, delays: number[], signal?: 
       const status = (err as { status?: number }).status;
       const unreachable = err instanceof TypeError || (status !== undefined && status >= 502 && status <= 504);
       if (!unreachable) throw err;
-      if (!delays.length) throw new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again.");
+      if (!delays.length) throw Object.assign(new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again."), { unsure: true });
       await new Promise<void>((resolve) => {
         const on = () => { clearTimeout(timer); globalThis.window?.removeEventListener("online", on); resolve(); };
         const timer = setTimeout(on, delays[0]);
@@ -262,10 +272,7 @@ export const api = {
     pinnedToSidebar?: boolean;
     generatePrompt?: string;
   }) =>
-    req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>("/api/artifacts", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    sendForm<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>("/api/artifacts", payload),
   updateArtifact: (id: string, patch: Partial<MakeArtifact>, base?: string, began?: string) =>
     req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>(
       `/api/artifacts/${encodeURIComponent(id)}`,
@@ -283,7 +290,7 @@ export const api = {
     req<DuetWorkspaceSnapshot>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   addRule: (rule: Omit<StandingRule, "id" | "createdAt">) =>
-    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/rules", { method: "POST", body: JSON.stringify(rule) }),
+    sendForm<{ snapshot: DuetWorkspaceSnapshot }>("/api/rules", rule),
   updateRule: (id: string, patch: Partial<StandingRule>) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/rules/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -293,10 +300,7 @@ export const api = {
     req<DuetWorkspaceSnapshot>(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   addMemory: (category: "preference" | "project" | "workflow" | "fact", content: string, channelId?: string) =>
-    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/memories", {
-      method: "POST",
-      body: JSON.stringify({ category, content, channelId }),
-    }),
+    sendForm<{ snapshot: DuetWorkspaceSnapshot }>("/api/memories", { category, content, channelId }),
   deleteMemory: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
@@ -311,10 +315,7 @@ export const api = {
     projectId?: string;
     channelId?: string;
   }) =>
-    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/loops", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    sendForm<{ snapshot: DuetWorkspaceSnapshot }>("/api/loops", payload),
   updateLoop: (
     id: string,
     patch: Partial<{
@@ -414,10 +415,7 @@ export const api = {
     schedule: Record<string, unknown>;
     enabled?: boolean;
   }) =>
-    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/t3/scheduled-tasks", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    sendForm<{ snapshot: DuetWorkspaceSnapshot }>("/api/t3/scheduled-tasks", payload),
 
   deleteScheduledTask: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/t3/scheduled-tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),

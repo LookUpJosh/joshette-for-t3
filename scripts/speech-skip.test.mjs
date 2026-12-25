@@ -71,7 +71,7 @@ test("in a live reply, one failed sentence does not stop the ones after it", asy
   assert.deepEqual(errors, []);
 });
 
-test("in a live reply, an empty sentence in the middle or at the end is passed over", async () => {
+test("in a live reply, an empty sentence is passed over, and an end that cannot be voiced is said", async () => {
   flaky();
   const p = player(), said = [], errors = [];
   let ended = false;
@@ -82,7 +82,7 @@ test("in a live reply, an empty sentence in the middle or at the end is passed o
   for (let i = 0; i < 100 && !ended; i++) await wait(20);
   assert.ok(ended);
   assert.deepEqual(said, ["First sentence is fine here."]);
-  assert.deepEqual(errors, []);
+  assert.deepEqual(errors, ["The voice stopped, so the end of this reply is only in the chat."], "a missing end is said");
 });
 
 test("in a live reply where every sentence fails, the failure is reported once", async () => {

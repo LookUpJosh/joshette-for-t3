@@ -64,7 +64,12 @@ export function prepareTextForSpeech(raw: string): string {
   let text = raw;
 
   // Replace fenced code blocks with a brief natural cue
-  text = text.replace(/```[\s\S]*?```/g, " I included the code in the chat. ");
+  text = text.replace(/(?<![`~])(`{3,}|~{3,})(?![`~])[\s\S]*?\1[`~]*/g, " I included the code in the chat. ");
+
+  // Signs that carry the meaning of a sum or a comparison, before the rest of their kind is taken for markup.
+  text = text.replace(/(\S)[ \t]*(?:->|→|=>)[ \t]*(?=\S)/g, "$1 to ");
+  text = text.replace(/(\S)[ \t]+<=?[ \t]*(?=[$€£]?\.?\d)/g, "$1 less than ").replace(/(\S)[ \t]+>=?[ \t]*(?=[$€£]?\.?\d)/g, "$1 more than ");
+  text = text.replace(/(\d)[ \t]+[*×][ \t]+(?=\d)/g, "$1 times ");
 
   // Images and links: keep the label only. The url may hold balanced parentheses or a title.
   text = text.replace(/!\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*(?:\s+"[^"]*")?\)/g, "$1");

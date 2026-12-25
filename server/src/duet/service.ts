@@ -53,7 +53,7 @@ import { dealtWith, DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedI
 import { Pictures } from "./pictures.js";
 import { applyLoopBlocks } from "./loopBlocks.js";
 import { replaceBlocks } from "./fences.js";
-import { readSchedule, sayWhen } from "./schedules.js";
+import { isOver, readSchedule, sayWhen } from "./schedules.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { summaryOf, versionList, withoutVersions } from "./documents.js";
 
@@ -808,9 +808,16 @@ export class DuetService {
       }
       if (archived || t.settled) this.closeQuestion(card.threadId, card.requestId, "The session was put away.");
       else if ((t.latestRunId ?? null) !== (card.metadata?.run ?? null)) {
-        this.closeQuestion(card.threadId, card.requestId, "The session has moved on.");
+        await this.closeMovedOn(card);
       }
     }
+  }
+
+  /** An answer T3 never confirmed can be what moved the session on. */
+  private async closeMovedOn(card: DuetCard): Promise<void> {
+    const arrived = Boolean(card.metadata?.unsure) && await this.arrived(card.threadId!, "zeus-" + card.id).catch(() => false);
+    if (arrived) this.store.updateCard(card.id, { metadata: { ...card.metadata, arrived: true } });
+    this.closeQuestion(card.threadId!, card.requestId!, arrived ? "Answered from Zeus." : "The session has moved on.");
   }
 
   /** Marks a session that waits on the user, with the words the coordinator needs to say so. */
@@ -1359,7 +1366,9 @@ export class DuetService {
     const asked = Date.parse(settings.briefAskedAt ?? "");
     if (asked && !this.briefRunning && !this.coordinatorBusy) {
       this.store.updateSettings({ briefAskedAt: null });
-      if (nowMs - asked < 30 * 60_000 && !this.openTurns().some((t) => t.brief)) {
+      // Written, or being written, already: then only this note was not cleared before the restart.
+      const begun = Object.values(this.store.getState().replies ?? {}).some((l) => l.turns.some((t) => t.brief && (!t.done || t.at >= asked)));
+      if (nowMs - asked < 30 * 60_000 && !begun) {
         void this.runMorningBrief().catch((err) => console.warn("[Zeus] The brief asked for before the restart failed:", err instanceof Error ? err.message : err));
         return true;
       }
@@ -2943,18 +2952,23 @@ export class DuetService {
       return "";
     });
 
+    // Pictures a document names by their place on this PC become Zeus's own copies, as in the chat.
+    const documents: string[] = [];
+    replaceBlocks(cleanText, "artifact", (inner) => { documents.push(inner); return ""; });
+    const withPictures = documents.some((d) => d.includes("![")) ? await this.pictures.forReply(...documents) : (text: string) => text;
+
     // 1. Extract ```duet-artifact blocks. First, since a document may show other blocks in its text.
     cleanText = replaceBlocks(cleanText, "artifact", (inner) => {
       try {
         const sepIdx = inner.indexOf("\n---");
         const metaRaw = sepIdx >= 0 ? inner.slice(0, sepIdx).trim() : inner.trim();
         const bodyRaw = sepIdx >= 0 ? inner.slice(sepIdx + 4).replace(/^\r?\n/, "").trim() : "";
-        const meta = JSON.parse(metaRaw) as {
-          id?: string;
-          title?: string;
-          type?: MakeArtifactType;
-          summary?: string;
-        };
+        const raw = JSON.parse(metaRaw) as Record<string, unknown>;
+        // A model can put anything here. What the app cannot show must not get into a document.
+        const text = (k: string) => { const v = raw[k]; return typeof v === "string" ? v : Array.isArray(v) ? v.filter((x) => typeof x === "string").join("\n") : undefined; };
+        const kind = text("type")?.trim().toLowerCase();
+        const meta = { id: text("id"), title: text("title"), summary: text("summary"), type: (["html", "brief", "plan", "digest"].includes(kind ?? "") ? kind : "doc") as MakeArtifactType };
+        const body = (existingType?: string) => ((existingType ?? meta.type) === "html" ? bodyRaw : withPictures(bodyRaw)).slice(0, 500_000);
         // An id names a document Zeus made before: it is changed in place, never copied.
         const existing = typeof meta.id === "string" ? this.store.getState().artifacts.find((a) => a.id === meta.id) : undefined;
         const artifact = existing
@@ -2962,13 +2976,13 @@ export class DuetService {
             ...(typeof meta.title === "string" && meta.title.trim() ? { title: meta.title.trim().slice(0, 200) } : {}),
             ...(typeof meta.summary === "string" ? { summary: meta.summary.slice(0, 1000) } : {}),
             // Without a new text, only the title and summary change.
-            ...(bodyRaw ? { content: bodyRaw.slice(0, 500_000) } : {}),
+            ...(bodyRaw ? { content: body(existing.type) } : {}),
           }, "zeus")!
           : this.store.createArtifact({
-            title: meta.title || "Untitled Artifact",
-            type: meta.type || "doc",
-            summary: meta.summary || "",
-            content: bodyRaw || meta.summary || "",
+            title: meta.title?.trim().slice(0, 200) || "Untitled Artifact",
+            type: meta.type,
+            summary: meta.summary?.slice(0, 1000) || "",
+            content: body() || meta.summary || "",
             channelId,
             pinnedToSidebar: false,
           });
@@ -2992,16 +3006,20 @@ export class DuetService {
     // 2. Extract ```duet-memory blocks
     cleanText = replaceBlocks(cleanText, "memory", (inner) => {
       try {
-        const mem = JSON.parse(inner.trim()) as {
-          category?: "preference" | "project" | "workflow" | "fact";
-          content?: string;
-        };
-        if (mem.content) {
+        const parsed: unknown = JSON.parse(inner.trim());
+        for (const one of (Array.isArray(parsed) ? parsed : [parsed]) as unknown[]) {
+          const mem = (one && typeof one === "object" ? one : { content: one }) as Record<string, unknown>;
+          const content = [mem.content, mem.text, mem.memory, mem.note].find((x) => typeof x === "string" && x.trim()) as string | undefined;
+          if (!content) {
+            problems.push("a note without readable words");
+            continue;
+          }
+          const category = (["preference", "project", "workflow"].includes(String(mem.category)) ? mem.category : "fact") as "preference" | "project" | "workflow" | "fact";
           this.store.addMemory({
-            category: mem.category || "fact",
-            content: mem.content,
+            category,
+            content: content.trim(),
             // How the user likes things done holds everywhere.
-            ...(mem.category === "preference" ? {} : own),
+            ...(category === "preference" ? {} : own),
           });
           saved = true;
         }
@@ -3021,7 +3039,11 @@ export class DuetService {
     const approvalBlocks: Array<Record<string, unknown>> = [];
     cleanText = replaceBlocks(cleanText, "approval", (inner) => {
       try {
-        approvalBlocks.push(JSON.parse(inner.trim()) as Record<string, unknown>);
+        const parsed: unknown = JSON.parse(inner.trim());
+        for (const one of (Array.isArray(parsed) ? parsed : [parsed]) as unknown[]) {
+          if (one && typeof one === "object" && !Array.isArray(one)) approvalBlocks.push(one as Record<string, unknown>);
+          else problems.push("a card to approve that I wrote wrongly");
+        }
       } catch {
         problems.push("a card to approve that I wrote wrongly");
       }
@@ -3044,7 +3066,8 @@ export class DuetService {
       /** The same after a restart, so that T3 can tell a second try from a second action. */
       const cardId = turn ? `card_${crypto.createHash("sha256").update(`${turn.key || turn.runId}/${turn.base}/${n}`).digest("hex").slice(0, 16)}` : uid("card");
       const mayHaveRun = again && ruleFor(action, this.store.getState().rules)?.mode === "auto_allow";
-      const when = actionType === "schedule_task" ? `\n${sayWhen(readSchedule(payload.schedule)!)}` : "";
+      const time = actionType === "schedule_task" ? sayWhen(readSchedule(payload.schedule)!) : "";
+      const when = time && !summary.toLowerCase().includes(time.toLowerCase()) ? `\n${time}` : "";
       const autoRule = again ? undefined : ruleFor(action, this.store.getState().rules);
 
       if (autoRule && autoRule.mode === "auto_allow") {
@@ -3057,8 +3080,9 @@ export class DuetService {
         try {
           execResult = await this.executeApprovalAction(action, cardId);
         } catch (err) {
-          status = "failed";
-          execResult = err instanceof Error ? err.message : String(err);
+          // It waits for a tap then, which looks first whether it worked after all.
+          status = "pending";
+          execResult = `${summary}${when}\n\nYour rule lets this run by itself, but it did not work: ${reasonOf(err).replace(/[.!]?$/, ".")} Allow it to try again.`;
         }
         cards.push({
           id: cardId,
@@ -3070,7 +3094,7 @@ export class DuetService {
           status,
           action,
           createdAt: new Date().toISOString(),
-          resolvedAt: new Date().toISOString(),
+          ...(status === "pending" ? { metadata: { tried: new Date().toISOString() } } : { resolvedAt: new Date().toISOString() }),
         });
       } else {
         cards.push({
@@ -3106,32 +3130,31 @@ export class DuetService {
   /** What an action lacks to be carried out, in words, or null. */
   private missingFrom(type: string, p: Record<string, unknown>): string | null {
     const has = (k: string) => typeof p[k] === "string" && Boolean((p[k] as string).trim());
-    if (type === "schedule_task") return !has("prompt") ? "the schedule did not say what to do" : !readSchedule(p.schedule) ? "the schedule had no time I could use" : null;
+    if (type === "schedule_task") return !has("prompt") ? "the schedule did not say what to do" : !readSchedule(p.schedule) ? "the schedule had no time I could use" : isOver(readSchedule(p.schedule)) ? "that time is already over" : null;
     if (type === "send_message") return has("threadId") && has("message") ? null : "the message had no session or no text";
     if (type === "interrupt_session") return has("threadId") ? null : "it did not say which session to stop";
     return null;
   }
 
   /** Whether a message got into a thread, by the id it was sent with, or by its words when T3 takes no id. */
-  private async arrived(threadId: string, key: string, text?: string, since = Date.now() - 600_000): Promise<boolean> {
+  private async arrived(threadId: string, key: string, words?: { text: string; base: number }): Promise<boolean> {
     const { items } = await this.readTail(this.requireClient(), threadId);
-    return items.some((it) => sentAs(it, key) || (text !== undefined && it.role === "user" && it.text?.trim() === text.trim() && Date.parse(it.createdAt ?? "") >= since - 5000));
+    return items.some((it) => sentAs(it, key) || (words && it.role === "user" && (it.position ?? 0) > words.base && (it.text ?? "").trim() === words.text));
   }
 
   /**
    * Sends once, also when the answer gets lost on the way: then the thread says whether it arrived. `again` is for a
    * second try of something an earlier one may already have done.
    */
-  private async sendOnce(threadId: string, key: string, again: boolean, text: string | undefined, send: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
-    if (again && await this.arrived(threadId, key, text)) return {};
-    const since = Date.now();
+  private async sendOnce(threadId: string, key: string, again: boolean, words: { text: string; base: number } | undefined, send: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    if (again && await this.arrived(threadId, key, words)) return {};
     try {
       return await send();
     } catch (err) {
       if (err instanceof T3McpError && err.refused) throw err;
       for (const pause of [0, 700, 2000]) {
         await sleep(pause);
-        const there = await this.arrived(threadId, key, text, since).catch(() => null);
+        const there = await this.arrived(threadId, key, words).catch(() => null);
         if (there) return {};
         if (there === false && pause) break;
       }
@@ -3188,7 +3211,12 @@ export class DuetService {
       }
       default: {
         // Nothing Zeus can do by itself, so the yes goes to whoever asked: the model.
-        await this.postChatMessage({ channelId: this.homeChannel(this.store.findCard(cardId)?.channelId ?? "everything"), content: `Approved: ${action.summary}`, clientId: `zeus-${cardId}` });
+        // Told once, and not waited for: its reply can take minutes, and this card is settled now.
+        const clientId = `zeus-${cardId}`;
+        if (this.hasClientMessage(clientId)) return "Zeus knows you said yes.";
+        const told = this.postChatMessage({ channelId: this.homeChannel(this.store.findCard(cardId)?.channelId ?? "everything"), content: `Approved: ${action.summary}`, clientId });
+        told.catch((err) => console.warn("[Zeus] Could not pass on an approval:", err instanceof Error ? err.message : err));
+        await Promise.race([told, new Promise((resolve) => setImmediate(resolve))]);
         return "Zeus knows you said yes.";
       }
     }
@@ -3717,8 +3745,15 @@ export class DuetService {
       // Uploads take a while, and a card can open meanwhile.
       await this.assertNoOpenCard(threadId);
       const words = message.trim();
-      // T3 takes no id with files, so only the words can tell whether they arrived.
-      res = await this.sendOnce(threadId, key, again, words || undefined, () => client.sendThreadAttachments(threadId, uploadedForT3, words || undefined));
+      // T3 takes no id with files, so the words tell whether they arrived, if they come after what was there before the first try.
+      const sends = (this.store.getState().fileSends ??= []), before = again ? sends.find((s) => s.id === id) : undefined;
+      const base = before?.base ?? (await this.readTail(client, threadId)).items.reduce((most, it) => Math.max(most, it.position ?? 0), 0);
+      if (!before) {
+        sends.push({ id, base });
+        sends.splice(0, sends.length - 30);
+        this.saveNow();
+      }
+      res = await this.sendOnce(threadId, key, Boolean(before), { text: words, base }, () => client.sendThreadAttachments(threadId, uploadedForT3, words || undefined));
     } else {
       res = await this.sendOnce(threadId, key, again, undefined, () => client.sendMessage(threadId, message, { freshSession, clientRequestId: key }));
     }
@@ -3755,15 +3790,18 @@ export class DuetService {
       const { thread } = await this.requireClient().readThread(threadId, { limit: 1, maxCharsPerItem: 1 })
         .catch(() => { throw Error("Could not reach this session. Reconnect and try again."); });
       if ((thread.latestRunId ?? null) !== (card.metadata?.run ?? null)) {
-        this.closeQuestion(threadId, card.requestId!, "The session has moved on.");
+        await this.closeMovedOn(card);
         this.emitSnapshot();
+        if (card.metadata?.arrived) return;
         throw Error("The session has moved on since it asked. Open it to see where it is.");
       }
       await this.assertNoOpenCard(threadId);
       try {
-        await this.requireClient().sendMessage(threadId, answer.trim(), { clientRequestId: "zeus-" + card.id });
+        const client = this.requireClient(), key = "zeus-" + card.id;
+        await this.sendOnce(threadId, key, Boolean(card.metadata?.unsure), undefined, () => client.sendMessage(threadId, answer.trim(), { clientRequestId: key }));
       } catch (err) {
         if (err instanceof T3McpError && err.refused) throw Error("T3 did not accept the answer. Open the session and try there.");
+        this.store.updateCard(card.id, { metadata: { ...card.metadata, unsure: true } });
         throw Error("T3 did not confirm your answer. Check the thread before retrying.");
       }
       this.closeQuestion(threadId, card.requestId!, "Answered from Zeus.");
@@ -3843,6 +3881,19 @@ export class DuetService {
     } finally {
       this.answering.delete(key);
     }
+  }
+
+  /** Forms sent lately, by the phone's id for them. */
+  private forms = new Map<string, Promise<unknown>>();
+  /** Carries a form out once, also when the phone sends it again because the answer got lost. A refusal can be tried again. */
+  once<T>(id: unknown, work: () => Promise<T>): Promise<T> {
+    if (typeof id !== "string" || !/^[\w.-]{8,64}$/.test(id)) return work();
+    const under = this.forms.get(id) as Promise<T> | undefined;
+    if (under) return under;
+    const made = work();
+    this.forms.set(id, made);
+    made.then(() => setTimeout(() => this.forms.delete(id), 1_800_000).unref(), () => this.forms.delete(id));
+    return made;
   }
 
   async createScheduledTask(params: Parameters<T3McpClient["scheduleTask"]>[0]) {
@@ -4108,9 +4159,9 @@ function stripStructuredBlocksForPreview(text: string): string {
  */
 function getStreamableVoicePrefix(raw: string): string {
   // Code is not read out. After "Run this:" that is said, or nothing would follow.
-  let text = beforeDetail(raw).replace(/```[\s\S]*?```/g, (block, at: number, all: string) =>
-    !block.startsWith("```duet-") && /:\s*$/.test(all.slice(Math.max(0, at - 20), at)) ? "\nI put it in the chat.\n" : " ");
-  const unclosedFence = text.indexOf("```");
+  let text = beforeDetail(raw).replace(/(?<![`~])(`{3,}|~{3,})(?![`~])[\s\S]*?\1[`~]*/g, (block, _mark, at: number, all: string) =>
+    !/^[`~]+[ \t]*(?:json[ \t]+)?duet-/i.test(block) && /:[*_]*\s*$/.test(all.slice(Math.max(0, at - 20), at)) ? "\nI put it in the chat.\n" : " ");
+  const unclosedFence = text.search(/`{3}|~{3}/);
   if (unclosedFence >= 0) {
     text = text.slice(0, unclosedFence);
   }
@@ -4172,7 +4223,7 @@ export function extractNextStreamableVoiceChunk(
   // 2. If nothing has been spoken yet and the opening sentence is long (>= 45 chars),
   // split at the first strong clause pause so voice starts immediately!
   if (isFirstChunk && remaining.length >= 45) {
-    const clauseMatch = remaining.slice(32).match(/(?:,\s+|;\s+|:\s+|\s+—\s+|\s+-\s+)/);
+    const clauseMatch = remaining.slice(32).match(/(?:,\s+(?=[^\d\s])|;\s+|:\s+|\s+—\s+|\s+-\s+)/);
     if (clauseMatch && typeof clauseMatch.index === "number") {
       const cut = 32 + clauseMatch.index + clauseMatch[0].length;
       const candidate = remaining.slice(0, cut).trim();

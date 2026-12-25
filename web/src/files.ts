@@ -67,15 +67,18 @@ function upload(key: string, item: PendingAttachment): Promise<DuetAttachment | 
   return work;
 }
 
-export async function addFiles(key: string, list: FileList | File[]): Promise<void> {
-  const fresh = Array.from(list).slice(0, 8 - now(key).length).map((file): PendingAttachment => {
+const MOST = 8;
+/** Says so when not all of them fit in one message. */
+export function addFiles(key: string, list: FileList | File[]): string | null {
+  const all = Array.from(list), room = Math.max(0, MOST - now(key).length), left = all.length - room;
+  const fresh = all.slice(0, room).map((file): PendingAttachment => {
     const image = file.type.startsWith("image/");
     return { localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name: file.name || (image ? "photo.png" : "file"), type: image ? "image" : "file",
       sizeBytes: file.size, previewUrl: image ? URL.createObjectURL(file) : undefined, uploading: true, file };
   });
-  if (!fresh.length) return;
-  setFiles(key, (cur) => [...cur, ...fresh]);
-  await Promise.all(fresh.map((item) => upload(key, item)));
+  if (fresh.length) setFiles(key, (cur) => [...cur, ...fresh]);
+  for (const item of fresh) void upload(key, item);
+  return left > 0 ? `A message can hold ${MOST} files, so ${left === 1 ? "one was" : `${left} were`} not added.` : null;
 }
 
 export function dropFile(key: string, localId: string): void {
@@ -87,15 +90,18 @@ export function dropFile(key: string, localId: string): void {
 /** Tries again what did not upload. Says what is still missing, or null when all is there. */
 export async function readyFiles(key: string): Promise<string | null> {
   await Promise.all(now(key).filter((p) => !p.uploaded).map((p) => running.get(p.localId) ?? upload(key, p)));
-  const missing = now(key).filter((p) => !p.uploaded);
-  return missing.length ? `${missing.map((p) => `“${p.name}”`).join(" and ")} could not be uploaded, so nothing was sent. Try again, or remove ${missing.length === 1 ? "it" : "them"}.` : null;
+  const missing = now(key).filter((p) => !p.uploaded), why = [...new Set(missing.map((p) => p.error).filter(Boolean))].join(" ");
+  return missing.length ? `${missing.map((p) => `“${p.name}”`).join(" and ")} could not be uploaded, so nothing was sent.${why ? ` ${why.replace(/[.!]?$/, ".")}` : ""} Try again, or remove ${missing.length === 1 ? "it" : "them"}.` : null;
 }
 
+/** Which files `takeFiles` would take now. */
+export const takenIds = (key: string): string[] => now(key).flatMap((p) => (p.uploaded ? [p.uploaded.id] : []));
+
 /** Takes the files out of the box to send them. They come back after a reload unless `settled` is called. */
-export function takeFiles(key: string, id?: string): { files: DuetAttachment[]; settled: () => void; giveBack: () => void } {
+export function takeFiles(key: string, id?: string): { files: DuetAttachment[]; settled: () => void; giveBack: () => void; packed: string } {
   const taken = now(key).filter((p) => p.uploaded), settled = holdSending(filesKey(key), pack(taken), id);
   setFiles(key, (cur) => cur.filter((p) => !p.uploaded));
-  return { files: taken.map((p) => p.uploaded!), settled, giveBack: () => { if (taken.length) giveBack(filesKey(key), pack(taken)); } };
+  return { files: taken.map((p) => p.uploaded!), packed: pack(taken), settled, giveBack: () => { if (taken.length) giveBack(filesKey(key), pack(taken)); } };
 }
 
 /** For a call: waits a moment for uploads, and names those that are not ready. They stay in the box. */

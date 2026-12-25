@@ -46,6 +46,9 @@ export const DuetCardView: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [typed] = useTypedAnswer(card.id);
+  /** What was chosen here and refused, for when the card closes meanwhile. */
+  const [refused, setRefused] = useState("");
+  const notUsed = refused || Object.values(typed).filter((x) => x.trim()).join("\n");
 
   const runAction = async (
     decision: "allow_once" | "always_allow" | "deny" | "respond",
@@ -359,10 +362,16 @@ export const DuetCardView: React.FC<Props> = ({
         {isPending && inT3 ? (
           <p className="mt-2 text-sm leading-relaxed whitespace-pre-line break-words">{card.body}</p>
         ) : isPending ? (
-          <QuestionForm key={card.id} id={card.id} questions={questions} onSend={answers => onResolveCard(card.id, "respond", answers)} />
+          <QuestionForm key={card.id} id={card.id} questions={questions} onSend={async answers => {
+            setRefused("");
+            try { await onResolveCard(card.id, "respond", answers); } catch (e) {
+              setRefused(questions.flatMap((q) => [answers[q.id] ?? []].flat().map((v) => q.options?.find((o) => (o.value ?? o.label) === v)?.label ?? String(v))).join("\n"));
+              throw e;
+            }
+          }} />
         ) : <p className="mt-2 text-xs leading-relaxed whitespace-pre-line break-words">{card.body}</p>}
-        {!isPending && Object.values(typed).some((x) => x.trim()) && (
-          <p className="mt-2 text-xs leading-relaxed whitespace-pre-line break-words">Your answer was not sent: {Object.values(typed).filter((x) => x.trim()).join("\n")}</p>
+        {!isPending && notUsed && !card.metadata?.arrived && (
+          <p className="mt-2 text-xs leading-relaxed whitespace-pre-line break-words">{card.metadata?.unsure ? "Your answer may not have arrived. Look in the session: " : "Your answer was not sent: "}{notUsed}</p>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {card.threadLink && (

@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { sayWhen } from "../../../server/src/duet/schedules";
 import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
-import { draftKeys } from "../drafts";
+import { draftKeys, useDraft, useKept } from "../drafts";
 import { DuetCardView } from "./DuetCardView";
 import { EditWithoutTask, startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
 
@@ -194,21 +194,21 @@ export const TasksView: React.FC<Props> = ({
 }) => {
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "waiting" | "completed">("all");
   const [loopFilter, setLoopFilter] = useState<"active" | "done">("active");
-  const [loopTitle, setLoopTitle] = useState("");
-  const [loopPriority, setLoopPriority] = useState<DuetLoop["priority"]>("normal");
-  const [loopDueAt, setLoopDueAt] = useState("");
+  const [loopTitle, setLoopTitle] = useDraft("new-task:title");
+  const [loopPriority, setLoopPriority] = useKept<DuetLoop["priority"]>("new-task:priority", "normal");
+  const [loopDueAt, setLoopDueAt] = useDraft("new-task:due");
   const [addingLoop, setAddingLoop] = useState(false);
   const [formError, setFormError] = useState<{ form: "loop" | "schedule"; text: string } | null>(null);
   const said = (form: "loop" | "schedule") => (err: unknown) => setFormError({ form, text: `Not saved. ${err instanceof Error ? err.message : String(err)}` });
 
   const [allThreads, setAllThreads] = useState(false);
-  const [showNewSchedule, setShowNewSchedule] = useState(false);
-  const [schedTitle, setSchedTitle] = useState("");
-  const [schedPrompt, setSchedPrompt] = useState("");
-  const [schedProjectId, setSchedProjectId] = useState("");
-  const [schedType, setSchedType] = useState<"fixed_time" | "interval">("fixed_time");
-  const [schedTime, setSchedTime] = useState("09:00");
-  const [schedEveryMin, setSchedEveryMin] = useState("60");
+  const [schedTitle, setSchedTitle] = useDraft("new-schedule:title");
+  const [schedPrompt, setSchedPrompt] = useDraft("new-schedule:prompt");
+  const [showNewSchedule, setShowNewSchedule] = useState(Boolean(schedTitle || schedPrompt));
+  const [schedProjectId, setSchedProjectId] = useKept("new-schedule:project", "");
+  const [schedType, setSchedType] = useKept<"fixed_time" | "interval">("new-schedule:type", "fixed_time");
+  const [schedTime, setSchedTime] = useKept("new-schedule:time", "09:00");
+  const [schedEveryMin, setSchedEveryMin] = useKept("new-schedule:every", "60");
   const [creating, setCreating] = useState(false);
 
   const allLoops = snapshot.loops ?? [];
@@ -578,6 +578,11 @@ export const TasksView: React.FC<Props> = ({
                   </div>
                 );
               })}
+              {threads.length === 0 && (
+                <p className="rounded-xl border px-4 py-4 text-xs" style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                  {!snapshot.connected ? "Zeus can't reach T3 Code right now." : statusFilter === "all" ? "No sessions yet." : `No ${statusFilter} sessions.`}
+                </p>
+              )}
               {!allThreads && threads.length > 8 && (
                 <button type="button" onClick={() => setAllThreads(true)} className="min-h-10 w-full rounded-xl border px-3 text-xs font-medium"
                   style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>Show all {threads.length}</button>

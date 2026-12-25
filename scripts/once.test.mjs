@@ -177,3 +177,83 @@ test("speech does not pause inside a number, a file name, a time or a list numbe
   assert.deepEqual(splitIntoSpeechChunks(whole), ["Version 20.1 of app.tsx is out today, e.g. for the phone.", "Three and a half is 3.5 and that is fine."]);
   assert.equal(splitIntoSpeechChunks(whole).join(" "), whole);
 });
+
+test("a photo sent with the same words as an earlier one is not taken for that one", async (t) => {
+  const z = desk(t), files = ["a", "b"].map((n) => z.service.saveUpload({ name: n + ".txt", mimeType: "text/plain", buffer: Buffer.from(n) }));
+  const wire = (fail = "") => {
+    z.service.client.uploadAttachmentToT3 = async (_, f) => ({ ...f, id: "t3_" + f.name });
+    z.service.client.sendThreadAttachments = async (threadId, atts, message = "") => {
+      if (fail === "before") throw new TypeError("fetch failed");
+      z.t3.items.push({ position: z.t3.items.length + 1, itemId: "f" + z.t3.items.length, role: "user", type: "user_message", text: message, createdAt: new Date().toISOString(), files: atts.map((a) => a.name) });
+      if (fail === "after") throw new TypeError("fetch failed");
+      return { threadId };
+    };
+  };
+  const names = () => z.t3.items.map((i) => i.files[0]);
+  wire(); await z.service.sendToSession("garden", "What about this?", false, [files[0]], "photo-1111111");
+  wire("before"); await assert.rejects(z.service.sendToSession("garden", "What about this?", false, [files[1]], "photo-2222222"));
+  z.restart(); wire(); await z.service.sendToSession("garden", "What about this?", false, [files[1]], "photo-2222222", true);
+  assert.deepEqual(names(), ["a.txt", "b.txt"]);
+  // T3 had it, and only the answer got lost: then it is not sent again, also after a restart.
+  wire("after"); await z.service.sendToSession("garden", "", false, [files[0]], "photo-3333333");
+  z.restart(); wire(); await z.service.sendToSession("garden", "", false, [files[0]], "photo-3333333", true);
+  assert.deepEqual(names(), ["a.txt", "b.txt", "a.txt"]);
+});
+
+test("a yes to something Zeus itself must do settles the card at once, and is told once also after a restart", async (t) => {
+  const z = desk(t), told = [];
+  const slow = () => { z.service.postChatMessage = (m) => { told.push(m.clientId); z.store.addMessage({ channelId: "everything", role: "user", source: "chat", content: m.content, clientId: m.clientId }); return new Promise(() => {}); }; };
+  slow();
+  const { cards: [card] } = await z.reply({ actionType: "custom", title: "Seeds", summary: "Order seeds", payload: {} });
+  const done = await Promise.race([z.service.resolveCard({ cardId: card.id, decision: "allow_once" }), new Promise((r) => setTimeout(r, 1000))]);
+  assert.equal(done?.status, "approved");
+  // Zeus stopped before it could write down that the card is settled.
+  z.store.findCard(card.id).card.status = "pending";
+  z.restart(); slow();
+  await z.service.resolveCard({ cardId: card.id, decision: "allow_once" });
+  assert.equal(told.length, 1);
+});
+
+test("an action a rule runs by itself can be tried again when it did not work", async (t) => {
+  const z = desk(t);
+  z.store.addRule({ name: "Send", description: "", actionType: "send_message", mode: "auto_allow", enabled: true });
+  const real = z.service.client.sendMessage;
+  z.service.client.sendMessage = async () => { throw new TypeError("fetch failed"); };
+  const { cards: [card] } = await z.reply(water);
+  assert.equal(card.status, "pending");
+  assert.match(card.body, /did not work: it cannot be reached\. Allow it to try again/);
+  z.service.client.sendMessage = real;
+  assert.equal((await z.service.resolveCard({ cardId: card.id, decision: "allow_once" })).status, "approved");
+  assert.equal(z.t3.items.length, 1);
+});
+
+test("an answer T3 got but never confirmed is not called unsent, and goes once", async (t) => {
+  const z = desk(t);
+  z.service.connectionError = null;
+  const ask = (id) => { z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "", cards: [{ id, kind: "t3_question", title: "Garden asks", body: "", status: "pending", wait: "reply", threadId: "garden", requestId: id, questions: [{ id: "reply", question: "Which door?" }], metadata: { run: null }, createdAt: new Date().toISOString() }] }); return z.store.findCard(id).card; };
+  const one = ask("card_one"); z.t3.lose = 1;
+  await z.service.resolveCard({ cardId: one.id, decision: "respond", answers: { reply: "Blue door" } });
+  assert.match(one.body, /Answered from Zeus/);
+  assert.equal(z.t3.items.length, 1);
+  // Now T3 stays away for longer than Zeus asks.
+  const two = ask("card_two"), read = z.service.readTail; z.t3.lose = 1;
+  z.service.readTail = async () => { throw new TypeError("fetch failed"); };
+  await assert.rejects(z.service.resolveCard({ cardId: two.id, decision: "respond", answers: { reply: "Red door" } }), /did not confirm/);
+  assert.equal(two.metadata.unsure, true);
+  z.service.readTail = read;
+  await z.service.closeMovedOnReplies(z.service.client, [{ threadId: "garden", latestRunId: "r2" }]);
+  assert.match(two.body, /Answered from Zeus/);
+  assert.equal(two.metadata.arrived, true);
+  assert.equal(z.t3.items.length, 2);
+});
+
+test("a brief that was written just before a restart is not written again", (t) => {
+  const z = desk(t), at = Date.now() - 60_000;
+  let made = 0;
+  z.store.updateSettings({ briefAskedAt: new Date(at).toISOString() });
+  z.store.getState().replies = { zeus: { from: 0, turns: [{ key: "k", base: 0, channelId: "everything", at: at + 5000, brief: true, done: true }] } };
+  z.restart();
+  z.service.runMorningBrief = async () => { made++; };
+  z.service.checkMorningBrief({ ...z.store.getState().settings, morningBriefEnabled: false }, "2026-12-24", 0, Date.now());
+  assert.equal(made, 0);
+});

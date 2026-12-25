@@ -32,6 +32,8 @@ export interface PersistedDuetState {
   push?: import("../duet/push.js").PushState;
   /** Which replies have reached the chat, by thread. */
   replies?: Record<string, import("../duet/replies.js").ReplyLedger>;
+  /** Where a session ended before a message with files went to it: T3 takes no id with files. */
+  fileSends?: Array<{ id: string; base: number }>;
   version: 1;
   connection: T3ConnectionConfig | null;
   settings: DuetSettings;
@@ -273,7 +275,9 @@ function complete(parsed: Partial<PersistedDuetState>): PersistedDuetState {
     messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel, parsed.replies),
     artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
     rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
-    memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
+    memories: Array.isArray(parsed.memories)
+        // An older Zeus kept whatever a model wrote. The app can only show words.
+        ? parsed.memories.filter((m) => m && typeof m === "object").map((m) => (typeof m.content === "string" ? m : { ...m, content: JSON.stringify(m.content ?? "") })) : defaults.memories,
     loops: Array.isArray(parsed.loops) ? parsed.loops : defaults.loops,
   };
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import type { DuetQuote } from "../../server/src/types";
 import { MAX_QUOTES, MAX_QUOTE_CHARS, cutQuote } from "../../server/src/duet/quotes";
 import { filesKey, takeFilesForCall } from "./files";
-import { draftNow, dropArrived, giveBack, holdSending, setDraft, useDraft } from "./drafts";
+import { draftNow, dropArrived, giveBack, holdSending, lastTry, markUnsure, setDraft, tryDone, useDraft } from "./drafts";
 
 /**
  * Highlighting part of a message, then copying or citing it. Whatever can be cited sits in an element with
@@ -113,8 +113,18 @@ const pack = (quotes: DuetQuote[]) => (quotes.length ? JSON.stringify(quotes) : 
 const isSame = (a: DuetQuote, b: DuetQuote) => a.messageId === b.messageId && a.text === b.text;
 /** Quotes that are on their way, for a page that closes meanwhile. Call the result once that is settled. */
 export const holdQuotes = (key: string, quotes: DuetQuote[], id?: string) => holdSending(draftKey(key), pack(quotes), id);
-/** Words and quotes that came back after a reload, although Zeus had them. */
-export const dropArrivedDraft = (key: string, arrived: (id: string) => boolean) => { for (const k of [key, draftKey(key), filesKey(key)]) dropArrived(k, arrived); };
+/** What came back into a message box although Zeus or T3 had it goes away again. True when something did. */
+export const dropArrivedDraft = (key: string, arrived: (id: string) => boolean): boolean => {
+  const last = lastTry(key);
+  if (last && arrived(last.id)) tryDone(key);
+  return [key, draftKey(key), filesKey(key)].filter((k) => dropArrived(k, arrived)).length > 0;
+};
+/** After giving a message back whose sending ended without an answer. */
+export const maybeArrived = (key: string, id: string, text: string, quotes: DuetQuote[], files: string) => {
+  markUnsure(key, id, text);
+  markUnsure(draftKey(key), id, pack(quotes));
+  markUnsure(filesKey(key), id, files);
+};
 
 /** What waits in a message box that is not on screen, for the next thing said in a call. */
 export async function takeForCall(key: string, waitMs: number) {

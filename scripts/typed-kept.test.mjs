@@ -62,4 +62,34 @@ test("messages, files, answers and edits on the phone", { skip: !browser && "no 
     await nav("Tasks"); const main = () => (document.body.innerText.match(/Session number 11\\./g) ?? []).length; const before = main(), when = has("Every weekday at 09:05"); [...document.querySelectorAll("button")].find(b => b.innerText === "Show all 12").click(); await wait(200);
     return { when, more: main() > before };`,
   (r) => assert.deepEqual(r, { when: true, more: true }));
+
+  await it("a message to a session that arrived after all leaves the box again, and is never sent under a new name", `
+    const items = [], sends = []; z.show({ t3: { ...z.snap.t3, threads: [thread("garden", "Garden work")] } });
+    z.answer = (at, body) => { if (at.endsWith("/send")) { sends.push(body); return reply({ error: "T3 did not answer" }, 500); } if (at.includes("/threads/garden")) return reply({ thread: thread("garden", "Garden work"), items, pendingRequests: [], totalItems: items.length }); };
+    await nav("Tasks"); await go("Garden work"); await type("Water the beans", document.querySelector("textarea")); z.tap("Send"); await z.need("back", () => has("Not sent."));
+    await go("pr-watch"); await nav("Tasks"); await go("Garden work"); z.tap("Send"); await z.need("again", () => sends.length === 2); await wait(300);
+    items.push({ position: 1, itemId: "i1", role: "user", type: "user_message", text: "Water the beans", raw: { messageId: "x:zeusdirect_" + sends[0].id } });
+    await z.need("gone", () => document.querySelector("textarea").value === "", 9000); return { same: sends[0].id === sends[1].id, again: sends[1].again, said: has("Not sent.") };`,
+  (r) => assert.deepEqual(r, { same: true, again: true, said: false }));
+
+  await it("a chat message that Zeus had after all does not come back as unsent", `
+    const real = setTimeout; z.chat = body => { bodies.push(body); if (bodies.length === 1) z.put({ id: "u9", role: "user", source: "chat", content: body.content, clientId: body.clientId }); return "fail"; };
+    window.setTimeout = globalThis.setTimeout = (f, ms, ...a) => real(f, ms > 300 && ms <= 5000 ? 5 : ms, ...a);
+    await type("Water the beans"); z.tap("Send"); await z.until(() => bodies.length >= 16, 8000); await new Promise(r => real(r, 500)); window.setTimeout = globalThis.setTimeout = real;
+    return { left: document.querySelector("textarea.duet-composer-input").value, wrong: has("wasn't sent") };`,
+  (r) => assert.deepEqual(r, { left: "", wrong: false }));
+
+  await it("more photos than fit, and one that is too large, are named with the reason", `
+    z.answer = at => at === "/api/uploads" ? reply({ error: "The file exceeds the 20 MB upload limit" }, 400) : null;
+    const d = new DataTransfer(); for (let i = 0; i < 10; i++) d.items.add(new File(["abc"], "p" + i + ".png", { type: "image/png" }));
+    const input = [...document.querySelectorAll("input[type=file]")].find(i => !i.capture); input.files = d.files; input.dispatchEvent(new Event("change", { bubbles: true })); await wait(400);
+    const most = has("A message can hold 8 files, so 2 were not added."); await type("Look"); z.tap("Send"); await wait(500); return { most, why: has("exceeds the 20 MB upload limit") };`,
+  (r) => assert.deepEqual(r, { most: true, why: true }));
+
+  await it("a choice that lost to another phone is named as not sent", `
+    const card = { id: "q2", kind: "t3_question", title: "Garden asks", body: "", status: "pending", threadId: "garden", requestId: "r2", createdAt: new Date().toISOString(), questions: [{ id: "a", question: "Which bed first?", options: [{ label: "By the door" }, { label: "By the shed" }] }] };
+    z.answer = at => at.endsWith("/resolve") ? reply({ error: "This question is already closed." }, 400) : null;
+    z.put({ id: "m2", role: "assistant", source: "chat", content: "", cards: [card] }); await wait(200); await go("By the shed"); await go("Send answer to T3");
+    z.put({ id: "m2", cards: [{ ...card, status: "resolved", body: "Answered from Zeus.", questions: undefined }] }); await wait(200); return has("Your answer was not sent: By the shed");`,
+  (r) => assert.equal(r, true));
 });

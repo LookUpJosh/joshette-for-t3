@@ -30,7 +30,7 @@ test("a call keeps what was said and says what is wrong", { skip: !browser && "n
   (r) => { assert.match(r.then, /voice isn't working.*only in the chat/); assert.equal(r.after, ""); });
 
   await it("the small call bar on another screen says what is wrong", `${nav} await z.call(); await nav("Tasks"); await z.words("Remember the bread", false); await wait(100);
-    window.mic.onerror({ error: "not-allowed" }); await wait(300); return document.querySelector('[aria-label="Call in progress"]').innerText;`,
+    window.mic.onerror({ error: "not-allowed" }); await wait(300); return document.querySelector("[data-call-note]").innerText;`,
   (text) => assert.match(text, /Allow the microphone/));
 
   await it("in another chat nothing else takes the mic or the loudspeaker during a call", `const has = () => [[...document.querySelectorAll("button")].some(b => b.innerText.trim() === "Listen"), Boolean(document.querySelector('[aria-label="Voice dictation"]'))];
@@ -60,6 +60,24 @@ test("a call keeps what was said and says what is wrong", { skip: !browser && "n
     const r = { chats: z.chats, box: z.box(), spoken: z.spoken.length }; z.busy(true); z.put({ id: "a2", role: "assistant", content: "", streaming: true }); z.say("a2", 0, "Beans noted.", true); z.put({ id: "a2", content: "Beans noted.", streaming: false }); z.busy(false);
     await z.need("the update", () => z.spoken.some(s => /shed/.test(s)), 15000); return r;`,
   (r) => assert.deepEqual(r, { chats: ["What is new today", "Also the beans"], box: "", spoken: 1 }));
+
+  await it("the voice stops halfway through a reply: the call says the end is only in the chat", `z.speak = text => /later/.test(text) ? "fail" : null; ${start}
+    z.say("a1", 0, "The beans are fine.", false); await wait(200); z.say("a1", 1, "The rest comes later.", true); z.put({ id: "a1", content: "The beans are fine. The rest comes later.", streaming: false }); z.busy(false);
+    await z.need("listening", () => z.stage() === "listening" && window.mic?.open, 20000); await wait(400); return { spoken: z.spoken, alert: z.alert() };`,
+  (r) => { assert.deepEqual(r.spoken, ["The beans are fine."]); assert.match(r.alert, /end of this reply is only in the chat/); });
+
+  await it("a double tap on the mic button mutes and does not open the mic again", `await z.call(); const b = [...document.querySelectorAll("button")].find(b => b.ariaLabel === "Mute"); b.click(); await wait(120); b.click(); await wait(500); return z.stage();`,
+  (r) => assert.equal(r, "muted"));
+
+  await it("noise without new words holds a message once, not for as long as it lasts", `z.show({ settings: { ...z.snap.settings, voicePauseMs: 1500 } });
+    await z.call(); await z.words("Plant the tulips in the garden", false); const m = window.mic, t0 = performance.now(); const noise = setInterval(() => m.onspeechstart?.(), 150);
+    await z.until(() => z.chats.length, 7000); clearInterval(noise); return { chats: z.chats.length, took: performance.now() - t0 };`,
+  (r) => { assert.equal(r.chats, 1); assert.ok(r.took < 5500, String(r.took)); });
+
+  await it("what is wrong in a call shows under the small bar on its own ground, inside the screen", `${nav} await z.call(); await nav("Tasks"); z.speak = () => "fail"; z.chat = body => { z.busy(true); z.put({ id: "a1", role: "assistant", content: "", streaming: true }); setTimeout(() => { z.say("a1", 0, "All is well.", true); z.put({ id: "a1", content: "All is well.", streaming: false }); z.busy(false); }, 200); };
+    await z.ask("What is new today"); await z.need("note", () => document.querySelector("[data-call-note]"), 15000); const n = document.querySelector("[data-call-note]"), r = n.getBoundingClientRect();
+    return { up: n.parentElement === document.body, left: r.left >= 0, right: r.right <= innerWidth, text: n.innerText };`,
+  (r) => { assert.deepEqual([r.up, r.left, r.right], [true, true, true]); assert.match(r.text, /only in the chat/); });
 });
 
 test("a voice service that never answers is given up, and stopping the call is not an error of its own", async t => {

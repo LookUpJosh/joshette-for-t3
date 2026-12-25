@@ -1,6 +1,6 @@
 import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useDraft } from "../drafts";
+import { useDraft, useKept } from "../drafts";
 import {
   Bell,
   Brain,
@@ -846,15 +846,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [bindThreadId, setBindThreadId] = useState(snapshot.coordinator.threadId || "");
 
   // New rule form
-  const [ruleName, setRuleName] = useState("");
-  const [ruleDesc, setRuleDesc] = useState("");
-  const [ruleActionType, setRuleActionType] = useState<StandingRule["actionType"]>("launch_session");
-  const [rulePattern, setRulePattern] = useState("");
-  const [ruleMode, setRuleMode] = useState<"auto_allow" | "always_ask">("auto_allow");
+  const [ruleName, setRuleName] = useDraft("new-rule:name");
+  const [ruleDesc, setRuleDesc] = useDraft("new-rule:note");
+  const [ruleActionType, setRuleActionType] = useKept<StandingRule["actionType"]>("new-rule:action", "launch_session");
+  const [rulePattern, setRulePattern] = useDraft("new-rule:words");
+  const [ruleMode, setRuleMode] = useKept<"auto_allow" | "always_ask">("new-rule:mode", "auto_allow");
 
   // New memory form
-  const [memCategory, setMemCategory] = useState<"preference" | "project" | "workflow" | "fact">("preference");
-  const [memContent, setMemContent] = useState("");
+  const [memCategory, setMemCategory] = useKept<"preference" | "project" | "workflow" | "fact">("new-memory:kind", "preference");
+  const [memContent, setMemContent] = useDraft("new-memory");
 
   const selectedBrainCap = snapshot.t3.capabilities.find((c) => c.instanceId === brainProvider);
 
@@ -1017,7 +1017,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       onClick={() => runAction("local", onConnectLocal)}
                       disabled={busy !== null}
@@ -1558,7 +1558,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold">{rule.name}</span>
+                        <span className="min-w-0 text-xs font-semibold [overflow-wrap:anywhere]">{rule.name}</span>
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-medium"
                           style={{

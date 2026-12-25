@@ -34,7 +34,7 @@ import {
   requestEchoCancelledMicStream,
   stripEchoFromTranscript,
 } from "../bargeIn";
-import { nativePreferred, sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
+import { END_MISSING, nativePreferred, sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
 import { DEFAULT_VOICE_ID, VOICE_OPTIONS, type VoiceOption } from "../voices";
 import { CallIndicator, type CallStage } from "./CallIndicator";
 
@@ -559,11 +559,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   /** Why the last reply could not be heard. It stays while the mic is open again, until the user says something. */
   const unheardRef = useRef<string | null>(null);
   const unheard = useCallback((why: string) => {
-    unheardRef.current = /not available/i.test(why) ? why : "The voice isn't working right now, so this reply is only in the chat.";
+    unheardRef.current = (why === END_MISSING || /not available/i.test(why)) ? why : "The voice isn't working right now, so this reply is only in the chat.";
     setError(unheardRef.current);
   }, []);
-  /** When a tap last opened the mic. A double tap must not close it again. */
   const tappedAtRef = useRef(-Infinity);
+  /** The second half of a double tap must not undo the first. */
+  const once = (act: () => void) => () => {
+    if (performance.now() - tappedAtRef.current < DOUBLE_TAP_MS) return;
+    tappedAtRef.current = performance.now();
+    act();
+  };
   leaveWordsRef.current = () => {
     const words = phaseRef.current === "listening" && !submittingRef.current ? transcriptRef.current.trim() : "";
     transcriptRef.current = committedPrefixRef.current = "";
@@ -741,6 +746,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     ) => {
       let hadSpeech = Boolean(opts.initialTranscript?.trim());
       let broke = false;
+      /** Noise can sound like speech again and again. It holds the words once, until there are new ones. */
+      let held = false;
       bargeInEchoPrefixRef.current = opts.echoPrefixToIgnore?.trim() || "";
 
       const submitIn = (ms: number) => {
@@ -793,7 +800,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         iosHangRetriesRef.current = 0;
         // The user goes on talking, and the words come a moment after the sound.
         if (autoListenRef.current && silenceTimerRef.current !== null && transcriptRef.current.trim() && phaseRef.current === "listening" &&
-          submitAtRef.current - Date.now() < WORDS_AFTER_SOUND_MS) submitIn(WORDS_AFTER_SOUND_MS);
+          submitAtRef.current - Date.now() < WORDS_AFTER_SOUND_MS && !held) {
+          held = true;
+          submitIn(WORDS_AFTER_SOUND_MS);
+        }
       };
 
       rec.onresult = (ev: any) => {
@@ -815,6 +825,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         reopenRetriesRef.current = 0;
         if (!hadSpeech) micStep("first words");
         settleTalkOver("words");
+        if (saidMore(transcriptRef.current, sessionText)) held = false;
         const prefix = committedPrefixRef.current.trim();
         const combined = prefix ? `${prefix} ${sessionText}` : sessionText;
         hadSpeech = true;
@@ -1845,7 +1856,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       if (wasGenerating) {
         void onInterrupt(true).catch(() => {});
       }
-      tappedAtRef.current = performance.now();
       startListening(true);
       return;
     }
@@ -1859,7 +1869,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
     if (phase === "listening") {
       const pending = transcriptRef.current.trim();
-      if (performance.now() - tappedAtRef.current < DOUBLE_TAP_MS) return;
       if (pending) {
         void submitSpokenText(pending);
       } else {
@@ -1874,7 +1883,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
 
     if (phase === "muted") {
-      tappedAtRef.current = performance.now();
       startListening(true);
     }
   };
@@ -1922,7 +1930,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       if (wasGenerating) {
         void onInterrupt(true).catch(() => {});
       }
-      tappedAtRef.current = performance.now();
       startListening(true);
       return;
     }
@@ -1933,13 +1940,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
 
     if (phase === "listening" || phase === "recording") {
-      if (performance.now() - tappedAtRef.current < DOUBLE_TAP_MS) return;
       closeMic();
       return;
     }
 
     if (phase === "muted") {
-      tappedAtRef.current = performance.now();
       startListening(true);
     }
   };
@@ -2137,7 +2142,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         : stage === "muted" || stage === "tap" ? <span>{statusWord}</span> : null;
 
   const mark = (
-    <button type="button" onClick={handleOrbTap} className="pointer-events-auto block rounded-full transition-opacity duration-300" aria-label={statusWord}
+    <button type="button" onClick={once(handleOrbTap)} className="pointer-events-auto block rounded-full transition-opacity duration-300" aria-label={statusWord}
       style={{ opacity: waitingForMic ? 0.45 : 1 }}
       title={phase === "speaking" ? "Tap to interrupt" : statusWord}>
       <CallIndicator stage={stage} level={audioLevel} />
@@ -2145,7 +2150,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   );
   const buttons = (size: string) => (
     <>
-      <button type="button" onClick={handleMicToggle} title={micLabel} aria-label={micLabel}
+      <button type="button" onClick={once(handleMicToggle)} title={micLabel} aria-label={micLabel}
         className={`duet-glass pointer-events-auto flex ${size} shrink-0 items-center justify-center rounded-full transition active:scale-95`}
         style={{ color: phase === "muted" ? "var(--alert)" : "var(--text-primary)" }}>
         {phase === "thinking" ? <Square className="h-4 w-4 fill-current" />
@@ -2170,8 +2175,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             style={{ color: "var(--text-secondary)" }}>{note}</div>}
         </>, indicatorSlot)}
       {controlsSlot && createPortal(buttons("h-[54px] w-[54px]"), controlsSlot)}
-      {miniSlot && createPortal(<>{mark}{buttons("h-11 w-11")}
-        {error && <div className="duet-glass absolute top-full right-0 mt-2 w-max max-w-[17rem] rounded-2xl px-3 py-2 text-center text-[12.5px] leading-tight">{note}</div>}</>, miniSlot)}
+      {miniSlot && createPortal(<>{mark}{buttons("h-10 w-10")}
+      </>, miniSlot)}
+      {/* Not inside the bar: its glass would swallow the background. */}
+      {miniSlot && (error || (note && stage !== "muted")) && createPortal(
+        <div data-call-note className="fixed inset-x-4 z-40 mx-auto w-fit max-w-sm rounded-2xl border px-3.5 py-2 text-center text-[13px] leading-snug shadow-lg [overflow-wrap:anywhere]"
+          style={{ top: "calc(var(--bar-top) + 4.25rem)", background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}>{note}</div>, document.body)}
 
       {/* Subtle Voice Picker Popover */}
       {voicePickerOpen && (

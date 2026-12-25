@@ -285,8 +285,8 @@ export const RightPanel: React.FC<Props> = ({
                     style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", opacity: r.enabled ? 1 : 0.5 }}
                   >
                     <div className="flex items-center gap-1.5 font-medium">
-                      <ShieldCheck className="h-3.5 w-3.5" style={{ color: r.mode === "auto_allow" ? "var(--ok)" : "var(--warn)" }} />
-                      <span>{r.name}</span>
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" style={{ color: r.mode === "auto_allow" ? "var(--ok)" : "var(--warn)" }} />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{r.name}</span>
                     </div>
                     <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                       {r.mode === "auto_allow" ? "Auto-allow" : "Always ask"} · {r.actionType}

@@ -75,18 +75,37 @@ export function holdSending(key: string, text: string, id?: string): () => void 
   return () => write(key, { sending: undefined, id: undefined });
 }
 
+/** Words given back although the message may have arrived, with the id it went under. */
+export function markUnsure(key: string, id: string, text: string): void {
+  if (text) unsure.set(key, { id, text });
+}
+
+/** The id a message goes out under. The same message tried again has the same one, also from a reopened screen or page. */
+export function tryId(key: string, what: string): { id: string; again: boolean } {
+  const last = lastTry(key);
+  if (last?.what === what) return { id: last.id, again: true };
+  const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+  setDraft(`try:${key}`, JSON.stringify({ what, id }));
+  return { id, again: false };
+}
+export function lastTry(key: string): { what: string; id: string } | null {
+  try { return JSON.parse(draftNow(`try:${key}`)) as { what: string; id: string }; } catch { return null; }
+}
+export const tryDone = (key: string): void => setDraft(`try:${key}`, "");
+
 /** Takes words out of the box again that turn out to have arrived after all: their message is in the chat. */
-export function dropArrived(key: string, arrived: (id: string) => boolean): void {
+export function dropArrived(key: string, arrived: (id: string) => boolean): boolean {
   wake(key);
   const sent = unsure.get(key);
-  if (!sent || !arrived(sent.id)) return;
+  if (!sent || !arrived(sent.id)) return false;
   unsure.delete(key);
   const now = (kept.get(textKey(key)) as string) ?? "";
   // Changed since: then it is the user's, and stays.
-  if (now !== sent.text && !now.startsWith(sent.text + "\n")) return;
+  if (now !== sent.text && !now.startsWith(sent.text + "\n")) return false;
   const rest = now.slice(sent.text.length + 1);
   setKept(textKey(key), "", rest);
   write(key, { text: rest });
+  return true;
 }
 
 /** The keys that begin with `prefix` and have words waiting. */

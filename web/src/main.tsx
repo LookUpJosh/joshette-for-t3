@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { Broken } from "./components/Broken";
 import { markStart } from "./startup";
 import { appStyles, fonts } from "./styles";
 import { initTheme } from "./theme";
@@ -18,7 +19,7 @@ fonts();
 void appStyles().then(() => {
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-      <App />
+      <Broken><App /></Broken>
     </React.StrictMode>,
   );
 });

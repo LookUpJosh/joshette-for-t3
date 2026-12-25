@@ -770,7 +770,7 @@ export const App: React.FC = () => {
               (activeNav.kind === "channel" && activeNav.channelId !== "everything");
 
             if (voiceModeOpen && !chatInCall) {
-              return <div ref={setCallMiniSlot} className="duet-glass pointer-events-auto relative flex h-14 items-center gap-1.5 rounded-full pr-1.5 pl-1" role="group" aria-label="Call in progress" />;
+              return <div ref={setCallMiniSlot} className="duet-glass pointer-events-auto relative flex h-14 items-center gap-1 rounded-full pr-1.5 pl-1" role="group" aria-label="Call in progress" />;
             }
 
             if (chatInCall) {
@@ -1064,12 +1064,22 @@ export const App: React.FC = () => {
                   setRightArtifactId(id);
                 }}
                 onCreate={async (payload) => {
-                  const res = await api.createArtifact(payload);
-                  rememberDocument(res.artifact);
-                  setSnapshot(res.snapshot);
-                  setActiveNav({ kind: "make", artifactId: res.artifact.id });
-                  setRightArtifactId(res.artifact.id);
-                  return res.artifact;
+                  // Zeus can write for a minute. Whoever has gone elsewhere meanwhile is told, and not pulled back.
+                  const from = activeNavRef.current;
+                  const stillHere = () => { const at = activeNavRef.current; return at.kind === "make" && from.kind === "make" && at.artifactId === from.artifactId; };
+                  try {
+                    const res = await api.createArtifact(payload);
+                    rememberDocument(res.artifact);
+                    setSnapshot(res.snapshot);
+                    if (stillHere()) {
+                      setActiveNav({ kind: "make", artifactId: res.artifact.id });
+                      setRightArtifactId(res.artifact.id);
+                    } else pushToast({ title: "Your document is ready", body: `“${res.artifact.title}” is in Make.`, tone: "success" });
+                    return res.artifact;
+                  } catch (err) {
+                    if (activeNavRef.current.kind !== "make") pushToast({ title: `“${payload.title}” was not made`, body: err instanceof Error ? err.message : String(err), tone: "error" });
+                    throw err;
+                  }
                 }}
                 onUpdate={async (id, patch, base, began) => {
                   const res = await api.updateArtifact(id, patch, base, began);
@@ -1144,6 +1154,13 @@ export const App: React.FC = () => {
 
       {documentId && (
         <ListedDocumentSheet
+          id={documentId}
+          onKeep={async (doc) => {
+            const res = await api.createArtifact(doc);
+            rememberDocument(res.artifact);
+            setSnapshot(res.snapshot);
+            setDocumentId(res.artifact.id);
+          }}
           listed={snapshot.artifacts.find((a) => a.id === documentId)}
           onClose={() => setDocumentId(null)}
           onSave={async (id, patch, base, began) => {

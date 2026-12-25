@@ -19,6 +19,9 @@ export function readSchedule(raw: unknown): Schedule | null {
   return null;
 }
 
+/** A single run whose moment has passed. */
+export const isOver = (s: T3ScheduledTask["schedule"] | null): boolean => s?.type === "once" && Date.parse(s.runAt ?? "") < Date.now() - 60_000;
+
 /** When it runs, in words. Empty when that is not known. */
 export function sayWhen(s: T3ScheduledTask["schedule"]): string {
   if (!s) return "";
@@ -32,6 +35,7 @@ export function sayWhen(s: T3ScheduledTask["schedule"]): string {
     const which = !days ? "Every day" : days.join() === "1,2,3,4,5" ? "Every weekday" : `Every ${days.map((d) => DAYS[d]).join(", ").replace(/, ([^,]*)$/, " and $1")}`;
     return `${which} at ${s.timeOfDay}`;
   }
-  if (s.type === "once" && s.runAt) return `Once, ${new Date(s.runAt).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+  if (s.type === "once" && s.runAt) return `Once, ${new Date(s.runAt).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    ...(new Date(s.runAt).getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) })}`;
   return s.type === "webhook" ? "When its web address is called" : "";
 }

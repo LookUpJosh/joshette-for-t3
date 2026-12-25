@@ -7,8 +7,13 @@ import { useDocDraft } from "../docDraft";
 import { useKeepPlace } from "../docPlace";
 import { useDocument } from "../documentText";
 import { DocMarkdown } from "./DocMarkdown";
+import { LostEdit, type NewDocument } from "./LostEdit";
 
 interface Props {
+  /** Which document, also when it is gone. */
+  id?: string;
+  /** Saves an edit whose document is gone as a new one. */
+  onKeep?: (doc: NewDocument) => Promise<unknown>;
   /** The document as the app has it now. It changes when Zeus edits it. Undefined once it is gone. */
   artifact: MakeArtifact | undefined;
   /** It exists, but its text is not here yet: what to say meanwhile. */
@@ -28,10 +33,10 @@ const glass = "duet-glass flex h-10 w-10 shrink-0 items-center justify-center ro
  * A document, over the chat. The chat stays where it was underneath, so closing returns to the same place.
  * Reading is the main thing; editing and earlier versions are one tap away, and nothing is saved by accident.
  */
-export const DocumentSheet: React.FC<Props> = ({ artifact, waiting, onClose, onSave, onRestore }) => {
+export const DocumentSheet: React.FC<Props> = ({ id, artifact, waiting, onClose, onSave, onRestore, onKeep }) => {
   const [mode, setMode] = useState<"read" | "edit" | "history">("read");
   // Kept until it is saved or cancelled, also when the sheet is closed by accident.
-  const [draft, setDraft] = useDocDraft(artifact?.id);
+  const [draft, setDraft] = useDocDraft(artifact?.id ?? id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -76,7 +81,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, waiting, onClose, onS
       <Frame onClose={onClose} closeRef={closeRef} label="Document">
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center" style={{ color: "var(--text-muted)" }}>
           <FileText className="h-8 w-8" />
-          <p role="status" className="text-[15px]">{waiting ?? "This document is gone."}</p>
+          {waiting || !onKeep ? <p role="status" className="text-[15px]">{waiting ?? "This document is gone."}</p> : <LostEdit id={id} onKeep={onKeep} />}
         </div>
       </Frame>
     );

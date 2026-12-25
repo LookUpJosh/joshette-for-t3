@@ -37,11 +37,11 @@ import type {
 import { api, newId } from "../api";
 import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { giveBack, holdSending, keptNow, setKept, useDraft, withoutSent } from "../drafts";
-import { addFiles, dropFile, readyFiles, takeFiles, useFiles } from "../files";
+import { giveBack, holdSending, keptNow, setKept, tryDone, tryId, useDraft, withoutSent } from "../drafts";
+import { addFiles, dropFile, readyFiles, takenIds, takeFiles, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { splitQuotes } from "../../../server/src/duet/quotes";
-import { holdQuotes, showMessage, useQuotes, useSteadyWords } from "../cite";
+import { dropArrivedDraft, holdQuotes, maybeArrived, showMessage, useQuotes, useSteadyWords } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 
@@ -109,8 +109,6 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
   const [menuOpen, setMenuOpen] = useState(false);
   const box = `session:${threadId}`;
   const [pendingAttachments] = useFiles(box);
-  /** The same words tried again carry the same id, so an answer that got lost cannot send them twice. */
-  const lastTry = useRef({ what: "", id: "" });
   const [listening, setListening] = useState(false);
 
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -156,6 +154,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
       }
       setPending(data.pendingRequests);
       setError(null);
+      // What is in the session was sent, whatever T3 answered.
+      if (dropArrivedDraft(`session:${threadId}`, (id) => data.items.some((it) => `${it.itemId} ${(it.raw as { messageId?: string } | undefined)?.messageId}`.includes(id)))) setActionError(null);
       setOptimisticTurn((prev) => {
         if (!prev) return null;
         return data.items.some((it, i) => it.role === "user" && (it.position ?? i) > prev.after) ? null : prev;
@@ -255,7 +255,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
     };
   }, []);
 
-  const queueFiles = (list: FileList | File[]) => addFiles(box, list);
+  const queueFiles = (list: FileList | File[]) => { const note = addFiles(box, list); if (note) setActionError(note); };
   const removePending = (localId: string) => dropFile(box, localId);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -336,10 +336,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
       setActionError(missing);
       return;
     }
-    const taken = takeFiles(box), attachmentsToSend = taken.files, cited = takeQuotes();
+    // The same words tried again carry the same id, so an answer that got lost cannot send them twice.
+    const cited = takeQuotes(), { id, again } = tryId(box, JSON.stringify([trimmed, freshSession, takenIds(box), cited]));
+    const taken = takeFiles(box, id), attachmentsToSend = taken.files;
     const previewSnapshots = attachmentsToSend.map((p) => ({ name: p.name, type: p.type, previewUrl: p.url }));
-    const what = JSON.stringify([trimmed, freshSession, attachmentsToSend.map((p) => p.id), cited]), again = lastTry.current.what === what;
-    if (!again) lastTry.current = { what, id: newId() };
     setAwaitingReply(true);
     follow();
     setOptimisticTurn({
@@ -351,7 +351,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
     });
     setInput((cur) => withoutSent(cur, trimmed));
     setFreshSession(false);
-    const settled = holdSending(`session:${threadId}`, trimmed), quotesSettled = holdQuotes(`session:${threadId}`, cited);
+    const settled = holdSending(box, trimmed, id), quotesSettled = holdQuotes(box, cited, id);
     try {
       await api.sendToThread(
         threadId,
@@ -359,10 +359,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
         freshSession,
         attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
         cited,
-        lastTry.current.id,
+        id,
         again,
       );
-      lastTry.current = { what: "", id: "" };
+      tryDone(box);
       await load(true);
       // It was sent, whatever happens to this refresh.
       await onAfterMutation().catch(() => undefined);
@@ -376,6 +376,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
       taken.giveBack();
       giveQuotesBack(cited);
       setFreshSession(freshSession);
+      maybeArrived(box, id, trimmed, cited, taken.packed);
     } finally {
       settled();
       quotesSettled();

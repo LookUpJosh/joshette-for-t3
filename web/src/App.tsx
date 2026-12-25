@@ -12,7 +12,7 @@ import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmbl
 import { type CallAttachments, FeedView } from "./components/FeedView";
 import { useEscape } from "./useEscape";
 import { markStart, reportStart } from "./startup";
-import { DocumentSheet } from "./components/DocumentSheet";
+import { ListedDocumentSheet } from "./components/DocumentSheet";
 import { GlassNav } from "./components/GlassNav";
 import { MakeView } from "./components/MakeView";
 import {
@@ -28,6 +28,7 @@ import { SessionView } from "./components/SessionView";
 import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
+import { rememberDocument } from "./documentText";
 import { changedElsewhere } from "./olderMessages";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
@@ -1037,6 +1038,7 @@ export const App: React.FC = () => {
                 }}
                 onCreate={async (payload) => {
                   const res = await api.createArtifact(payload);
+                  rememberDocument(res.artifact);
                   setSnapshot(res.snapshot);
                   setActiveNav({ kind: "make", artifactId: res.artifact.id });
                   setRightArtifactId(res.artifact.id);
@@ -1044,6 +1046,7 @@ export const App: React.FC = () => {
                 }}
                 onUpdate={async (id, patch, base) => {
                   const res = await api.updateArtifact(id, patch, base);
+                  rememberDocument(res.artifact);
                   setSnapshot(res.snapshot);
                   return res.artifact;
                 }}
@@ -1112,15 +1115,17 @@ export const App: React.FC = () => {
       )}
 
       {documentId && (
-        <DocumentSheet
-          artifact={snapshot.artifacts.find((a) => a.id === documentId)}
+        <ListedDocumentSheet
+          listed={snapshot.artifacts.find((a) => a.id === documentId)}
           onClose={() => setDocumentId(null)}
           onSave={async (id, patch, base) => {
             const res = await api.updateArtifact(id, patch, base);
+            rememberDocument(res.artifact);
             setSnapshot(res.snapshot);
           }}
           onRestore={async (id, versionId) => {
             const res = await api.restoreArtifact(id, versionId);
+            rememberDocument(res.artifact);
             setSnapshot(res.snapshot);
           }}
         />

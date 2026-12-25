@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useDocDraft } from "../docDraft";
+import { useDocument } from "../documentText";
 import { useCopy } from "../useCopy";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
@@ -18,10 +19,10 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import type { MakeArtifact, MakeArtifactType } from "../../../server/src/types";
+import type { DocumentSummary, MakeArtifact, MakeArtifactType } from "../../../server/src/types";
 
 interface Props {
-  artifacts: MakeArtifact[];
+  artifacts: DocumentSummary[];
   selectedId?: string;
   onSelect: (id: string) => void;
   onCreate: (payload: {
@@ -43,10 +44,11 @@ export const MakeView: React.FC<Props> = ({
   onUpdate,
   onDelete,
 }) => {
-  const active = artifacts.find((a) => a.id === selectedId) ?? artifacts[0] ?? null;
+  const picked = artifacts.find((a) => a.id === selectedId) ?? artifacts[0] ?? null;
+  const { doc: active, problem: notHere } = useDocument(picked);
   const [mode, setMode] = useState<"preview" | "edit">("preview");
   // Without an unsaved edit the document shows as it is now, also when Zeus has just changed it.
-  const [draft, setDraft] = useDocDraft(active?.id);
+  const [draft, setDraft] = useDocDraft(picked?.id);
   const draftTitle = draft?.title ?? active?.title ?? "";
   const draftContent = draft?.content ?? active?.content ?? "";
   const changedUnderneath = Boolean(draft?.base && active && draft.base !== active.updatedAt);
@@ -60,7 +62,7 @@ export const MakeView: React.FC<Props> = ({
 
   useEffect(() => {
     setProblem(null);
-  }, [active?.id]);
+  }, [picked?.id]);
 
   const edit = (patch: { title?: string; content?: string }) => {
     if (!active) return;
@@ -204,7 +206,7 @@ export const MakeView: React.FC<Props> = ({
 
         <div className="flex-1 space-y-1 overflow-y-auto p-2.5" style={{ paddingBottom: "calc(var(--nav-bottom) + var(--nav-space))" }}>
           {artifacts.map((art) => {
-            const isSel = active?.id === art.id;
+            const isSel = picked?.id === art.id;
             return (
               <button
                 key={art.id}
@@ -361,6 +363,8 @@ export const MakeView: React.FC<Props> = ({
             </div>
           )}
         </div>
+      ) : picked ? (
+        <div role="status" className={`${selectedId ? "flex" : "hidden lg:flex"} flex-1 items-center justify-center p-8 text-center text-[13px]`} style={{ color: "var(--text-muted)" }}>{notHere ?? "Loading…"}</div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <FileText className="mb-3 h-8 w-8" style={{ color: "var(--text-muted)" }} />

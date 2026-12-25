@@ -97,7 +97,7 @@ test("the phone gets documents without their old versions", (t) => {
   const sent = service.getSnapshot().artifacts.find((a) => a.id === art.id);
   assert.equal(sent.versions, undefined);
   assert.equal(sent.versionCount, 1);
-  assert.equal(sent.content, "b");
+  assert.equal("content" in sent, false, "its text comes when it is opened");
   const list = service.documentVersions(art.id);
   assert.equal(list.length, 1);
   assert.equal(list[0].preview, "a");

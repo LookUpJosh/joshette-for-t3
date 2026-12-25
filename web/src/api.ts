@@ -240,6 +240,8 @@ export const api = {
   deleteChannel: (channelId: string) =>
     req<DuetWorkspaceSnapshot>(`/api/channels/${encodeURIComponent(channelId)}`, { method: "DELETE" }),
 
+  /** One document with its text. */
+  artifact: (id: string) => req<{ artifact: MakeArtifact }>(`/api/artifacts/${encodeURIComponent(id)}`),
   createArtifact: (payload: {
     title: string;
     type: MakeArtifactType;

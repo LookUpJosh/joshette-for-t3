@@ -342,6 +342,9 @@ export interface MakeArtifact {
   versionCount?: number;
 }
 
+/** A document as the state lists it. Its text is fetched when it is opened, or every update would carry them all. */
+export type DocumentSummary = Omit<MakeArtifact, "content" | "versions">;
+
 export interface StandingRule {
   id: string;
   name: string;
@@ -446,7 +449,7 @@ export interface DuetWorkspaceSnapshot {
   groups: DuetChannelGroup[];
   channels: DuetChannel[];
   messagesByChannel: Record<string, DuetMessage[]>;
-  artifacts: MakeArtifact[];
+  artifacts: DocumentSummary[];
   rules: StandingRule[];
   memories: DuetMemoryItem[];
   loops: DuetLoop[];

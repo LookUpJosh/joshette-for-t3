@@ -61,6 +61,26 @@ const blockFor = (message, why, next) => {
   return key.map((k) => "```duet-reminder\n" + JSON.stringify({ key: k, why, next }) + "\n```").join("\n");
 };
 
+test("reminder cards nobody has to answer any more are closed; the rest, approvals and questions stay", async (t) => {
+  const z = zeus(t), day = (n) => ymd(Date.now() + n * DAY), make = (n) => new Date(Date.now() - n * DAY).toISOString();
+  const loop = (title) => z.store.addLoop({ title, priority: "normal", owner: "user", status: "open", channelId: "everything" });
+  const open = loop("Paint the shed"), done = loop("Order seeds"), gone = loop("Fix the gate"), old = loop("Call the plumber");
+  const card = (id, key, dueDate, more = {}, createdAt = make(3)) => z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: id, cards: [{ id, kind: "reminder", title: id, status: "pending", createdAt, metadata: { reminderKey: key, reminderKind: "task", dueDate, ...more } }] });
+  card("first", `loop:${open.id}:${day(-5)}`, day(-5)); card("again", `loop:${open.id}:${day(-5)}`, day(-5), {}, make(1));
+  card("done", `loop:${done.id}:${day(1)}`, day(1)); card("gone", `loop:${gone.id}:${day(1)}`, day(1)); card("old", `loop:${old.id}:${day(-20)}`, day(-20));
+  card("dentist", `calendar:a:${day(-1)}`, day(-1), { reminderKind: "appointment" }); card("bill", `calendar:b:${day(-3)}`, day(-3), { reminderKind: "deadline" });
+  card("rent before", `calendar:c:${day(-7)}`, day(-7), { reminderKind: "deadline" }); card("rent now", `calendar:c:${day(0)}`, day(0), { reminderKind: "deadline" }, make(0));
+  z.store.updateLoop(done.id, { status: "done" }); z.store.deleteLoop(gone.id);
+  const wait = (c) => z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "", cards: [{ status: "pending", createdAt: make(90), title: c.id, ...c }] });
+  wait({ id: "approval", kind: "approval", action: { type: "send_message", summary: "x", payload: {} } }); wait({ id: "question", kind: "t3_question", wait: "reply", threadId: "x", requestId: "r" });
+  z.service.closeOldReminders();
+  assert.deepEqual(z.store.getAllPendingCards().map((c) => c.id).sort(), ["again", "approval", "bill", "question", "rent before", "rent now"]);
+  assert.match(z.store.findCard("old").card.metadata.outcome, /two weeks ago/);
+  // Without a card that waits, the message can move to the history like any other.
+  for (let i = 0; i < 260; i++) z.store.addMessage({ channelId: "everything", role: "user", source: "chat", content: "x" });
+  assert.equal(z.store.findCard("old"), null); assert.ok(z.store.findCard("bill"));
+});
+
 test("the brief reads the stored calendar, turns its reply into reminder cards, and counts them as raised", async (t) => {
   const z = zeus(t, { reply: (_n, m) => `Good morning. Two lines.\n${blockFor(m, "It is due tomorrow.", "Want me to draft a note?")}` });
   z.service.calendar.createKey();

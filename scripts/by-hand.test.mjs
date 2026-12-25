@@ -28,7 +28,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     return { status: r.status, ...(await r.json()) };
   };
   const task = async (id = ids.task) => (await api("/api/snapshot")).loops.find((l) => l.id === id);
-  const doc = async () => (await api("/api/snapshot")).artifacts.find((a) => a.id === ids.doc);
+  const doc = async () => (await api(`/api/artifacts/${ids.doc}`)).artifact;
   const p = await phone(z), { js, until } = p;
   const see = async (expr, why, ms) => assert.ok(await until(`Boolean(${expr})`, ms), `${why ?? expr}\n${await js("document.body.innerText.slice(0, 1500)")}`);
   const open = async (hold, at) => { await p.go(hold, at); await see(`document.querySelector("textarea")`, "the app opens", 20_000); };

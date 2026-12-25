@@ -1,4 +1,4 @@
-import type { MakeArtifact, MakeArtifactVersion } from "../types.js";
+import type { DocumentSummary, MakeArtifact, MakeArtifactVersion } from "../types.js";
 
 /** Earlier versions kept for each document. The oldest go first. */
 export const MAX_VERSIONS = 30;
@@ -51,6 +51,12 @@ export function restoreVersion(art: MakeArtifact, versionId: string, at: string,
 export function withoutVersions(art: MakeArtifact): MakeArtifact {
   const { versions, ...rest } = art;
   return { ...rest, versionCount: versions?.length ?? 0 };
+}
+
+/** What every update carries of a document: enough for a list. */
+export function summaryOf(art: MakeArtifact): DocumentSummary {
+  const { content: _content, ...rest } = withoutVersions(art);
+  return rest;
 }
 
 /** The list the history shows: no full texts, just enough to tell them apart. */

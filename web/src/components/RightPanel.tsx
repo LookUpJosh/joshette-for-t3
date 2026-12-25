@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
+import { useDocument } from "../documentText";
 import remarkGfm from "remark-gfm";
 import {
   Brain,
@@ -38,6 +39,8 @@ export const RightPanel: React.FC<Props> = ({
     (selectedArtifactId ? snapshot.artifacts.find((a) => a.id === selectedArtifactId) : null) ??
     snapshot.artifacts[0] ??
     null;
+
+  const { doc, problem } = useDocument(tab === "artifact" ? artifact : null);
 
   const activeThreads = snapshot.t3.threads.filter((t) => {
     const s = t.status.toLowerCase();
@@ -238,15 +241,17 @@ export const RightPanel: React.FC<Props> = ({
                 className="duet-prose rounded-xl border p-4 text-xs"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               >
-                {artifact.type === "html" ? (
+                {!doc ? (
+                  <p role="status">{problem ?? "Loading…"}</p>
+                ) : artifact.type === "html" ? (
                   <iframe
                     title={artifact.title}
-                    srcDoc={artifact.content}
+                    srcDoc={doc.content}
                     sandbox="allow-scripts"
                     className="h-96 w-full rounded border-0 bg-white"
                   />
                 ) : (
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{artifact.content}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{doc.content}</ReactMarkdown>
                 )}
               </div>
             </div>

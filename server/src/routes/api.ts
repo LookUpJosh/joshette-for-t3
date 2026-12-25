@@ -766,6 +766,16 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   );
 
   router.get(
+    "/artifacts/:id",
+    wrap(async (req, res) => {
+      const artifact = duet.store.getState().artifacts.find((a) => a.id === req.params.id);
+      if (!artifact) throw new Error("Artifact not found");
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ artifact: withoutVersions(artifact) });
+    }),
+  );
+
+  router.get(
     "/artifacts/:id/versions",
     wrap(async (req, res) => {
       res.json({ versions: duet.documentVersions(String(req.params.id)) });

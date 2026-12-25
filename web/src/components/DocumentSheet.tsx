@@ -1,15 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CalendarDays, Check, Clock, FileText, Pencil, RotateCcw, X } from "lucide-react";
 import { useEscape } from "../useEscape";
-import type { MakeArtifact } from "../../../server/src/types";
+import type { DocumentSummary, MakeArtifact } from "../../../server/src/types";
 import { api, type DocumentVersionRow } from "../api";
 import { useDocDraft } from "../docDraft";
 import { useKeepPlace } from "../docPlace";
+import { useDocument } from "../documentText";
 import { DocMarkdown } from "./DocMarkdown";
 
 interface Props {
   /** The document as the app has it now. It changes when Zeus edits it. Undefined once it is gone. */
   artifact: MakeArtifact | undefined;
+  /** It exists, but its text is not here yet: what to say meanwhile. */
+  waiting?: string;
   onClose: () => void;
   /** `base` is the version on screen. The server refuses when there is a newer one. */
   onSave: (id: string, patch: { title: string; content: string }, base: string) => Promise<unknown>;
@@ -25,7 +28,7 @@ const glass = "duet-glass flex h-10 w-10 shrink-0 items-center justify-center ro
  * A document, over the chat. The chat stays where it was underneath, so closing returns to the same place.
  * Reading is the main thing; editing and earlier versions are one tap away, and nothing is saved by accident.
  */
-export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRestore }) => {
+export const DocumentSheet: React.FC<Props> = ({ artifact, waiting, onClose, onSave, onRestore }) => {
   const [mode, setMode] = useState<"read" | "edit" | "history">("read");
   // Kept until it is saved or cancelled, also when the sheet is closed by accident.
   const [draft, setDraft] = useDocDraft(artifact?.id);
@@ -71,7 +74,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
       <Frame onClose={onClose} closeRef={closeRef} label="Document">
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center" style={{ color: "var(--text-muted)" }}>
           <FileText className="h-8 w-8" />
-          <p className="text-[15px]">This document is gone.</p>
+          <p role="status" className="text-[15px]">{waiting ?? "This document is gone."}</p>
         </div>
       </Frame>
     );
@@ -208,6 +211,12 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
       </div>
     </Frame>
   );
+};
+
+/** The sheet for a document the state lists. Its text comes when it is opened. */
+export const ListedDocumentSheet: React.FC<Omit<Props, "artifact" | "waiting"> & { listed: DocumentSummary | undefined }> = ({ listed, ...rest }) => {
+  const { doc, problem } = useDocument(listed);
+  return <DocumentSheet {...rest} artifact={doc ?? undefined} waiting={listed && (problem ?? "Loading…")} />;
 };
 
 /** The sheet itself: dimmed chat behind it, rounded top corners, a close button at the top left. */

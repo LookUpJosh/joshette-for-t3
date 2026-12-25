@@ -53,7 +53,7 @@ import { Pictures } from "./pictures.js";
 import { applyLoopBlocks } from "./loopBlocks.js";
 import { replaceBlocks } from "./fences.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
-import { versionList, withoutVersions } from "./documents.js";
+import { summaryOf, versionList, withoutVersions } from "./documents.js";
 
 /** T3 takes no place below 0. Without one it reads from the start. */
 const after = (position: number) => position < 0 ? undefined : position;
@@ -149,6 +149,7 @@ export class DuetService {
   discoverLocal = discoverLocalT3Server;
   /** Where T3 keeps its files. Replaceable in tests. */
   t3Home = getT3HomeDir;
+  private lastReminderSweepAtMs = 0;
   private lastUsageCheckAtMs = 0;
   /** Usage warnings each coordinator has yet to hear about. */
   private usageNews = new Map<"chat" | "voice", string>();
@@ -271,14 +272,15 @@ export class DuetService {
     return crypto.createHash("sha1").update(stable).digest("base64url");
   }
 
-  private emitSnapshot(force = false): void {
+  /** Every phone parses the whole state, so one that says nothing new is not sent. */
+  private emitSnapshot(): void {
     if (this.activeSseClients === 0) {
       this.lastSnapshotHash = "";
       return;
     }
     const snap = this.getSnapshot();
     const hash = this.snapshotId(snap);
-    if (!force && hash === this.lastSnapshotHash) {
+    if (hash === this.lastSnapshotHash) {
       return;
     }
     this.lastSnapshotHash = hash;
@@ -304,11 +306,11 @@ export class DuetService {
       this.attachClient(conn);
       await this.syncFromT3(true);
       this.emitToast("Connected to T3 Code", `Attached locally at ${conn.origin}`, "success");
-      this.emitSnapshot(true);
+      this.emitSnapshot();
       return true;
     } catch (err) {
       this.connectionError = err instanceof Error ? err.message : String(err);
-      this.emitSnapshot(true);
+      this.emitSnapshot();
       return false;
     }
   }
@@ -319,7 +321,7 @@ export class DuetService {
     this.attachClient(conn);
     await this.syncFromT3(true);
     this.emitToast("Connected to remote T3 Code", `Attached to ${conn.origin}`, "success");
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   async disconnect(): Promise<void> {
@@ -341,7 +343,7 @@ export class DuetService {
     const settings = this.store.getState().settings;
     if (settings.coordinatorThreadId) this.contextManager.resetThread(settings.coordinatorThreadId);
     if (settings.voiceCoordinatorThreadId) this.contextManager.resetThread(settings.voiceCoordinatorThreadId);
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   private computeNextWatchIntervalMs(): number {
@@ -388,6 +390,7 @@ export class DuetService {
       await this.syncFromT3(false);
       await this.collectReplies();
       this.sendWaiting();
+      this.closeOldReminders();
       if (!this.voiceCoordinatorBusy) {
         await this.checkUsage().catch((err) => console.warn("[Zeus] Usage check failed:", err instanceof Error ? err.message : err));
         await this.checkScheduledProactiveJobs();
@@ -396,10 +399,22 @@ export class DuetService {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg !== this.connectionError) {
         this.connectionError = msg;
-        this.emitSnapshot(true);
+        this.emitSnapshot();
       }
       await this.reconnectLocal(err).catch(() => {});
     }
+  }
+
+  /** Once an hour. Else each one that was never tapped would stay in every update, and mark the app as waiting, for good. */
+  private closeOldReminders(): void {
+    if (Date.now() - this.lastReminderSweepAtMs < 3_600_000) return;
+    this.lastReminderSweepAtMs = Date.now();
+    const cards = this.store.getAllPendingCards(), closed = this.reminders.settledCards(cards, this.store.getState().loops);
+    for (const card of cards) {
+      const outcome = closed.get(card.id);
+      if (outcome) this.store.updateCard(card.id, { status: "resolved", resolvedAt: new Date().toISOString(), metadata: { ...card.metadata, outcome } });
+    }
+    if (closed.size) this.emitSnapshot();
   }
 
   /** Earlier versions of a document, newest first, without their full texts. */
@@ -473,7 +488,7 @@ export class DuetService {
     const news = `Account usage has just passed a warning level:\n${usageText({ ...report, activity: null })}\nBefore launching a large job on an account at 75% or more, tell the user where it stands and ask.`;
     this.usageNews.set("chat", news);
     this.usageNews.set("voice", news);
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   /** Usage figures for this turn: when asked, or when a level was passed since the last one. */
@@ -655,7 +670,7 @@ export class DuetService {
       for (const t of threads) this.flagWaiting(t);
       await this.detectProactiveEvents(threads, pendingRequests, checked);
       for (const t of threads) this.flagWaiting(t);
-      this.emitSnapshot(false);
+      this.emitSnapshot();
     } finally {
       this.syncInFlight = false;
     }
@@ -1165,7 +1180,7 @@ export class DuetService {
         questions: asked.secret ? undefined : [{ id: "reply", question: asked.text, allowCustomAnswer: true, required: true }],
         metadata: { run: latestRun, question: asked.text, summary },
       }, `**${t.title}** finished and asks: ${asked.text}`);
-      this.emitSnapshot(true);
+      this.emitSnapshot();
       return;
     }
 
@@ -1177,7 +1192,7 @@ export class DuetService {
     const notice = t.title.slice(0, 90) + ": " + summary.slice(0, 150) + "\nNext: " + next;
     this.push.enqueue({ title, body: notice, id: card.id, threadId: t.threadId, failed: isFailed });
     this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, tone: isFailed ? "error" : "success" } });
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   private async noteCallWork(coordId: string, item: T3TimelineItem): Promise<void> {
@@ -1466,7 +1481,7 @@ export class DuetService {
       });
       await this.refreshAfterChange();
     }
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   async bindCoordinatorThread(threadId: string | null): Promise<void> {
@@ -1489,7 +1504,7 @@ export class DuetService {
         });
       }
     }
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   // ============================================================
@@ -1684,7 +1699,7 @@ export class DuetService {
           existingByTitle.providerInstanceId,
           existingByTitle.model,
         );
-        this.emitSnapshot(true);
+        this.emitSnapshot();
         return existingByTitle.threadId;
       }
 
@@ -1717,7 +1732,7 @@ export class DuetService {
           picked?.instanceId ?? settings.voiceCoordinatorProviderInstanceId ?? null,
         voiceCoordinatorModel: picked?.model ?? settings.voiceCoordinatorModel ?? null,
       });
-      this.emitSnapshot(true);
+      this.emitSnapshot();
       void this.syncFromT3(false).catch(() => {});
       return launched.threadId;
     };
@@ -1757,7 +1772,7 @@ export class DuetService {
       });
       await this.refreshAfterChange();
     }
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   async prewarmVoiceSession(): Promise<DuetWorkspaceSnapshot> {
@@ -1815,7 +1830,7 @@ export class DuetService {
       this.store.removeMessage(params.channelId, message.id);
       throw new Error("Zeus could not save your message, so it was not sent. Try again.");
     }
-    this.emitSnapshot(true);
+    this.emitSnapshot();
     this.sendWaiting();
   }
 
@@ -1917,7 +1932,7 @@ export class DuetService {
       }
     }
     // Single snapshot updates user/assistant bubbles + coordinator.busy flag together
-    this.emitSnapshot(true);
+    this.emitSnapshot();
 
     const myVoiceAbortGen = this.voiceStreamAbortGen;
     const myChatTurn = isVoice ? 0 : ++this.chatTurn;
@@ -2368,11 +2383,11 @@ export class DuetService {
             activities: doneActivities,
             streaming: false,
           });
-          this.emitSnapshot(true);
+          this.emitSnapshot();
           return updated ?? assistantMsg;
         }
         this.store.removeMessage(channelId, assistantMsg.id);
-        this.emitSnapshot(true);
+        this.emitSnapshot();
         return userMsg ?? assistantMsg;
       }
 
@@ -2404,7 +2419,7 @@ export class DuetService {
       if (!problem && parsed.reactions.length > 0 && !parsed.cleanText && parsed.cards.length === 0) {
         if (isVoice) emitVoiceSentence("", true);
         this.store.removeMessage(channelId, assistantMsg.id);
-        this.emitSnapshot(true);
+        this.emitSnapshot();
         void this.syncFromT3(false).catch(() => {});
         return userMsg ?? assistantMsg;
       }
@@ -2462,7 +2477,7 @@ export class DuetService {
       if (!isVoice) this.store.addUnread(channelId);
 
       // Emit final reply immediately so chat feed updates cleanly with zero sync delay
-      this.emitSnapshot(true);
+      this.emitSnapshot();
       if (isVoice) {
         void this.syncFromT3(false).catch(() => {});
       } else {
@@ -2502,7 +2517,7 @@ export class DuetService {
         streaming: false,
         activities: [{ id: uid("act"), label: "Coordinator turn failed", status: "error", detail: errMsg }],
       });
-      this.emitSnapshot(true);
+      this.emitSnapshot();
       return updated ?? assistantMsg;
     } finally {
       if (turn) this.liveTurns.delete(turn);
@@ -2514,7 +2529,7 @@ export class DuetService {
         // After Stop, a newer turn may already be running.
         this.coordinatorBusy = false;
       }
-      this.emitSnapshot(true);
+      this.emitSnapshot();
       if (!isVoice && !unreachable) this.sendWaiting();
     }
   }
@@ -2718,7 +2733,7 @@ export class DuetService {
     const waiter = this.lateWaiters.get(id);
     if (waiter) waiter();
     else if (turn.brief && !problem) this.store.updateSettings({ lastMorningBriefDate: formatLocalDate(new Date()) });
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   /** A reply to nothing the user has just said: T3 started the run, usually because background work had ended. */
@@ -2745,7 +2760,7 @@ export class DuetService {
       record.messageId = msg.id;
       if (at) this.store.placeMessage(record.channelId, msg.id, at);
       this.contextManager.markOwnReply(threadId, msg.id);
-      this.emitSnapshot(true);
+      this.emitSnapshot();
     } finally {
       this.liveTurns.delete(record);
     }
@@ -2782,7 +2797,7 @@ export class DuetService {
     }
     this.store.scheduleSave();
     this.lateWaiters.get(turn.messageId ?? "")?.();
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
   /** The same message once its reply is really there, however long that takes. */
@@ -3244,7 +3259,7 @@ export class DuetService {
       if (card.wait !== "reply") throw Error("Answer this one in T3. Zeus never takes secrets or approvals for a session.");
       if (params.decision === "deny") {
         this.closeQuestion(card.threadId!, card.requestId!, "Dismissed.");
-        this.emitSnapshot(true);
+        this.emitSnapshot();
         return card;
       }
       if (params.decision !== "respond") throw Error("Use Send answer for questions.");
@@ -3637,7 +3652,7 @@ export class DuetService {
         .catch(() => { throw Error("Could not reach this session. Reconnect and try again."); });
       if ((thread.latestRunId ?? null) !== (card.metadata?.run ?? null)) {
         this.closeQuestion(threadId, card.requestId!, "The session has moved on.");
-        this.emitSnapshot(true);
+        this.emitSnapshot();
         throw Error("The session has moved on since it asked. Open it to see where it is.");
       }
       await this.assertNoOpenCard(threadId);
@@ -3649,7 +3664,7 @@ export class DuetService {
       }
       this.closeQuestion(threadId, card.requestId!, "Answered from Zeus.");
       this.store.flush();
-      this.emitSnapshot(true);
+      this.emitSnapshot();
     } finally {
       this.answering.delete(card.id);
     }
@@ -3680,7 +3695,7 @@ export class DuetService {
       const current = await check().catch(() => { throw Error("Could not verify this request. Reconnect and try again."); });
       if (!current) {
         this.closeQuestion(threadId, requestId);
-        this.emitSnapshot(true);
+        this.emitSnapshot();
         throw Error("This question was answered elsewhere or closed.");
       }
       const questions = current.questions ?? [];
@@ -3710,14 +3725,14 @@ export class DuetService {
         const remaining = await check().catch(() => null);
         if (remaining === undefined) {
           this.closeQuestion(threadId, requestId);
-          this.emitSnapshot(true);
+          this.emitSnapshot();
           throw Error("This request has closed. Check the thread for the result.");
         }
         throw Error("T3 did not confirm your answer. Check the thread before retrying.");
       }
       this.closeQuestion(threadId, requestId);
       this.store.flush();
-      this.emitSnapshot(true);
+      this.emitSnapshot();
       return { sent: true };
     } finally {
       this.answering.delete(key);
@@ -3854,7 +3869,7 @@ export class DuetService {
           msgs.some(isInternalSessionEvent) ? msgs.filter((m) => !isInternalSessionEvent(m)) : msgs,
         ]),
       ),
-      artifacts: state.artifacts.map(withoutVersions),
+      artifacts: state.artifacts.map(summaryOf),
       rules: state.rules,
       memories: state.memories,
       loops: state.loops,

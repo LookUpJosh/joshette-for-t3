@@ -240,6 +240,43 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     p.setHold(null);
   });
 
+  await t.test("without a connection messages wait in line: Send works in the same chat and in others, and the order holds", async () => {
+    const box = `document.querySelector("textarea").value`, chat = `(() => { const l = document.querySelectorAll(".duet-user-bubble"); return JSON.stringify([...l].slice(-3).map((e) => e.textContent)); })()`;
+    const go = (name) => `(() => { const b = [...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith(${JSON.stringify(name)})); b?.click(); return Boolean(b); })()`;
+    const say = async (words) => { await js(typeInto("textarea", words)); await see(`[...document.querySelectorAll('button[aria-label="Send"]')].some((b) => !b.disabled)`, `Send is on for ${words}`, 2000); await js(tap("Send")); await see(`${box} === ""`, "taken", 1000); };
+    const isChat = (url, r) => r.method === "POST" && url === "/api/chat", ok = { status: 200, body: { accepted: true } };
+    let tried = [], taken = [], lost = 0;
+    const offline = (url, r) => (isChat(url, r) && tried.push(JSON.parse(r.postData).content) ? "fail" : null);
+    const online = (url, r) => { if (!isChat(url, r)) return null; const m = JSON.parse(r.postData);
+      // The answer to one of them gets lost: it is asked again, under the same id.
+      taken.push(m); return m.content === "Second" && !lost++ ? "fail" : ok; };
+    const back = `window.dispatchEvent(new Event("online"))`;
+    await open(offline); await see(shows("Hello."));
+    await say("First"); await say("Second"); await say("Third");
+    await see(`${chat} === '["First","Second","Third"]'`, "all three in view, in order", 3000);
+    await js(go("pr-watch")); await see(`${box} === ""`); await say("Elsewhere"); await wait(600);
+    assert.deepEqual([...new Set(tried)].sort(), ["Elsewhere", "First"], "what is behind another one is not tried before it");
+    p.setHold(online); await js(back); await wait(1500);
+    const here = taken.filter((m) => m.channelId === "everything");
+    assert.deepEqual(here.map((m) => m.content), ["First", "Second", "Second", "Third"]); assert.equal(here[1].clientId, here[2].clientId);
+    assert.equal(taken.filter((m) => m.content === "Elsewhere").length, 1);
+    await js(go("Everything")); await see(`!${shows("Waiting for the connection")}`); assert.equal(await js(box), "");
+
+    // The page closes meanwhile: all of it is in the box again, in order. What Zeus has got does not come back.
+    await open(offline); await see(shows("Hello.")); await say("One"); await say("Two"); await js(typeInto("textarea", "Typed since")); await wait(200);
+    await open(null); await see(`${box} === "One\\nTwo\\nTyped since"`, "after a reload"); await js(typeInto("textarea", "")); await wait(200);
+
+    // The first is refused: those behind it would arrive without it, so all come back, ahead of what was typed since.
+    tried = []; p.setHold(offline); await say("One"); await say("Two"); await js(typeInto("textarea", "Typed since")); await wait(200);
+    taken = []; p.setHold((url, r) => (isChat(url, r) && taken.push(1) ? { status: 400, body: { error: "The disk is full." } } : null)); await js(back);
+    await see(`${box} === "One\\nTwo\\nTyped since"`, "back in order", 3000); assert.equal(taken.length, 1, "the second was not sent alone"); assert.ok(await js(shows("The disk is full.")));
+    await see(`!${shows("Waiting for the connection")}`); await wait(200);
+    assert.equal(await js(`JSON.parse(localStorage.getItem("zeus-drafts")).everything.sending?.length ?? 0`), 0);
+    // And the line is free again.
+    taken = []; p.setHold(online); await js(typeInto("textarea", "")); await say("After that"); await wait(300); assert.deepEqual(taken.map((m) => m.content), ["After that"]);
+    p.setHold(null);
+  });
+
   await t.test("half-filled forms outlive a reload, and notes Zeus changed meanwhile are not written over unseen", async () => {
     const { loop } = await api("/api/loops", "POST", { title: "Clean the gutters", notes: "Ladder first" });
     const f = `form[aria-label="Edit Clean the gutters"]`;

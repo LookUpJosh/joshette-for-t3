@@ -7,7 +7,9 @@ import { useCallback, useSyncExternalStore } from "react";
 const kept = new Map<string, unknown>();
 const watchers = new Set<() => void>();
 const STORE = "zeus-drafts";
-type Draft = { text?: string; sending?: string; id?: string };
+type OnItsWay = { text: string; id?: string; n?: string };
+/** `sending` was one text, with its id beside it, up to 20.1. */
+type Draft = { text?: string; sending?: OnItsWay[] | string; id?: string };
 type Saved = Record<string, Draft>;
 
 const read = (): Saved => {
@@ -16,7 +18,7 @@ const read = (): Saved => {
 const write = (key: string, patch: Draft) => {
   try {
     const all = read(), one = { ...all[key], ...patch };
-    if (one.text || one.sending) all[key] = one;
+    if (one.text || one.sending?.length) all[key] = one;
     else delete all[key];
     localStorage.setItem(STORE, JSON.stringify(all));
   } catch { /* no storage: the words still outlive the screen */ }
@@ -42,14 +44,15 @@ export function useKept<T>(key: string, initial: T): [T, (next: T | ((cur: T) =>
 
 const textKey = (key: string) => `text:${key}`;
 /** Words that came back because the page closed before Zeus said it had them, with the id they were sent under. */
-const unsure = new Map<string, { id: string; text: string }>();
+const unsure = new Map<string, OnItsWay[]>();
+const onItsWay = ({ sending, id }: Draft): OnItsWay[] => (typeof sending === "string" ? (sending ? [{ text: sending, id }] : []) : sending ?? []);
 /** The first look at a draft after a reload. Words that were on their way then come back too: they may not have arrived. */
 const wake = (key: string) => {
   if (kept.has(textKey(key))) return;
-  const { text, sending, id } = read()[key] ?? {};
-  kept.set(textKey(key), [sending, text].filter(Boolean).join("\n"));
-  if (sending && id) unsure.set(key, { id, text: sending });
-  if (sending) write(key, { text: kept.get(textKey(key)) as string, sending: undefined, id: undefined });
+  const saved = read()[key] ?? {}, sending = onItsWay(saved);
+  kept.set(textKey(key), [...sending.map((s) => s.text), saved.text].filter(Boolean).join("\n"));
+  if (sending.some((s) => s.id)) unsure.set(key, sending);
+  if (sending.length) write(key, { text: kept.get(textKey(key)) as string, sending: undefined, id: undefined });
 };
 
 export function useDraft(key: string): [string, (next: string | ((cur: string) => string)) => void] {
@@ -69,24 +72,34 @@ export function setDraft(key: string, text: string): void {
   write(key, { text });
 }
 
-/** Keeps words that are being sent until the server has them. Call the result when that is settled, either way. */
+let held = 0;
+/** Keeps words that are being sent until the server has them. Several can be on their way. Call the result when that is settled, either way. */
 export function holdSending(key: string, text: string, id?: string): () => void {
-  write(key, { sending: text, id });
-  return () => write(key, { sending: undefined, id: undefined });
+  if (!text) return () => {};
+  const n = `${Date.now()}-${++held}`, now = () => onItsWay(read()[key] ?? {});
+  write(key, { sending: [...now(), { text, id, n }], id: undefined });
+  return () => write(key, { sending: now().filter((s) => s.n !== n) });
 }
 
 /** Takes words out of the box again that turn out to have arrived after all: their message is in the chat. */
 export function dropArrived(key: string, arrived: (id: string) => boolean): void {
   wake(key);
   const sent = unsure.get(key);
-  if (!sent || !arrived(sent.id)) return;
-  unsure.delete(key);
-  const now = (kept.get(textKey(key)) as string) ?? "";
-  // Changed since: then it is the user's, and stays.
-  if (now !== sent.text && !now.startsWith(sent.text + "\n")) return;
-  const rest = now.slice(sent.text.length + 1);
-  setKept(textKey(key), "", rest);
-  write(key, { text: rest });
+  if (!sent?.some((s) => s.id && arrived(s.id))) return;
+  const before = (kept.get(textKey(key)) as string) ?? "", left: OnItsWay[] = [];
+  let now = before, at = 0;
+  for (const s of sent) {
+    // Changed since: then it is the user's, and stays.
+    if (now.slice(at) !== s.text && !now.startsWith(s.text + "\n", at)) break;
+    if (s.id && arrived(s.id)) now = now.slice(0, at) + now.slice(at + s.text.length + 1);
+    else { left.push(s); at += s.text.length + 1; }
+  }
+  if (left.length) unsure.set(key, left);
+  else unsure.delete(key);
+  if (now === before) return;
+  if (left.length) now = now.replace(/\n$/, "");
+  setKept(textKey(key), "", now);
+  write(key, { text: now });
 }
 
 /** The keys that begin with `prefix` and have words waiting. */

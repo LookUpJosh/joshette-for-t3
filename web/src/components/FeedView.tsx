@@ -63,6 +63,8 @@ interface Props {
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
     id?: string,
+    /** Puts it back in the box when it was not sent. Of several, the last one first. */
+    back?: (err: Error) => void,
   ) => Promise<void>;
   onReact: (messageId: string, emoji: string, on: boolean) => Promise<{ note?: string; message?: DuetMessage }>;
   onRunMorningBrief: () => Promise<void>;
@@ -145,9 +147,10 @@ export const FeedView: React.FC<Props> = ({
   const [looking, setLooking] = useState(false);
   useEffect(() => { setDictationError(null); setLooking(false); }, [channel.id]);
   const [callSending, setSending] = useState(false);
-  /** One chat that waits for the connection does not hold up the others. */
-  const [sendingIn, setSendingIn] = useState<string[]>([]);
-  const sending = callSending || sendingIn.includes(channel.id);
+  /** The chats whose message still waits for its files. Once it is on its way, the next one can follow: see outbox.ts. */
+  const [preparing, setPreparing] = useState<string[]>([]);
+  const preparingRef = useRef(new Set<string>());
+  const sending = callSending || preparing.includes(channel.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
@@ -358,7 +361,7 @@ export const FeedView: React.FC<Props> = ({
 
   const handleSubmit = async (e?: React.FormEvent, source: "chat" | "voice" = "chat") => {
     e?.preventDefault();
-    if (!canSend) return;
+    if (!canSend || preparingRef.current.has(channel.id)) return;
     sentAtRef.current = Date.now();
     if (listening) {
       try {
@@ -385,12 +388,14 @@ export const FeedView: React.FC<Props> = ({
       return;
     }
 
-    setSendingIn((list) => [...list, here]);
+    const prepared = () => { preparingRef.current.delete(here); setPreparing((list) => list.filter((c) => c !== here)); };
+    preparingRef.current.add(here);
+    setPreparing((list) => [...list, here]);
     setDictationError(null);
     // A photo that did not get through is never left out: it is tried again, or nothing goes.
     const missing = await readyFiles(here);
     if (missing) {
-      setSendingIn((list) => list.filter((c) => c !== here));
+      prepared();
       if (openRef.current === here) setDictationError(missing);
       return;
     }
@@ -398,19 +403,26 @@ export const FeedView: React.FC<Props> = ({
     setInput((cur) => withoutSent(cur, text));
     const cited = takeQuotes();
     const id = newId(), sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
-    try {
-      await onSend(text, source, sent.files.length ? sent.files : undefined, cited, id);
-    } catch (err) {
-      // Not sent, so give the words and files back, ahead of anything typed since.
+    // Not sent, so give the words and files back, ahead of anything typed since.
+    let isBack = false;
+    const back = () => {
+      if (isBack) return;
+      isBack = true;
       setInput((cur) => [text, cur].filter(Boolean).join("\n"));
       sent.giveBack();
       giveQuotesBack(cited);
+    };
+    try {
+      const going = onSend(text, source, sent.files.length ? sent.files : undefined, cited, id, back);
+      prepared();
+      await going;
+    } catch (err) {
+      back();
       if (openRef.current === channel.id) setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
       settled();
       quotesSettled();
       sent.settled();
-      setSendingIn((list) => list.filter((c) => c !== here));
     }
   };
 

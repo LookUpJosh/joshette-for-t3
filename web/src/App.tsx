@@ -1,6 +1,7 @@
 import { ChatFade } from "./components/ChatFade";
 import { DuetCardView } from "./components/DuetCardView";
 import { checkPush, configurePush, pushEnabled } from "./api";
+import { HeldBack, inTurn } from "./outbox";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetQuote, DuetWorkspaceSnapshot } from "../../server/src/types";
@@ -946,16 +947,16 @@ export const App: React.FC = () => {
               channel={activeChannel}
               messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
               onSnapshot={setSnapshot}
-              onSend={async (content, source = "chat", attachments, quotes, id = newId()) => {
+              onSend={async (content, source = "chat", attachments, quotes, id = newId(), back) => {
                 const from = activeChannel;
                 // Most are taken at once, and those need no second bubble.
                 const slow = window.setTimeout(() => setNotTaken((list) => [...list, { id, channelId: from.id, content, files: attachments?.length ?? 0, quotes }]), 600);
                 try {
-                  await api.sendChat(from.id, content, source, attachments, quotes, undefined, id);
+                  await inTurn(from.id, async () => { await api.sendChat(from.id, content, source, attachments, quotes, undefined, id); }, back);
                 } catch (err) {
                   // The message box says why, but only while that chat is open.
                   const nav = activeNavRef.current;
-                  if (nav.kind !== "channel" || nav.channelId !== from.id) pushToast({ title: `Your message in ${from.name} was not sent`, body: "It is back in that chat's message box.", tone: "error" });
+                  if (!(err instanceof HeldBack) && (nav.kind !== "channel" || nav.channelId !== from.id)) pushToast({ title: `Your message in ${from.name} was not sent`, body: "It is back in that chat's message box.", tone: "error" });
                   throw err;
                 } finally {
                   window.clearTimeout(slow);
@@ -1098,7 +1099,7 @@ export const App: React.FC = () => {
                 onCall={voiceModeOpen}
                 onAskDuet={(prompt) => {
                   setActiveNav({ kind: "channel", channelId: "everything" });
-                  void orTell(() => api.sendChat("everything", prompt, "chat"));
+                  void orTell(() => inTurn("everything", async () => { await api.sendChat("everything", prompt, "chat"); }));
                 }}
                 onAfterMutation={async () => {
                   const next = await api.syncNow();

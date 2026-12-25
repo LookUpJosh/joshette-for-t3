@@ -3273,17 +3273,18 @@ export class DuetService {
       if (params.decision === "always_allow" && canAlwaysAllow(type)) {
         const asks = rules.find((r) => r.enabled && r.mode === "always_ask" && !r.matchPattern?.trim() && (r.actionType === type || r.actionType === "any"));
         if (asks) still = ` Your rule “${asks.name}” still asks first. You can turn it off in Settings, under Rules.`;
-        const has = rules.some((r) => r.enabled && r.mode === "auto_allow" && r.actionType === type && !r.matchPattern?.trim());
-        if (!has) this.store.addRule({
-          name: params.ruleName || `Always allow ${card.action.type.replace(/_/g, " ")}`,
-          description: `Created from card "${card.title}"`,
-          actionType: card.action.type,
-          mode: "auto_allow",
-          enabled: true,
-        });
       }
       this.answering.add(card.id);
       const resultText = (await this.executeApprovalAction(card.action, card.id).finally(() => this.answering.delete(card.id))) + still;
+      // Only now: an action that failed must not leave a rule behind that lets the next ones run.
+      if (params.decision === "always_allow" && canAlwaysAllow(type) &&
+          !this.store.getState().rules.some((r) => r.enabled && r.mode === "auto_allow" && r.actionType === type && !r.matchPattern?.trim())) this.store.addRule({
+        name: params.ruleName || `Always allow ${type.replace(/_/g, " ")}`,
+        description: `Created from card "${card.title}"`,
+        actionType: type,
+        mode: "auto_allow",
+        enabled: true,
+      });
       this.store.updateCard(card.id, {
         status: "approved",
         body: resultText,

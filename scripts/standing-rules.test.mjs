@@ -110,6 +110,25 @@ test("Always allow saves a rule for that kind of action, once, and says when ano
   assert.equal(saved().length, count);
 });
 
+test("Always allow saves no rule when the action fails, and never beats a rule that asks", async (t) => {
+  const z = desk(t), send = z.service.client.sendMessage, always = (card) => z.service.resolveCard({ cardId: card.id, decision: "always_allow" });
+  const allowed = () => z.store.getState().rules.filter((r) => r.name.startsWith("Always allow")).length;
+  z.service.client.sendMessage = async () => { throw Error("T3 is away"); };
+  const card = await z.card("send_message", "Go on");
+  await assert.rejects(always(card), /T3 is away/);
+  assert.equal(allowed(), 0);
+  z.service.client.sendMessage = send;
+  assert.equal((await z.card("send_message", "Go on")).status, "pending");
+  await always(card);
+  assert.equal(allowed(), 1);
+  // Saved after the rule that asks, so it comes first in the list.
+  for (const matchPattern of [undefined, "north"]) {
+    const y = desk(t, [{ actionType: "send_message", mode: "always_ask", matchPattern }]);
+    await y.service.resolveCard({ cardId: (await y.card("send_message", "To the north field")).id, decision: "always_allow" });
+    assert.equal((await y.card("send_message", "To the north field")).status, "pending");
+  }
+});
+
 test("Always allow is offered only where it can save a rule", () => {
   const card = (type) => renderToStaticMarkup(React.createElement(DuetCardView, { card: { id: "c", kind: "approval", title: "Garden", status: "pending", createdAt: new Date().toISOString(), action: { type, summary: "x", payload: {} } } }));
   assert.match(card("send_message"), /Always allow/);

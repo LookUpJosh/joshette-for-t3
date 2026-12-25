@@ -125,6 +125,9 @@ test("closed app, signed encrypted request, retry, preferences and expired endpo
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(store.getState().push.queue.length, 1);
   await service.push.drain();
+  assert.equal(calls, 1, "not again within the same moment");
+  store.getState().push.queue[0].next = 0;
+  await service.push.drain();
   assert.equal(calls, 2);
   assert.equal(store.getState().push.queue.length, 0);
   store.getState().settings.browserNotifications = false;
@@ -241,6 +244,51 @@ test("each device keeps its own alert history, and a question alert survives lat
 
   for (let i = 0; i < 30; i++) push.enqueue({ id: "n" + i, title: "t", body: "b", threadId: "", failed: true });
   assert.equal(push.data.devices[0].history.length, 20);
+});
+
+test("an alert that cannot go out is tried until it runs out, further and further apart, and goes out once", async t => {
+  const { store, dir } = setup(t);
+  const MIN = 60_000, tries = [];
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  let fails = true, start = Date.now();
+  const send = async (_sub, body) => { tries.push([JSON.parse(body).id, Date.now() - start]); if (typeof fails === "function" ? fails() : fails) throw typeof fails === "function" ? { statusCode: 429, headers: { "retry-after": "600" } } : Error("ENOTFOUND"); };
+  // Nobody asks for a drain: the queue wakes itself.
+  const pass = async (ms) => { for (let i = 0; i < ms; i += 1000) { t.mock.timers.tick(1000); await new Promise(r => setImmediate(r)); } };
+  const push = new SessionPush(store, send);
+  push.subscribe(deviceSub("phone"));
+  const alert = (id) => { tries.length = 0; start = Date.now(); push.enqueue({ id, title: "t", body: "b", threadId: "", failed: false }); return push.drain(); };
+
+  // Ten minutes without internet.
+  await alert("a"); await pass(10 * MIN);
+  assert.ok(tries.length >= 5 && tries.length <= 8, String(tries.length));
+  const gaps = tries.slice(1).map(([, at], i) => at - tries[i][1]);
+  assert.deepEqual(gaps, [...gaps].sort((a, b) => a - b));
+  fails = false; await pass(6 * MIN);
+  const sent = tries.length; await pass(2 * 60 * MIN);
+  assert.equal(tries.length, sent, "once it went out, no more");
+  assert.equal(push.data.queue.length, 0); assert.ok(push.data.devices[0].history.at(-1).accepted);
+  assert.equal(new DuetStore(dir).getState().push.queue.length, 0, "saved as sent");
+
+  // It never comes back: over after an hour.
+  fails = true; await alert("b"); await pass(65 * MIN);
+  assert.equal(push.data.queue.length, 0); assert.equal(push.data.devices[0].history.at(-1).skipped, "expired");
+  assert.ok(tries.at(-1)[1] < 60 * MIN && tries.at(-1)[1] > 50 * MIN && tries.length < 20, String(tries.length));
+
+  // The provider says how long to wait.
+  fails = () => true; await alert("c"); await pass(9 * MIN);
+  assert.equal(tries.length, 1);
+  push.remove(deviceSub("phone").endpoint); push.subscribe(deviceSub("phone"));
+
+  // The answer got lost, but the phone has it.
+  fails = true; await alert("d"); push.acknowledge({ id: "d", received: Date.now() });
+  await pass(5 * MIN); assert.equal(tries.length, 1); assert.equal(push.data.queue.length, 0);
+
+  // Another alert does not wait for the one that failed, and a restart does not forget it.
+  await alert("e"); fails = false; await alert("f"); assert.deepEqual(tries.map(([id]) => id), ["f"]);
+  store.flush();
+  const later = new SessionPush(new DuetStore(dir), send);
+  tries.length = 0; await pass(10_000); await later.drain();
+  assert.equal(tries.filter(([id]) => id === "e").length >= 1, true);
 });
 
 test("history says why an alert was not sent, and older saved devices are carried over", async t => {

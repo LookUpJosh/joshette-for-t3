@@ -42,11 +42,16 @@ export interface PushState {
   devices: Device[];
   /** Icons whose alerts moved to another icon on the same phone. `id` is a hash of the endpoint. */
   moved?: Array<{ id: string; phone: string }>;
-  queue: Array<{ notice: Notice; endpoint: string; expires: number; attempts: number }>;
+  /** `next` is when a failed one may be tried again. */
+  queue: Array<{ notice: Notice; endpoint: string; expires: number; attempts: number; next?: number }>;
 }
+
+/** Seconds until a failed alert is tried again. The last one repeats until the alert runs out. */
+const RETRY_AFTER = [5, 15, 60, 180, 300];
 
 export class SessionPush {
   private sending = false;
+  private timer: NodeJS.Timeout | null = null;
   constructor(private store: DuetStore, private send = webpush.sendNotification) {}
 
   private get data(): PushState {
@@ -258,9 +263,17 @@ export class SessionPush {
     try {
       this.store.flush();
       for (const job of [...data.queue]) {
+        if ((job.next ?? 0) > Date.now() && job.expires > Date.now()) continue;
         const { endpoint, notice, expires } = job;
         const device = data.devices.find(d => d.endpoint === endpoint);
         const settings = state.settings;
+        // The answer to an earlier try can get lost after the alert went out. The phone says when it has it.
+        const arrived = device?.history.find(a => a.id === notice.id)?.received;
+        if (arrived) {
+          data.queue = data.queue.filter(q => q !== job);
+          this.store.scheduleSave();
+          continue;
+        }
         if (device && expires > Date.now() && settings.browserNotifications &&
             (notice.questionId
               ? settings.notifyOnNeedsInput && this.store.findCard(notice.questionId)?.card.status === "pending"
@@ -272,17 +285,34 @@ export class SessionPush {
             const code = (e as { statusCode?: number }).statusCode;
             console.warn("[Zeus] Push rejected", notice.id, code ?? "network");
             if (code === 410 || code === 404) this.remove(endpoint);
-            else if ((!code || code >= 500 || code === 429) && ++job.attempts < 5) continue;
+            else if (!code || code >= 500 || code === 429) {
+              const asked = Number((e as { headers?: Record<string, string> }).headers?.["retry-after"]) || 0;
+              const wait = Math.max(asked, RETRY_AFTER[Math.min(job.attempts++, RETRY_AFTER.length - 1)]);
+              job.next = Date.now() + wait * 1000;
+              continue;
+            }
           }
         } else {
           this.skip(job, expires <= Date.now() ? "expired"
             : notice.questionId && this.store.findCard(notice.questionId)?.card.status !== "pending" ? "answered" : "turned off");
         }
         data.queue = data.queue.filter(q => q !== job);
-        this.store.scheduleSave();
+        // Saved at once: after a crash it would else go out again.
+        this.store.flush();
       }
     } finally {
       this.sending = false;
+      this.wakeForRetry(data.queue);
     }
+  }
+
+  /** Does not lean on the T3 watcher, which rests while nobody looks or T3 is away. */
+  private wakeForRetry(queue: PushState["queue"]) {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    if (!queue.length) return;
+    const next = Math.min(...queue.map(job => Math.min(job.next ?? 0, job.expires)));
+    this.timer = setTimeout(() => void this.drain().catch(() => {}), Math.max(1000, next - Date.now()));
+    this.timer.unref();
   }
 }

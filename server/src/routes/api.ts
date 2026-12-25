@@ -761,8 +761,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.patch(
     "/artifacts/:id",
     wrap(async (req, res) => {
-      const patch = pickArtifactPatch(req.body), base: unknown = req.body?.base, began: unknown = req.body?.began;
       const current = duet.store.getState().artifacts.find((a) => a.id === req.params.id);
+      // A title from before there was a limit is not in the way of a change to the text.
+      const { title, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+      const patch = pickArtifactPatch(current && title === current.title ? rest : req.body), base: unknown = req.body?.base, began: unknown = req.body?.began;
       // A phone that was away does not know yet that the text is no longer the one it shows.
       if (current && typeof base === "string" && base !== current.updatedAt && (patch.content !== undefined || patch.title !== undefined)) {
         throw new Error("This document has changed since. Look at the new text first, then save again.");

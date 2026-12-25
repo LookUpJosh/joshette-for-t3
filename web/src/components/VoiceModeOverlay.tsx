@@ -34,7 +34,7 @@ import {
   requestEchoCancelledMicStream,
   stripEchoFromTranscript,
 } from "../bargeIn";
-import { END_MISSING, nativePreferred, sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
+import { heardSome, nativePreferred, sharedVoicePlayer, subscribeVoiceSentence } from "../voiceAudio";
 import { DEFAULT_VOICE_ID, VOICE_OPTIONS, type VoiceOption } from "../voices";
 import { CallIndicator, type CallStage } from "./CallIndicator";
 
@@ -559,14 +559,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   /** Why the last reply could not be heard. It stays while the mic is open again, until the user says something. */
   const unheardRef = useRef<string | null>(null);
   const unheard = useCallback((why: string) => {
-    unheardRef.current = (why === END_MISSING || /not available/i.test(why)) ? why : "The voice isn't working right now, so this reply is only in the chat.";
+    unheardRef.current = (heardSome(why) || /not available/i.test(why)) ? why : "The voice isn't working right now, so this reply is only in the chat.";
     setError(unheardRef.current);
   }, []);
-  const tappedAtRef = useRef(-Infinity);
-  /** The second half of a double tap must not undo the first. */
-  const once = (act: () => void) => () => {
-    if (performance.now() - tappedAtRef.current < DOUBLE_TAP_MS) return;
-    tappedAtRef.current = performance.now();
+  const tappedAtRef = useRef({ circle: -Infinity, mic: -Infinity });
+  /** The second half of a double tap must not undo the first. A tap on the other button is meant. */
+  const once = (what: "circle" | "mic", act: () => void) => () => {
+    if (performance.now() - tappedAtRef.current[what] < DOUBLE_TAP_MS) return;
+    tappedAtRef.current[what] = performance.now();
     act();
   };
   leaveWordsRef.current = () => {
@@ -888,11 +888,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           // If this resumed burst captured NO new speech, don't keep extending the timer forever —
           // let the existing silence timer fire (or submit now if it already elapsed).
           if (!hadSpeech && committedPrefixRef.current) {
-            if (broke && reopenRetriesRef.current < 2) {
+            // A cough can end it too, and the user may be about to go on. The message still goes when its time is up.
+            const time = silenceTimerRef.current !== null && submitAtRef.current - Date.now() > 300;
+            if ((broke || time) && reopenRetriesRef.current < 2) {
               reopenRetriesRef.current += 1;
               restartTimerRef.current = window.setTimeout(() => {
                 if (openRef.current && phaseRef.current === "listening") startListeningRef.current(false, true);
-              }, 200);
+              }, broke ? 200 : 80);
               return;
             }
             if (silenceTimerRef.current === null) {
@@ -2142,7 +2144,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         : stage === "muted" || stage === "tap" ? <span>{statusWord}</span> : null;
 
   const mark = (
-    <button type="button" onClick={once(handleOrbTap)} className="pointer-events-auto block rounded-full transition-opacity duration-300" aria-label={statusWord}
+    <button type="button" onClick={once("circle", handleOrbTap)} className="pointer-events-auto block rounded-full transition-opacity duration-300" aria-label={statusWord}
       style={{ opacity: waitingForMic ? 0.45 : 1 }}
       title={phase === "speaking" ? "Tap to interrupt" : statusWord}>
       <CallIndicator stage={stage} level={audioLevel} />
@@ -2150,7 +2152,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   );
   const buttons = (size: string) => (
     <>
-      <button type="button" onClick={once(handleMicToggle)} title={micLabel} aria-label={micLabel}
+      <button type="button" onClick={once("mic", handleMicToggle)} title={micLabel} aria-label={micLabel}
         className={`duet-glass pointer-events-auto flex ${size} shrink-0 items-center justify-center rounded-full transition active:scale-95`}
         style={{ color: phase === "muted" ? "var(--alert)" : "var(--text-primary)" }}>
         {phase === "thinking" ? <Square className="h-4 w-4 fill-current" />
@@ -2177,10 +2179,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       {controlsSlot && createPortal(buttons("h-[54px] w-[54px]"), controlsSlot)}
       {miniSlot && createPortal(<>{mark}{buttons("h-10 w-10")}
       </>, miniSlot)}
-      {/* Not inside the bar: its glass would swallow the background. */}
+      {/* Not inside the bar: its glass would swallow the background. Where it goes is in index.css. */}
       {miniSlot && (error || (note && stage !== "muted")) && createPortal(
-        <div data-call-note className="fixed inset-x-4 z-40 mx-auto w-fit max-w-sm rounded-2xl border px-3.5 py-2 text-center text-[13px] leading-snug shadow-lg [overflow-wrap:anywhere]"
-          style={{ top: "calc(var(--bar-top) + 4.25rem)", background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}>{note}</div>, document.body)}
+        <div data-call-note className="absolute inset-x-4 z-30 mx-auto flex w-fit max-w-sm items-center gap-1 rounded-2xl border px-3.5 py-2 text-center text-[13px] leading-snug shadow-lg [overflow-wrap:anywhere]"
+          style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}>
+          <div className="min-w-0">{note}</div>
+          {error && <button type="button" aria-label="Close this note" onClick={() => { unheardRef.current = null; setError(null); }}
+            className="-my-1 -mr-2.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full"><X className="h-4 w-4" /></button>}
+        </div>, miniSlot.closest("main") ?? document.body)}
 
       {/* Subtle Voice Picker Popover */}
       {voicePickerOpen && (

@@ -29,8 +29,9 @@ async function api(t) {
   app.use((err, _req, res, _next) => res.status(400).json({ error: err.message }));
   const server = await new Promise((r) => { const s = app.listen(0, "127.0.0.1", () => r(s)); });
   t.after(() => server.close());
-  return { ...z, post: async (at, body) => {
-    const res = await fetch(`http://127.0.0.1:${server.address().port}/api${at}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth.getActiveToken()}` }, body: JSON.stringify(body) });
+  const site = `http://127.0.0.1:${server.address().port}/api`, headers = { "content-type": "application/json", authorization: `Bearer ${auth.getActiveToken()}` };
+  return { ...z, site, headers, post: async (at, body) => {
+    const res = await fetch(site + at, { method: "POST", headers, body: JSON.stringify(body) });
     return { status: res.status, ...(await res.json()) };
   } };
 }
@@ -109,4 +110,28 @@ test("a picture in a document that Zeus has no copy of is named, not fetched fro
   const html = renderToStaticMarkup(React.createElement(DocMarkdown, { text: "![Beds](https://example.com/beds.png)" }));
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /Beds/);
+});
+
+test("a picture address in a document that Zeus cannot copy stays as it is written", async (t) => {
+  const z = zeus(t), text = "![build](https://example.com/b.png) and ![logo](docs/logo.png)";
+  await z.says(block("artifact", JSON.stringify({ title: "Readme" }) + "\n---\n" + text));
+  assert.equal(z.store.getState().artifacts[0].content, text);
+});
+
+test("a document an older Zeus stored in a wrong shape opens, and an old long title does not block its text", async (t) => {
+  const z = await api(t), doc = z.store.createArtifact({ title: "x", type: "doc", content: "One", summary: "", pinnedToSidebar: false });
+  Object.assign(doc, { title: ["Beds", "Paths"], summary: { a: 1 }, type: "Plan" });
+  z.store.flush();
+  const again = new DuetStore(z.dir), read = again.getState().artifacts.find((a) => a.id === doc.id);
+  assert.deepEqual([read.title, read.summary, read.type], ["Beds\nPaths", '{"a":1}', "doc"]);
+  again.flush();
+  doc.title = "a".repeat(250);
+  const res = await fetch(`${z.site}/artifacts/${doc.id}`, { method: "PATCH", headers: z.headers, body: JSON.stringify({ title: doc.title, content: "Two" }) });
+  assert.equal(res.status, 200, await res.text());
+});
+
+test("an approval block that does not say what for makes no card", async (t) => {
+  const z = zeus(t), out = await z.says("Here.\n\n" + block("approval", [{}, { title: { a: 1 }, summary: "Order seeds" }]));
+  assert.deepEqual(out.cards.map((c) => c.title), ["Order seeds"]);
+  assert.match(out.cleanText, /did not say what for/);
 });

@@ -113,17 +113,20 @@ const pack = (quotes: DuetQuote[]) => (quotes.length ? JSON.stringify(quotes) : 
 const isSame = (a: DuetQuote, b: DuetQuote) => a.messageId === b.messageId && a.text === b.text;
 /** Quotes that are on their way, for a page that closes meanwhile. Call the result once that is settled. */
 export const holdQuotes = (key: string, quotes: DuetQuote[], id?: string) => holdSending(draftKey(key), pack(quotes), id);
+/** Whether the next message starts with fresh context. It is part of the message, so it is kept with the words. */
+export const freshKey = (key: string) => `fresh:${key}`;
 /** What came back into a message box although Zeus or T3 had it goes away again. True when something did. */
 export const dropArrivedDraft = (key: string, arrived: (id: string) => boolean): boolean => {
   const last = lastTry(key);
   if (last && arrived(last.id)) tryDone(key);
-  return [key, draftKey(key), filesKey(key)].filter((k) => dropArrived(k, arrived)).length > 0;
+  return [key, draftKey(key), filesKey(key), freshKey(key)].filter((k) => dropArrived(k, arrived)).length > 0;
 };
 /** After giving a message back whose sending ended without an answer. */
 export const maybeArrived = (key: string, id: string, text: string, quotes: DuetQuote[], files: string) => {
   markUnsure(key, id, text);
   markUnsure(draftKey(key), id, pack(quotes));
   markUnsure(filesKey(key), id, files);
+  markUnsure(freshKey(key), id, draftNow(freshKey(key)));
 };
 
 /** What waits in a message box that is not on screen, for the next thing said in a call. */

@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { sayWhen } from "../../../server/src/duet/schedules";
 import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
-import { draftKeys, useDraft, useKept } from "../drafts";
+import { draftKeys, unless, useField } from "../drafts";
 import { DuetCardView } from "./DuetCardView";
 import { EditWithoutTask, startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
 
@@ -174,6 +174,8 @@ const bringIntoView = (el: HTMLElement | null) => {
   el.scrollIntoView({ block: "nearest" });
 };
 
+const SCHEDULE = "/api/t3/scheduled-tasks";
+
 export const TasksView: React.FC<Props> = ({
   snapshot,
   onResolveCard,
@@ -194,21 +196,21 @@ export const TasksView: React.FC<Props> = ({
 }) => {
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "waiting" | "completed">("all");
   const [loopFilter, setLoopFilter] = useState<"active" | "done">("active");
-  const [loopTitle, setLoopTitle] = useDraft("new-task:title");
-  const [loopPriority, setLoopPriority] = useKept<DuetLoop["priority"]>("new-task:priority", "normal");
-  const [loopDueAt, setLoopDueAt] = useDraft("new-task:due");
+  const [loopTitle, setLoopTitle] = useField<string>("/api/loops", "title", "");
+  const [loopPriority, setLoopPriority] = useField<DuetLoop["priority"]>("/api/loops", "priority", "normal");
+  const [loopDueAt, setLoopDueAt] = useField<string>("/api/loops", "due", "");
   const [addingLoop, setAddingLoop] = useState(false);
   const [formError, setFormError] = useState<{ form: "loop" | "schedule"; text: string } | null>(null);
   const said = (form: "loop" | "schedule") => (err: unknown) => setFormError({ form, text: `Not saved. ${err instanceof Error ? err.message : String(err)}` });
 
   const [allThreads, setAllThreads] = useState(false);
-  const [schedTitle, setSchedTitle] = useDraft("new-schedule:title");
-  const [schedPrompt, setSchedPrompt] = useDraft("new-schedule:prompt");
+  const [schedTitle, setSchedTitle] = useField<string>(SCHEDULE, "title", "");
+  const [schedPrompt, setSchedPrompt] = useField<string>(SCHEDULE, "prompt", "");
   const [showNewSchedule, setShowNewSchedule] = useState(Boolean(schedTitle || schedPrompt));
-  const [schedProjectId, setSchedProjectId] = useKept("new-schedule:project", "");
-  const [schedType, setSchedType] = useKept<"fixed_time" | "interval">("new-schedule:type", "fixed_time");
-  const [schedTime, setSchedTime] = useKept("new-schedule:time", "09:00");
-  const [schedEveryMin, setSchedEveryMin] = useKept("new-schedule:every", "60");
+  const [schedProjectId, setSchedProjectId] = useField<string>(SCHEDULE, "project", "");
+  const [schedType, setSchedType] = useField<"fixed_time" | "interval">(SCHEDULE, "type", "fixed_time");
+  const [schedTime, setSchedTime] = useField<string>(SCHEDULE, "time", "09:00");
+  const [schedEveryMin, setSchedEveryMin] = useField<string>(SCHEDULE, "every", "60");
   const [creating, setCreating] = useState(false);
 
   const allLoops = snapshot.loops ?? [];
@@ -248,9 +250,9 @@ export const TasksView: React.FC<Props> = ({
         priority: loopPriority,
         dueAt: loopDueAt.trim() || undefined,
       });
-      setLoopTitle("");
-      setLoopDueAt("");
-      setLoopPriority("normal");
+      setLoopTitle(unless(loopTitle, ""));
+      setLoopDueAt(unless(loopDueAt, ""));
+      setLoopPriority(unless(loopPriority, "normal"));
       setLoopFilter("active");
     } catch (err) {
       said("loop")(err);
@@ -259,6 +261,15 @@ export const TasksView: React.FC<Props> = ({
     }
   };
 
+  /** All of the form, or only what has not been changed since it was sent. */
+  const forgetSchedule = (sent: boolean) => {
+    setSchedTitle(sent ? unless(schedTitle, "") : "");
+    setSchedPrompt(sent ? unless(schedPrompt, "") : "");
+    setSchedProjectId(sent ? unless(schedProjectId, "") : "");
+    setSchedType(sent ? unless(schedType, "fixed_time") : "fixed_time");
+    setSchedTime(sent ? unless(schedTime, "09:00") : "09:00");
+    setSchedEveryMin(sent ? unless(schedEveryMin, "60") : "60");
+  };
   const handleCreateSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!schedPrompt.trim()) return;
@@ -275,8 +286,7 @@ export const TasksView: React.FC<Props> = ({
         projectId: schedProjectId || undefined,
         schedule,
       });
-      setSchedTitle("");
-      setSchedPrompt("");
+      forgetSchedule(true);
       setShowNewSchedule(false);
     } catch (err) {
       said("schedule")(err);
@@ -746,7 +756,7 @@ export const TasksView: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setShowNewSchedule(false)}
+                      onClick={() => { forgetSchedule(false); setShowNewSchedule(false); }}
                       className="rounded-lg px-3 py-1.5 text-xs"
                       style={{ color: "var(--text-muted)" }}
                     >

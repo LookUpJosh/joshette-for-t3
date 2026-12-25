@@ -12,6 +12,7 @@ import type {
   T3TimelineItem,
 } from "../../server/src/types";
 
+import { tryDone, tryId } from "./drafts";
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
 
@@ -42,13 +43,11 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-/** The id a filled-in form goes out under, until Zeus has it. Sending the same again after a lost answer is then once. */
-const forms = new Map<string, string>();
+/** A filled-in form keeps its id until Zeus has it or it is changed. Sending it again after a lost answer is then once. */
 async function sendForm<T>(url: string, payload: object): Promise<T> {
-  const form = `${url} ${JSON.stringify(payload)}`, formId = forms.get(form) ?? newId();
-  forms.set(form, formId);
-  const res = await req<T>(url, { method: "POST", body: JSON.stringify({ ...payload, formId }) });
-  forms.delete(form);
+  const { id } = tryId(`form:${url}`, JSON.stringify(payload));
+  const res = await req<T>(url, { method: "POST", body: JSON.stringify({ ...payload, formId: id }) });
+  tryDone(`form:${url}`, id);
   return res;
 }
 

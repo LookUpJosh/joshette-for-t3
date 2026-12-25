@@ -1,6 +1,6 @@
 import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useDraft, useKept } from "../drafts";
+import { tryDone, tryId, unless, useField } from "../drafts";
 import {
   Bell,
   Brain,
@@ -145,6 +145,8 @@ interface NewSessionModalProps {
   }) => Promise<void>;
 }
 
+const LAUNCH = "/api/t3/threads/launch";
+
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   snapshot,
   defaultProjectId,
@@ -155,8 +157,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
     defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__",
   );
   // Kept when the form is closed or the app is reloaded, until the session has started.
-  const [title, setTitle] = useDraft("new-session:title");
-  const [message, setMessage] = useDraft("new-session:message");
+  const [title, setTitle] = useField<string>(LAUNCH, "title", "");
+  const [message, setMessage] = useField<string>(LAUNCH, "message", "");
   const [providerKey, setProviderKey] = useState<string>(
     snapshot.t3.capabilities[0]?.instanceId ?? "",
   );
@@ -172,8 +174,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [interactionMode, setInteractionMode] = useState<"default" | "plan">("default");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** The same launch tried again carries the same id, so an answer that got lost cannot start it twice. */
-  const attempt = useRef({ what: "", id: "" });
 
   const selectedProvider = snapshot.t3.capabilities.find((c) => c.instanceId === providerKey);
 
@@ -218,11 +218,12 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
               }
             : { type: "root" },
       };
-      const what = JSON.stringify(launch);
-      if (attempt.current.what !== what) attempt.current = { what, id: `zeus-launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` };
-      await onLaunch({ ...launch, clientRequestId: attempt.current.id });
-      setTitle("");
-      setMessage("");
+      // The same launch tried again carries the same id, so an answer that got lost cannot start it twice.
+      const { id } = tryId(`form:${LAUNCH}`, JSON.stringify(launch));
+      await onLaunch({ ...launch, clientRequestId: `zeus-launch-${id}` });
+      tryDone(`form:${LAUNCH}`, id);
+      setTitle(unless(title, ""));
+      setMessage(unless(message, ""));
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -528,12 +529,12 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
   onCreateGroup,
   onCreateChannel,
 }) => {
-  const [name, setName] = useState("");
-  const [icon, setIcon] = useState("hash");
-  const [groupId, setGroupId] = useState<string>(snapshot.groups[0]?.id ?? "");
-  const [linkedProjectId, setLinkedProjectId] = useState<string>("");
-  const [description, setDescription] = useState("");
-  const [systemInstructions, setSystemInstructions] = useState("");
+  const [name, setName] = useField<string>("/api/channels", "name", "");
+  const [icon, setIcon] = useField<string>("/api/channels", "icon", "hash");
+  const [groupId, setGroupId] = useField<string>("/api/channels", "group", snapshot.groups[0]?.id ?? "");
+  const [linkedProjectId, setLinkedProjectId] = useField<string>("/api/channels", "project", "");
+  const [description, setDescription] = useField<string>("/api/channels", "about", "");
+  const [systemInstructions, setSystemInstructions] = useField<string>("/api/channels", "instructions", "");
   const [newGroupName, setNewGroupName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [addingGroup, setAddingGroup] = useState(false);
@@ -565,6 +566,12 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
         linkedProjectId: linkedProjectId || null,
         systemInstructions: systemInstructions.trim() || undefined,
       });
+      setName("");
+      setIcon("hash");
+      setGroupId(snapshot.groups[0]?.id ?? "");
+      setLinkedProjectId("");
+      setDescription("");
+      setSystemInstructions("");
       onClose();
     } catch (err) {
       setError(`The channel was not made. ${err instanceof Error ? err.message : String(err)}`);
@@ -846,15 +853,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [bindThreadId, setBindThreadId] = useState(snapshot.coordinator.threadId || "");
 
   // New rule form
-  const [ruleName, setRuleName] = useDraft("new-rule:name");
-  const [ruleDesc, setRuleDesc] = useDraft("new-rule:note");
-  const [ruleActionType, setRuleActionType] = useKept<StandingRule["actionType"]>("new-rule:action", "launch_session");
-  const [rulePattern, setRulePattern] = useDraft("new-rule:words");
-  const [ruleMode, setRuleMode] = useKept<"auto_allow" | "always_ask">("new-rule:mode", "auto_allow");
+  const [ruleName, setRuleName] = useField<string>("/api/rules", "name", "");
+  const [ruleDesc, setRuleDesc] = useField<string>("/api/rules", "note", "");
+  const [ruleActionType, setRuleActionType] = useField<StandingRule["actionType"]>("/api/rules", "action", "launch_session");
+  const [rulePattern, setRulePattern] = useField<string>("/api/rules", "words", "");
+  const [ruleMode, setRuleMode] = useField<"auto_allow" | "always_ask">("/api/rules", "mode", "auto_allow");
 
   // New memory form
-  const [memCategory, setMemCategory] = useKept<"preference" | "project" | "workflow" | "fact">("new-memory:kind", "preference");
-  const [memContent, setMemContent] = useDraft("new-memory");
+  const [memCategory, setMemCategory] = useField<"preference" | "project" | "workflow" | "fact">("/api/memories", "kind", "preference");
+  const [memContent, setMemContent] = useField<string>("/api/memories", "text", "");
 
   const selectedBrainCap = snapshot.t3.capabilities.find((c) => c.instanceId === brainProvider);
 
@@ -948,7 +955,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             return (
               <button
                 key={item.id}
-                onClick={() => setTab(item.id)}
+                onClick={() => { setTab(item.id); setErr(null); }}
                 className="flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs font-medium transition"
                 style={{
                   background: active ? "var(--bg-surface)" : "transparent",
@@ -1575,13 +1582,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {rule.actionType}
                         </span>
                         {rule.matchPattern && (
-                          <code className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          <code className="min-w-0 text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--text-muted)" }}>
                             *{rule.matchPattern}*
                           </code>
                         )}
                       </div>
                       {rule.description && (
-                        <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                        <p className="mt-1 text-xs [overflow-wrap:anywhere]" style={{ color: "var(--text-muted)" }}>
                           {rule.description}
                         </p>
                       )}
@@ -1701,9 +1708,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         mode: ruleMode,
                         enabled: true,
                       });
-                      setRuleName("");
-                      setRuleDesc("");
-                      setRulePattern("");
+                      setRuleName(unless(ruleName, ""));
+                      setRuleDesc(unless(ruleDesc, ""));
+                      setRulePattern(unless(rulePattern, ""));
                     })
                   }
                   disabled={busy !== null || !ruleName.trim()}
@@ -1998,7 +2005,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       runAction("add-mem", async () => {
                         if (!memContent.trim()) return;
                         await onAddMemory(memCategory, memContent.trim());
-                        setMemContent("");
+                        setMemContent(unless(memContent, ""));
                       })
                     }
                     disabled={busy !== null || !memContent.trim()}

@@ -29,7 +29,7 @@ export function QuestionForm({ id, questions, onSend }: {
   if (sent) return <p role="status">Answer sent.</p>;
   if (!questions.length) return <p>Waiting for T3 to load this request.</p>;
   return (
-    <form className="mt-3 space-y-4 text-sm" onSubmit={async e => {
+    <form className="mt-3 space-y-4 text-sm [overflow-wrap:anywhere]" onSubmit={async e => {
       e.preventDefault();
       if (locked.current || !complete || !Object.keys(answers).length) return;
       locked.current = true;
@@ -49,7 +49,7 @@ export function QuestionForm({ id, questions, onSend }: {
         const picks = Object.hasOwn(selected, q.id) ? selected[q.id] : [];
         return (
           <fieldset key={q.id} disabled={busy} className="min-w-0 space-y-2">
-            <legend className="mb-1 whitespace-pre-wrap break-words font-medium">
+            <legend className="mb-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-medium">
               {i + 1}. {q.header && q.header !== q.question ? q.header + " / " : ""}{q.question}
               {q.required === false && " (optional)"}
             </legend>

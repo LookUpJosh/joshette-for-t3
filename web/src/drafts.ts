@@ -7,7 +7,8 @@ import { useCallback, useSyncExternalStore } from "react";
 const kept = new Map<string, unknown>();
 const watchers = new Set<() => void>();
 const STORE = "zeus-drafts";
-type Draft = { text?: string; sending?: string; id?: string };
+/** `unsure`: words in the box that may have arrived, with the id they went under. It is kept too, or they would go out again after a reload. */
+type Draft = { text?: string; sending?: string; id?: string; unsure?: { id: string; text: string } };
 type Saved = Record<string, Draft>;
 
 const read = (): Saved => {
@@ -46,10 +47,11 @@ const unsure = new Map<string, { id: string; text: string }>();
 /** The first look at a draft after a reload. Words that were on their way then come back too: they may not have arrived. */
 const wake = (key: string) => {
   if (kept.has(textKey(key))) return;
-  const { text, sending, id } = read()[key] ?? {};
+  const { text, sending, id, unsure: open } = read()[key] ?? {};
   kept.set(textKey(key), [sending, text].filter(Boolean).join("\n"));
-  if (sending && id) unsure.set(key, { id, text: sending });
-  if (sending) write(key, { text: kept.get(textKey(key)) as string, sending: undefined, id: undefined });
+  const may = sending ? (id ? { id, text: sending } : undefined) : open;
+  if (may) unsure.set(key, may);
+  if (sending) write(key, { text: kept.get(textKey(key)) as string, sending: undefined, id: undefined, unsure: may });
 };
 
 export function useDraft(key: string): [string, (next: string | ((cur: string) => string)) => void] {
@@ -71,13 +73,16 @@ export function setDraft(key: string, text: string): void {
 
 /** Keeps words that are being sent until the server has them. Call the result when that is settled, either way. */
 export function holdSending(key: string, text: string, id?: string): () => void {
-  write(key, { sending: text, id });
+  unsure.delete(key);
+  write(key, { sending: text, id, unsure: undefined });
   return () => write(key, { sending: undefined, id: undefined });
 }
 
 /** Words given back although the message may have arrived, with the id it went under. */
 export function markUnsure(key: string, id: string, text: string): void {
-  if (text) unsure.set(key, { id, text });
+  if (!text) return;
+  unsure.set(key, { id, text });
+  write(key, { unsure: { id, text } });
 }
 
 /** The id a message goes out under. The same message tried again has the same one, also from a reopened screen or page. */
@@ -91,7 +96,35 @@ export function tryId(key: string, what: string): { id: string; again: boolean }
 export function lastTry(key: string): { what: string; id: string } | null {
   try { return JSON.parse(draftNow(`try:${key}`)) as { what: string; id: string }; } catch { return null; }
 }
-export const tryDone = (key: string): void => setDraft(`try:${key}`, "");
+export function tryDone(key: string, id?: string): void {
+  if (!id || lastTry(key)?.id === id) setDraft(`try:${key}`, "");
+}
+
+/**
+ * One field of a form that is sent to `form`, words or a choice. It outlives the screen and a reload, all fields
+ * alike: words that come back with another choice would mean something else. A changed form is a new one, so what goes
+ * out next has its own id.
+ */
+export function useField<T extends string>(form: string, field: string, initial: T): [T, (next: T | ((cur: T) => T)) => void] {
+  const [raw, setRaw] = useDraft(`field:${form}:${field}`);
+  const read = (r: string) => (r ? r.slice(1) : initial) as T;
+  return [read(raw), useCallback((next) => {
+    tryDone(`form:${form}`);
+    setRaw((cur) => {
+      const to = typeof next === "function" ? next(read(cur)) : next;
+      return to === initial ? "" : `=${to}`;
+    });
+  }, [form, setRaw, initial])];
+}
+/** After sending: empties a field, unless it was changed meanwhile. */
+export const unless = <T extends string>(sent: T, to: T) => (cur: T): T => (cur === sent ? to : cur);
+
+/** Quotes or files, one list per line, without those in `sent`. The box may hold them in one list with newer ones. */
+const withoutItems = (now: string, sent: string): string => {
+  const items = (raw: string) => raw.split("\n").filter(Boolean).flatMap((line) => JSON.parse(line) as unknown[]);
+  const gone = items(sent).map((x) => JSON.stringify(x)), left = items(now).filter((x) => !gone.includes(JSON.stringify(x)));
+  return left.length ? JSON.stringify(left) : "";
+};
 
 /** Takes words out of the box again that turn out to have arrived after all: their message is in the chat. */
 export function dropArrived(key: string, arrived: (id: string) => boolean): boolean {
@@ -100,9 +133,13 @@ export function dropArrived(key: string, arrived: (id: string) => boolean): bool
   if (!sent || !arrived(sent.id)) return false;
   unsure.delete(key);
   const now = (kept.get(textKey(key)) as string) ?? "";
+  let rest = now.slice(sent.text.length + 1);
+  if (/^(quotes|files):/.test(key)) {
+    try { rest = withoutItems(now, sent.text); } catch { rest = now; }
+  } else if (now !== sent.text && !now.startsWith(sent.text + "\n")) rest = now;
+  write(key, { unsure: undefined });
   // Changed since: then it is the user's, and stays.
-  if (now !== sent.text && !now.startsWith(sent.text + "\n")) return false;
-  const rest = now.slice(sent.text.length + 1);
+  if (rest === now) return false;
   setKept(textKey(key), "", rest);
   write(key, { text: rest });
   return true;

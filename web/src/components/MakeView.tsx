@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useDraft } from "../drafts";
+import { draftKeys, unless, useField } from "../drafts";
 import { useDocDraft } from "../docDraft";
 import { useDocument } from "../documentText";
 import { LostEdit } from "./LostEdit";
@@ -58,9 +58,9 @@ export const MakeView: React.FC<Props> = ({
   const [problem, setProblem] = useState<string | null>(null);
   const [copied, copy] = useCopy();
   const [creatingOpen, setCreatingOpen] = useState(false);
-  const [newTitle, setNewTitle] = useDraft("make:title");
-  const [newType, setNewType] = useState<MakeArtifactType>("doc");
-  const [newPrompt, setNewPrompt] = useDraft("make:prompt");
+  const [newTitle, setNewTitle] = useField<string>("/api/artifacts", "title", "");
+  const [newType, setNewType] = useField<MakeArtifactType>("/api/artifacts", "type", "doc");
+  const [newPrompt, setNewPrompt] = useField<string>("/api/artifacts", "prompt", "");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -72,7 +72,7 @@ export const MakeView: React.FC<Props> = ({
     // From here on it is this document, also when another one becomes the newest.
     if (!selectedId) onSelect(active.id);
     setDraft((cur) => {
-      const next = { title: active.title, content: active.content, base: active.updatedAt, ...cur, ...patch };
+      const next = { title: active.title, content: active.content, type: active.type, base: active.updatedAt, ...cur, ...patch };
       return next.title === active.title && next.content === active.content ? null : next;
     });
   };
@@ -107,8 +107,9 @@ export const MakeView: React.FC<Props> = ({
         type: newType,
         generatePrompt: newPrompt.trim() || undefined,
       });
-      setNewTitle("");
-      setNewPrompt("");
+      setNewTitle(unless(newTitle, ""));
+      setNewPrompt(unless(newPrompt, ""));
+      setNewType(unless(newType, "doc"));
       setCreatingOpen(false);
     });
     setBusy(false);
@@ -209,6 +210,9 @@ export const MakeView: React.FC<Props> = ({
         )}
 
         <div className="flex-1 space-y-1 overflow-y-auto p-2.5" style={{ paddingBottom: "calc(var(--nav-bottom) + var(--nav-space))" }}>
+          {draftKeys("doc:").filter((id) => id !== "none" && id !== selectedId && !artifacts.some((a) => a.id === id)).map((id) => (
+            <div key={id} className="rounded-xl border p-3" style={{ borderColor: "var(--border-subtle)" }}><LostEdit id={id} brief onKeep={onCreate} /></div>
+          ))}
           {artifacts.map((art) => {
             const isSel = picked?.id === art.id;
             return (

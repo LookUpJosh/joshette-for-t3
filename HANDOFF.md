@@ -48,6 +48,31 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Round 5 of five (on `zeus/five-rounds`; simulated only; not released)
+
+Three testers once more: messages and approvals, calls, the rest of the app. Every round found faults, this one too, so none of the five was clean. Most of the worst ones need a lost answer or a restart at a bad moment.
+
+**Sent and allowed once** (`service.ts`, `web/src/drafts.ts`, `cite.ts`)
+- Words, quotes and files that came back into the box although they had arrived are known after a reload too (`unsure` in the draft on disk), so they leave the box and do not go twice. Only what arrived leaves: a quote cited later stays. "Fresh context" is kept with the words (`freshKey`).
+- Another answer given after a first one that had arrived unconfirmed is not taken for it. The card says the first is in the session and shows the new one as not sent (`closeArrived`, `metadata.other`). No answer is kept on the card.
+- A form sent again after a restart is not carried out twice (`formsSent`). A changed form is a new one (`useField`).
+- An end-of-day wrap-up asked for just before a restart is made after it (`eodAskedAt`). A brief that ends after a restart has its reminder cards (`settleTurn` makes the plan again).
+- Where nobody knows whether something worked, the app says that: an automatic action T3 did not confirm, Allow once or a session message without an answer, and a reaction, which is asked for again first (`saveOnce` in `reactions.ts`).
+
+**Speech and calls** (`spoken.ts`, `voiceAudio.ts`, `VoiceModeOverlay.tsx`)
+- Text like `a < b` or `<name>` no longer swallows what follows it, and menus, arrows and ticked boxes are spoken as words. A sentence skipped in the middle of a reply is said to be missing.
+- A cough does not close the mic for good. A double tap counts once per button. The note in a call can be closed and does not cover the buttons under it.
+
+**Forms, documents, cards**
+- New Session, New Channel, Make, rules and memories keep what is typed; all but New Session keep choices too. A session whose start got no answer is started again under the same id, so once. A lost edit keeps its document type, and is also offered when the document was deleted. Making a document does not pull the user out of another screen.
+- Signing out also stops a message still being tried. Long words wrap in cards. Documents and memories broken by earlier versions are repaired when read (`readable`, `inWords` in `db.ts`).
+
+**Checked:** type check, build and the full suite (566 of 566) on this code. One more test, for New Session, was added after that run and passes with its own file. New tests, failing on the code of round 4: additions to `once`, `typed-kept`, `kept-forms`, `late-replies`, `reactions`, `written`, `call-hold`, `speech-clean` and `speech-skip`.
+
+**Without a test:** the header at 320 px, where the call note sits on each screen, and a quote without words while it waits for the connection.
+
+**Left:** half-typed answers to a question are lost on a reload; inline lists ("1. Milk 2. Bread") are split at the number when spoken; ending a call from Tasks puts unsent words in the chat box without saying so; "Done" on a reminder leaves its task open; a task due today can miss the three reminder cards.
+
 ## Round 4 of five (on `zeus/five-rounds`; simulated only; not released)
 
 Three testers again: messages and approvals, calls, the rest of the app. Four of the worst were new in round 3.

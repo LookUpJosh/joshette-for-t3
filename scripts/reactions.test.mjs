@@ -390,6 +390,18 @@ test("a reaction shows at once and comes back off when saving fails", async () =
   assert.deepEqual(mine(), [UP]);
 });
 
+test("a reaction whose answer got lost is asked for again, and is never called taken off when nobody knows", async () => {
+  const said = [], tries = [], lost = () => new TypeError("Zeus isn't reachable.");
+  let fail = 1;
+  const saver = new ReactionSaver(async (...a) => { tries.push(a); if (fail-- > 0) throw lost(); return {}; }, () => {}, (id, text) => said.push(text), [1, 1]);
+  await saver.set("m", UP, true);
+  assert.deepEqual([tries.length, said], [2, []]);
+  fail = 9;
+  await saver.set("m", UP, true);
+  assert.equal(tries.length, 5);
+  assert.match(said[0], /may not have been saved/);
+});
+
 test("the picker stays between the controls, wherever the message is", () => {
   const size = { width: 336, height: 110 }, room = { top: 130, bottom: 640, width: 375 };
   for (const mine of [true, false]) for (const top of [-900, 0, 140, 300, 700, 2000]) for (const left of [16, 200]) {

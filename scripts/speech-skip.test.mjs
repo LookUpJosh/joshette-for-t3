@@ -45,7 +45,7 @@ test("a sentence the voice cannot make is skipped, and the rest of a spoken repl
     onChunk: (chunk) => said.push(chunk), onError: (m) => errors.push(m), onEnd: () => { ended = true; },
   });
   assert.deepEqual(said, ["First sentence is fine here.", "Third sentence is fine too."]);
-  assert.deepEqual(errors, [], "a skipped sentence is not an error while the rest plays");
+  assert.deepEqual(errors, ["Part of this reply could not be spoken. All of it is in the chat."], "it may have been the one that matters");
   assert.ok(ended);
 });
 
@@ -68,7 +68,7 @@ test("in a live reply, one failed sentence does not stop the ones after it", asy
   for (let i = 0; i < 100 && !ended; i++) await wait(20);
   assert.ok(ended, "the reply finishes");
   assert.deepEqual(said, ["First sentence is fine here.", "Third sentence is fine too.", "And a last one after it."]);
-  assert.deepEqual(errors, []);
+  assert.deepEqual(errors, ["Part of this reply could not be spoken. All of it is in the chat."]);
 });
 
 test("in a live reply, an empty sentence is passed over, and an end that cannot be voiced is said", async () => {
@@ -95,4 +95,16 @@ test("in a live reply where every sentence fails, the failure is reported once",
   for (let i = 0; i < 100 && !ended; i++) await wait(20);
   assert.ok(ended);
   assert.deepEqual(errors, ["The voice returned nothing."]);
+});
+
+test("a live reply whose rest never comes says that the end is only in the chat", async () => {
+  flaky();
+  const p = player(), errors = [];
+  let ended = false;
+  p.beginStream("s4", { onError: (m) => errors.push(m), onEnd: () => { ended = true; } });
+  p.pushStreamSentence("s4", 0, "First sentence.", false);
+  await wait(60);
+  p.endStream("s4");
+  for (let i = 0; i < 100 && !ended; i++) await wait(20);
+  assert.deepEqual(errors, ["The voice stopped, so the end of this reply is only in the chat."]);
 });

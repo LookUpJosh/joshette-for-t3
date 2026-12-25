@@ -41,7 +41,7 @@ import { giveBack, holdSending, keptNow, setKept, tryDone, tryId, useDraft, with
 import { addFiles, dropFile, readyFiles, takenIds, takeFiles, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { splitQuotes } from "../../../server/src/duet/quotes";
-import { dropArrivedDraft, holdQuotes, maybeArrived, showMessage, useQuotes, useSteadyWords } from "../cite";
+import { dropArrivedDraft, freshKey, holdQuotes, maybeArrived, showMessage, useQuotes, useSteadyWords } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 
@@ -100,7 +100,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
   const [actionError, setActionError] = useState<string | null>(null);
   const [earlier, setEarlier] = useState(0);
   const [input, setInput] = useDraft(`session:${threadId}`);
-  const [freshSession, setFreshSession] = useState(false);
+  const [fresh, setFresh] = useDraft(freshKey(`session:${threadId}`));
+  const freshSession = Boolean(fresh), setFreshSession = (on: boolean) => setFresh(on ? "1" : "");
   const [sending, setSending] = useState(false);
   const [awaitingReply, setAwaitingReply] = useState(false);
   const [optimisticTurn, setOptimisticTurn] = useState<OptimisticTurn | null>(null);
@@ -352,6 +353,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
     setInput((cur) => withoutSent(cur, trimmed));
     setFreshSession(false);
     const settled = holdSending(box, trimmed, id), quotesSettled = holdQuotes(box, cited, id);
+    const freshSettled = holdSending(freshKey(box), freshSession ? "1" : "", id);
     try {
       await api.sendToThread(
         threadId,
@@ -368,7 +370,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
       await onAfterMutation().catch(() => undefined);
     } catch (err) {
       if (goneRef.current) onSendFailed(thread?.title || "a session");
-      setActionError(`Not sent. ${err instanceof Error ? err.message : String(err)}`);
+      const lost = (err as { unsure?: boolean }).unsure;
+      setActionError(lost ? "Zeus isn't reachable, so this may not have been sent. Try again: it will not go twice." : `Not sent. ${err instanceof Error ? err.message : String(err)}`);
       setOptimisticTurn(null);
       setAwaitingReply(false);
       // Not sent, so give the words and files back, ahead of anything typed since.
@@ -380,6 +383,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
     } finally {
       settled();
       quotesSettled();
+      freshSettled();
       taken.settled();
       sentAtRef.current = Date.now();
       setSending(false);
@@ -965,7 +969,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
-                    setFreshSession((v) => !v);
+                    setFreshSession(!freshSession);
                   }}
                   className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: freshSession ? "var(--accent)" : "var(--text-secondary)" }}

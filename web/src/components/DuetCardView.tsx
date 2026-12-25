@@ -48,7 +48,10 @@ export const DuetCardView: React.FC<Props> = ({
   const [typed] = useTypedAnswer(card.id);
   /** What was chosen here and refused, for when the card closes meanwhile. */
   const [refused, setRefused] = useState("");
-  const notUsed = refused || Object.values(typed).filter((x) => x.trim()).join("\n");
+  const words = Object.values(typed).filter((x) => x.trim()).join("\n");
+  /** An earlier try arrived. What was typed after it did not. */
+  const newer = Boolean(card.metadata?.arrived) && (Boolean(card.metadata?.other) || Boolean(refused && words && words !== refused));
+  const notUsed = (newer && words) || refused || words;
 
   const runAction = async (
     decision: "allow_once" | "always_allow" | "deny" | "respond",
@@ -83,9 +86,9 @@ export const DuetCardView: React.FC<Props> = ({
               <Sun className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="font-serif-duet text-base font-semibold leading-snug break-words">{card.title}</div>
+              <div className="font-serif-duet text-base font-semibold leading-snug [overflow-wrap:anywhere]">{card.title}</div>
               {card.subtitle && (
-                <div className="text-xs break-words" style={{ color: "var(--text-secondary)" }}>
+                <div className="text-xs [overflow-wrap:anywhere]" style={{ color: "var(--text-secondary)" }}>
                   {card.subtitle}
                 </div>
               )}
@@ -121,27 +124,27 @@ export const DuetCardView: React.FC<Props> = ({
             <CalendarClock className="h-4 w-4" />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="text-[15.5px] font-semibold leading-snug break-words">{card.title}</div>
-            {card.subtitle && <div className="text-xs break-words" style={{ color: "var(--text-secondary)" }}>{card.subtitle}</div>}
+            <div className="text-[15.5px] font-semibold leading-snug [overflow-wrap:anywhere]">{card.title}</div>
+            {card.subtitle && <div className="text-xs [overflow-wrap:anywhere]" style={{ color: "var(--text-secondary)" }}>{card.subtitle}</div>}
           </div>
         </div>
-        {card.body && <p className="mt-2.5 text-[14.5px] leading-relaxed break-words">{card.body}</p>}
+        {card.body && <p className="mt-2.5 text-[14.5px] leading-relaxed [overflow-wrap:anywhere]">{card.body}</p>}
         {text("earlier") && (
-          <p className="mt-1.5 text-[13px] leading-relaxed break-words" style={{ color: "var(--warn)" }}>
+          <p className="mt-1.5 text-[13px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: "var(--warn)" }}>
             That day is {text("clash")}. Better done by {text("earlier")}.
           </p>
         )}
         {text("movedFrom") && (
-          <p className="mt-1.5 text-[13px] break-words" style={{ color: "var(--text-secondary)" }}>Moved from {text("movedFrom")}.</p>
+          <p className="mt-1.5 text-[13px] [overflow-wrap:anywhere]" style={{ color: "var(--text-secondary)" }}>Moved from {text("movedFrom")}.</p>
         )}
         {card.recommendation && (
-          <div className="mt-2 rounded-lg px-3 py-2 text-[13.5px] break-words" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
+          <div className="mt-2 rounded-lg px-3 py-2 text-[13.5px] [overflow-wrap:anywhere]" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
             <span className="font-semibold" style={{ color: "var(--text-primary)" }}>Next: </span>
             {card.recommendation}
           </div>
         )}
         {text("source") && (
-          <p className="mt-2 text-[11.5px] break-words" style={{ color: "var(--text-muted)" }}>From {text("source")}</p>
+          <p className="mt-2 text-[11.5px] [overflow-wrap:anywhere]" style={{ color: "var(--text-muted)" }}>From {text("source")}</p>
         )}
         {isPending ? (
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -167,7 +170,7 @@ export const DuetCardView: React.FC<Props> = ({
         ) : finished ? (
           <p className="mt-2.5 text-xs" style={{ color: "var(--text-secondary)" }}>{finished}</p>
         ) : null}
-        {err && <p role="alert" className="mt-2 text-xs" style={{ color: "var(--err)" }}>{err}</p>}
+        {err && isPending && <p role="alert" className="mt-2 text-xs" style={{ color: "var(--err)" }}>{err}</p>}
       </div>
     );
   }
@@ -241,14 +244,14 @@ export const DuetCardView: React.FC<Props> = ({
               {isFailed ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[15.5px] font-semibold leading-snug break-words">{card.title}</div>
+              <div className="text-[15.5px] font-semibold leading-snug [overflow-wrap:anywhere]">{card.title}</div>
               {card.subtitle && (
-                <div className="mt-0.5 text-xs font-mono-duet break-words" style={{ color: "var(--text-muted)" }}>
+                <div className="mt-0.5 text-xs font-mono-duet [overflow-wrap:anywhere]" style={{ color: "var(--text-muted)" }}>
                   {card.subtitle}
                 </div>
               )}
               {card.body && (
-                <div className="mt-1 whitespace-pre-line text-[14.5px] leading-relaxed break-words" style={{ color: "var(--text-secondary)" }}>
+                <div className="mt-1 whitespace-pre-line text-[14.5px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: "var(--text-secondary)" }}>
                   {card.body.replace(/\*\*/g, "")}
                 </div>
               )}
@@ -316,7 +319,7 @@ export const DuetCardView: React.FC<Props> = ({
 
     return (
       <div
-        className="rounded-xl border p-4 shadow-xs"
+        className="rounded-xl border p-4 shadow-xs [overflow-wrap:anywhere]"
         style={{
           background: "var(--bg-surface)",
           borderColor: isPending ? "var(--warn)" : "var(--border-subtle)",
@@ -335,9 +338,9 @@ export const DuetCardView: React.FC<Props> = ({
                 ? <ShieldCheck className="h-4 w-4" /> : <HelpCircle className="h-4 w-4" />}
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-semibold break-words">{card.title}</div>
+              <div className="text-sm font-semibold [overflow-wrap:anywhere]">{card.title}</div>
               {card.subtitle && (
-                <div className="text-xs break-words" style={{ color: "var(--text-muted)" }}>
+                <div className="text-xs [overflow-wrap:anywhere]" style={{ color: "var(--text-muted)" }}>
                   {card.subtitle}
                 </div>
               )}
@@ -355,12 +358,12 @@ export const DuetCardView: React.FC<Props> = ({
         </div>
 
         {typeof card.metadata?.summary === "string" && (
-          <p className="mt-2 line-clamp-6 text-[13px] leading-relaxed break-words" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-2 line-clamp-6 text-[13px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: "var(--text-secondary)" }}>
             {card.metadata.summary}
           </p>
         )}
         {isPending && inT3 ? (
-          <p className="mt-2 text-sm leading-relaxed whitespace-pre-line break-words">{card.body}</p>
+          <p className="mt-2 text-sm leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">{card.body}</p>
         ) : isPending ? (
           <QuestionForm key={card.id} id={card.id} questions={questions} onSend={async answers => {
             setRefused("");
@@ -369,9 +372,9 @@ export const DuetCardView: React.FC<Props> = ({
               throw e;
             }
           }} />
-        ) : <p className="mt-2 text-xs leading-relaxed whitespace-pre-line break-words">{card.body}</p>}
-        {!isPending && notUsed && !card.metadata?.arrived && (
-          <p className="mt-2 text-xs leading-relaxed whitespace-pre-line break-words">{card.metadata?.unsure ? "Your answer may not have arrived. Look in the session: " : "Your answer was not sent: "}{notUsed}</p>
+        ) : <p className="mt-2 text-xs leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">{card.body}</p>}
+        {!isPending && notUsed && (newer || !card.metadata?.arrived) && (
+          <p className="mt-2 text-xs leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">{card.metadata?.unsure && !newer ? "Your answer may not have arrived. Look in the session: " : "Your answer was not sent: "}{notUsed}</p>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {card.threadLink && (
@@ -401,7 +404,7 @@ export const DuetCardView: React.FC<Props> = ({
   const isPending = card.status === "pending";
   return (
     <div
-      className="rounded-xl border p-4 shadow-xs"
+      className="rounded-xl border p-4 shadow-xs [overflow-wrap:anywhere]"
       style={{
         background: "var(--bg-surface)",
         borderColor: isPending ? "var(--accent)" : "var(--border-subtle)",
@@ -432,7 +435,7 @@ export const DuetCardView: React.FC<Props> = ({
               <ShieldCheck className="h-4 w-4" />
             )}
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="text-sm font-semibold">{card.title}</div>
             {card.subtitle && (
               <div className="text-xs" style={{ color: "var(--text-muted)" }}>
@@ -463,7 +466,7 @@ export const DuetCardView: React.FC<Props> = ({
       </div>
 
       {card.body && (
-        <p className="mt-2.5 text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+        <p className="mt-2.5 whitespace-pre-line text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
           {card.body}
         </p>
       )}

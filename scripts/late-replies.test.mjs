@@ -353,6 +353,21 @@ test("a morning brief that Zeus did not see end still gets its card and its copy
   assert.ok(settings.lastMorningBriefDate);
 });
 
+test("a morning brief that is finished after a restart still has its reminder cards", async t => {
+  let z = await zeus(t);
+  z.service.googleCalendar.refresh = async () => {};
+  z.service.maxTurnMs = 50;
+  z.store.addLoop({ title: "Water the plants", status: "open", priority: "high", owner: "user", dueAt: new Date(Date.now() + 86_400_000).toLocaleDateString("en-CA"), source: "manual" });
+  void z.service.runMorningBrief().catch(() => {});
+  await until(() => z.list().some(m => m.late));
+  z = await restart(t, z);
+  z.t3.say(CHIEF, lastRun(z), "Quiet day.");
+  z.t3.end(lastRun(z));
+  await z.tick();
+  const got = z.list().find(m => /Quiet day/.test(m.content));
+  assert.deepEqual(got.cards.filter(c => c.kind === "reminder").map(c => [c.title, c.status]), [["Water the plants", "pending"]]);
+});
+
 test("a slow reply still arrives when something else was sent and answered meanwhile", async t => {
   for (const crash of [false, true]) {
     let z = await zeus(t);

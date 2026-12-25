@@ -1055,3 +1055,11 @@ div.duet-spoken-text::before {
     background: var(--bg-surface);
   }
 }
+
+/* What is wrong in a call, while another screen is open: under the call bar, or where the top of the screen has
+   buttons, above the bottom ones. */
+[data-call-note] { top: calc(var(--bar-top) + 4.25rem); }
+main:has(nav[aria-label="Main"]):not(:has(.duet-composer-input)) > [data-call-note] {
+  top: auto;
+  bottom: calc(var(--nav-bottom) + var(--nav-space) + 0.5rem);
+}

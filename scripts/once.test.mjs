@@ -221,7 +221,8 @@ test("an action a rule runs by itself can be tried again when it did not work", 
   z.service.client.sendMessage = async () => { throw new TypeError("fetch failed"); };
   const { cards: [card] } = await z.reply(water);
   assert.equal(card.status, "pending");
-  assert.match(card.body, /did not work: it cannot be reached\. Allow it to try again/);
+  assert.match(card.body, /did not confirm it, so it may already have been done/);
+  assert.doesNotMatch(card.subtitle, /Auto-allowed/, "nothing was allowed yet");
   z.service.client.sendMessage = real;
   assert.equal((await z.service.resolveCard({ cardId: card.id, decision: "allow_once" })).status, "approved");
   assert.equal(z.t3.items.length, 1);
@@ -256,4 +257,66 @@ test("a brief that was written just before a restart is not written again", (t) 
   z.service.runMorningBrief = async () => { made++; };
   z.service.checkMorningBrief({ ...z.store.getState().settings, morningBriefEnabled: false }, "2026-12-24", 0, Date.now());
   assert.equal(made, 0);
+});
+
+test("a changed answer is not taken for the one that arrived before it", async (t) => {
+  for (const moved of [false, true]) {
+    const z = desk(t); z.service.connectionError = null;
+    const id = "card_door", read = z.service.readTail;
+    z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "", cards: [{ id, kind: "t3_question", title: "Garden asks", body: "", status: "pending", wait: "reply", threadId: "garden", requestId: "q", questions: [{ id: "reply", question: "Which door?" }], metadata: { run: null }, createdAt: new Date().toISOString() }] });
+    const card = z.store.findCard(id).card, say = (reply) => z.service.resolveCard({ cardId: id, decision: "respond", answers: { reply } });
+    z.t3.lose = 1;
+    z.service.readTail = async () => { throw new TypeError("fetch failed"); };
+    await assert.rejects(say("Red door"), /did not confirm/);
+    z.service.readTail = read;
+    if (moved) { const real = z.service.client.readThread.bind(z.service.client); z.service.client.readThread = async (...a) => { const r = await real(...a); r.thread.latestRunId = "r2"; return r; }; }
+    await assert.rejects(say("Green door"), /earlier answer had arrived, so this one was not sent/);
+    assert.deepEqual(z.t3.items.map((i) => i.text), ["Red door"]);
+    assert.deepEqual([card.status, card.metadata.other], ["resolved", true]);
+    assert.doesNotMatch(JSON.stringify(card), /Red door|Green door/, "answers are not kept on the card");
+  }
+});
+
+test("a wrap-up asked for just before a restart is made after it, one that was written is not", (t) => {
+  const z = desk(t), at = Date.now() - 60_000;
+  let made = 0;
+  for (const [turns, want] of [[[], 1], [[{ key: "k", base: 0, channelId: "everything", at: at + 5000, wrap: true, done: true }], 1]]) {
+    z.store.updateSettings({ morningBriefEnabled: false, eodWrapEnabled: false, proactiveCheckInEnabled: false, eodAskedAt: new Date(at).toISOString() });
+    z.store.getState().replies = { zeus: { from: 0, turns } };
+    z.restart();
+    z.service.runEndOfDayWrapUp = async () => { made++; };
+    void z.service.checkScheduledProactiveJobs();
+    assert.equal(made, want);
+    assert.equal(z.store.getState().settings.eodAskedAt, null);
+  }
+});
+
+test("a form sent again after a restart is not carried out a second time", async (t) => {
+  const z = desk(t), add = () => z.service.once("form-12345678", async () => z.store.addMemory({ category: "fact", content: "Beans need water", pinned: false }));
+  const first = await add(), n = z.store.getState().memories.length;
+  z.restart();
+  assert.equal((await add()).id, first.id);
+  assert.equal(z.store.getState().memories.length, n);
+});
+
+test("what came back into the box but had arrived is known after a reload too, and only that leaves it", async () => {
+  const had = globalThis.localStorage, box = new Map();
+  globalThis.localStorage = { getItem: (k) => box.get(k) ?? null, setItem: (k, v) => void box.set(k, String(v)), removeItem: (k) => void box.delete(k) };
+  try {
+    let n = 0;
+    const open = () => import(`../web/src/drafts.ts?page=${++n}`);
+    const old = JSON.stringify({ messageId: "a", text: "Beans" }), fresh = JSON.stringify({ messageId: "b", text: "Peas" });
+    let page = await open();
+    const send = { chat: "Water the beans", "quotes:chat": `[${old}]` };
+    for (const [key, text] of Object.entries(send)) { page.setDraft(key, text); page.markUnsure(key, "send-1", text); }
+    page = await open();
+    for (const [key, text] of Object.entries(send)) assert.equal(page.draftNow(key), text);
+    // Another quote was cited meanwhile. The box keeps them in one list.
+    page.setDraft("quotes:chat", `[${old},${fresh}]`);
+    page = await open();
+    assert.equal(page.dropArrived("chat", () => false), false);
+    for (const key of Object.keys(send)) assert.equal(page.dropArrived(key, (id) => id === "send-1"), true, key);
+    page = await open();
+    assert.deepEqual([page.draftNow("chat"), page.draftNow("quotes:chat")], ["", `[${fresh}]`]);
+  } finally { globalThis.localStorage = had; }
 });

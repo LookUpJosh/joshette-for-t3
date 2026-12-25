@@ -69,6 +69,14 @@ test("a call keeps what was said and says what is wrong", { skip: !browser && "n
   await it("a double tap on the mic button mutes and does not open the mic again", `await z.call(); const b = [...document.querySelectorAll("button")].find(b => b.ariaLabel === "Mute"); b.click(); await wait(120); b.click(); await wait(500); return z.stage();`,
   (r) => assert.equal(r, "muted"));
 
+  await it("stopping a reply with the circle and then muting are two taps that both count", `${start} z.say("a1", 0, "A long story.", false); await z.need("speaking", () => z.stage() === "speaking" && z.spoken.length);
+    z.tap("Speaking"); await wait(250); z.tap("Mute"); await wait(500); return z.stage();`,
+  (r) => assert.equal(r, "muted"));
+
+  await it("a cough after a pause does not leave the mic closed", `z.show({ settings: { ...z.snap.settings, voicePauseMs: 1500 } }); await z.call(); await z.words("Plant the tulips in the"); await wait(200); await z.need("open again", () => window.mic?.open);
+    const m = window.mic; m.onspeechstart?.(); m.done(); await wait(600); return Boolean(window.mic?.open) && z.chats.length === 0;`,
+  (r) => assert.equal(r, true));
+
   await it("noise without new words holds a message once, not for as long as it lasts", `z.show({ settings: { ...z.snap.settings, voicePauseMs: 1500 } });
     await z.call(); await z.words("Plant the tulips in the garden", false); const m = window.mic, t0 = performance.now(); const noise = setInterval(() => m.onspeechstart?.(), 150);
     await z.until(() => z.chats.length, 7000); clearInterval(noise); return { chats: z.chats.length, took: performance.now() - t0 };`,
@@ -76,8 +84,8 @@ test("a call keeps what was said and says what is wrong", { skip: !browser && "n
 
   await it("what is wrong in a call shows under the small bar on its own ground, inside the screen", `${nav} await z.call(); await nav("Tasks"); z.speak = () => "fail"; z.chat = body => { z.busy(true); z.put({ id: "a1", role: "assistant", content: "", streaming: true }); setTimeout(() => { z.say("a1", 0, "All is well.", true); z.put({ id: "a1", content: "All is well.", streaming: false }); z.busy(false); }, 200); };
     await z.ask("What is new today"); await z.need("note", () => document.querySelector("[data-call-note]"), 15000); const n = document.querySelector("[data-call-note]"), r = n.getBoundingClientRect();
-    return { up: n.parentElement === document.body, left: r.left >= 0, right: r.right <= innerWidth, text: n.innerText };`,
-  (r) => { assert.deepEqual([r.up, r.left, r.right], [true, true, true]); assert.match(r.text, /only in the chat/); });
+    return { up: n.parentElement === document.querySelector("main"), left: r.left >= 0, right: r.right <= innerWidth, text: n.innerText, closed: (z.tap("Close this note"), await wait(100), !document.querySelector("[data-call-note]")) };`,
+  (r) => { assert.deepEqual([r.up, r.left, r.right], [true, true, true]); assert.match(r.text, /only in the chat/); assert.ok(r.closed); });
 });
 
 test("a voice service that never answers is given up, and stopping the call is not an error of its own", async t => {

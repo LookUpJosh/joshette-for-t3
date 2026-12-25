@@ -173,6 +173,7 @@ export class DuetService {
   /** The reminders chosen for the brief being written, so its reply can be turned into cards. */
   private briefPlan: BriefPlan | null = null;
   private briefRunning = false;
+  private wrapsRunning = 0;
   private wrapTries = { day: "", count: 0, at: 0 };
   private briefTries = { day: "", count: 0, at: 0, missedSaid: false, waitSaid: false };
 
@@ -813,11 +814,26 @@ export class DuetService {
     }
   }
 
-  /** An answer T3 never confirmed can be what moved the session on. */
-  private async closeMovedOn(card: DuetCard): Promise<void> {
-    const arrived = Boolean(card.metadata?.unsure) && await this.arrived(card.threadId!, "zeus-" + card.id).catch(() => false);
-    if (arrived) this.store.updateCard(card.id, { metadata: { ...card.metadata, arrived: true } });
-    this.closeQuestion(card.threadId!, card.requestId!, arrived ? "Answered from Zeus." : "The session has moved on.");
+  /** An answer T3 never confirmed can be what moved the session on. `answer` is what the user sends now: it may be another one. */
+  private async closeMovedOn(card: DuetCard, answer?: string): Promise<void> {
+    const had = card.metadata?.unsure ? await this.whatArrived(card.threadId!, "zeus-" + card.id).catch(() => null) : null;
+    if (had !== null) this.closeArrived(card, had, answer);
+    else this.closeQuestion(card.threadId!, card.requestId!, "The session has moved on.");
+  }
+
+  /** Closes a question whose answer is in the session. True when that is not the answer the user gives now. */
+  private closeArrived(card: DuetCard, had: string, answer?: string): boolean {
+    const other = answer !== undefined && had.trim() !== answer.trim();
+    this.store.updateCard(card.id, { metadata: { ...card.metadata, arrived: true, ...(other ? { other: true } : {}) } });
+    this.closeQuestion(card.threadId!, card.requestId!, other ? "Your earlier answer from Zeus had arrived." : "Answered from Zeus.");
+    return other;
+  }
+
+  /** The words of a message in a thread, by the id it was sent with. Null when it is not there. */
+  private async whatArrived(threadId: string, key: string): Promise<string | null> {
+    const { items } = await this.readTail(this.requireClient(), threadId);
+    const it = items.find((x) => sentAs(x, key));
+    return it ? it.text ?? "" : null;
   }
 
   /** Marks a session that waits on the user, with the words the coordinator needs to say so. */
@@ -1297,6 +1313,14 @@ export class DuetService {
     // The morning brief is due from its set time. If Zeus is busy then, it goes as soon as Zeus is free.
     if (this.checkMorningBrief(settings, today, nowMin, now.getTime())) return;
     if (this.coordinatorBusy) return;
+    const wrapAsked = Date.parse(settings.eodAskedAt ?? "");
+    if (wrapAsked && !this.wrapsRunning) {
+      this.store.updateSettings({ eodAskedAt: null });
+      if (now.getTime() - wrapAsked < 30 * 60_000 && !this.hasBegun("wrap", wrapAsked)) {
+        void this.runEndOfDayWrapUp().catch((err) => console.warn("[Zeus] The wrap-up asked for before the restart failed:", err instanceof Error ? err.message : err));
+        return;
+      }
+    }
 
     // Daily End-of-Day Executive Wrap-Up check (optional, enabled in Settings)
     if (settings.eodWrapEnabled && settings.eodWrapTime) {
@@ -1360,15 +1384,18 @@ export class DuetService {
     }
   }
 
+  /** Written, or being written, already: then only the note that it was asked for was not cleared before the restart. */
+  private hasBegun(kind: "brief" | "wrap", asked: number): boolean {
+    return Object.values(this.store.getState().replies ?? {}).some((l) => l.turns.some((t) => t[kind] && (!t.done || t.at >= asked)));
+  }
+
   /** True when it started the brief. */
   private checkMorningBrief(settings: DuetSettings, today: string, nowMin: number, nowMs: number): boolean {
     const tries = this.briefTries;
     const asked = Date.parse(settings.briefAskedAt ?? "");
     if (asked && !this.briefRunning && !this.coordinatorBusy) {
       this.store.updateSettings({ briefAskedAt: null });
-      // Written, or being written, already: then only this note was not cleared before the restart.
-      const begun = Object.values(this.store.getState().replies ?? {}).some((l) => l.turns.some((t) => t.brief && (!t.done || t.at >= asked)));
-      if (nowMs - asked < 30 * 60_000 && !begun) {
+      if (nowMs - asked < 30 * 60_000 && !this.hasBegun("brief", asked)) {
         void this.runMorningBrief().catch((err) => console.warn("[Zeus] The brief asked for before the restart failed:", err instanceof Error ? err.message : err));
         return true;
       }
@@ -2758,7 +2785,9 @@ export class DuetService {
       .then((r) => r.items.filter((it) => it.runId === part.runId), () => [] as T3TimelineItem[]);
     turn.background = startedInBackground(steps);
     const channelId = this.homeChannel(turn.channelId);
-    const plan = turn.brief && this.lateWaiters.has(turn.messageId ?? "") ? this.briefPlan : null;
+    // After a restart nobody waits for the brief any more, and its list of reminders is made anew. The reply names them by key.
+    const { loops, memories } = this.store.getState(), alone = Boolean(turn.brief) && !this.lateWaiters.has(turn.messageId ?? "");
+    const plan = !turn.brief ? null : alone ? this.reminders.plan({ loops, memories }) : this.briefPlan;
     const reply = await this.readReply(channelId, raw, turn, plan);
     const instance = typeof run?.providerInstanceId === "string" ? run.providerInstanceId : null;
     const cap = this.capabilities.find((c) => c.instanceId === instance);
@@ -2766,7 +2795,10 @@ export class DuetService {
       status, items: steps, hasReply: reply.hasReply, voice: false,
       provider: cap?.provider === "claudeAgent" ? `Claude (${cap.label})` : cap?.label || instance || "The model",
     });
-    const content = [reply.content || (part.continued ? "I answered this together with your next message." : ""), problem].filter(Boolean).join("\n\n");
+    const words = [reply.content || (part.continued ? "I answered this together with your next message." : ""), problem].filter(Boolean).join("\n\n");
+    const whole = alone && plan && !problem && words;
+    if (whole) plan.commit();
+    const content = whole ? plan.withNotice(words) : words;
     const id = turn.messageId!;
     const now = this.store.getState().messagesByChannel[channelId]?.find((m) => m.id === id);
     turn.done = true;
@@ -2955,7 +2987,7 @@ export class DuetService {
     // Pictures a document names by their place on this PC become Zeus's own copies, as in the chat.
     const documents: string[] = [];
     replaceBlocks(cleanText, "artifact", (inner) => { documents.push(inner); return ""; });
-    const withPictures = documents.some((d) => d.includes("![")) ? await this.pictures.forReply(...documents) : (text: string) => text;
+    const withPictures = documents.some((d) => d.includes("![")) ? await this.pictures.forDocument(...documents) : (text: string) => text;
 
     // 1. Extract ```duet-artifact blocks. First, since a document may show other blocks in its text.
     cleanText = replaceBlocks(cleanText, "artifact", (inner) => {
@@ -3051,8 +3083,13 @@ export class DuetService {
     });
 
     for (const [n, block] of approvalBlocks.entries()) {
-      const actionType = (String(block.actionType || "custom") as DuetApprovalAction["type"]);
-      const summary = String(block.summary || block.title || "Execute T3 action");
+      const said = (k: string) => { const v = block[k]; return typeof v === "string" ? v.trim() : ""; };
+      const actionType = (said("actionType") || "custom") as DuetApprovalAction["type"];
+      const summary = said("summary") || said("title");
+      if (!summary) {
+        problems.push("a card to approve that did not say what for");
+        continue;
+      }
       const payload = (block.payload && typeof block.payload === "object"
         ? (block.payload as Record<string, unknown>)
         : {}) as Record<string, unknown>;
@@ -3082,13 +3119,15 @@ export class DuetService {
         } catch (err) {
           // It waits for a tap then, which looks first whether it worked after all.
           status = "pending";
-          execResult = `${summary}${when}\n\nYour rule lets this run by itself, but it did not work: ${reasonOf(err).replace(/[.!]?$/, ".")} Allow it to try again.`;
+          execResult = `${summary}${when}\n\nYour rule lets this run by itself, but ${isOutOfReach(err)
+            ? "T3 Code did not confirm it, so it may already have been done. If you allow it, Zeus looks first and does not do it twice."
+            : `it did not work: ${reasonOf(err).replace(/[.!]?$/, ".")} Allow it to try again.`}`;
         }
         cards.push({
           id: cardId,
           kind: "approval",
-          title: String(block.title || summary),
-          subtitle: `Auto-allowed by rule: ${autoRule.name}`,
+          title: said("title") || summary,
+          subtitle: status === "pending" ? `Recommendation · ${actionType.replace(/_/g, " ")}` : `Auto-allowed by rule: ${autoRule.name}`,
           body: execResult,
           recommendation: typeof block.recommendation === "string" ? block.recommendation : undefined,
           status,
@@ -3100,7 +3139,7 @@ export class DuetService {
         cards.push({
           id: cardId,
           kind: "approval",
-          title: String(block.title || summary),
+          title: said("title") || summary,
           subtitle: `Recommendation · ${actionType.replace(/_/g, " ")}`,
           body: summary + when + (mayHaveRun ? "\n\nZeus stopped in the middle of this, so it may already have been done. If you allow it, Zeus looks first and does not do it twice." : ""),
           ...(mayHaveRun ? { metadata: { tried: new Date().toISOString() } } : {}),
@@ -3575,7 +3614,16 @@ export class DuetService {
   }
 
   async runEndOfDayWrapUp(): Promise<DuetMessage> {
-    return this.orSay("EOD Wrap-Up", () => this.composeEndOfDayWrapUp());
+    this.wrapsRunning += 1;
+    // As for the brief: a restart before the turn is on record must not lose it.
+    this.store.updateSettings({ eodAskedAt: new Date().toISOString() });
+    this.saveNow();
+    try {
+      return await this.orSay("EOD Wrap-Up", () => this.composeEndOfDayWrapUp());
+    } finally {
+      this.wrapsRunning -= 1;
+      if (!this.stopped && !this.wrapsRunning) this.store.updateSettings({ eodAskedAt: null });
+    }
   }
 
   private async composeEndOfDayWrapUp(): Promise<DuetMessage> {
@@ -3784,21 +3832,34 @@ export class DuetService {
     if (typeof answer !== "string" || !answer.trim()) throw Error("Type an answer first.");
     if (!card.questions?.length || looksLikeSecret(answer)) throw Error("Not sent: enter secrets in T3, never here.");
     const threadId = card.threadId!;
+    const earlier = "Your earlier answer had arrived, so this one was not sent. Open the session to change it.";
     if (this.answering.has(card.id)) throw Error("An answer is already being sent.");
     this.answering.add(card.id);
     try {
       const { thread } = await this.requireClient().readThread(threadId, { limit: 1, maxCharsPerItem: 1 })
         .catch(() => { throw Error("Could not reach this session. Reconnect and try again."); });
       if ((thread.latestRunId ?? null) !== (card.metadata?.run ?? null)) {
-        await this.closeMovedOn(card);
+        await this.closeMovedOn(card, answer);
         this.emitSnapshot();
+        if (card.metadata?.other) throw Error(earlier);
         if (card.metadata?.arrived) return;
         throw Error("The session has moved on since it asked. Open it to see where it is.");
       }
       await this.assertNoOpenCard(threadId);
+      const key = "zeus-" + card.id;
+      if (card.metadata?.unsure) {
+        const had = await this.whatArrived(threadId, key).catch(() => { throw Error("Could not reach this session. Reconnect and try again."); });
+        if (had !== null) {
+          const other = this.closeArrived(card, had, answer);
+          this.store.flush();
+          this.emitSnapshot();
+          if (other) throw Error(earlier);
+          return;
+        }
+      }
       try {
-        const client = this.requireClient(), key = "zeus-" + card.id;
-        await this.sendOnce(threadId, key, Boolean(card.metadata?.unsure), undefined, () => client.sendMessage(threadId, answer.trim(), { clientRequestId: key }));
+        const client = this.requireClient();
+        await this.sendOnce(threadId, key, false, undefined, () => client.sendMessage(threadId, answer.trim(), { clientRequestId: key }));
       } catch (err) {
         if (err instanceof T3McpError && err.refused) throw Error("T3 did not accept the answer. Open the session and try there.");
         this.store.updateCard(card.id, { metadata: { ...card.metadata, unsure: true } });
@@ -3890,8 +3951,19 @@ export class DuetService {
     if (typeof id !== "string" || !/^[\w.-]{8,64}$/.test(id)) return work();
     const under = this.forms.get(id) as Promise<T> | undefined;
     if (under) return under;
+    // Before a restart: what it made is looked up again. Deleted since, it stays deleted.
+    const state = this.store.getState(), had = state.formsSent?.find((f) => f.id === id);
+    if (had) return Promise.resolve(([...state.loops, ...state.memories, ...state.rules, ...state.artifacts].find((x) => x.id === had.made) ?? { id: had.made }) as T);
     const made = work();
     this.forms.set(id, made);
+    made.then((it) => {
+      const what = (it as { id?: unknown } | null)?.id;
+      if (typeof what !== "string") return;
+      const sent = (this.store.getState().formsSent ??= []);
+      sent.push({ id, made: what });
+      sent.splice(0, sent.length - 50);
+      this.store.scheduleSave();
+    }, () => undefined);
     made.then(() => setTimeout(() => this.forms.delete(id), 1_800_000).unref(), () => this.forms.delete(id));
     return made;
   }

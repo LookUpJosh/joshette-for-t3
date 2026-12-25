@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Circle, X } from "lucide-react";
 import type { DuetChannel, DuetWorkspaceSnapshot } from "../../../server/src/types";
 import { api } from "../api";
+import { tryDone } from "../drafts";
 
 /** The tasks and notes that belong to one channel. */
 export const ChannelItems: React.FC<{ channel: DuetChannel; snapshot: DuetWorkspaceSnapshot; onSnapshot: (s: DuetWorkspaceSnapshot) => void }> = ({ channel, snapshot, onSnapshot }) => {
@@ -49,7 +50,7 @@ export const ChannelItems: React.FC<{ channel: DuetChannel; snapshot: DuetWorksp
               <option value="task">Task</option>
               <option value="note">Note</option>
             </select>
-            <input value={text} onChange={(e) => setText(e.target.value)} placeholder={`Add a ${kind}`} aria-label={`New ${kind}`} className="h-11 min-w-0 flex-1 rounded-xl border bg-transparent px-3 text-[16px]" style={{ borderColor: "var(--border-subtle)" }} />
+            <input value={text} onChange={(e) => { tryDone(kind === "task" ? "form:/api/loops" : "form:/api/memories"); setText(e.target.value); }} placeholder={`Add a ${kind}`} aria-label={`New ${kind}`} className="h-11 min-w-0 flex-1 rounded-xl border bg-transparent px-3 text-[16px]" style={{ borderColor: "var(--border-subtle)" }} />
             <button type="submit" disabled={!text.trim()} className="h-11 rounded-xl px-3 text-[13px] font-medium disabled:opacity-50" style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}>Add</button>
           </form>
           {error && <p role="alert" className="text-xs" style={{ color: "var(--err)" }}>{error}</p>}

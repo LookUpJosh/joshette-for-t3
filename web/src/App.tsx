@@ -530,10 +530,12 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         if (decision === "respond") throw err;
+        // Without an answer it may have worked: the card says so once Zeus is back.
+        const lost = err instanceof TypeError;
         pushToast({
-          title: "Action failed",
-          body: err instanceof Error ? err.message : String(err),
-          tone: "error",
+          title: lost ? "Zeus did not answer" : "Action failed",
+          body: lost ? "This may have gone through. The card shows it once Zeus is back." : err instanceof Error ? err.message : String(err),
+          tone: lost ? "warning" : "error",
         });
       }
     },
@@ -720,7 +722,7 @@ export const App: React.FC = () => {
         <header
           data-chat-bar
           data-controls
-          className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${
+          className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${voiceModeOpen && !chatInCall ? "max-[375px]:px-2 " : ""}${
             centeredTop && !(voiceModeOpen && !chatInCall)
               ? "grid grid-cols-[1fr_auto_1fr] *:first:justify-self-start *:last:justify-self-end"
               : "flex justify-between"
@@ -875,7 +877,8 @@ export const App: React.FC = () => {
           <div className="duet-glass pointer-events-auto flex shrink-0 items-center gap-1 rounded-full p-[5px] pl-2.5">
             <button
               onClick={() => setPluginsOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95"
+              // The smallest screens have no room for it beside the call.
+              className={`${voiceModeOpen && !chatInCall ? "max-[359px]:hidden " : ""}flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95`}
               style={{ color: "var(--text-primary)" }}
               title="Plugins, T3 Providers & Connectors"
               aria-label="Open plugins and connectors"
@@ -1066,7 +1069,7 @@ export const App: React.FC = () => {
                 onCreate={async (payload) => {
                   // Zeus can write for a minute. Whoever has gone elsewhere meanwhile is told, and not pulled back.
                   const from = activeNavRef.current;
-                  const stillHere = () => { const at = activeNavRef.current; return at.kind === "make" && from.kind === "make" && at.artifactId === from.artifactId; };
+                  const stillHere = () => activeNavRef.current === from;
                   try {
                     const res = await api.createArtifact(payload);
                     rememberDocument(res.artifact);
@@ -1309,9 +1312,8 @@ export const App: React.FC = () => {
             if (pushEnabled()) await configurePush(false);
             await api.authLogout();
             forgetDrafts();
-            setSettingsTab(null);
-            setSnapshot(null);
-            setAuthState("locked");
+            // A fresh page: a message that is still being tried here would put its words back later.
+            window.location.reload();
           }}
           onCreatePairing={async () => {
             return await api.authPair();

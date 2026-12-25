@@ -27,7 +27,7 @@ import type {
   DuetWorkspaceSnapshot,
 } from "../../../server/src/types";
 import { api, newId } from "../api";
-import { sharedVoicePlayer } from "../voiceAudio";
+import { heardSome, sharedVoicePlayer } from "../voiceAudio";
 import { isIOSDevice } from "../voiceOutput";
 import { mentionedThread } from "../spokenReply";
 import { AssistantBubble } from "./AssistantBubble";
@@ -313,7 +313,7 @@ export const FeedView: React.FC<Props> = ({
       voiceId: snapshot.settings.voiceId,
       rate: snapshot.settings.voiceRate ?? 1.04,
       onBlocked: () => setDictationError("The phone blocked the sound. Tap Listen again."),
-      onError: () => setDictationError("Could not play that reply. Tap Listen to try again."),
+      onError: (why) => setDictationError(heardSome(why) ? why : "Could not play that reply. Tap Listen to try again."),
     }).finally(() => {
       if (listenTurnRef.current === turn) setSpeakingMsgId(null);
     });
@@ -871,9 +871,9 @@ export const FeedView: React.FC<Props> = ({
           {notTaken.filter((m) => !messages.some((had) => had.clientId === m.id)).map((m) => (
             <div key={m.id} className="flex flex-col items-end space-y-2">
               <SentQuotes quotes={m.quotes} other="Zeus" />
-              <div className="duet-bubble duet-user-bubble w-fit max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%]" style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}>
+              {(m.content || Boolean(m.files)) && <div className="duet-bubble duet-user-bubble w-fit max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%]" style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}>
                 {[m.content, m.files ? `${m.files} file${m.files === 1 ? "" : "s"}` : ""].filter(Boolean).join("\n")}
-              </div>
+              </div>}
               <div role="status" className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>Waiting for the connection</div>
             </div>
           ))}

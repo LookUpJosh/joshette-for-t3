@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { browser } from "./lib/realZeus.mjs";
+import { browser, phone, zeus } from "./lib/realZeus.mjs";
 import { callPage } from "./lib/callPage.mjs";
 
 test("when drawing fails there are words and a way back, not an empty page", async () => {
@@ -54,4 +54,56 @@ test("forms and documents on the phone", { skip: !browser && "no Edge or Chrome"
 
   await it("a filter without sessions says so", `await nav("Tasks"); [...document.querySelectorAll("button")].find(b => b.innerText.toLowerCase() === "running").click(); await wait(200); return has("No running sessions.");`,
   (r) => assert.equal(r, true));
+
+  await it("words typed while a form is still being saved stay, and the screen does not jump", `
+    list(); let ready; const real = z.answer; z.answer = (at, body) => body && (at === "/api/artifacts" || at === "/api/loops") ? new Promise(r => { ready = () => r(at === "/api/loops" ? reply({ snapshot: z.snap }) : real(at, body)); }) : real(at, body);
+    await nav("Make"); await press("New"); await type("Harvest", field("Artifact title")); await type("What is ripe", field("Optional: ask")); await press("Generate"); await nav("Tasks"); await nav("Make"); await press("New"); await type("Seeds", field("Artifact title")); ready(); await wait(400);
+    const make = [field("Artifact title")?.value, field("Optional: ask")?.value]; await nav("Tasks"); await type("Paint", field("Track a commitment")); await press("Add"); await type("Mow", field("Track a commitment")); ready(); await wait(300);
+    return [...make, field("Track a commitment").value];`,
+  (r) => assert.deepEqual(r, ["Seeds", "", "Mow"]));
+
+  await it("a rule half filled comes back whole after a reload, with its choices", `
+    const stored = () => Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem("zeus-drafts") ?? "{}")).map(([k, v]) => [k, v.text])); z.tap("Open settings"); await wait(400); await press("Standing Rules");
+    const pick = async (v) => { const s = [...document.querySelectorAll("select")].find(s => [...s.options].some(o => o.value === v)); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, v); s.dispatchEvent(new Event("change", { bubbles: true })); await wait(100); };
+    await pick("send_message"); await pick("always_ask"); return stored();`,
+  (r) => { assert.equal(r["field:/api/rules:mode"], "=always_ask"); assert.equal(r["field:/api/rules:action"], "=send_message"); });
+
+  await it("the same task added again on purpose, after the first one got lost on the way back, is a new one", `
+    const sent = []; const real = z.answer; z.answer = (at, body) => { if (at === "/api/loops") { sent.push(body.formId); if (sent.length === 1) throw new TypeError("Failed to fetch"); return reply({ snapshot: z.snap }); } return real(at, body); };
+    await nav("Tasks"); await type("Buy milk", field("Track a commitment")); await press("Add"); await type("", field("Track a commitment")); await type("Buy milk", field("Track a commitment")); await press("Add"); return sent.length === 2 && sent[0] !== sent[1];`,
+  (r) => assert.equal(r, true));
+
+  await it("a session whose start got no answer is started again under the same id, also when the form was closed", `
+    const sent = [], real = z.answer; z.answer = (at, body) => { if (at === "/api/t3/threads/launch") { sent.push(body); if (sent.length === 1) throw new TypeError("Failed to fetch"); return reply({ launched: {}, snapshot: z.snap }); } return real(at, body); };
+    await nav("Tasks"); await press("New T3 Session"); await type("Fix the fence", field("e.g. Fix flaky")); await press("Launch Session"); z.tap("Close"); await wait(200);
+    await press("New T3 Session"); const kept = field("e.g. Fix flaky").value; await press("Launch Session"); return { kept, same: sent.length === 2 && sent[0].clientRequestId === sent[1].clientRequestId };`,
+  (r) => assert.deepEqual(r, { kept: "Fix the fence", same: true }));
+
+  await it("Cancel empties the schedule form", `
+    await nav("Tasks"); await press("Add T3 Schedule"); await type("Water the beans", field("Prompt for the T3")); await press("Cancel"); await press("Add T3 Schedule"); return field("Prompt for the T3").value;`,
+  (r) => assert.equal(r, ""));
+
+  await it("an edit whose document was deleted while the user was elsewhere is shown in Make", `
+    ${open} const real = z.answer; z.answer = (at, body) => at === "/api/artifacts/d1" && body ? reply({ error: "busy" }, 500) : real(at, body); await nav("Chat"); docs.shift(); list(); await wait(200); await nav("Make"); await wait(200);
+    return [has("“Beds” was deleted"), has("Beans and peas.")];`,
+  (r) => assert.deepEqual(r, [true, true]));
+});
+
+test("long words in cards wrap, and after signing out a message that was still being tried does not put its words back", { skip: !browser && "no Edge or Chrome", timeout: 120_000 }, async (t) => {
+  const long = "https://example.com/" + "beans".repeat(40);
+  const z = await zeus(t, (store) => store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "", cards: [
+    { id: "q3", kind: "t3_question", title: "Garden asks", body: "", status: "pending", threadId: "garden", requestId: "r3", createdAt: new Date().toISOString(), questions: [{ id: "a", question: `Use ${long} ?`, options: [{ label: "y".repeat(120) }] }] },
+    { id: "a3", kind: "approval", title: "Send " + "y".repeat(120), body: long, status: "pending", action: { type: "send_message", summary: long, payload: {} }, createdAt: new Date().toISOString() }] })), p = await phone(z);
+  await p.go((url) => (url.startsWith("/api/chat") ? "fail" : null));
+  const box = 'document.querySelector("textarea.duet-composer-input")';
+  assert.ok(await p.until(`Boolean(${box})`));
+  assert.deepEqual(await p.js(`[...document.querySelectorAll("form legend, form button, p, .font-semibold")].filter((e) => /beansbeans|yyyy/.test(e.textContent)).map((e) => Math.round(e.getBoundingClientRect().right) <= innerWidth - 16 && e.scrollWidth <= e.clientWidth + 1)`), [true, true, true, true], "long words in cards wrap");
+  await p.js(`(() => { const el = ${box}; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(el, "My secret beans"); el.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  assert.ok(await p.until('Boolean(document.querySelector("button[aria-label=Send], button[title=Send]"))'));
+  await p.js('document.querySelector("button[aria-label=Send], button[title=Send]").click(); window.before = true');
+  await p.js('document.querySelector("[aria-label=\'Open settings\']").click()');
+  assert.ok(await p.until('[...document.querySelectorAll("button")].some((b) => /Lock Workspace/.test(b.innerText))'));
+  await p.js('[...document.querySelectorAll("button")].find((b) => /Lock Workspace/.test(b.innerText)).click()');
+  assert.ok(await p.until("!window.before && /Unlock Zeus/.test(document.body?.innerText)"), "a fresh page, where nothing is tried any more" + await p.js("document.body.innerText.slice(0, 1500)"));
+  assert.ok(!/secret/.test(await p.js('localStorage.getItem("zeus-drafts") ?? ""')));
 });

@@ -3,20 +3,14 @@ import { api } from "./api";
 import { analyseClip, EchoPath, hopFor } from "./echoModel";
 import type { EchoReference } from "./bargeIn";
 import { pointInside } from "../../server/src/duet/sentences";
+import { spokenWords } from "../../server/src/duet/spoken";
 
 /**
  * Split replies sentence-by-sentence so sentence 1 starts playing almost
  * immediately while sentences 2, 3, ... synthesize and decode in parallel.
  */
 export function splitIntoSpeechChunks(raw: string): string[] {
-  const cleaned = raw
-    .replace(/```[\s\S]*?```/g, " I included the code in the chat. ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/https?:\/\/\S+/gi, "")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/[*_~#>|]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleaned = spokenWords(raw);
 
   if (!cleaned) return [];
 
@@ -61,6 +55,9 @@ export function splitIntoSpeechChunks(raw: string): string[] {
 }
 
 export const END_MISSING = "The voice stopped, so the end of this reply is only in the chat.";
+export const PART_MISSING = "Part of this reply could not be spoken. All of it is in the chat.";
+/** Some of it was heard. */
+export const heardSome = (why: string): boolean => why === END_MISSING || why === PART_MISSING;
 
 export interface VoiceSentenceEvent {
   messageId: string;
@@ -116,6 +113,8 @@ interface ActiveStreamSession {
   lanes: Promise<void>[];
   orderedTexts: Map<number, string>;
   finalSeq: number | null;
+  /** The rest of the reply did not come. */
+  cut?: boolean;
   notify: (() => void) | null;
   opts: {
     monitorMic?: boolean;
@@ -1192,7 +1191,7 @@ export class ZeusVoicePlayer {
       }
       await queue.drained();
       await this.speakerTail();
-      if ((!started || endMissing) && skipped && this.runToken === token) opts?.onError?.(started ? END_MISSING : lastFailure);
+      if (skipped && this.runToken === token) opts?.onError?.(!started ? lastFailure : endMissing ? END_MISSING : PART_MISSING);
     } catch (err) {
       // Let the sentence that is already playing finish before reporting a later one's failure
       await queue.drained();
@@ -1285,6 +1284,7 @@ export class ZeusVoicePlayer {
     const session = this.activeStream;
     if (!session || session.id !== streamId || session.finalSeq !== null) return;
     session.finalSeq = Math.max(-1, ...session.orderedTexts.keys());
+    session.cut = true;
     const wake = session.notify;
     session.notify = null;
     wake?.();
@@ -1419,8 +1419,7 @@ export class ZeusVoicePlayer {
       }
       await queue.drained();
       await this.speakerTail();
-      // Only when nothing at all, or not the end, could be played is it an error.
-      if ((!started || endMissing) && skipped && this.runToken === token) opts.onError?.(started ? END_MISSING : lastFailure);
+      if ((skipped || (started && session.cut)) && this.runToken === token) opts.onError?.(!started ? lastFailure : endMissing || session.cut ? END_MISSING : PART_MISSING);
     } catch (err) {
       await queue.drained().catch(() => {});
       if (this.runToken === token && session.native && err instanceof DOMException && err.name === "NotAllowedError") {

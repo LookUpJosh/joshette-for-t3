@@ -34,6 +34,8 @@ export interface PersistedDuetState {
   replies?: Record<string, import("../duet/replies.js").ReplyLedger>;
   /** Where a session ended before a message with files went to it: T3 takes no id with files. */
   fileSends?: Array<{ id: string; base: number }>;
+  /** Forms carried out lately, and what each one made, so that one sent again after a restart does not make it twice. */
+  formsSent?: Array<{ id: string; made: string }>;
   version: 1;
   connection: T3ConnectionConfig | null;
   settings: DuetSettings;
@@ -259,6 +261,14 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
   };
 }
 
+/** An older Zeus kept whatever a model wrote, and the app can only show words. */
+const inWords = (v: unknown): string => typeof v === "string" ? v : v === undefined || v === null ? "" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join("\n") : JSON.stringify(v);
+const readable = (a: MakeArtifact): MakeArtifact => ({
+  ...a, title: inWords(a.title) || "Untitled Artifact", summary: inWords(a.summary), content: inWords(a.content),
+  type: ["doc", "html", "brief", "plan", "digest"].includes(a.type) ? a.type : "doc",
+  ...(Array.isArray(a.versions) ? { versions: a.versions.map((v) => ({ ...v, title: inWords(v.title), content: inWords(v.content) })) } : {}),
+});
+
 /** Saved state with the parts it lacks filled in. */
 function complete(parsed: Partial<PersistedDuetState>): PersistedDuetState {
   const defaults = createDefaultState();
@@ -273,11 +283,10 @@ function complete(parsed: Partial<PersistedDuetState>): PersistedDuetState {
     groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
     channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
     messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel, parsed.replies),
-    artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
+    artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts.filter((a) => a && typeof a === "object").map(readable) : defaults.artifacts,
     rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
     memories: Array.isArray(parsed.memories)
-        // An older Zeus kept whatever a model wrote. The app can only show words.
-        ? parsed.memories.filter((m) => m && typeof m === "object").map((m) => (typeof m.content === "string" ? m : { ...m, content: JSON.stringify(m.content ?? "") })) : defaults.memories,
+        ? parsed.memories.filter((m) => m && typeof m === "object").map((m) => ({ ...m, content: inWords(m.content) })) : defaults.memories,
     loops: Array.isArray(parsed.loops) ? parsed.loops : defaults.loops,
   };
 }

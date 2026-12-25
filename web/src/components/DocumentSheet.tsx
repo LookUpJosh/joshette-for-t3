@@ -90,7 +90,7 @@ export const DocumentSheet: React.FC<Props> = ({ id, artifact, waiting, onClose,
   const { title, content: text, base } = draft ?? { title: artifact.title, content: artifact.content, base: artifact.updatedAt };
   const changedUnderneath = mode === "edit" && base !== null && artifact.updatedAt !== base;
   const edit = (patch: { title?: string; content?: string }) => setDraft((cur) => {
-    const next = { title: artifact.title, content: artifact.content, base: artifact.updatedAt, ...cur, ...patch };
+    const next = { title: artifact.title, content: artifact.content, type: artifact.type, base: artifact.updatedAt, ...cur, ...patch };
     return next.title === artifact.title && next.content === artifact.content ? null : next;
   });
   const startEdit = () => {

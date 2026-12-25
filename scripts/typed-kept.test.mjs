@@ -92,4 +92,26 @@ test("messages, files, answers and edits on the phone", { skip: !browser && "no 
     z.put({ id: "m2", role: "assistant", source: "chat", content: "", cards: [card] }); await wait(200); await go("By the shed"); await go("Send answer to T3");
     z.put({ id: "m2", cards: [{ ...card, status: "resolved", body: "Answered from Zeus.", questions: undefined }] }); await wait(200); return has("Your answer was not sent: By the shed");`,
   (r) => assert.equal(r, true));
+
+  await it("an answer changed after the first one had arrived is named as not sent", `
+    const card = { id: "q3", kind: "t3_question", title: "Garden asks", body: "", status: "pending", threadId: "garden", requestId: "r3", createdAt: new Date().toISOString(), questions: [{ id: "a", question: "Which bed first?" }] };
+    z.answer = at => at.endsWith("/resolve") ? reply({ error: "Your earlier answer had arrived, so this one was not sent." }, 400) : null;
+    z.put({ id: "m3", role: "assistant", source: "chat", content: "", cards: [card] }); await wait(200);
+    await type("The shed", document.querySelector('textarea[aria-label="Which bed first?"]')); await go("Send answer to T3");
+    z.put({ id: "m3", cards: [{ ...card, status: "resolved", body: "Your earlier answer from Zeus had arrived.", questions: undefined, metadata: { unsure: true, arrived: true, other: true } }] }); await wait(200); return has("Your answer was not sent: The shed");`,
+  (r) => assert.equal(r, true));
+
+  await it("Allow once without an answer is not called failed", `
+    const card = { id: "ap", kind: "approval", title: "Water", body: "Water the beans", status: "pending", action: { type: "send_message", summary: "Water", payload: {} }, createdAt: new Date().toISOString() };
+    z.answer = at => { if (at.endsWith("/resolve")) throw new TypeError("Failed to fetch"); };
+    z.put({ id: "m4", role: "assistant", source: "chat", content: "", cards: [card] }); await wait(200); await go("Allow once"); await wait(200); return [has("Action failed"), has("This may have gone through")];`,
+  (r) => assert.deepEqual(r, [false, true]));
+
+  await it("fresh context asked for with a message that did not go is still asked for on another screen", `
+    const sends = []; z.show({ t3: { ...z.snap.t3, threads: [thread("garden", "Garden work")] } });
+    z.answer = (at, body) => { if (at.endsWith("/send")) { sends.push(body); return reply({ error: "T3 did not answer" }, 500); } if (at.includes("/threads/garden")) return reply({ thread: thread("garden", "Garden work"), items: [], pendingRequests: [], totalItems: 0 }); };
+    await nav("Tasks"); await go("Garden work"); await type("Water the beans", document.querySelector("textarea")); document.querySelector('button[aria-label*="ttach"], button[title*="ttach"]').click(); await wait(200); await go("Fresh Session Context"); z.tap("Send"); await z.need("back", () => has("Not sent."));
+    await go("pr-watch"); await nav("Tasks"); await go("Garden work"); z.tap("Send"); await z.need("again", () => sends.length === 2);
+    return [sends.map(s => s.freshSession), sends[0].id === sends[1].id];`,
+  (r) => assert.deepEqual(r, [[true, true], true]));
 });

@@ -48,7 +48,7 @@ export function runThatWorked(t: T3Thread, runs: Run[]): { runId: string; status
 
 // Closers such as "Want me to add tests too?" do not hold anything up.
 const OFFER = /^(?:(?:if|once|when) [^,?]*, )?(?:(?:do|would) you (?:want|like|prefer) (?:me|us) to|(?:do you )?want me to|would you like (?:a|an|some|more|help|that|this|it)\b|shall i|should i (?:also|go on|continue|keep)|can i help|(?:is there )?anything else|need (?:anything|help)|any (?:other )?questions|sound good|make sense|does (?:that|this) (?:help|make sense|sound))/i;
-const BLOCKED = /\b(?:i(?:'m| am) (?:waiting|blocked|holding)|waiting (?:for|on) you|before i (?:can|do|push|start|go|continue|proceed|deploy|commit|delete)|i need (?:your|you to|to know)|need(?:s)? your (?:approval|decision|answer|ok|go-ahead|input|call)|(?:won't|will not|can't|cannot|haven't|not going to) .{0,60}\b(?:until|without your)|question for you|(?:one|my|open) question\s*:|decision (?:needed|for you)|your (?:call|decision)\s*:|needs? your approval)/i;
+const BLOCKED = /\b(?:i(?:'m| am) (?:waiting|blocked|holding)|waiting (?:for|on) you|before i (?:can|do|push|start|go|continue|proceed|deploy|commit|delete)|i need (?:your|you to|to know)|need(?:s)? your (?:approval|decision|answer|ok|go-ahead|input|call)|(?:won't|will not|can't|cannot|haven't|not going to) .{0,60}\b(?:until|without your)|questions? for you|(?:one|my) question\s*:|decision (?:needed|for you)|your (?:call|decision)\s*:|needs? your approval)/i;
 // Asks about the user, their setup or their choice.
 const DIRECT = /\b(?:you|your|yours)\b/i;
 const CHOICE = /^(?:(?:and|or|so|also|first|second|finally|then|if [^,?]*|for [^,?]*),? )?(?:should (?:i|we|it|the|this|that|these)|which|what should|where should|when should|who should|how should|how (?:many|much|long|often)|may i|can i|could i|(?:is|are) (?:it|this|that|these|the .{1,60}) (?:ok|okay|fine|all right|acceptable|right|correct)|ok(?:ay)? (?:to|if)|(?:yes|go) or no|keep|approve|proceed|push|merge|deploy|commit|delete)\b/i;
@@ -56,6 +56,13 @@ const EXPLAINER = /^(?:(?:so|but|and),? )?(?:why|how (?:do|does|did|is|are|it|to
 const INSTRUCTION = /^(?:please |then |just |so |and )*(?:(?:tell me|let me know|reply with|answer with|send me|show me)\b(?! (?:if|how|about|what you think|in case|whenever|anytime|any time))|confirm (?:you|your|whether|which|that you)\b|(?:pick|choose) (?:one|which)(?: of [^.]*)?[:.]?$|(?:i need|i just need) (?:you to (?:tell|confirm|decide|choose|pick|answer)|your (?:answer|decision|approval|ok|go-ahead|choice|call)))/i;
 // "Send me the model and I'll check it": help on offer, unless it hangs on a choice or a step.
 const TRADE = /,? and (?:i'll|i will|i can|we can)\b/i;
+/** "Question: ..." may be for the user, or a heading in a report. The words after it have to show which. */
+const LABEL = /question|decision|need/i;
+const FOR_USER = /\b(?:you|your|yours)\b|\b(?:should|shall|may|can|could|do) i\b/i;
+/** The same, for a report, where "how do you tell them apart?" is nobody in particular. */
+const PLAINLY_FOR_USER = /\b(?:should|shall|may) i\b|\b(?:do|would) you (?:want|prefer|like|mind|need)\b/i;
+/** In a reply this short a label is hardly a report's. */
+const SHORT_REPLY = 1200;
 const SECRET_ASK = /\b(?:paste|enter|send|give|provide|share|type|reply with|tell me (?:the|your)|what(?:'s| is))\b[^.?!]{0,40}\b(?:token|password|passcode|passphrase|api[ -]?key|secret|private key|credentials?|(?:one-time|verification|2fa|login|pairing) code|pin)\b/i;
 
 /**
@@ -80,6 +87,16 @@ export function askedInReply(reply: string): { text: string; secret: boolean } |
   lines.forEach((line, i) => { if (!line && lines[i - 1]) block++; blocks.push(block); });
   const closing = (blocks[last] ?? 0) - 1;
   const found: string[] = [];
+  const labelOf = (text: string) => text.replaceAll("\u0001", "").match(/^([^:?]{1,40}):\s+(.+)$/s);
+  // The same label again after other text: a report with its own questions, section by section.
+  const seen = new Map<string, number>(), repeated = new Set<string>();
+  lines.forEach((line, i) => {
+    const label = labelOf(line)?.[1].toLowerCase().replace(/\W*\d+\W*$/, "");
+    if (!label || !LABEL.test(label)) return;
+    const before = seen.get(label);
+    if (before !== undefined && before < i - 1) repeated.add(label);
+    seen.set(label, i);
+  });
   lines.forEach((line, i) => {
     // Quoted speech is somebody else's question.
     const parts = line.replace(/["\u201c][^"\u201d]*\?["\u201d]/g, "that")
@@ -87,9 +104,13 @@ export function askedInReply(reply: string): { text: string; secret: boolean } |
     const placed = blocks[i] === blocks[lines.findIndex(Boolean)] || blocks[i] >= closing;
     parts.forEach((part, j) => {
       const raw = part.replaceAll("\u0001", "");
-      const lead = raw.match(/^([^:?]{1,40}):\s+(.+)$/s);
+      const lead = labelOf(raw);
       const s = (lead ? lead[2] : raw).replace(/^[("'\u201c*_\s]+/, "");
-      const blocked = BLOCKED.test((parts[j - 1] ?? "") + " " + raw) || (lead !== null && /question|decision|need/i.test(lead[1]));
+      const stated = BLOCKED.test((parts[j - 1] ?? "") + " " + raw);
+      const labelled = lead !== null && LABEL.test(lead[1]);
+      const inReport = labelled && repeated.has(lead[1].toLowerCase().replace(/\W*\d+\W*$/, ""));
+      if (inReport && !stated && !PLAINLY_FOR_USER.test(s)) return;
+      const blocked = stated || (labelled && (FOR_USER.test(s) || (!inReport && reply.length <= SHORT_REPLY)));
       if (!placed && !blocked && (raw === part || headings.has(i))) return;
       if (/\?[)"'*_\u201d]*$/.test(raw)) {
         if (blocked) return void found.push(s);

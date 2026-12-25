@@ -1,7 +1,7 @@
 import { NewLine } from "./NewLine";
 import { useNewLine } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Copy,
@@ -39,11 +39,11 @@ import { KeptRows, useOlderMessages } from "../olderMessages";
 import { ChannelItems } from "./ChannelItems";
 import { ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
-import { holdSending, useDraft, withoutSent } from "../drafts";
+import { draftNow, giveBack, holdSending, useDraft, withoutSent } from "../drafts";
 import { addFiles as addTo, dropFile, readyFiles, takeFiles, takeFilesForCall, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { dropArrivedDraft, holdQuotes, showMessage, useQuotes } from "../cite";
+import { dropArrivedDraft, holdQuotes, mayHaveArrived, nothingAttached, showMessage, triedBefore, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 
@@ -91,11 +91,11 @@ interface Props {
   callIndicatorRef: (el: HTMLElement | null) => void;
   callControlsRef: (el: HTMLElement | null) => void;
   /** Sends text through the live call, so the answer comes from the same conversation. */
-  onSendInCall: (content: string) => Promise<void>;
+  onSendInCall: (content: string, id?: string) => Promise<void>;
   /** Sent from here, but not with Zeus yet. */
   notTaken?: Array<{ id: string; content: string; files: number; quotes?: DuetQuote[] }>;
   /** Lets the call take what is waiting in the composer, so a pasted picture goes with the next thing said. */
-  callAttachmentsRef: React.MutableRefObject<(() => Promise<CallAttachments | null>) | null>;
+  callAttachmentsRef: React.MutableRefObject<((id: string) => Promise<CallAttachments | null>) | null>;
 }
 
 /** Posts whose text only repeats the card below it. */
@@ -178,7 +178,13 @@ export const FeedView: React.FC<Props> = ({
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
   const { messages, olderIds } = history;
   // The page closed right after a send, and Zeus had the message: it must not stand in the box as well.
-  useEffect(() => dropArrivedDraft(channel.id, (id) => messages.some((m) => m.clientId === id)), [channel.id, messages]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  /** What came back as not sent, but is in the chat after all, leaves the box again, and so does the word that it failed. */
+  const dropArrived = useCallback((all = messagesRef.current) => {
+    if (dropArrivedDraft(channel.id, (id) => all.some((m) => m.clientId === id))) setDictationError(null);
+  }, [channel.id]);
+  useEffect(() => dropArrived(messages), [dropArrived, messages]);
   // News about a session does not make the last reply an old one: its suggestions stay.
   const newestOwn = messages.findLastIndex((m) => m.source !== "proactive");
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
@@ -326,8 +332,8 @@ export const FeedView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!inCall) return;
-    const take = async (): Promise<CallAttachments | null> => {
-      const files = await takeFilesForCall(channel.id, CALL_UPLOAD_WAIT_MS), cited = takeQuotes();
+    const take = async (id: string): Promise<CallAttachments | null> => {
+      const files = await takeFilesForCall(channel.id, CALL_UPLOAD_WAIT_MS, id), cited = takeQuotes();
       if (!files.files.length && !cited.length && !files.missed.length) return null;
       return {
         attachments: files.files,
@@ -336,7 +342,7 @@ export const FeedView: React.FC<Props> = ({
         settle: (ok) => {
           files.settled();
           if (ok) return;
-          giveQuotesBack(cited);
+          giveQuotesBack(cited, id);
           files.giveBack();
         },
       };
@@ -371,16 +377,18 @@ export const FeedView: React.FC<Props> = ({
       }
       setListening(false);
     }
-    const text = input.trim(), here = channel.id;
+    const here = channel.id;
+    let text = input.trim();
 
     if (inCall) {
       setSending(true);
       setDictationError(null);
       setInput("");
+      const id = newId();
       try {
-        await onSendInCall(text || "Take a look at this.");
+        await onSendInCall(text || "Take a look at this.", id);
       } catch (err) {
-        setInput((cur) => [text, cur].filter(Boolean).join("\n"));
+        giveBack(here, text, id);
         setDictationError(err instanceof Error ? err.message : String(err));
       } finally {
         setSending(false);
@@ -399,18 +407,33 @@ export const FeedView: React.FC<Props> = ({
       if (openRef.current === here) setDictationError(missing);
       return;
     }
+    // The very message that came back goes under its old id, so it cannot be there twice. If something was added to it, ask first.
+    let id = triedBefore(here, text) ?? "";
+    if (!id && mayHaveArrived(here)) {
+      const now = await Promise.race([api.getSnapshot().catch(() => null), new Promise<null>((done) => window.setTimeout(done, 4000, null))]);
+      const all = now?.messagesByChannel[here] ?? [];
+      if (dropArrivedDraft(here, (one) => all.some((m) => m.clientId === one))) {
+        // The quotes above the box are what is on screen: let that catch up.
+        await new Promise((done) => window.setTimeout(done));
+        text = draftNow(here).trim();
+        if (!text && nothingAttached(here)) return prepared();
+      }
+    }
     follow();
     setInput((cur) => withoutSent(cur, text));
     const cited = takeQuotes();
-    const id = newId(), sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
+    id ||= newId();
+    const sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
     // Not sent, so give the words and files back, ahead of anything typed since.
     let isBack = false;
     const back = () => {
       if (isBack) return;
       isBack = true;
-      setInput((cur) => [text, cur].filter(Boolean).join("\n"));
+      giveBack(here, text, id);
       sent.giveBack();
-      giveQuotesBack(cited);
+      giveQuotesBack(cited, id);
+      // The page may know by now that it did arrive.
+      if (openRef.current === here) dropArrived();
     };
     try {
       const going = onSend(text, source, sent.files.length ? sent.files : undefined, cited, id, back);
@@ -418,7 +441,7 @@ export const FeedView: React.FC<Props> = ({
       await going;
     } catch (err) {
       back();
-      if (openRef.current === channel.id) setDictationError(err instanceof Error ? err.message : String(err));
+      if (openRef.current === here && !messagesRef.current.some((m) => m.clientId === id)) setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
       settled();
       quotesSettled();

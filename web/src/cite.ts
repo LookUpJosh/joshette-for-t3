@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { DuetQuote } from "../../server/src/types";
 import { MAX_QUOTES, MAX_QUOTE_CHARS, cutQuote } from "../../server/src/duet/quotes";
-import { filesKey, takeFilesForCall } from "./files";
-import { draftNow, dropArrived, giveBack, holdSending, setDraft, useDraft } from "./drafts";
+import { filesKey, filesNow, takeFilesForCall } from "./files";
+import { backUnder, draftNow, dropArrived, giveBack, holdSending, isUnsure, sentUnder, setDraft, useDraft } from "./drafts";
 
 /**
  * Highlighting part of a message, then copying or citing it. Whatever can be cited sits in an element with
@@ -113,12 +113,21 @@ const pack = (quotes: DuetQuote[]) => (quotes.length ? JSON.stringify(quotes) : 
 const isSame = (a: DuetQuote, b: DuetQuote) => a.messageId === b.messageId && a.text === b.text;
 /** Quotes that are on their way, for a page that closes meanwhile. Call the result once that is settled. */
 export const holdQuotes = (key: string, quotes: DuetQuote[], id?: string) => holdSending(draftKey(key), pack(quotes), id);
-/** Words and quotes that came back after a reload, although Zeus had them. */
-export const dropArrivedDraft = (key: string, arrived: (id: string) => boolean) => { for (const k of [key, draftKey(key), filesKey(key)]) dropArrived(k, arrived); };
+const parts = (key: string) => [key, draftKey(key), filesKey(key)];
+/** Words, quotes and files that came back although Zeus had them. Says whether any left the box. */
+export const dropArrivedDraft = (key: string, arrived: (id: string) => boolean): boolean => parts(key).map((k) => dropArrived(k, arrived)).some(Boolean);
+export const nothingAttached = (key: string): boolean => !filesNow(key) && !readQuotesDraft(draftNow(draftKey(key))).length;
+export const mayHaveArrived = (key: string): boolean => parts(key).some(isUnsure);
+/** The id of an earlier try, when exactly this message came back from it. Under that id it cannot arrive twice. */
+export function triedBefore(key: string, text: string): string | undefined {
+  const quotes = pack(readQuotesDraft(draftNow(draftKey(key))).slice(0, MAX_QUOTES)), files = filesNow(key);
+  const id = text ? sentUnder(key, text) : sentUnder(filesKey(key), files) ?? sentUnder(draftKey(key), quotes);
+  return id && backUnder(key, id) === text && backUnder(draftKey(key), id) === quotes && backUnder(filesKey(key), id) === files ? id : undefined;
+}
 
 /** What waits in a message box that is not on screen, for the next thing said in a call. */
-export async function takeForCall(key: string, waitMs: number) {
-  const files = await takeFilesForCall(key, waitMs), quotes = readQuotesDraft(draftNow(draftKey(key)));
+export async function takeForCall(key: string, waitMs: number, id?: string) {
+  const files = await takeFilesForCall(key, waitMs, id), quotes = readQuotesDraft(draftNow(draftKey(key)));
   const cited = quotes.slice(0, MAX_QUOTES);
   if (cited.length) setDraft(draftKey(key), pack(quotes.slice(MAX_QUOTES)));
   if (!files.files.length && !cited.length && !files.missed.length) return null;
@@ -127,7 +136,7 @@ export async function takeForCall(key: string, waitMs: number) {
     settle: (ok: boolean) => {
       files.settled();
       if (ok) return;
-      if (cited.length) giveBack(draftKey(key), pack(cited));
+      giveBack(draftKey(key), pack(cited), id);
       files.giveBack();
     },
   };
@@ -164,11 +173,15 @@ export function useQuotes(boxRef: RefObject<HTMLTextAreaElement | null>, key: st
     setFull(false);
     return taken;
   }, [setQuotes]);
-  const giveBack = useCallback((taken: DuetQuote[]) => setQuotes((cur) => [...taken, ...cur.filter((q) => !taken.some((o) => isSame(o, q)))]), [setQuotes]);
+  const giveBackTo = useCallback((taken: DuetQuote[], id?: string) => {
+    if (!taken.length) return;
+    if (now.current.some((q) => taken.some((o) => isSame(o, q)))) setQuotes((cur) => cur.filter((q) => !taken.some((o) => isSame(o, q))));
+    giveBack(draftKey(key), pack(taken), id);
+  }, [setQuotes, key]);
   const remove = useCallback((quote: DuetQuote) => { setFull(false); setQuotes((cur) => cur.filter((q) => !isSame(q, quote))); }, [setQuotes]);
   const note = quotes.length > MAX_QUOTES ? `A message can hold ${MAX_QUOTES} quotes. The rest stay here for the next one.`
     : full ? `A message can hold ${MAX_QUOTES} quotes. Remove one to add another.` : "";
-  return { quotes, note, cite, take, giveBack, remove };
+  return { quotes, note, cite, take, giveBack: giveBackTo, remove };
 }
 
 export const shortenedNote = `Shortened to the first ${MAX_QUOTE_CHARS.toLocaleString("en-US")} characters`;

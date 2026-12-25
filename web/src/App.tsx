@@ -96,8 +96,8 @@ export const App: React.FC = () => {
   const lastChannelIdRef = useRef<string | null>(null);
   /** Messages Zeus has not taken yet, shown in their chat so that they do not vanish while the phone is offline. */
   const [notTaken, setNotTaken] = useState<Array<{ id: string; channelId: string; content: string; files: number; quotes?: DuetQuote[] }>>([]);
-  const callSendRef = useRef<((text: string) => Promise<void>) | null>(null);
-  const callAttachmentsRef = useRef<(() => Promise<CallAttachments | null>) | null>(null);
+  const callSendRef = useRef<((text: string, id?: string) => Promise<void>) | null>(null);
+  const callAttachmentsRef = useRef<((id: string) => Promise<CallAttachments | null>) | null>(null);
 
   // Modals
   const [newSessionOpen, setNewSessionOpen] = useState(false);
@@ -985,8 +985,8 @@ export const App: React.FC = () => {
               callIndicatorRef={setCallIndicatorSlot}
               callControlsRef={setCallControlsSlot}
               callAttachmentsRef={callAttachmentsRef}
-              onSendInCall={async (text) => {
-                if (callSendRef.current) await callSendRef.current(text);
+              onSendInCall={async (text, id) => {
+                if (callSendRef.current) await callSendRef.current(text, id);
               }}
             />
           )}
@@ -1356,12 +1356,12 @@ export const App: React.FC = () => {
           connected={snapshot.connected}
           onClose={() => setVoiceModeOpen(false)}
           onSnapshot={setSnapshot}
-          onSendVoice={async (text, signal) => {
+          onSendVoice={async (text, id, signal) => {
             // The main chat may not be on screen; what waits in its message box goes along all the same.
-            const taken = await (callAttachmentsRef.current?.() ?? takeForCall(callChannel.id, CALL_UPLOAD_WAIT_MS));
+            const taken = await (callAttachmentsRef.current?.(id) ?? takeForCall(callChannel.id, CALL_UPLOAD_WAIT_MS, id));
             if (taken?.missed.length) pushToast({ title: `${taken.missed.map((n) => `“${n}”`).join(" and ")} did not go along`, body: "It could not be uploaded in time. It is still in the message box.", tone: "warning" });
             try {
-              await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes, signal);
+              await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes, signal, id);
               taken?.settle(true);
             } catch (err) {
               taken?.settle(false);

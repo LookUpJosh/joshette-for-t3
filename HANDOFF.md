@@ -68,13 +68,24 @@ An independent check of 038ebcf found these. The version number is unchanged.
 
 **Dates** (`dueDate.ts`, `dayWithoutYear`): a date without a year has passed only when it is at most 3 calendar months back (three months before May 31 is the last day of February). Otherwise it is the next one ahead. On Jan 3, "Dec 28" and "Oct 10" are last year's and "Aug 1" is this coming August. "Feb 29" is the next real one, even if that is years away. Decided by the coordinator. "last August" and "next March" stay as written. Saved dates stay as they are, also when only repeated. "Today" goes by the computer's time zone, not the phone's.
 
-**Sending without a connection** (`outbox.ts`): Send stays on. Messages of one chat go one after another, other chats have their own line. When one fails, those behind it are not sent; all come back in the box in order. All of them outlive a reload (`sending` in `drafts.ts` is a list). A T3 session's own message box still sends one at a time.
+**Sending without a connection** (`outbox.ts`): Send stays on. Messages of one chat go one after another, other chats have their own line. When one fails, those behind it are not sent; all come back in the box in order. All of them outlive a reload (`sending` in `drafts.ts`, see the next section). A T3 session's own message box still sends one at a time.
 
 **Smaller:** a stop of the user's own is remembered over a restart (`watch.stopped`); a launch keeps its repeat id when the form is closed or the app reloaded; tests cannot open a line to the voice service.
 
 **Checked:** type check, build and the full suite (527 of 527, two files at a time) with connections off this PC blocked and logged; none was tried. The new tests fail on cc651c2.
 
 **Left:** a list for others that is not named as a survey, quiz, FAQ or the like still gets a card (riddles, a checklist), as do a research report's open questions. After a reload the launch form has its words, but project and model are back at their defaults; launched with others, it counts as a new launch.
+
+## Fixes after the check of bb1d585 (on `zeus/round3-fixes`; simulated only; not released)
+
+Tests: `scripts/sent-once.test.mjs`. Each of its three tests fails on bb1d585.
+
+- **A chat message that arrived although it was called "not sent"** leaves the box, with its quotes, files and the error, as soon as the chat shows it, also without a reload (`unsure` in `drafts.ts`, saved as `back`). Sent again before that, unchanged, it keeps its id (`triedBefore` in `cite.ts`), so Zeus takes it once. If something was added to it, Zeus is asked first what arrived. Words from a call do the same. Words changed in the middle are the user's own and stay.
+- **A message to a T3 session keeps its id over a reload.** Not kept over a reload: the choice of a fresh session.
+- **Going back to 21.0 keeps every word.** `sending` is one text again, which 21.0 reads; the list is in `line` and counts only while both say the same. Forward again nothing doubles. Tested with 21.0's real `drafts.ts` (`scripts/fixtures/drafts-21.0.ts`), and once by hand with the whole 21.0 page. **21.0 cannot show photos and files that wait in a box; they are not lost** and are there again in the newer version. In 21.0 a message goes without them.
+- **What is said goes one after another, also from one call to the next** (`afterTheLast` in `VoiceModeOverlay.tsx`). If the last words of an ended call hang on a dead line, the first ones of the next call wait for them. A reload during a call still drops words that were on their way.
+
+**Checked:** type check, build and the full suite (539 of 539, two files at a time) with connections off this PC blocked and logged; none was tried. Not seen on an iPhone.
 
 ## Round 3 of five (on `zeus/five-rounds`; simulated only; not released)
 

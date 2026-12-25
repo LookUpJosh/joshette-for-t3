@@ -91,17 +91,20 @@ export async function readyFiles(key: string): Promise<string | null> {
   return missing.length ? `${missing.map((p) => `“${p.name}”`).join(" and ")} could not be uploaded, so nothing was sent. Try again, or remove ${missing.length === 1 ? "it" : "them"}.` : null;
 }
 
+/** The files that would go along now, as they are kept. */
+export const filesNow = (key: string): string => pack(now(key));
+
 /** Takes the files out of the box to send them. They come back after a reload unless `settled` is called. */
 export function takeFiles(key: string, id?: string): { files: DuetAttachment[]; settled: () => void; giveBack: () => void } {
   const taken = now(key).filter((p) => p.uploaded), settled = holdSending(filesKey(key), pack(taken), id);
   setFiles(key, (cur) => cur.filter((p) => !p.uploaded));
-  return { files: taken.map((p) => p.uploaded!), settled, giveBack: () => { if (taken.length) giveBack(filesKey(key), pack(taken)); } };
+  return { files: taken.map((p) => p.uploaded!), settled, giveBack: () => giveBack(filesKey(key), pack(taken), id) };
 }
 
 /** For a call: waits a moment for uploads, and names those that are not ready. They stay in the box. */
-export async function takeFilesForCall(key: string, waitMs: number) {
+export async function takeFilesForCall(key: string, waitMs: number, id?: string) {
   const late = new Promise((resolve) => window.setTimeout(resolve, waitMs));
   await Promise.all(now(key).filter((p) => !p.uploaded).map((p) => Promise.race([running.get(p.localId) ?? (p.file ? upload(key, p) : null), late])));
   const missed = now(key).filter((p) => !p.uploaded).map((p) => p.name);
-  return { ...takeFiles(key), missed };
+  return { ...takeFiles(key, id), missed };
 }

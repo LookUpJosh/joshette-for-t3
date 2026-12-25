@@ -22,7 +22,7 @@ import type {
   DuetWorkspaceSnapshot,
   T3ProviderCapability,
 } from "../../../server/src/types";
-import { api } from "../api";
+import { api, newId } from "../api";
 import { CHIME_SECONDS, callChime } from "../callChime";
 import { rehearseMic } from "../micRehearsal";
 import { LET_GO_LIMIT_MS, MicRelease } from "../micRelease";
@@ -85,7 +85,7 @@ interface Props {
   settingsOpen: boolean;
   onSettingsOpenChange: (open: boolean) => void;
   /** Filled while the call is open: sends typed text as the user's turn. */
-  sendRef: React.MutableRefObject<((text: string) => Promise<void>) | null>;
+  sendRef: React.MutableRefObject<((text: string, id?: string) => Promise<void>) | null>;
   channel: DuetChannel;
   messages: DuetMessage[];
   settings: DuetSettings;
@@ -95,7 +95,7 @@ interface Props {
   connected: boolean;
   onClose: () => void;
   onSnapshot: (snapshot: DuetWorkspaceSnapshot) => void;
-  onSendVoice: (text: string, signal?: AbortSignal) => Promise<void>;
+  onSendVoice: (text: string, id: string, signal?: AbortSignal) => Promise<void>;
   onInterrupt: (silent?: boolean) => Promise<void>;
   onUpdateSettings: (patch: Partial<DuetSettings>) => Promise<void>;
   onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
@@ -548,6 +548,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
   }, [onSnapshot]);
   const cancelSendRef = useRef<AbortController | null>(null);
+  const lastSendRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** What is said goes one after another, also from one call to the next: the last words of a call that was ended may still be on their way. */
+  const afterTheLast = useCallback(<T,>(send: () => Promise<T>): Promise<T> => {
+    const work = lastSendRef.current.then(send);
+    lastSendRef.current = work.catch(() => {});
+    return work;
+  }, []);
   /** The latest words sent in this call. */
   const askedRef = useRef("");
   /** Tries to reopen the mic in the middle of a sentence. */
@@ -574,7 +581,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
   // Submit recognized speech immediately with instant "Thinking" transition + soft earcon
   const submitSpokenText = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, id = newId()) => {
       const cleaned = rawText.trim();
       if (!cleaned || !openRef.current || submittingRef.current) return;
       submittingRef.current = true;
@@ -609,14 +616,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       const mine = () => openRef.current && callOpenedAtRef.current === call && cancelSendRef.current === cancel;
       askedRef.current = cleaned;
       try {
-        // An answer from before, as from a call that was ended, is still being written.
-        await untilFree(cancel.signal);
-        if (cancel.signal.aborted) throw new Error("Not sent.");
-        await onSendVoice(cleaned, cancel.signal);
-        // Cancelled while it was on its way, and it arrived all the same.
-        if (cancel.signal.aborted && mine()) void onInterrupt(true).catch(() => {});
+        await afterTheLast(async () => {
+          // An answer from before, as from a call that was ended, is still being written.
+          await untilFree(cancel.signal);
+          if (cancel.signal.aborted) throw new Error("Not sent.");
+          await onSendVoice(cleaned, id, cancel.signal);
+          // Cancelled while it was on its way, and it arrived all the same. Nothing newer has been sent yet, so the stop is for this one.
+          if (cancel.signal.aborted) await onInterrupt(true).catch(() => {});
+        });
       } catch (err) {
-        giveBack(channel.id, cleaned);
+        giveBack(channel.id, cleaned, id);
         if (!mine()) return;
         const left = `${err instanceof Error ? err.message : String(err)}${IN_THE_BOX}`;
         if (cancel.signal.aborted) {
@@ -632,7 +641,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         if (mine() && !cancel.signal.aborted) submittingRef.current = false;
       }
     },
-    [onSendVoice, onInterrupt, untilFree, stopAllCapture, channel.id],
+    [onSendVoice, onInterrupt, untilFree, afterTheLast, stopAllCapture, channel.id],
   );
 
   const startDesktopMicMeter = useCallback(async () => {
@@ -2067,14 +2076,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
   };
 
-  const sendTyped = async (text: string) => {
+  const sendTyped = async (text: string, id = newId()) => {
     sharedVoicePlayer.unlock();
     if (tellingRef.current && !submittingRef.current) {
       // An update was about to begin. It waits for the next gap.
       newsRef.current.unshift(tellingRef.current);
       tellingRef.current = null;
       stopAllCapture();
-      void submitSpokenText(text);
+      void submitSpokenText(text, id);
       return;
     }
     const from = phaseRef.current;
@@ -2101,8 +2110,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     for (let i = 0; busyRef.current && i < 30; i++) await new Promise((done) => window.setTimeout(done, 100));
     if (!openRef.current) throw new Error("The call ended before this was sent, so it is back in the message box.");
     // Someone who muted the mic gets a written answer, so a finished reply never reopens it.
-    if (from === "muted" || from === "recording") await onSendVoice(text);
-    else void submitSpokenText([spoken, text].filter(Boolean).join("\n"));
+    if (from === "muted" || from === "recording") await afterTheLast(() => onSendVoice(text, id));
+    else void submitSpokenText([spoken, text].filter(Boolean).join("\n"), id);
   };
   sendRef.current = open ? sendTyped : null;
 

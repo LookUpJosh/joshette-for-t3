@@ -95,10 +95,15 @@ export async function onACall(t, script) {
   }
   ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  const answer = await new Promise(resolve => {
-    ws.addEventListener("message", e => { const m = JSON.parse(e.data); if (m.id === 1) resolve(m.result); });
-    ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true } }));
+  let asked = 10;
+  const evaluate = expression => new Promise(resolve => {
+    const id = ++asked, got = e => { const m = JSON.parse(e.data); if (m.id === id) { ws.removeEventListener("message", got); resolve(m.result ?? {}); } };
+    ws.addEventListener("message", got);
+    ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
   });
+  // A page that is still loading drops whatever it was asked.
+  for (let i = 0; i < 100 && !(await evaluate("Boolean(window.run) && document.readyState === 'complete'")).result?.value; i++) await new Promise(r => setTimeout(r, 100));
+  const answer = await evaluate("run()");
   if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? "the page failed");
   return answer.result.value;
 }

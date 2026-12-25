@@ -8,7 +8,7 @@ import {
   ExternalLink,
   FileText,
   Pin,
-  Radar,
+  Laptop,
   ShieldCheck,
   Terminal,
   X,
@@ -66,8 +66,8 @@ export const RightPanel: React.FC<Props> = ({
               color: tab === "radar" ? "var(--text-primary)" : "var(--text-muted)",
             }}
           >
-            <Radar className="h-3.5 w-3.5" />
-            Radar
+            <Laptop className="h-3.5 w-3.5" />
+            Sessions
           </button>
           <button
             onClick={() => setTab("artifact")}
@@ -78,7 +78,7 @@ export const RightPanel: React.FC<Props> = ({
             }}
           >
             <FileText className="h-3.5 w-3.5" />
-            Artifact
+            Document
           </button>
           <button
             onClick={() => setTab("memory")}
@@ -89,7 +89,7 @@ export const RightPanel: React.FC<Props> = ({
             }}
           >
             <Brain className="h-3.5 w-3.5" />
-            Memory
+            What Zeus knows
           </button>
         </div>
         <button
@@ -111,7 +111,7 @@ export const RightPanel: React.FC<Props> = ({
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               >
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Live Sessions
+                  Working now
                 </div>
                 <div className="mt-0.5 font-serif-duet text-2xl font-semibold">
                   {activeThreads.length}
@@ -125,7 +125,7 @@ export const RightPanel: React.FC<Props> = ({
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               >
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Approvals
+                  Waiting for approval
                 </div>
                 <div
                   className="mt-0.5 font-serif-duet text-2xl font-semibold"
@@ -138,7 +138,7 @@ export const RightPanel: React.FC<Props> = ({
 
             <div>
               <div className="mb-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                Active T3 Sessions
+                Sessions working now
               </div>
               {activeThreads.length === 0 ? (
                 <div
@@ -182,7 +182,7 @@ export const RightPanel: React.FC<Props> = ({
             {snapshot.t3.projects.length > 0 && (
               <div>
                 <div className="mb-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                  Connected T3 Projects ({snapshot.t3.projects.length})
+                  Projects ({snapshot.t3.projects.length})
                 </div>
                 <div className="space-y-1">
                   {snapshot.t3.projects.slice(0, 8).map((p) => (

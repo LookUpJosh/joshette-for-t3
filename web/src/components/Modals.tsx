@@ -1009,7 +1009,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div data-connection-actions className="flex max-w-full flex-wrap items-center gap-2">
                     <button
                       onClick={() => runAction("local", onConnectLocal)}
                       disabled={busy !== null}

@@ -90,6 +90,8 @@ export const UNKNOWN_WORDS = {
   retrying: "Can't reach Zeus. It isn't known yet whether your answer arrived. Still trying…",
   unknown: "It isn't known yet whether your answer arrived. Zeus is asked again as soon as it can be reached.",
   back: "Taking it back. It isn't known yet whether your answer arrived. Zeus is asked as soon as it can be reached.",
+  /** Shown where the Cancel button was, so the tap on it is seen to have counted. */
+  cancelTaken: "Cancel taken",
 };
 
 export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onDismiss }) => {
@@ -285,6 +287,7 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
       <div className="zq-foot">
         {(waiting || (mine && !holding && mine.phase !== "back" && mine.phase !== "arrived")) && <button type="button" className="zq-undo" onClick={() => void undo()}>
           <CornerDownLeft className="h-4 w-4" />{holding ? "Undo" : "Cancel"}</button>}
+        {unknown === "back" && <span className="zq-taken" data-cancel-taken><Check className="h-4 w-4" strokeWidth={2.4} />{UNKNOWN_WORDS.cancelTaken}</span>}
         {waiting && <span className="zq-hint">Nothing is sent until this runs out.</span>}
       </div>
       {note && <p role="alert" className="zq-note">{note}</p>}

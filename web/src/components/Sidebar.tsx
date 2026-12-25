@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import type { DuetWorkspaceSnapshot, T3LinkedEnvironment, T3Thread } from "../../../server/src/types";
 import type { ThemePreference } from "../theme";
-import { howOld, placeOf } from "../computers";
+import { howOld } from "../computers";
 import { isHelperThread, whereIs } from "../../../server/src/t3/computerIds";
 import { AppearanceControl } from "./AppearanceControl";
 import { DuetEmblem, TreeBranch } from "./DuetEmblem";
@@ -375,8 +375,10 @@ export const Sidebar: React.FC<Props> = ({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[13.5px] font-medium leading-snug">{th.title}</div>
-                        <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                          {placeOf(th, "No project")}
+                        {/* A long project name gives way before the computer's, which tells two sessions of one name apart. */}
+                        <div className="flex text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          <span className="min-w-0 truncate">{th.projectTitle || "No project"}</span>
+                          {th.computer && <span className="max-w-[60%] shrink-0 truncate whitespace-pre">{` · ${th.computer}${th.outOfDate ? " · last known" : ""}`}</span>}
                         </div>
                       </div>
                     </button>

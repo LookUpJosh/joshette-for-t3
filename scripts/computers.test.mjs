@@ -393,6 +393,22 @@ test("the model gets T3's id and the computer, and what it writes back finds tha
   assert.deepEqual(threadIdsIn(JSON.stringify({ toolName: "t3_thread_send", input: { threadId: "t1", environmentId: "env-laptop" } })), [there("t1")]);
 });
 
+test("what Zeus is told stays about as long with a second computer full of sessions, tasks and projects", () => {
+  const many = (n, make) => Array.from({ length: n }, (_, i) => make(i)), env = "54216467-8fda-4a51-9d2e-0d6a7c1b2e3f", id = (i) => `mcp:thread-${i}-8fda-4a51-9d2e-0d6a7c1b2e3f`;
+  const sessions = (e, computer) => many(80, (i) => ({ threadId: onComputer(e, id(i)), projectId: onComputer(e, "p1"), projectTitle: "Garden", title: `Work out watering plan ${i}`, status: i < 3 ? "running" : "completed", computer }));
+  const projects = (e, computer) => many(43, (i) => ({ id: onComputer(e, `project-${i}`), title: `Garden ${i}`, workspaceRoot: `C:/projects/garden-${i}`, computer }));
+  const loops = (e) => many(78, (i) => ({ id: `loop_${i}`, title: `Check on the thing promised, number ${i}`, status: "open", priority: "normal", owner: "user", notes: "Some notes about it. ".repeat(6), threadId: onComputer(i % 2 ? e : undefined, id(i)) }));
+  for (const mode of ["chat", "voice"]) {
+    const base = { mode, coordId: "c", channel: { id: "everything", name: "Everything" }, userMessage: "What is left?", memories: [], rules: [], channelMessages: [] };
+    const alone = { ...base, projects: projects(), threads: sessions(), loops: loops() };
+    const both = { ...base, projects: [...projects(undefined, "HOME"), ...projects(env, "LAPTOP")], threads: [...sessions(undefined, "HOME"), ...sessions(env, "LAPTOP")], loops: loops(env), environments: [{ environmentId: env, label: "LAPTOP", capabilities: [] }] };
+    const zeus = new CoordinatorContextManager(), first = zeus.buildEnvelope(both).message, one = new CoordinatorContextManager().buildEnvelope(alone).message;
+    assert.ok(first.length < one.length * 1.4, `${mode}: ${one.length} alone, ${first.length} with both`);
+    assert.match(first, /That is 78 open tasks in all/);
+    assert.equal(zeus.buildEnvelope(both).message, base.userMessage, "nothing changed, so nothing is repeated");
+  }
+});
+
 test("a reply opens the session on the computer it names, or none when that is unclear", () => {
   const a = { threadId: "same-id-123", title: "Tidy the photos", computer: "HOME" }, b = { ...a, threadId: there("same-id-123"), computer: "LAPTOP" };
   assert.equal(mentionedThread("Tidy the photos on LAPTOP is done.", [a, b]), b);

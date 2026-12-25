@@ -71,7 +71,7 @@ else if (cmd === "tap") {
   await touch("touchEnd"); await sleep(500);
 } else if (cmd === "type") await cdp("Input.insertText", { text: rest[0] });
 else if (cmd === "key") for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: rest[0], code: rest[0], windowsVirtualKeyCode: { Enter: 13, Backspace: 8, Escape: 27, Tab: 9 }[rest[0]], ...(rest[0] === "Enter" && type === "keyDown" ? { text: "\r" } : {}) });
-else if (cmd === "shot") fs.writeFileSync(path.resolve(rest[0]), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" })).data, "base64"));
+else if (cmd === "shot") { await sleep(450); /* the theme is set again on connecting; let colour fades end before the picture */ fs.writeFileSync(path.resolve(rest[0]), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" })).data, "base64")); }
 else if (cmd === "offline" || cmd === "online") { cmd === "offline" ? fs.writeFileSync(offlineFile, "") : fs.rmSync(offlineFile, { force: true }); await net(); }
 else if (cmd === "dark" || cmd === "light") { fs.writeFileSync(themeFile, cmd); await theme(); }
 else if (cmd === "reload") { await cdp("Page.reload"); await sleep(2000); }

@@ -18,7 +18,7 @@ import { problemPhrase } from "./calendarProblems.js";
 import type { CalendarStore, Freshness } from "./calendarStore.js";
 import { addDays, computerTimeZone, dayInZone, dayLabel, daysBetween, longDayLabel, minutesInZone } from "./dates.js";
 import {
-  calendarCandidates, evaluate, fallbackNext, fallbackWhy, KIND_RULES, loopCandidates, noteCandidates, pick, snoozeDays, untraced,
+  calendarCandidates, evaluate, fallbackNext, fallbackWhy, KIND_RULES, loopCandidates, noteCandidates, pick, snoozeDays, untraced, OVERDUE_DAYS,
   describeFact, type Candidate, type Evaluated, type LedgerEntry,
 } from "./reminderRules.js";
 
@@ -75,6 +75,32 @@ export class Reminders {
     }
     this.save();
     return { entry, text };
+  }
+
+  /**
+   * Cards nobody has to answer any more, with what to say on each. Anything that could still need the user stays open:
+   * a task past its date does until the brief itself has stopped naming it.
+   */
+  settledCards(cards: DuetCard[], loops: DuetLoop[]): Map<string, string> {
+    const out = new Map<string, string>(), open = cards.filter((c) => c.kind === "reminder" && c.status === "pending");
+    const today = dayInZone(this.now(), this.calendar.read()?.copy.timeZone ?? computerTimeZone());
+    const keyOf = (c: DuetCard) => String(c.metadata?.reminderKey ?? "");
+    const newest = new Map<string, string>();
+    for (const c of open) if (c.createdAt > (newest.get(keyOf(c)) ?? "")) newest.set(keyOf(c), c.createdAt);
+    for (const c of open) {
+      const key = keyOf(c), entry = this.entries.get(key), due = entry?.dueDate ?? String(c.metadata?.dueDate ?? "");
+      const loop = key.startsWith("loop:") ? loops.find((l) => key.startsWith(`loop:${l.id}:`)) : undefined;
+      const past = /^\d{4}-\d{2}-\d{2}$/.test(due) ? daysBetween(due, today) : 0;
+      const why = c.createdAt < newest.get(key)! ? "I brought this up again later, so I closed this one."
+        : key.startsWith("loop:") && loop?.status === "done" ? "The task is done, so I closed this."
+        : key.startsWith("loop:") && !loop ? "The task was deleted, so I closed this."
+        : entry?.status === "gone" ? "It was moved or taken off, so I closed this."
+        : past > OVERDUE_DAYS ? "Its date is more than two weeks ago, so I closed this."
+        : past > 0 && c.metadata?.reminderKind === "appointment" ? "Its day has passed, so I closed this."
+        : null;
+      if (why) out.set(c.id, why);
+    }
+    return out;
   }
 
   /** Reads the sources, picks what matters this morning and prepares the prompt. Writes nothing to the ledger yet. */

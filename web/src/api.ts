@@ -18,6 +18,9 @@ import type { ChatHit } from "../../server/src/store/history";
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
 
+/** Without HTTPS a browser has no randomUUID. */
+export const newId = (): string => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+
 export interface CalendarExtras {
   uploadPath: string;
   googleBusy: boolean;
@@ -42,6 +45,27 @@ function readFileAsDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(new Error(`Failed to read file "${file.name}"`));
     reader.readAsDataURL(file);
   });
+}
+
+/** Tries again while Zeus cannot be reached, as in a restart. What is sent must carry an id, so that twice is once. */
+async function keepTrying<T>(work: () => Promise<T>, delays: number[], signal?: AbortSignal): Promise<T> {
+  for (;; delays = delays.slice(1)) {
+    try {
+      return await work();
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      const unreachable = err instanceof TypeError || (status !== undefined && status >= 502 && status <= 504);
+      if (!unreachable) throw err;
+      if (!delays.length) throw new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again.");
+      await new Promise<void>((resolve) => {
+        const on = () => { clearTimeout(timer); globalThis.window?.removeEventListener("online", on); resolve(); };
+        const timer = setTimeout(on, delays[0]);
+        globalThis.window?.addEventListener("online", on);
+        signal?.addEventListener("abort", on, { once: true });
+      });
+      if (signal?.aborted) throw new Error("Not sent.");
+    }
+  }
 }
 
 export class ApiAuthError extends Error {
@@ -89,6 +113,8 @@ export interface PairingPayload {
 }
 
 export interface VoiceCompareView { lines: string[]; labels: string[]; pick: string | null; revealed: string[] | null }
+
+const SPEAK_WITHIN_MS = 12_000;
 
 export const api = {
   authStatus: () => req<{ authenticated: boolean; envManaged: boolean }>("/api/auth/status"),
@@ -170,22 +196,14 @@ export const api = {
     source: "chat" | "voice" = "chat",
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
+    /** Gives up between two tries. A try that is on its way is still waited for: it may arrive. */
+    signal?: AbortSignal,
+    clientId = newId(),
   ) => {
     // Zeus may be restarting. The server ignores a repeated clientId, so a retry cannot send twice.
-    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}` });
-    const attempt = async (delays: number[]): Promise<{ accepted: boolean }> => {
-      try {
-        return await req<{ accepted: boolean }>("/api/chat", { method: "POST", body });
-      } catch (err) {
-        const status = (err as { status?: number }).status;
-        const unreachable = err instanceof TypeError || (status !== undefined && status >= 502 && status <= 504);
-        if (!unreachable) throw err;
-        if (!delays.length) throw new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again.");
-        await new Promise((resolve) => setTimeout(resolve, delays[0]));
-        return attempt(delays.slice(1));
-      }
-    };
-    return attempt([400, 800, 1500, 2500, 4000]);
+    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId });
+    // A call cannot wait long. In the chat the message is on screen meanwhile, so it may wait about a minute.
+    return keepTrying(() => req<{ accepted: boolean }>("/api/chat", { method: "POST", body }), [400, 800, 1500, 2500, 4000, ...(source === "voice" ? [] : Array<number>(10).fill(5000))], signal);
   },
 
   /** Playback events only, never what was said. */
@@ -255,6 +273,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   /** With a message id it also saves how far the user has read, for every device. */
+  /** Which chat this page shows, or null. Sent even as the page is being left. */
+  viewing: (client: string, channelId: string | null) =>
+    void req("/api/viewing", { method: "POST", body: JSON.stringify({ client, channelId }), keepalive: true }).catch(() => {}),
+
   markChannelRead: (channelId: string, messageId?: string) =>
     req<{ ok: true }>(`/api/channels/${encodeURIComponent(channelId)}/read`, {
       method: "POST",
@@ -263,6 +285,8 @@ export const api = {
   deleteChannel: (channelId: string) =>
     req<DuetWorkspaceSnapshot>(`/api/channels/${encodeURIComponent(channelId)}`, { method: "DELETE" }),
 
+  /** One document with its text. */
+  artifact: (id: string) => req<{ artifact: MakeArtifact }>(`/api/artifacts/${encodeURIComponent(id)}`),
   createArtifact: (payload: {
     title: string;
     type: MakeArtifactType;
@@ -275,10 +299,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  updateArtifact: (id: string, patch: Partial<MakeArtifact>, base?: string) =>
+  updateArtifact: (id: string, patch: Partial<MakeArtifact>, base?: string, began?: string) =>
     req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>(
       `/api/artifacts/${encodeURIComponent(id)}`,
-      { method: "PATCH", body: JSON.stringify({ ...patch, base }) },
+      { method: "PATCH", body: JSON.stringify({ ...patch, base, began }) },
     ),
   /** Earlier versions of a document, newest first: when, by whom, and a few words of each. */
   artifactVersions: (id: string) =>
@@ -334,10 +358,12 @@ export const api = {
       owner: "user" | "zeus" | "t3_session";
       dueAt: string;
     }>,
+    /** What those fields were when the form was filled in. */
+    was?: Record<string, string>,
   ) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/loops/${encodeURIComponent(id)}`, {
       method: "PATCH",
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ ...patch, was }),
     }),
   deleteLoop: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -366,6 +392,7 @@ export const api = {
       branch?: string;
       startFromOrigin?: boolean;
     };
+    clientRequestId?: string;
   }) =>
     req<{ launched: { threadId: string }; snapshot: DuetWorkspaceSnapshot }>("/api/t3/threads/launch", {
       method: "POST",
@@ -378,16 +405,23 @@ export const api = {
     freshSession = false,
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
-  ) =>
-    req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/send`, {
+    id = newId(),
+    /** An earlier try with this id may have arrived. */
+    again = false,
+  ) => {
+    let tries = 0;
+    return keepTrying(() => req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/send`, {
       method: "POST",
       body: JSON.stringify({
         message,
         freshSession,
+        id,
+        again: again || tries++ > 0,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(quotes?.length ? { quotes } : {}),
       }),
-    }),
+    }), [400, 800, 1500, 2500, 4000]);
+  },
 
   interruptThread: (threadId: string, reason?: string) =>
     req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/interrupt`, {
@@ -459,19 +493,42 @@ export const api = {
     text: string,
     opts?: { voiceId?: string; rate?: number; playbackHz?: number; signal?: AbortSignal; onServerMs?: (ms: number) => void },
   ): Promise<ArrayBuffer> => {
-    const res = await fetch("/api/voice/speak", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        text,
-        voiceId: opts?.voiceId,
-        rate: opts?.rate,
-        playbackHz: opts?.playbackHz,
-        compact: true,
-      }),
-      signal: opts?.signal,
-    });
+    const ask = async () => {
+      // A voice service that never answers must not keep the call silent for good.
+      const late = new AbortController(), stop = () => late.abort();
+      const timer = setTimeout(stop, SPEAK_WITHIN_MS);
+      opts?.signal?.addEventListener("abort", stop);
+      try {
+        const res = await fetch("/api/voice/speak", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            text,
+            voiceId: opts?.voiceId,
+            rate: opts?.rate,
+            playbackHz: opts?.playbackHz,
+            compact: true,
+          }),
+          signal: late.signal,
+        });
+        return { res, sound: res.ok ? await res.arrayBuffer() : null };
+      } catch (err) {
+        opts?.signal?.throwIfAborted();
+        throw late.signal.aborted ? new Error("The voice service did not answer.") : err;
+      } finally {
+        clearTimeout(timer);
+        opts?.signal?.removeEventListener("abort", stop);
+      }
+    };
+    // One failed try must not leave a sentence out of the reply.
+    let tried = await ask().catch(() => null);
+    if (!tried || tried.res.status >= 500) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      opts?.signal?.throwIfAborted();
+      tried = await ask();
+    }
+    const { res, sound } = tried;
     if (res.status === 401) {
       throw new ApiAuthError("Authentication required");
     }
@@ -480,7 +537,7 @@ export const api = {
       throw new Error((data as { error?: string }).error || `Voice synthesis failed (${res.status})`);
     }
     opts?.onServerMs?.(Number(res.headers.get("x-voice-ms")) || 0);
-    return await res.arrayBuffer();
+    return sound!;
   },
 
   voiceTranscribe: async (blob: Blob): Promise<string> => {

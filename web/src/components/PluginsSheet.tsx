@@ -78,6 +78,7 @@ export const PluginsSheet: React.FC<Props> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEscape(true, onClose);
+  const canDictate = "SpeechRecognition" in window || "webkitSpeechRecognition" in window;
 
   const plugins = useMemo<PluginEntry[]>(() => {
     const list: PluginEntry[] = [];
@@ -150,7 +151,7 @@ export const PluginsSheet: React.FC<Props> = ({
         description: "Attach images, PDFs, logs and code for Zeus, and pass them on to sessions",
         category: "Files and documents",
         connected: true,
-        actionLabel: "Connected",
+        actionLabel: "Built in",
         tintBg: "var(--tint-blue-bg)",
         tintFg: "var(--tint-blue-fg)",
         icon: <ImageIcon className="h-5 w-5" />,
@@ -211,7 +212,7 @@ export const PluginsSheet: React.FC<Props> = ({
         description: "Follow linked pull requests, their checks and review comments across sessions",
         category: "Tools",
         connected: snapshot.connected,
-        actionLabel: snapshot.connected ? "Connected" : "Connect",
+        actionLabel: snapshot.connected ? "Via T3 Code" : "Needs T3 Code",
         tintBg: "var(--tint-plum-bg)",
         tintFg: "var(--tint-plum-fg)",
         icon: <GitPullRequest className="h-5 w-5" />,
@@ -240,7 +241,7 @@ export const PluginsSheet: React.FC<Props> = ({
         description: "Drive connected simulators and emulators directly through T3 Code device tools",
         category: "Tools",
         connected: snapshot.connected,
-        actionLabel: snapshot.connected ? "Connected" : "Add",
+        actionLabel: snapshot.connected ? "Via T3 Code" : "Needs T3 Code",
         tintBg: "var(--tint-stone-bg)",
         tintFg: "var(--tint-stone-fg)",
         icon: <Smartphone className="h-5 w-5" />,
@@ -252,8 +253,8 @@ export const PluginsSheet: React.FC<Props> = ({
         name: "Voice Dictation",
         description: "Dictate prompts hands-free from desktop or mobile (requires HTTPS via Tailscale Serve on mobile)",
         category: "Tools",
-        connected: true,
-        actionLabel: "Connected",
+        connected: canDictate,
+        actionLabel: canDictate ? "Built in" : "Not in this browser",
         tintBg: "var(--tint-plum-soft-bg)",
         tintFg: "var(--tint-plum-soft-fg)",
         icon: <Mic className="h-5 w-5" />,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { DuetMessage } from "../../server/src/types";
 import { api } from "./api";
+import { onComeBack, present } from "./presence";
 
 /**
  * The "New" line: where the reader left off. It is placed once, when a chat opens, before the first message from
@@ -137,12 +138,21 @@ export function useNewLine(
 
   // Save how far the reader has got, without moving the line.
   const reported = useRef({ channelId: "", id: "" });
+  // Zeus had saved what was reported and now has something else: a reply took the place of a message that was
+  // seen, or another device is further on. What is on screen here is told again; Zeus ignores what is not newer.
+  const confirmed = useRef(false);
+  if (reported.current.channelId === channelId && marker === reported.current.id) confirmed.current = true;
+  else if (confirmed.current) {
+    confirmed.current = false;
+    reported.current = { channelId: "", id: "" };
+  }
   const timer = useRef(0);
   const report = useCallback(() => {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       const list = listRef.current;
-      if (!list || document.hidden) return;
+      // A screen nobody is at has shown nothing to anybody: see presence.ts.
+      if (!list || document.hidden || !present()) return;
       const box = list.getBoundingClientRect();
       const visibleBottom = box.bottom - (parseFloat(getComputedStyle(list).paddingBottom) || 0) + 12;
       const byId = new Map(latest.current.live.map((m) => [m.id, m]));
@@ -167,14 +177,17 @@ export function useNewLine(
     const list = listRef.current;
     list?.addEventListener("scroll", report, { passive: true });
     document.addEventListener("visibilitychange", report);
+    // Back at the screen: what is on it counts as read at once.
+    const stop = onComeBack(report);
     return () => {
+      stop();
       list?.removeEventListener("scroll", report);
       document.removeEventListener("visibilitychange", report);
       window.clearTimeout(timer.current);
     };
   }, [listRef, report]);
   // New messages, a new chat, or the line placed: look again.
-  useEffect(report, [report, channelId, live.length, live.at(-1)?.id, live.at(-1)?.streaming, opened]);
+  useEffect(report, [report, channelId, live.length, live.at(-1)?.id, live.at(-1)?.streaming, opened, marker]);
 
   return { lineId };
 }

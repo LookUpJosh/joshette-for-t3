@@ -2,6 +2,7 @@ import { placeOf } from "../computers";
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
+import { useDocument } from "../documentText";
 import remarkGfm from "remark-gfm";
 import {
   Brain,
@@ -40,6 +41,9 @@ export const RightPanel: React.FC<Props> = ({
     snapshot.artifacts[0] ??
     null;
 
+  const { doc, problem } = useDocument(tab === "artifact" ? artifact : null);
+
+  const waiting = snapshot.pendingCards.filter((c) => c.kind !== "t3_question" || c.wait).length + snapshot.t3.pendingRequests.length;
   const activeThreads = snapshot.t3.threads.filter((t) => {
     const s = t.status.toLowerCase();
     return s === "running" || s === "working" || s === "in_progress" || t.hasPendingRequest;
@@ -116,7 +120,7 @@ export const RightPanel: React.FC<Props> = ({
                 <div className="mt-0.5 font-serif-duet text-2xl font-semibold">
                   {activeThreads.length}
                   <span className="ml-1 font-sans text-xs font-normal" style={{ color: "var(--text-muted)" }}>
-                    / {snapshot.t3.threads.length}
+                    / {snapshot.t3.threads.filter((t) => t.threadId !== snapshot.settings.coordinatorThreadId && t.threadId !== snapshot.settings.voiceCoordinatorThreadId).length}
                   </span>
                 </div>
               </div>
@@ -125,13 +129,13 @@ export const RightPanel: React.FC<Props> = ({
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               >
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Waiting for approval
+                  Waiting for you
                 </div>
                 <div
                   className="mt-0.5 font-serif-duet text-2xl font-semibold"
-                  style={{ color: snapshot.pendingCards.filter(c => c.kind === "approval").length > 0 ? "var(--warn)" : "var(--ok)" }}
+                  style={{ color: waiting > 0 ? "var(--warn)" : "var(--ok)" }}
                 >
-                  {snapshot.pendingCards.filter(c => c.kind === "approval").length}
+                  {waiting}
                 </div>
               </div>
             </div>
@@ -239,15 +243,17 @@ export const RightPanel: React.FC<Props> = ({
                 className="duet-prose rounded-xl border p-4 text-xs"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               >
-                {artifact.type === "html" ? (
+                {!doc ? (
+                  <p role="status">{problem ?? "Loading…"}</p>
+                ) : artifact.type === "html" ? (
                   <iframe
                     title={artifact.title}
-                    srcDoc={artifact.content}
+                    srcDoc={doc.content}
                     sandbox="allow-scripts"
                     className="h-96 w-full rounded border-0 bg-white"
                   />
                 ) : (
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{artifact.content}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={tableComponents}>{doc.content}</ReactMarkdown>
                 )}
               </div>
             </div>

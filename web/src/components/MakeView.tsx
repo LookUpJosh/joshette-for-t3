@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
+import { useDraft } from "../drafts";
 import { useDocDraft } from "../docDraft";
+import { useDocument } from "../documentText";
 import { useCopy } from "../useCopy";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
@@ -18,10 +20,10 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import type { MakeArtifact, MakeArtifactType } from "../../../server/src/types";
+import type { DocumentSummary, MakeArtifact, MakeArtifactType } from "../../../server/src/types";
 
 interface Props {
-  artifacts: MakeArtifact[];
+  artifacts: DocumentSummary[];
   selectedId?: string;
   onSelect: (id: string) => void;
   onCreate: (payload: {
@@ -31,7 +33,7 @@ interface Props {
     generatePrompt?: string;
   }) => Promise<MakeArtifact>;
   /** Gives the saved document. `base` is the version on screen; the server refuses when there is a newer one. */
-  onUpdate: (id: string, patch: Partial<MakeArtifact>, base?: string) => Promise<MakeArtifact>;
+  onUpdate: (id: string, patch: Partial<MakeArtifact>, base?: string, began?: string) => Promise<MakeArtifact>;
   onDelete: (id: string) => Promise<void>;
 }
 
@@ -43,24 +45,25 @@ export const MakeView: React.FC<Props> = ({
   onUpdate,
   onDelete,
 }) => {
-  const active = artifacts.find((a) => a.id === selectedId) ?? artifacts[0] ?? null;
+  const picked = artifacts.find((a) => a.id === selectedId) ?? artifacts[0] ?? null;
+  const { doc: active, problem: notHere } = useDocument(picked);
   const [mode, setMode] = useState<"preview" | "edit">("preview");
   // Without an unsaved edit the document shows as it is now, also when Zeus has just changed it.
-  const [draft, setDraft] = useDocDraft(active?.id);
+  const [draft, setDraft] = useDocDraft(picked?.id);
   const draftTitle = draft?.title ?? active?.title ?? "";
   const draftContent = draft?.content ?? active?.content ?? "";
   const changedUnderneath = Boolean(draft?.base && active && draft.base !== active.updatedAt);
   const [problem, setProblem] = useState<string | null>(null);
   const [copied, copy] = useCopy();
   const [creatingOpen, setCreatingOpen] = useState(false);
-  const [newTitle, setNewTitle] = useState("");
+  const [newTitle, setNewTitle] = useDraft("make:title");
   const [newType, setNewType] = useState<MakeArtifactType>("doc");
-  const [newPrompt, setNewPrompt] = useState("");
+  const [newPrompt, setNewPrompt] = useDraft("make:prompt");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setProblem(null);
-  }, [active?.id]);
+  }, [picked?.id]);
 
   const edit = (patch: { title?: string; content?: string }) => {
     if (!active) return;
@@ -84,7 +87,7 @@ export const MakeView: React.FC<Props> = ({
     if (!active || !draft || (changedUnderneath && !over)) return;
     const { title, content } = draft;
     await attempt("Not saved. Your text is still here.", async () => {
-      const saved = await onUpdate(active.id, { title: title.trim() || active.title, content }, active.updatedAt);
+      const saved = await onUpdate(active.id, { title: title.trim() || active.title, content }, active.updatedAt, draft.base ?? undefined);
       // What was typed meanwhile goes on from the version just saved.
       setDraft((cur) => (!cur || (cur.title === title && cur.content === content) ? null : { ...cur, base: saved.updatedAt }));
     });
@@ -204,7 +207,7 @@ export const MakeView: React.FC<Props> = ({
 
         <div className="flex-1 space-y-1 overflow-y-auto p-2.5" style={{ paddingBottom: "calc(var(--nav-bottom) + var(--nav-space))" }}>
           {artifacts.map((art) => {
-            const isSel = active?.id === art.id;
+            const isSel = picked?.id === art.id;
             return (
               <button
                 key={art.id}
@@ -361,6 +364,8 @@ export const MakeView: React.FC<Props> = ({
             </div>
           )}
         </div>
+      ) : picked ? (
+        <div role="status" className={`${selectedId ? "flex" : "hidden lg:flex"} flex-1 items-center justify-center p-8 text-center text-[13px]`} style={{ color: "var(--text-muted)" }}>{notHere ?? "Loading…"}</div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <FileText className="mb-3 h-8 w-8" style={{ color: "var(--text-muted)" }} />

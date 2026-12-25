@@ -22,7 +22,7 @@ fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }
 fs.mkdirSync(dir, { recursive: true });
 const { DuetStore } = await import(pathToFileURL(path.join(dist, "server/store/db.js")).href);
 const store = new DuetStore(path.join(dir, "data"));
-store.updateSettings({ onboarded: true });
+store.updateSettings({ onboarded: true, morningBriefEnabled: false });
 let seed = 7; const word = () => { let w = ""; for (let i = 0; i < 6; i++) { seed = (seed * 48271) % 2147483647; w += String.fromCharCode(97 + (seed % 26)); } return w; };
 for (let i = 0; i < 400; i++) store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Line ${i}. ${Array.from({ length: i % 2 ? 160 : 20 }, word).join(" ")}` });
 store.setLastRead("everything", store.getState().messagesByChannel.everything.at(-1).id);

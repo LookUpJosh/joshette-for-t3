@@ -8,6 +8,7 @@ import { deliver, findOut, unreachable, type AnswerCalls, type AnswerOutcome } f
 import { cardComputer } from "../cardComputer";
 import { CANCEL_WARNING, approvalLine, approvalParts } from "../approvalCard";
 import { Markdown } from "./Markdown";
+import { useTypedAnswer } from "./QuestionForm";
 import { tableComponents } from "./MarkdownTable";
 
 /** Bold, italic and code in a choice, drawn. Anything else in it is plain text. */
@@ -99,7 +100,8 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
   const asked = askedOf(card);
   const [at, setAt] = useState(0);
   const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [text, setText] = useState<Record<string, string>>({});
+  // What is typed is kept while the card is away, and still shown if the question is answered somewhere else meanwhile.
+  const [text, setText] = useTypedAnswer(card.id);
   const [typing, setTyping] = useState(false);
   /** A long question opened to its end. */
   const [whole, setWhole] = useState(false);
@@ -222,7 +224,8 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
   // Closed: one line that says how.
   if (!pending) {
     const sent = answer?.state === "sent";
-    return shell(
+    const unsent = sent ? [] : Object.values(text).filter((x) => x.trim());
+    return shell(<>
       <button type="button" className="zq-row" onClick={open} disabled={!card.threadId}>
         <span className="zq-tick"><Check className="h-3.5 w-3.5" strokeWidth={2.6} /></span>
         <span className="min-w-0 flex-1">
@@ -230,7 +233,9 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
           {eyebrow && <span className="zq-row-sub">{eyebrow}</span>}
         </span>
         {card.threadId && <ChevronRight className="h-4 w-4 shrink-0 opacity-60" />}
-      </button>, "quiet");
+      </button>
+      {unsent.length > 0 && <p className="zq-unsent">Your answer was not sent: {unsent.join("\n")}</p>}
+    </>, "quiet");
   }
 
   // An approval says what is asked in a sentence. The command itself is one tap away and never in the way.

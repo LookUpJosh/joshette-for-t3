@@ -7,7 +7,7 @@ import type { DuetStore } from "../store/db.js";
 // Use a stable HTTPS project contact without exposing the private tailnet host.
 const PUSH_CONTACT = process.env.ZEUS_PUSH_CONTACT?.trim() || "https://github.com/LookUpJosh/joshette-for-t3";
 
-type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "test";
+type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "reply" | "notice" | "test";
 /** What became of one alert on one device. Never holds its text, or anything that identifies the device. */
 export interface AlertRecord {
   id: string;
@@ -22,7 +22,7 @@ export interface AlertRecord {
   /** The phone could not reach Zeus at the time, and said so when the app was next opened. */
   late?: boolean;
   error?: string;
-  skipped?: "answered" | "expired" | "turned off";
+  skipped?: "answered" | "expired" | "turned off" | "seen";
 }
 type Device = PushSubscription & {
   /** Short random name. The phone gets it with each alert, so a receipt says which device it came from. */
@@ -34,20 +34,53 @@ type Device = PushSubscription & {
   seen?: string;
   history: AlertRecord[];
 };
-type Notice = { questionId?: string; id: string; title: string; body: string; threadId: string; failed: boolean; kind?: AlertKind };
+type Notice = {
+  questionId?: string; id: string; title: string; body: string; threadId: string; failed: boolean; kind?: AlertKind;
+  /**
+   * The message in a chat this alert is about, for "reply" and "notice". It is not sent once that message was read,
+   * and it waits while a device shows that chat. Only the chat's id goes to the phone.
+   */
+  reply?: { channelId: string; messageId: string };
+};
 const HISTORY = 20;
+/** Tests and benches never reach a real push provider: there the sender only says yes. */
+const pretendSend = (async () => ({ statusCode: 201, body: "", headers: {} })) as unknown as typeof webpush.sendNotification;
+const defaultSend = () => process.env.ZEUS_PUSH_FAKE === "1" || process.env.NODE_TEST_CONTEXT ? pretendSend : webpush.sendNotification;
 const hashed = (endpoint: string) => createHash("sha256").update(endpoint).digest("base64url");
 export interface PushState {
   keys: ReturnType<typeof webpush.generateVAPIDKeys>;
   devices: Device[];
   /** Icons whose alerts moved to another icon on the same phone. `id` is a hash of the endpoint. */
   moved?: Array<{ id: string; phone: string }>;
-  queue: Array<{ notice: Notice; endpoint: string; expires: number; attempts: number }>;
+  /**
+   * `held`: it has waited at least once for a device that showed the chat. `retryAt`: not before then, after a try
+   * that did not get through. `queued`: when it was written.
+   */
+  queue: Array<{ notice: Notice; endpoint: string; expires: number; attempts: number; held?: boolean; retryAt?: number; queued?: string }>;
 }
 
 export class SessionPush {
   private sending = false;
-  constructor(private store: DuetStore, private send = webpush.sendNotification) {}
+  private wake: ReturnType<typeof setTimeout> | undefined;
+  private born = Date.now();
+  /**
+   * Until when a device has this chat on screen, or 0. A phone that is put away without saying so counts as showing
+   * it for a while yet, so an alert about that chat waits: read in the meantime, it is dropped, and otherwise it
+   * goes out when nobody shows the chat any more.
+   */
+  watchedUntil: (channelId: string) => number = () => 0;
+  /** After a restart nobody has said yet what they show. An alert that was waiting gives them this long to say so. */
+  graceMs = 25_000;
+  /** The wait after a try that did not get through. It doubles each time, up to `retryMaxMs`. */
+  retryMs = 5000;
+  retryMaxMs = 5 * 60_000;
+  /** Why the last try of a waiting alert did not get through. */
+  private lastError = new WeakMap<object, string>();
+  /** The queue as it was last written to disk, so a check that changes nothing writes nothing. */
+  private written = "";
+  constructor(private store: DuetStore, private send = defaultSend()) {}
+
+  stop() { clearTimeout(this.wake); }
 
   private get data(): PushState {
     const state = this.store.getState();
@@ -68,6 +101,12 @@ export class SessionPush {
         delete d.last;
       }
     }
+    // A queue from the build that called it `next`.
+    for (const job of (push.queue ?? []) as Array<PushState["queue"][number] & { next?: number }>) {
+      if (job.next === undefined) continue;
+      job.retryAt = Math.max(job.retryAt ?? 0, job.next);
+      delete job.next;
+    }
     return push;
   }
 
@@ -80,9 +119,10 @@ export class SessionPush {
     this.store.flush();
   }
 
-  status(endpoint: string) {
+  /** `id`: the alert whose line is wanted, instead of the newest one. */
+  status(endpoint: string, id?: string) {
     const device = this.store.getState().push && this.data.devices.find(d => d.endpoint === endpoint);
-    return { registered: !!device, ref: device?.ref, last: device?.history.at(-1) };
+    return { registered: !!device, ref: device?.ref, last: id ? device?.history.find(a => a.id === id) : device?.history.at(-1) };
   }
 
   /** The app on a device is open and says which registration is its own. */
@@ -97,12 +137,20 @@ export class SessionPush {
   acknowledge(raw: unknown) {
     const { id, device: ref, received, displayed, error, late } = (raw ?? {}) as Record<string, unknown>;
     if (!this.store.getState().push || typeof id !== "string") return;
-    const holders = this.data.devices.filter(d => d.history.some(a => a.id === id));
+    // One that is still in the queue got there too: the provider's answer to that try was lost.
+    const waiting = this.data.queue.filter(job => job.notice.id === id);
+    const holders = this.data.devices.filter(d => d.history.some(a => a.id === id) || waiting.some(job => job.endpoint === d.endpoint));
     // A worker from before devices had names cannot say which one it is, so it counts only when there is no doubt.
     const device = typeof ref === "string" ? holders.find(d => d.ref === ref) : holders.length === 1 ? holders[0] : undefined;
-    const record = device?.history.find(a => a.id === id);
+    if (!device) return;
+    const now = new Date(), job = waiting.find(j => j.endpoint === device.endpoint);
+    let record = device.history.find(a => a.id === id);
+    if (job) {
+      record = this.record(device, job.notice, false, job.queued);
+      record.accepted ??= now.toISOString();
+      this.data.queue = this.data.queue.filter(j => j !== job);
+    }
     if (!record) return;
-    const now = new Date();
     const time = (v: unknown) => {
       const t = typeof v === "number" ? new Date(v) : now;
       return (t.getTime() > 0 && t <= now ? t : now).toISOString();
@@ -114,60 +162,78 @@ export class SessionPush {
     this.store.scheduleSave();
   }
 
-  /** The alert's line in a device's history. Retries stay on the same line. */
-  private record(device: Device, notice: Notice, test = false): AlertRecord {
+  /**
+   * The alert's line in a device's history. There is one only once the alert was sent, or given up for good for a
+   * reason other than having been read: the history is short, and what never concerned the phone has no place in it.
+   */
+  private record(device: Device, notice: Notice, test = false, queued = new Date().toISOString()): AlertRecord {
     let record = device.history.find(a => a.id === notice.id);
     if (!record) {
       record = { id: notice.id, kind: test ? "test" : notice.kind ?? (notice.questionId ? "question" : notice.failed ? "failed" : "finished"),
-        test, queued: new Date().toISOString() };
+        test, queued };
       device.history = [...device.history, record].slice(-HISTORY);
     }
     return record;
   }
 
-  private async deliver(device: Device, notice: Notice, ttl: number, test = false) {
-    const last = this.record(device, notice, test);
-    delete last.error;
-    try {
-      const { kind: _kind, ...shown } = notice;
-      await this.send({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify({ ...shown, device: device.ref }), {
-        vapidDetails: { subject: PUSH_CONTACT, ...this.data.keys },
-        TTL: ttl, timeout: 10000, urgency: "high",
-      });
-      last.accepted = new Date().toISOString();
-    } catch (e) {
-      const failure = e as { statusCode?: number; body?: string };
-      last.error = String(failure.statusCode ?? "network");
-      if (failure.statusCode === 403) {
-        try {
-          if (JSON.parse(failure.body ?? "{}").reason === "BadJwtToken") last.error = "403 BadJwtToken";
-        } catch { /* Never expose raw provider responses or subscription URLs. */ }
-      }
-      throw e;
-    } finally {
-      this.store.scheduleSave();
+  /** What went wrong with a try, in a few safe words. */
+  private reason(e: unknown): string {
+    const failure = e as { statusCode?: number; body?: string };
+    if (failure.statusCode === 403) {
+      try {
+        if (JSON.parse(failure.body ?? "{}").reason === "BadJwtToken") return "403 BadJwtToken";
+      } catch { /* Never expose raw provider responses or subscription URLs. */ }
     }
+    return String(failure.statusCode ?? "network");
+  }
+
+  /** One try. It throws when the provider did not take it, and writes nothing down then: the caller knows whether that is final. */
+  private async deliver(device: Device, notice: Notice, ttl: number, test = false, queued?: string) {
+    const { kind: _kind, reply: _reply, ...shown } = notice;
+    // The icon's number as it is now, not as it was when the alert was written. The phone shows it as it is.
+    const { count: badge, rev: badgeRev } = this.store.badge();
+    // Which chat to open on a tap: its id, never its name, and it is not among the words shown.
+    const channelId = notice.reply?.channelId;
+    await this.send({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify({ ...shown, device: device.ref, badge, badgeRev, channelId }), {
+      vapidDetails: { subject: PUSH_CONTACT, ...this.data.keys },
+      TTL: ttl, timeout: 10000, urgency: "high",
+    });
+    const last = this.record(device, notice, test, queued);
+    delete last.error;
+    delete last.skipped;
+    last.accepted = new Date().toISOString();
+    this.store.scheduleSave();
+  }
+
+  /** The alert is given up for good on this device, and why. */
+  private givenUp(device: Device, notice: Notice, patch: Partial<AlertRecord>, test = false, queued?: string) {
+    const last = this.record(device, notice, test, queued);
+    if (!last.accepted) Object.assign(last, patch);
+    this.store.scheduleSave();
   }
 
   async test(endpoint: string) {
     const device = this.store.getState().push && this.data.devices.find(d => d.endpoint === endpoint);
     if (!device) throw Error("Device not registered. Enable session alerts again.");
     if (!this.store.getState().settings.browserNotifications) throw Error("Enable browser notifications first.");
+    const notice = { id: randomUUID(), title: "Test alert", body: "Zeus can reach this device.", threadId: "", failed: false };
     try {
-      await this.deliver(device, { id: randomUUID(), title: "Test alert", body: "Zeus can reach this device.", threadId: "", failed: false }, 120, true);
+      await this.deliver(device, notice, 120, true);
     } catch (e) {
       const code = (e as { statusCode?: number }).statusCode;
+      this.givenUp(device, notice, { error: this.reason(e) }, true);
       if (code === 410 || code === 404) {
         this.remove(endpoint);
         throw Error("Subscription expired. Turn alerts off and back on.");
       }
       if (code === 403) {
-        throw Error("Push provider rejected Zeus sender authentication (" + device.history.at(-1)?.error +
+        throw Error("Push provider rejected Zeus sender authentication (" + this.reason(e) +
           "). Check the server contact URL and clock. Leave device alerts enabled.");
       }
       throw Error("Push provider failed (" + (code ?? "network") + "). Check server connectivity and retry.");
     }
-    return this.status(endpoint);
+    // Its own line: another alert may have gone out to this device meanwhile.
+    return this.status(endpoint, notice.id);
   }
 
   /**
@@ -231,10 +297,8 @@ export class SessionPush {
   enqueue(notice: Notice) {
     const { settings, push } = this.store.getState();
     if (!settings.browserNotifications || !push) return;
-    for (const device of this.data.devices) {
-      const { endpoint } = device;
-      this.record(device, notice);
-      push.queue.push({ notice, endpoint, expires: Date.now() + 3600000, attempts: 0 });
+    for (const { endpoint } of this.data.devices) {
+      push.queue.push({ notice, endpoint, expires: Date.now() + 3600000, attempts: 0, queued: new Date().toISOString() });
     }
   }
 
@@ -250,9 +314,15 @@ export class SessionPush {
     data.queue = data.queue.filter(job => job.notice.questionId !== cardId);
   }
 
-  private skip(job: PushState["queue"][number], why: AlertRecord["skipped"]) {
-    const record = this.data.devices.find(d => d.endpoint === job.endpoint)?.history.find(a => a.id === job.notice.id);
-    if (record && !record.accepted) record.skipped = why;
+  private skip(job: PushState["queue"][number], why: AlertRecord["skipped"], error?: string) {
+    const device = this.data.devices.find(d => d.endpoint === job.endpoint);
+    // Read before it went out: the phone was never to hear of it, so its history says nothing.
+    if (device && why !== "seen") this.givenUp(device, job.notice, { skipped: why, ...(error ? { error } : {}) }, false, job.queued);
+  }
+
+  /** What of the queue is worth a write: which alerts wait, for whom, and what is known of each. */
+  private queueMark(queue: PushState["queue"]): string {
+    return queue.map(j => `${j.notice.id}/${j.endpoint.length}${j.endpoint.slice(-12)}/${j.held ? 1 : 0}/${j.attempts}`).join("|");
   }
 
   async drain() {
@@ -260,34 +330,86 @@ export class SessionPush {
     const data = state.push && this.upgrade(state.push);
     if (!data?.queue.length || this.sending) return;
     this.sending = true;
+    clearTimeout(this.wake);
+    let next = Infinity, atEnd = () => {};
     try {
-      this.store.flush();
+      // On disk before anything is sent, so a restart finds what was waiting, and after what a check changed
+      // itself (an alert now waits, a try failed). Not while nothing changed.
+      const save = () => {
+        const mark = this.queueMark(data.queue);
+        if (mark === this.written) return;
+        this.store.flush();
+        this.written = mark;
+      };
+      atEnd = save;
       for (const job of [...data.queue]) {
+        // Confirmed by the phone while this went over the others.
+        if (!data.queue.includes(job)) continue;
         const { endpoint, notice, expires } = job;
         const device = data.devices.find(d => d.endpoint === endpoint);
         const settings = state.settings;
-        if (device && expires > Date.now() && settings.browserNotifications &&
+        // The answer to an earlier try can get lost after the alert went out. The phone says when it has it.
+        if (device?.history.find(a => a.id === notice.id)?.received) {
+          data.queue = data.queue.filter(q => q !== job);
+          this.store.scheduleSave();
+          continue;
+        }
+        // Read in the meantime, on any device: nothing is left to tell.
+        const seen = notice.reply && !this.store.isUnseen(notice.reply.channelId, notice.reply.messageId);
+        if (device && expires > Date.now() && settings.browserNotifications && !seen &&
             (notice.questionId
               ? settings.notifyOnNeedsInput && this.store.findCard(notice.questionId)?.card.status === "pending"
+              : notice.kind === "notice" ? true
+              : notice.reply ? settings.notifyOnReply !== false
               : notice.failed ? settings.notifyOnSessionError : settings.notifyOnSessionComplete)) {
+          if (notice.reply) {
+            const until = Math.min(expires, Math.max(this.watchedUntil(notice.reply.channelId), job.held ? this.born + this.graceMs : 0));
+            if (until > Date.now()) {
+              if (!job.held) { job.held = true; this.store.scheduleSave(); }
+              next = Math.min(next, until);
+              continue;
+            }
+          }
+          // After a try that did not get through, not before its time.
+          if ((job.retryAt ?? 0) > Date.now()) {
+            next = Math.min(next, job.retryAt!);
+            continue;
+          }
           try {
-            await this.deliver(device, notice, Math.max(1, Math.ceil((expires - Date.now()) / 1000)));
+            save();
+            await this.deliver(device, notice, Math.max(1, Math.ceil((expires - Date.now()) / 1000)), false, job.queued);
             console.info("[Zeus] Push provider accepted", notice.id);
           } catch (e) {
             const code = (e as { statusCode?: number }).statusCode;
             console.warn("[Zeus] Push rejected", notice.id, code ?? "network");
+            // The provider says this device is gone: nothing more goes to it, now or later.
             if (code === 410 || code === 404) this.remove(endpoint);
-            else if ((!code || code >= 500 || code === 429) && ++job.attempts < 5) continue;
+            else if (!code || code >= 500 || code === 429) {
+              // No internet, or the provider is out or busy. It is tried again, ever more slowly, until the alert is too old.
+              job.attempts++;
+              const asked = (Number((e as { headers?: Record<string, string> }).headers?.["retry-after"]) || 0) * 1000;
+              job.retryAt = Math.min(expires, Date.now() + Math.max(asked, Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(job.attempts - 1, 20))));
+              this.lastError.set(job, this.reason(e));
+              next = Math.min(next, job.retryAt);
+              this.store.scheduleSave();
+              continue;
+            } else this.givenUp(device, notice, { error: this.reason(e) }, false, job.queued);
           }
         } else {
-          this.skip(job, expires <= Date.now() ? "expired"
-            : notice.questionId && this.store.findCard(notice.questionId)?.card.status !== "pending" ? "answered" : "turned off");
+          this.skip(job, expires <= Date.now() ? "expired" : seen ? "seen"
+            : notice.questionId && this.store.findCard(notice.questionId)?.card.status !== "pending" ? "answered" : "turned off",
+            expires <= Date.now() ? this.lastError.get(job) : undefined);
         }
         data.queue = data.queue.filter(q => q !== job);
         this.store.scheduleSave();
       }
     } finally {
       this.sending = false;
+      atEnd();
+      if (next < Infinity) {
+        this.wake = setTimeout(() => void this.drain().catch(() => {}), Math.max(20, next - Date.now() + 20));
+        this.wake.unref?.();
+      }
     }
   }
 }

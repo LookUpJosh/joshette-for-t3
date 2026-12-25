@@ -22,7 +22,7 @@ fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }
 fs.mkdirSync(dir, { recursive: true });
 const { DuetStore } = await import(pathToFileURL(path.join(dist, "server/store/db.js")).href);
 const store = new DuetStore(path.join(dir, "data"));
-store.updateSettings({ onboarded: true });
+store.updateSettings({ onboarded: true, morningBriefEnabled: false });
 for (let i = 0; i < 80; i++) store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Line ${i}. ${"Some words about the garden and the shed. ".repeat(i % 2 ? 9 : 2)}` });
 store.addLoop({ title: "Send the invoice", notes: "To the printer", priority: "normal", owner: "user", status: "open", channelId: "everything" });
 store.createArtifact({ title: "Trip plan", type: "doc", content: "# Trip\n\nLeave at nine.", pinnedToSidebar: false });
@@ -125,6 +125,8 @@ try {
       const f = await phone({ reducedMotion }), p = await f.page(), gaps = [];
       try {
         await p.goto(site); await ready(p); await sleep(1500);
+        // The reply to the check before can come while no page is open. The chat then opens at New line, by design.
+        if (await p.evaluate(() => window.gap() > 2)) { await tap(p, p.locator('button[aria-label*="latest" i]').first()); await until(() => p.evaluate(() => window.gap() <= 2), "at the end"); await sleep(500); }
         const start = await p.evaluate(() => `${window.gap()} px from the end at the start, New line: ${!!document.querySelector("[data-new-line]")}`);
         // Steps of every pace: a quick stream, and long silences in which nothing else moves on the screen.
         for (let n = 1; n <= 12; n++) { await grow(p, "grows", n); await sleep(n < 8 ? 120 : 1300); if (n >= 8) gaps.push(await p.evaluate(() => window.gap())); }
@@ -268,7 +270,11 @@ try {
   await onPhone("a document: open, change, save", async (p) => {
     await nav(p, "Documents"); await tap(p, p.getByRole("button", { name: /Trip plan/ })); await has(p, "Leave at nine.");
     await tap(p, button(p, "Edit")); const box = p.locator('textarea[aria-label="Document text"]').last(); await box.tap(); await box.press("Control+End"); await p.keyboard.type(" Bring water.");
-    const saved = async () => (await p.evaluate(() => fetch("/api/snapshot").then((r) => r.json()))).artifacts.some((d) => d.content.includes("Bring water."));
+    // The snapshot lists documents without their text.
+    const saved = () => p.evaluate(async () => {
+      const get = (at) => fetch(at).then((r) => r.json()), { artifacts } = await get("/api/snapshot");
+      return (await Promise.all(artifacts.map((d) => get(`/api/artifacts/${d.id}`)))).some((d) => d.artifact.content.includes("Bring water."));
+    });
     await box.blur(); for (const name of ["Save", "Done"]) if (await button(p, name).count()) await tap(p, button(p, name)).catch(() => {});
     await until(saved, "Zeus has the change");
   });

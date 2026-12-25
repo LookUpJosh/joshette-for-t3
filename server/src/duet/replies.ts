@@ -21,6 +21,8 @@ export interface ReplyTurn {
   done?: boolean;
   /** The morning brief, so that it is not written twice. */
   brief?: boolean;
+  /** The end-of-day wrap-up, for its card. */
+  wrap?: boolean;
   /** Its actions have begun. After a crash they are offered again, never run again. */
   acting?: boolean;
   /** Commands this turn left running, whose end can start a run of its own. */

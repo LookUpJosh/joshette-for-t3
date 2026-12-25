@@ -89,7 +89,7 @@ export function sessionCardWords(card: CardLike): SessionCardWords {
   const meta = card.metadata ?? {}, text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
   const stopped = card.status === "failed";
   const was = /^Attention:\s*(.+?) stopped \([^)]*\)$/.exec(card.title);
-  const title = was ? `Stopped: ${was[1]}` : card.title.replace(/^Finished:\s*/, "");
+  const title = was ? `Stopped: ${was[1]}` : card.title.replace(/^Finished(?:, with a question)?:\s*/, "");
   const [summary, ...after] = (card.body ?? "").replace(/\*\*/g, "").split(/\nNext:\s*/);
   const said = text(after.join(" "));
   const next = text(meta.next) ?? (said && !STOCK_NEXT.test(said) ? said : undefined);

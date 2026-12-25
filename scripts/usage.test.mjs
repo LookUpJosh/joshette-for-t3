@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { addTurns, asksAboutUsage, dueWarnings, readAccount, readUsage, usageText, warningText } from "../server/src/duet/usage.ts";
 import { windowApplies } from "../server/src/duet/usageRules.ts";
@@ -121,10 +122,19 @@ test("Zeus warns in the chat once, and gets real figures only when asked", async
   store.updateSettings({ coordinatorProviderInstanceId: "main", coordinatorModel: "claude-opus-5-6" });
   store.setConnection({ mode: "local", origin: "http://127.0.0.1:1", accessToken: "x", connectedAt: soon });
   const posts = () => (store.getState().messagesByChannel.everything ?? []).filter(m => /78% of the 5-hour limit/.test(m.content)).length;
+  // A pretend phone with alerts on.
+  const sent = [];
+  store.updateSettings({ browserNotifications: true, notifyOnReply: false });
+  service.push.send = async (_sub, payload) => { sent.push(JSON.parse(payload)); };
+  service.push.subscribe({ endpoint: "https://web.push.apple.com/made-up", keys: { p256dh: randomBytes(65).toString("base64url"), auth: randomBytes(16).toString("base64url") } });
+  store.badge();
+  await new Promise(r => setTimeout(r, 3));
   await service.checkUsage();
   service.lastUsageCheckAtMs = 0;
   await service.checkUsage();
   assert.equal(posts(), 1);
+  await new Promise(r => setTimeout(r, 50));
+  assert.deepEqual(sent.map(p => [p.title, p.body, p.badge]), [["Usage warning", "Open Zeus to read it.", 1]], "the phone hears of it once, without the figures, whatever the reply switch says");
   assert.match(await service.usageDirective("voice", "Launch the big refactor"), /large job/);
   assert.equal(await service.usageDirective("voice", "Hi"), "", "told once, and ordinary messages carry nothing extra");
   assert.match(await service.usageDirective("chat", "What's my usage?"), /78% used/);

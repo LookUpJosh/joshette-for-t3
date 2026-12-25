@@ -27,7 +27,7 @@ window.fetch = async (url, init) => {
   const answer = answers[at];
   if (answer) return answer();
   if (at === "/api/auth/status") return say(200, { authenticated: true, envManaged: false });
-  if (at === "/api/uploads") return say(200, { attachment: { id: "u1", type: "image", name: "a.png", mimeType: "image/png", sizeBytes: 3, url: "data:," } });
+  if (at === "/api/uploads") return say(200, { id: "u1", type: "image", name: "holiday.png", mimeType: "image/png", sizeBytes: 3, url: "data:," });
   if (at === "/api/snapshot" || at === "/api/sync") return say(200, SNAPSHOT);
   return say(200, {});
 };

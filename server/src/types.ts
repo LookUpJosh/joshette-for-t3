@@ -208,6 +208,8 @@ export interface DuetChannel {
   unreadCount: number;
   /** The newest message the user really had on screen. Kept here so the phone and the computer agree. */
   lastReadMessageId?: string;
+  /** When that message was written, for when it is no longer in the list. */
+  lastReadAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -334,6 +336,8 @@ export interface DuetMessage {
   unsent?: string[];
   /** Sender's id, so a retried send is stored once. */
   clientId?: string;
+  /** What T3 is told instead of `content`, for a message a button wrote. */
+  told?: string;
   reactions?: DuetReaction[];
   /** A thumb on a yes-or-no question, on its way to whoever asked. */
   reactionAnswer?: ReactionAnswer;
@@ -342,11 +346,15 @@ export interface DuetMessage {
   failed?: boolean;
   /** Zeus stopped waiting, but T3 may still finish. The reply takes this message's place when it does. */
   late?: boolean;
+  /** Still in the live list although the messages around it have moved to the history, as with a card that waits. */
+  apart?: boolean;
   /** Written detail behind a short spoken line. Shown in the chat, never read aloud. */
   detail?: string;
   /** Short replies the user can send with one tap. */
   suggestions?: string[];
   source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
+  /** One event posted to several chats: its copies share this. Seen in one chat, it is seen in all. */
+  sameAs?: string;
   activities?: DuetToolActivity[];
   cards?: DuetCard[];
   createdAt: string;
@@ -381,6 +389,9 @@ export interface MakeArtifact {
   versions?: MakeArtifactVersion[];
   versionCount?: number;
 }
+
+/** A document as the state lists it. Its text is fetched when it is opened, or every update would carry them all. */
+export type DocumentSummary = Omit<MakeArtifact, "content" | "versions">;
 
 export interface StandingRule {
   id: string;
@@ -437,6 +448,8 @@ export interface DuetSettings {
   lastMorningBriefDate: string | null; // YYYY-MM-DD
   eodWrapEnabled?: boolean;
   eodWrapTime?: string; // "18:00" (24h HH:MM)
+  /** A morning brief was asked for and its turn has not begun. A restart meanwhile starts it again. */
+  briefAskedAt?: string | null;
   lastEodWrapDate?: string | null; // YYYY-MM-DD
   proactiveCheckInEnabled: boolean;
   proactiveCheckInIntervalMin: number; // e.g., 30
@@ -445,6 +458,8 @@ export interface DuetSettings {
   notifyOnSessionError: boolean;
   notifyOnNeedsInput: boolean;
   notifyOnPrChecks?: boolean;
+  /** A phone alert for each finished reply in a chat that no device has open. On unless the user turns it off. */
+  notifyOnReply?: boolean;
   browserNotifications?: boolean;
   autoApproveReadOnly: boolean;
   voiceId?: string;
@@ -463,7 +478,12 @@ export interface DuetSettings {
   voiceCoordinatorModel?: string | null;
 }
 
+/** How many messages from Zeus the user has not seen. `rev` grows each time the number changes, so an older one is told apart. */
+export interface IconBadge { count: number; rev: number }
+
 export interface DuetWorkspaceSnapshot {
+  /** Which run of Zeus made it, and its number there. An answer that was overtaken by a newer state is not shown. */
+  made?: { run: string; n: number };
   connected: boolean;
   httpsUrl?: string | null;
   connection: Omit<T3ConnectionConfig, "accessToken"> | null;
@@ -487,10 +507,12 @@ export interface DuetWorkspaceSnapshot {
     busy: boolean;
   };
   settings: DuetSettings;
+  /** The number for the app's icon. See `DuetStore.badge`. */
+  badge?: IconBadge;
   groups: DuetChannelGroup[];
   channels: DuetChannel[];
   messagesByChannel: Record<string, DuetMessage[]>;
-  artifacts: MakeArtifact[];
+  artifacts: DocumentSummary[];
   rules: StandingRule[];
   memories: DuetMemoryItem[];
   loops: DuetLoop[];

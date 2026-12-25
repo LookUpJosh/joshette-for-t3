@@ -88,6 +88,8 @@ function channelIconNode(icon: string) {
       return <GitPullRequest className="h-4 w-4" />;
     case "sparkles":
       return <Sparkles className="h-4 w-4" />;
+    case "hash":
+      return <Hash className="h-4 w-4" />;
     default:
       return <BookOpen className="h-4 w-4" />;
   }

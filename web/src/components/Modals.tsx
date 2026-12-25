@@ -2,6 +2,7 @@ import { capabilitiesFor, isHere, otherComputer } from "../computers";
 import { isHelperThread } from "../../../server/src/t3/computerIds";
 import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { draftNow, setDraft, useDraft } from "../drafts";
 import {
   Bell,
   Brain,
@@ -60,6 +61,18 @@ export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memo
 /** A problem is said at the top of a long window, where someone who just tapped a button lower down would miss it. */
 const intoView = (el: HTMLElement | null) => el?.scrollIntoView({ block: "center" });
 
+/** Saves when the user is done, not at every digit: "30" begins with a 3, which is too few. */
+const MinutesField: React.FC<{ value: number; onSave: (min: number) => void; className: string; style: React.CSSProperties }> = ({ value, onSave, ...look }) => {
+  const [typed, setTyped] = useState<string | null>(null);
+  const done = () => {
+    const min = Math.min(240, Math.max(5, Math.round(Number(typed)) || value));
+    if (typed !== null && min !== value) onSave(min);
+    setTyped(null);
+  };
+  return <input type="number" min={5} max={240} value={typed ?? value} aria-label="Minutes between check-ins" onChange={(e) => setTyped(e.target.value)} onBlur={done}
+    onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} {...look} />;
+};
+
 const ModalShell: React.FC<{
   title: string;
   subtitle?: string;
@@ -114,6 +127,9 @@ const ModalShell: React.FC<{
 
 interface NewSessionModalProps {
   snapshot: DuetWorkspaceSnapshot;
+  /** The project whose own "New session in …" was tapped. */
+  explicitProjectId?: string | null;
+  /** The project of the open channel. */
   defaultProjectId?: string | null;
   onClose: () => void;
   onLaunch: (payload: {
@@ -130,22 +146,41 @@ interface NewSessionModalProps {
       branch?: string;
       startFromOrigin?: boolean;
     };
+    clientRequestId?: string;
   }) => Promise<void>;
 }
 
+/** The project the kept words are for. */
+const LAUNCH_PROJECT = "new-session:project";
+/** The last launch that was tried and its id, until it has started. */
+const LAUNCH_TRY = "new-session:try";
+
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   snapshot,
+  explicitProjectId,
   defaultProjectId,
   onClose,
   onLaunch,
 }) => {
-  const [projectId, setProjectId] = useState<string>(
-    defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__",
-  );
+  // Kept when the form is closed or the app is reloaded, until the session has started.
+  const [title, keepTitle] = useDraft("new-session:title");
+  const [message, keepMessage] = useDraft("new-session:message");
+  // The words come back with the project they were for, and so with its computer, unless another one was asked for.
+  const [projectId, chooseProject] = useState<string>(() => {
+    if (explicitProjectId) return explicitProjectId;
+    const kept = title || message ? draftNow(LAUNCH_PROJECT) : "";
+    return kept === "__scratch__" || snapshot.t3.projects.some((p) => p.id === kept) ? kept
+      : defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__";
+  });
+  const setProjectId = (id: string) => { chooseProject(id); setDraft(LAUNCH_PROJECT, id); };
+  // With the words goes the project on screen, also when nobody touched that menu.
+  const setTitle = (words: string) => { keepTitle(words); setDraft(LAUNCH_PROJECT, projectId); };
+  const setMessage = (words: string) => { keepMessage(words); setDraft(LAUNCH_PROJECT, projectId); };
+  useEffect(() => {
+    if (explicitProjectId && (title || message)) setDraft(LAUNCH_PROJECT, explicitProjectId);
+  }, []);
   const computer = otherComputer(snapshot, projectId);
   const capabilities = capabilitiesFor(snapshot, projectId);
-  const [title, setTitle] = useState("");
-  const [message, setMessage] = useState("");
   const [providerKey, setProviderKey] = useState<string>(
     capabilities[0]?.instanceId ?? "",
   );
@@ -185,7 +220,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
     setError(null);
     try {
       const isScratch = projectId === "__scratch__" || !projectId;
-      await onLaunch({
+      const launch: Parameters<typeof onLaunch>[0] = {
         title: title.trim(),
         projectId: isScratch ? undefined : projectId,
         scratch: isScratch,
@@ -209,7 +244,18 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 startFromOrigin: true,
               }
             : { type: "root" },
-      });
+      };
+      const what = JSON.stringify(launch);
+      // The same launch tried again carries the same id, also after a reload, so an answer that got lost cannot start it twice.
+      const [id, before] = draftNow(LAUNCH_TRY).split("\n");
+      const attempt = before === what ? id : `zeus-launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      setDraft(LAUNCH_TRY, `${attempt}\n${what}`);
+      setDraft(LAUNCH_PROJECT, projectId);
+      await onLaunch({ ...launch, clientRequestId: attempt });
+      setDraft(LAUNCH_TRY, "");
+      keepTitle("");
+      keepMessage("");
+      setDraft(LAUNCH_PROJECT, "");
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -481,7 +527,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             style={{ background: "var(--accent)" }}
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Terminal className="h-3.5 w-3.5" />}
-            Launch Session
+            {snapshot.connected ? "Launch Session" : "T3 Code is not connected"}
           </button>
         </div>
       </form>
@@ -1637,9 +1683,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
                     value={ruleActionType}
-                    onChange={(e) =>
-                      setRuleActionType(e.target.value as DuetApprovalAction["type"] | "any")
-                    }
+                    onChange={(e) => {
+                      setRuleActionType(e.target.value as DuetApprovalAction["type"] | "any");
+                      // Nothing is allowed by a rule for just any action.
+                      if (e.target.value === "any") setRuleMode("always_ask");
+                    }}
                     className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
                     style={{
                       background: "var(--bg-surface)",
@@ -1663,7 +1711,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       color: "var(--text-primary)",
                     }}
                   >
-                    <option value="auto_allow">Auto-Allow</option>
+                    <option value="auto_allow" disabled={ruleActionType === "any"}>Auto-Allow{ruleActionType === "any" ? " (pick one action)" : ""}</option>
                     <option value="always_ask">Always Ask First</option>
                   </select>
                 </div>
@@ -1685,7 +1733,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       if (!ruleName.trim()) return;
                       await onAddRule({
                         name: ruleName.trim(),
-                        description: ruleDesc.trim() || `${ruleMode} for ${ruleActionType}`,
+                        description: ruleDesc.trim() || `${ruleMode === "auto_allow" ? "Runs without asking" : "Always asks first"}: ${ruleActionType === "any" ? "any action" : ruleActionType.replace(/_/g, " ")}`,
                         actionType: ruleActionType,
                         matchPattern: rulePattern.trim() || undefined,
                         mode: ruleMode,
@@ -1841,18 +1889,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="flex items-center gap-2 text-xs">
                     <span style={{ color: "var(--text-muted)" }}>Every (minutes):</span>
-                    <input
-                      type="number"
-                      min={5}
-                      max={240}
+                    <MinutesField
                       value={snapshot.settings.proactiveCheckInIntervalMin}
-                      onChange={(e) =>
-                        runAction("ci-int", () =>
-                          onUpdateSettings({
-                            proactiveCheckInIntervalMin: Math.max(5, Number(e.target.value) || 15),
-                          }),
-                        )
-                      }
+                      onSave={(min) => runAction("ci-int", () => onUpdateSettings({ proactiveCheckInIntervalMin: min }))}
                       className="w-20 rounded-lg border px-2 py-1 text-xs outline-none"
                       style={{
                         background: "var(--bg-elevated)",
@@ -1908,6 +1947,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </label>
                 ))}
+                <label className="flex cursor-pointer items-center justify-between text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    Alert me when Zeus replies (keeps the number on the iPhone icon up to date)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={snapshot.settings.notifyOnReply !== false}
+                    onChange={(e) => runAction("notifyOnReply", () => onUpdateSettings({ notifyOnReply: e.target.checked }))}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                </label>
                 <label className="flex cursor-pointer items-center justify-between text-xs">
                   <span style={{ color: "var(--text-secondary)" }}>
                     Browser notifications and session push (all devices)
@@ -2021,7 +2071,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
                       style={{ borderColor: "var(--border-subtle)" }}
                     >
-                      <div>
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
                         <span
                           className="mr-2 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
                           style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
@@ -2033,7 +2083,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         onClick={() => runAction(`del-mem-${m.id}`, () => onDeleteMemory(m.id))}
                         aria-label={`Delete memory: ${m.content.slice(0, 60)}`}
-                        className="rounded p-1 transition hover:opacity-75"
+                        className="shrink-0 rounded p-1 transition hover:opacity-75"
                         style={{ color: "var(--text-muted)" }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />

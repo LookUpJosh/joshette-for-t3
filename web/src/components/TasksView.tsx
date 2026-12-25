@@ -1,6 +1,6 @@
 import { isHere, placeOf } from "../computers";
 import { isHelperThread } from "../../../server/src/t3/computerIds";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   CalendarClock,
   CheckCircle2,
@@ -18,10 +18,12 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
+import { sayWhen } from "../../../server/src/duet/schedules";
 import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
+import { draftKeys } from "../drafts";
 import { DuetCardView } from "./DuetCardView";
 import { dueDate, dueWords, groupTasks, todayOf, watchDay } from "../taskGroups";
-import { startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
+import { EditWithoutTask, startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
 
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
@@ -41,10 +43,11 @@ interface Props {
     priority?: DuetLoop["priority"];
     dueAt?: string;
     owner?: DuetLoop["owner"];
+    notes?: string;
   }) => Promise<void>;
   onUpdateLoop: (id: string, patch: Partial<Pick<DuetLoop, "status" | "priority" | "title">>) => Promise<void>;
   /** Fails with the reason, for the form to show. */
-  onEditLoop: (id: string, patch: Partial<TaskFields>) => Promise<void>;
+  onEditLoop: (id: string, patch: Partial<TaskFields>, was?: Partial<TaskFields>) => Promise<void>;
   onDeleteLoop: (id: string) => Promise<void>;
   onCreateScheduledTask: (payload: {
     title: string;
@@ -93,7 +96,7 @@ const TaskRow: React.FC<{
           {due && <span className={`zt-due zt-due-${due.tone}`}>{due.text}</span>}
         </button>
       </div>
-      {open && (edit ? <div className="zt-more"><TaskEditor edit={edit} onChange={setEdit} onSave={(patch) => onEdit(loop.id, patch)} /></div> : (
+      {open && (edit ? <div className="zt-more"><TaskEditor edit={edit} task={loop} onChange={setEdit} onSave={(patch, was) => onEdit(loop.id, patch, was)} /></div> : (
         <div className="zt-more">
           {loop.notes && <p className="zt-notes">{loop.notes}</p>}
           <p className="zt-facts">
@@ -111,6 +114,13 @@ const TaskRow: React.FC<{
       ))}
     </div>
   );
+};
+
+/** A form that opens further down is brought on screen, clear of the bar at the bottom. */
+const bringIntoView = (el: HTMLElement | null) => {
+  if (!el) return;
+  el.style.scrollMargin = "24px 0 130px";
+  el.scrollIntoView({ block: "nearest" });
 };
 
 export const TasksView: React.FC<Props> = ({
@@ -148,7 +158,10 @@ export const TasksView: React.FC<Props> = ({
     },
   }), []);
   const pageRef = useRef<HTMLDivElement>(null);
-  const go = (to: typeof view) => { setView(to); requestAnimationFrame(() => { if (pageRef.current) pageRef.current.scrollTop = 0; }); };
+  const go = (to: typeof view) => setView(to);
+  // A new page starts at its top. Done with the page change itself, not a frame later,
+  // so it can never undo a form that was brought into view just after.
+  useLayoutEffect(() => { if (pageRef.current) pageRef.current.scrollTop = 0; }, [view]);
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "waiting" | "completed">("all");
   const [loopFilter, setLoopFilter] = useState<"active" | "done">("active");
   const [loopTitle, setLoopTitle] = useState("");
@@ -158,6 +171,7 @@ export const TasksView: React.FC<Props> = ({
   const [formError, setFormError] = useState<{ form: "loop" | "schedule"; text: string } | null>(null);
   const said = (form: "loop" | "schedule") => (err: unknown) => setFormError({ form, text: `Not saved. ${err instanceof Error ? err.message : String(err)}` });
 
+  const [allThreads, setAllThreads] = useState(false);
   const [showNewSchedule, setShowNewSchedule] = useState(false);
   const [schedTitle, setSchedTitle] = useState("");
   const [schedPrompt, setSchedPrompt] = useState("");
@@ -292,11 +306,19 @@ export const TasksView: React.FC<Props> = ({
             </form>
           )}
 
+          {/* A task that was deleted elsewhere while its edit was open here: what was typed is not lost. */}
+          {draftKeys("task:").filter((id) => !allLoops.some((l) => l.id === id)).map((id) => (
+            <EditWithoutTask key={id} id={id} onAdd={(t) => onAddLoop({ ...t, notes: t.notes.trim() || undefined, dueAt: t.dueAt.trim() || undefined })} />
+          ))}
+
           {/* What waits on the user: questions, approvals and reminders, as their own cards. */}
-          {(snapshot.pendingCards.length > 0 || !snapshot.connected) && (
+          {(snapshot.pendingCards.length > 0 || !snapshot.connected || snapshot.t3.threads.some((t) => t.hasPendingRequest)) && (
             <section className="space-y-2.5" aria-label="Needs you">
               <h2 className="zt-group zt-group-needs">Needs you{snapshot.pendingCards.length ? ` \u00b7 ${snapshot.pendingCards.length}` : ""}</h2>
               {!snapshot.connected && <p className="zt-empty">I can't reach your computer right now, so I can't tell whether a session is waiting for you.</p>}
+              {snapshot.connected && snapshot.pendingCards.length === 0 && (
+                <p className="zt-empty">A session waits for you. Its question is not shown here because session questions are turned off in Settings. Open it below.</p>
+              )}
               {snapshot.pendingCards.map((card) => (
                 <DuetCardView key={card.id} card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact} />
               ))}
@@ -369,7 +391,7 @@ export const TasksView: React.FC<Props> = ({
 
             <div className="zt-list">
               {threads.length === 0 && <p className="zt-empty" style={{ padding: "12px 14px" }}>No sessions here.</p>}
-              {threads.map((t) => {
+              {(allThreads ? threads : threads.slice(0, 8)).map((t) => {
                 const s = t.status.toLowerCase();
                 const isRunning = s === "running" || s === "working" || s === "in_progress";
                 const isFailed = s === "failed" || s === "error";
@@ -392,6 +414,9 @@ export const TasksView: React.FC<Props> = ({
                   </div>
                 );
               })}
+              {!allThreads && threads.length > 8 && (
+                <button type="button" onClick={() => setAllThreads(true)} className="zs-btn" style={{ margin: "10px 14px" }}>Show all {threads.length}</button>
+              )}
             </div>
           </section>}
 
@@ -480,6 +505,7 @@ export const TasksView: React.FC<Props> = ({
 
             {showNewSchedule && (
               <form
+                ref={bringIntoView}
                 onSubmit={handleCreateSchedule}
                 className="space-y-3 rounded-xl border p-4"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
@@ -586,6 +612,7 @@ export const TasksView: React.FC<Props> = ({
                   <p className="mt-0.5 truncate text-xs" style={{ color: "var(--text-secondary)" }}>
                     {task.prompt}
                   </p>
+                  {sayWhen(task.schedule) && <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>{sayWhen(task.schedule)}</div>}
                   {task.nextRunAt && (
                     <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                       Next run: {new Date(task.nextRunAt).toLocaleString()}

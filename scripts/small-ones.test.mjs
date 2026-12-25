@@ -48,7 +48,7 @@ test("the Sessions sheet uses the names the rest of Zeus uses", () => {
   for (const old of ["Radar", "Artifact", "Memory", "Live Sessions", "Active T3 Sessions", "Connected T3 Projects"]) {
     assert.doesNotMatch(sheet, new RegExp(`^\\s*${old}\\b[^=:;]*$`, "m"), `"${old}" is no longer shown`);
   }
-  for (const now of ["Sessions", "Document", "What Zeus knows", "Working now", "Waiting for approval", "Sessions working now"]) {
+  for (const now of ["Sessions", "Document", "What Zeus knows", "Working now", "Waiting for you", "Sessions working now"]) {
     assert.match(sheet, new RegExp(`^\\s*${now}\\s*$`, "m"), `"${now}" is shown`);
   }
   // Settings calls the same things by the same names.

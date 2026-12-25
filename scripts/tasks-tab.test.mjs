@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { dueWords, groupTasks, todayOf } from "../web/src/taskGroups.ts";
+import { dueDate, dueWords, groupTasks, todayOf } from "../web/src/taskGroups.ts";
 import { TasksView } from "../web/src/components/TasksView.tsx";
 
 const TODAY = "2026-12-24";
@@ -28,6 +28,10 @@ test("dates are said in words: late in days, today, tomorrow, the weekday, then 
   assert.deepEqual(say("after the holidays"), { text: "after the holidays", tone: "plain" });
   assert.deepEqual(say("2026-13-45x"), { text: "2026-13-45x", tone: "plain" });
   assert.equal(say(""), null);
+  // A task's details give the date itself, in words too.
+  assert.equal(dueDate("2026-12-23", TODAY), "Wed, Dec 23");
+  assert.equal(dueDate("2027-01-04 09:30", TODAY), "Mon, Jan 4, 2027 09:30");
+  assert.equal(dueDate("after the holidays", TODAY), "after the holidays");
   assert.equal(say(undefined), null);
   assert.match(todayOf(new Date(2026, 0, 5)), /^2026-01-05$/);
 });

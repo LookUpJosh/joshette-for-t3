@@ -31,6 +31,15 @@ export function dueWords(due: string | undefined, today: string): DueWords | nul
   return { text: withRest(at.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(ahead < 300 ? {} : { year: "numeric" }) })), tone: "plain" };
 }
 
+/** The date itself in words, for a task's details: "Wed, Dec 23", with the year when it is not this one. */
+export function dueDate(due: string | undefined, today: string): string {
+  const day = realDay(due);
+  if (!due || !day) return due?.trim() ?? "";
+  const at = new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)), rest = due.slice(10).replace(/^T/, " ").trim();
+  const text = at.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", ...(day.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }) });
+  return rest ? `${text} ${rest}` : text;
+}
+
 export type GroupKey = "overdue" | "today" | "week" | "later" | "none";
 export interface TaskGroup { key: GroupKey; label: string; tasks: DuetLoop[] }
 const LABELS: Record<GroupKey, string> = { overdue: "Overdue", today: "Today", week: "This week", later: "Later", none: "No date" };

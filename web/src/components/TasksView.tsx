@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
 import { DuetCardView } from "./DuetCardView";
-import { dueWords, groupTasks, todayOf } from "../taskGroups";
+import { dueDate, dueWords, groupTasks, todayOf } from "../taskGroups";
 import { startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
 
 interface Props {
@@ -97,7 +97,7 @@ const TaskRow: React.FC<{
           <p className="zt-facts">
             {[isHigh && !isDone ? "High priority" : loop.priority === "low" ? "Low priority" : "", loop.status === "waiting" ? "Waiting" : "",
               loop.owner === "zeus" ? "Zeus is on it" : loop.owner === "t3_session" ? "A session is on it" : "",
-              loop.dueAt ? `Due ${loop.dueAt}` : ""].filter(Boolean).join(" \u00b7 ")}
+              loop.dueAt ? `Due ${dueDate(loop.dueAt, today)}` : ""].filter(Boolean).join(" \u00b7 ")}
           </p>
           <div className="zt-actions">
             {loop.threadId && <button type="button" className="zs-btn" onClick={() => onOpenSession(loop.threadId!)}>See session</button>}
@@ -423,7 +423,7 @@ export const TasksView: React.FC<Props> = ({
               <button
                 onClick={() => void onRunMorningBrief()}
                 disabled={!snapshot.connected || snapshot.coordinator.busy}
-                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45"
+                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45"
                 style={{ background: "var(--accent)" }}
               >
                 <Play className="h-3 w-3 fill-current" />
@@ -456,7 +456,7 @@ export const TasksView: React.FC<Props> = ({
               <button
                 onClick={() => void onRunEndOfDayWrapUp()}
                 disabled={!snapshot.connected || snapshot.coordinator.busy}
-                className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-45"
+                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-45"
                 style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
               >
                 <Play className="h-3 w-3 fill-current" />

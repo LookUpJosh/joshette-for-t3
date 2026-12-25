@@ -818,7 +818,7 @@ export class ZeusVoicePlayer {
   /**
    * Play a gentle, tactile 70ms earcon tone so voice mode feels responsive even eyes-free.
    */
-  playEarcon(kind: "listen" | "send"): void {
+  playEarcon(kind: "listen" | "send" | "end"): void {
     const ctx = this.ensureContext();
     if (!ctx || ctx.state !== "running") return;
     try {
@@ -826,6 +826,21 @@ export class ZeusVoicePlayer {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sine";
+      if (kind === "end") {
+        // Two falling notes: the call is over.
+        osc.frequency.setValueAtTime(560, now);
+        osc.frequency.setValueAtTime(400, now + 0.16);
+        gain.gain.setValueAtTime(0.0001, now);
+        for (const at of [0, 0.16]) {
+          gain.gain.exponentialRampToValueAtTime(0.05, now + at + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.15);
+        }
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.33);
+        return;
+      }
       if (kind === "listen") {
         osc.frequency.setValueAtTime(520, now);
         osc.frequency.exponentialRampToValueAtTime(680, now + 0.08);

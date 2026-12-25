@@ -19,7 +19,8 @@ const until = async (check, ms = 8000) => {
 function zeus(t, { dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-wait-")), failRead = () => false, sync = async () => {} } = {}) {
   const store = new DuetStore(dir), service = new DuetService(store);
   t.after(async () => { service.stop(); for (const r of runs) r.status = "completed"; await new Promise(r => setTimeout(r, 1500)); fs.rmSync(dir, { recursive: true, force: true }); });
-  store.updateSettings({ coordinatorThreadId: CHIEF });
+  // From 08:30 to 11:30 the morning brief would be a run of its own.
+  store.updateSettings({ coordinatorThreadId: CHIEF, morningBriefEnabled: false });
   const client = new T3McpClient("http://127.0.0.1:1", "test");
   const runs = [], calls = [];
   let reads = 0;

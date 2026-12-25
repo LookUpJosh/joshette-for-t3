@@ -101,6 +101,12 @@ export class SessionPush {
         delete d.last;
       }
     }
+    // A queue from the build that called it `next`.
+    for (const job of (push.queue ?? []) as Array<PushState["queue"][number] & { next?: number }>) {
+      if (job.next === undefined) continue;
+      job.retryAt = Math.max(job.retryAt ?? 0, job.next);
+      delete job.next;
+    }
     return push;
   }
 
@@ -131,12 +137,20 @@ export class SessionPush {
   acknowledge(raw: unknown) {
     const { id, device: ref, received, displayed, error, late } = (raw ?? {}) as Record<string, unknown>;
     if (!this.store.getState().push || typeof id !== "string") return;
-    const holders = this.data.devices.filter(d => d.history.some(a => a.id === id));
+    // One that is still in the queue got there too: the provider's answer to that try was lost.
+    const waiting = this.data.queue.filter(job => job.notice.id === id);
+    const holders = this.data.devices.filter(d => d.history.some(a => a.id === id) || waiting.some(job => job.endpoint === d.endpoint));
     // A worker from before devices had names cannot say which one it is, so it counts only when there is no doubt.
     const device = typeof ref === "string" ? holders.find(d => d.ref === ref) : holders.length === 1 ? holders[0] : undefined;
-    const record = device?.history.find(a => a.id === id);
+    if (!device) return;
+    const now = new Date(), job = waiting.find(j => j.endpoint === device.endpoint);
+    let record = device.history.find(a => a.id === id);
+    if (job) {
+      record = this.record(device, job.notice, false, job.queued);
+      record.accepted ??= now.toISOString();
+      this.data.queue = this.data.queue.filter(j => j !== job);
+    }
     if (!record) return;
-    const now = new Date();
     const time = (v: unknown) => {
       const t = typeof v === "number" ? new Date(v) : now;
       return (t.getTime() > 0 && t <= now ? t : now).toISOString();
@@ -329,9 +343,17 @@ export class SessionPush {
       };
       atEnd = save;
       for (const job of [...data.queue]) {
+        // Confirmed by the phone while this went over the others.
+        if (!data.queue.includes(job)) continue;
         const { endpoint, notice, expires } = job;
         const device = data.devices.find(d => d.endpoint === endpoint);
         const settings = state.settings;
+        // The answer to an earlier try can get lost after the alert went out. The phone says when it has it.
+        if (device?.history.find(a => a.id === notice.id)?.received) {
+          data.queue = data.queue.filter(q => q !== job);
+          this.store.scheduleSave();
+          continue;
+        }
         // Read in the meantime, on any device: nothing is left to tell.
         const seen = notice.reply && !this.store.isUnseen(notice.reply.channelId, notice.reply.messageId);
         if (device && expires > Date.now() && settings.browserNotifications && !seen &&
@@ -365,7 +387,8 @@ export class SessionPush {
             else if (!code || code >= 500 || code === 429) {
               // No internet, or the provider is out or busy. It is tried again, ever more slowly, until the alert is too old.
               job.attempts++;
-              job.retryAt = Math.min(expires, Date.now() + Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(job.attempts - 1, 20)));
+              const asked = (Number((e as { headers?: Record<string, string> }).headers?.["retry-after"]) || 0) * 1000;
+              job.retryAt = Math.min(expires, Date.now() + Math.max(asked, Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(job.attempts - 1, 20))));
               this.lastError.set(job, this.reason(e));
               next = Math.min(next, job.retryAt);
               this.store.scheduleSave();

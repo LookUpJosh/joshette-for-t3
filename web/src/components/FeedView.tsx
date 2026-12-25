@@ -3,7 +3,7 @@ import { otherComputer } from "../computers";
 import { NewLine } from "./NewLine";
 import { onReturn, useNewLine } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   ArrowUp,
@@ -25,11 +25,12 @@ import {
 import type {
   DuetAttachment,
   DuetChannel,
+  DuetCard,
   DuetMessage,
   DuetQuote,
   DuetWorkspaceSnapshot,
 } from "../../../server/src/types";
-import { api, ApiAuthError } from "../api";
+import { api, ApiAuthError, newId } from "../api";
 import { sharedVoicePlayer } from "../voiceAudio";
 import { isIOSDevice } from "../voiceOutput";
 import { mentionedThread } from "../spokenReply";
@@ -42,31 +43,22 @@ import { KeptRows, useOlderMessages } from "../olderMessages";
 import { ChannelItems } from "./ChannelItems";
 import { ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
-import { holdSending, useDraft, useKept } from "../drafts";
+import { draftNow, giveBack, holdSending, useDraft, withoutSent } from "../drafts";
+import { addFiles as addTo, dropFile, readyFiles, takeFiles, takeFilesForCall, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { foldRuns } from "../sessionRuns";
+import { askingCard, foldRuns } from "../sessionRuns";
+import { returnSummary, timeLine } from "../returnSummary";
+import { ReturnSummary, TimeLine } from "./ReturnSummary";
 import { RunHeader, SessionRun } from "./SessionRun";
-import { holdInPlace, holdQuotes, showMessage, useQuotes } from "../cite";
+import { dropArrivedDraft, holdInPlace, holdQuotes, mayHaveArrived, nothingAttached, showMessage, triedBefore, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
-interface PendingAttachment {
-  localId: string;
-  name: string;
-  type: "image" | "file";
-  sizeBytes: number;
-  previewUrl?: string;
-  uploading: boolean;
-  uploaded?: DuetAttachment;
-  error?: string;
-}
-
-const NO_FILES: PendingAttachment[] = [];
 
 /** Attachments and quotes leaving the composer with a call turn. `settle(false)` puts them back. */
-export interface CallAttachments { attachments: DuetAttachment[]; quotes: DuetQuote[]; settle: (sent: boolean) => void }
+export interface CallAttachments { attachments: DuetAttachment[]; quotes: DuetQuote[]; missed: string[]; settle: (sent: boolean) => void }
 /** The longest a spoken turn waits for a photo that is still uploading. */
-const CALL_UPLOAD_WAIT_MS = 10_000;
+export const CALL_UPLOAD_WAIT_MS = 10_000;
 
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
@@ -78,6 +70,9 @@ interface Props {
     source?: "chat" | "voice",
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
+    id?: string,
+    /** Puts it back in the box when it was not sent. Of several, the last one first. */
+    back?: (err: Error) => void,
   ) => Promise<void>;
   onReact: (messageId: string, emoji: string, on: boolean) => Promise<{ note?: string; message?: DuetMessage }>;
   onRunMorningBrief: () => Promise<void>;
@@ -101,13 +96,17 @@ interface Props {
   onJumped?: () => void;
   /** A call is live in this channel. */
   inCall: boolean;
+  /** A call is live, here or from another chat. It has the mic and the loudspeaker, so nothing else may take them. */
+  onCall: boolean;
   /** Where the call puts its indicator and its mic and end buttons. */
   callIndicatorRef: (el: HTMLElement | null) => void;
   callControlsRef: (el: HTMLElement | null) => void;
   /** Sends text through the live call, so the answer comes from the same conversation. */
-  onSendInCall: (content: string) => Promise<void>;
+  onSendInCall: (content: string, id?: string) => Promise<void>;
+  /** Sent from here, but not with Zeus yet. */
+  notTaken?: Array<{ id: string; content: string; files: number; quotes?: DuetQuote[] }>;
   /** Lets the call take what is waiting in the composer, so a pasted picture goes with the next thing said. */
-  callAttachmentsRef: React.MutableRefObject<(() => Promise<CallAttachments | null>) | null>;
+  callAttachmentsRef: React.MutableRefObject<((id: string) => Promise<CallAttachments | null>) | null>;
 }
 
 /** Posts whose text only repeats the card below it. */
@@ -121,6 +120,9 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** For copying: a picture's address works nowhere else, so its description takes its place. */
+export const picturesNamed = (text: string) => text.replace(/!\[([^\]]*)\]\(\/api\/uploads\/[^)]*\)/g, (_, what: string) => (what ? `[Picture: ${what}]` : "[Picture]"));
 
 export const FeedView: React.FC<Props> = ({
   snapshot,
@@ -141,9 +143,11 @@ export const FeedView: React.FC<Props> = ({
   jump,
   onJumped,
   inCall,
+  onCall,
   callIndicatorRef,
   callControlsRef,
   onSendInCall,
+  notTaken = [],
   callAttachmentsRef,
 }) => {
   const [input, setInput] = useDraft(channel.id);
@@ -155,17 +159,18 @@ export const FeedView: React.FC<Props> = ({
   /** Fetching the older message a quote came from. */
   const [looking, setLooking] = useState(false);
   useEffect(() => { setDictationError(null); setLooking(false); }, [channel.id]);
-  const [sending, setSending] = useState(false);
+  const [callSending, setSending] = useState(false);
+  /** The chats whose message still waits for its files. Once it is on its way, the next one can follow: see outbox.ts. */
+  const [preparing, setPreparing] = useState<string[]>([]);
+  const preparingRef = useRef(new Set<string>());
+  const sending = callSending || preparing.includes(channel.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const listenTurnRef = useRef(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [pendingAttachments, setPendingAttachments] = useKept(`files:${channel.id}`, NO_FILES);
-  const pendingRef = useRef(pendingAttachments);
-  pendingRef.current = pendingAttachments;
-  const uploadsRef = useRef(new Map<string, Promise<DuetAttachment | null>>());
+  const [pendingAttachments] = useFiles(channel.id);
   const [dragging, setDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
@@ -186,6 +191,17 @@ export const FeedView: React.FC<Props> = ({
   const { followingRef, away, onScroll, follow: followEnd, leave } = useFollowLatest(scrollRef, channel.id, elsewhereRef);
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId, elsewhereRef);
   const { messages, olderIds } = history;
+  // The page closed right after a send, and Zeus had the message: it must not stand in the box as well.
+  // While an old stretch is open, or while the rows still fill in, the newest are not all in the list.
+  const messagesRef = useRef(messages);
+  messagesRef.current = [...messages, ...live];
+  /** What came back as not sent, but is in the chat after all, leaves the box again, and so does the word that it failed. */
+  const dropArrived = useCallback((all = messagesRef.current) => {
+    if (dropArrivedDraft(channel.id, (id) => all.some((m) => m.clientId === id))) setDictationError(null);
+  }, [channel.id]);
+  useEffect(() => dropArrived(), [dropArrived, messages, live]);
+  // News about a session does not make the last reply an old one: its suggestions stay.
+  const newestOwn = history.elsewhere ? -1 : messages.findLastIndex((m) => m.source !== "proactive");
   const follow = () => { history.toNewest(); followEnd(); };
   /** Where the newest message is, or would be. */
   const end = history.elsewhere ? Infinity : messages.length;
@@ -205,11 +221,46 @@ export const FeedView: React.FC<Props> = ({
   const upToNowRef = useRef(upToNow);
   upToNowRef.current = upToNow;
   useEffect(() => onReturn(() => setFoldBefore(upToNowRef.current())), []);
-  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId), [messages, foldBefore.at, lineId]);
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
   const openRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o, ...run.map((m) => m.id)]));
   const closeRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o].filter((id) => !run.some((m) => m.id === id))));
-  const withLine = (id: string, row: React.ReactElement) => (id === lineId ? [<NewLine key="new-line" />, row] : [row]);
+  // On return after a while, what needs the reader stands first under the line. It is worked out from what was there then.
+  // Counted again when a card that waits is answered, so a session that asked something moves on with it.
+  const pendingCards = snapshot.pendingCards, pendingKey = pendingCards.map((c) => c.id).join(" ");
+  const summary = useMemo(() => returnSummary(messages, lineId, foldBefore.at, Date.now(), pendingCards), [lineId, foldBefore.at, messages.length, pendingKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // What the summary shows is not shown again below it. Without a summary the history has everything, in its place.
+  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId, pendingCards, summary?.shown), [messages, foldBefore.at, lineId, pendingKey, summary]); // eslint-disable-line react-hooks/exhaustive-deps
+  const askAbout = (card: DuetCard) => (tid: string, title: string) => sendOrSay(onSend(
+    card.status === "failed"
+      ? `Diagnose why "${title}" (id: ${idForModel(tid)}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
+      : `Summarize what happened in "${title}" (id: ${idForModel(tid)}) and recommend next steps.`,
+  ));
+  const summaryCards = useMemo(() => new Set(summary?.waiting.map((c) => c.id)), [summary]);
+  const liveCard = (id: string) => { for (const m of messages) { const c = m.cards?.find((x) => x.id === id); if (c) return c; } return null; };
+  const showSummary = () => scrollRef.current?.querySelector("[data-return-summary]")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  const times = useMemo(() => {
+    const lines = new Map<string, string>();
+    messages.forEach((m, i) => { const label = timeLine(messages[i - 1]?.createdAt, m.createdAt); if (label) lines.set(m.id, label); });
+    return lines;
+  }, [messages]);
+  // The time goes under the line and the summary: it belongs to the history that starts there.
+  const timeOf = (id: string) => {
+    const label = times.get(id) ?? (id === lineId && summary ? timeLine(undefined, messages.find((m) => m.id === id)?.createdAt ?? "") : null);
+    return label ? [<TimeLine key={`time-${id}`} label={label} />] : [];
+  };
+  const withLine = (id: string, row: React.ReactElement | null) => [
+    ...(id === lineId ? [] : timeOf(id)),
+    ...(id === lineId ? [<NewLine key="new-line" />] : []),
+    ...(id === lineId && summary ? [
+      <ReturnSummary key="return-summary" summary={summary} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label}
+        // A question from a session that ended in a project's channel is in the main chat: its live state comes from what waits.
+        renderCard={(c) => { const card = liveCard(c.id) ?? pendingCards.find((p) => p.id === c.id) ?? c; return <DuetCardView card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact}
+          onAskAboutSession={askAbout(card)} asking={Boolean(askingCard(card, pendingCards))} />; }} />,
+    ] : []),
+    // The time belongs to the message, so it goes when the message is shown in the summary instead.
+    ...(id === lineId && row ? timeOf(id) : []),
+    ...(row ? [row] : []),
+  ];
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
 
@@ -366,7 +417,7 @@ export const FeedView: React.FC<Props> = ({
   };
 
   const handleCopyMessage = (msg: DuetMessage) => {
-    void navigator.clipboard.writeText([msg.content, msg.detail].filter(Boolean).join("\n\n"));
+    void navigator.clipboard.writeText(picturesNamed([msg.content, msg.detail].filter(Boolean).join("\n\n")));
     setCopiedMsgId(msg.id);
     window.setTimeout(() => {
       setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
@@ -375,93 +426,34 @@ export const FeedView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!inCall) return;
-    const take = async (): Promise<CallAttachments | null> => {
-      const items = pendingRef.current.filter((p) => !p.error);
-      if (!items.length && !quotesRef.current.length) return null;
-      const late = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), CALL_UPLOAD_WAIT_MS));
-      const uploaded = await Promise.all(items.map((p) => p.uploaded ?? Promise.race([uploadsRef.current.get(p.localId) ?? null, late])));
-      // Removed while uploading, failed or too slow: leave those out.
-      const sent = items.flatMap((p, i) => uploaded[i] && pendingRef.current.some((x) => x.localId === p.localId)
-        ? [{ ...p, uploading: false, uploaded: uploaded[i]! }] : []);
-      const cited = takeQuotes();
-      if (!sent.length && !cited.length) return null;
-      const ids = new Set(sent.map((p) => p.localId));
-      setPendingAttachments((prev) => prev.filter((p) => !ids.has(p.localId)));
+    const take = async (id: string): Promise<CallAttachments | null> => {
+      const files = await takeFilesForCall(channel.id, CALL_UPLOAD_WAIT_MS, id), cited = takeQuotes();
+      if (!files.files.length && !cited.length && !files.missed.length) return null;
       return {
-        attachments: sent.map((p) => p.uploaded),
+        attachments: files.files,
         quotes: cited,
+        missed: files.missed,
         settle: (ok) => {
-          if (!ok) {
-            giveQuotesBack(cited);
-            return setPendingAttachments((prev) => [...sent, ...prev]);
-          }
-          for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+          files.settled();
+          if (ok) return;
+          giveQuotesBack(cited, id);
+          files.giveBack();
         },
       };
     };
     callAttachmentsRef.current = take;
     return () => { if (callAttachmentsRef.current === take) callAttachmentsRef.current = null; };
-  }, [inCall, callAttachmentsRef, takeQuotes, giveQuotesBack]);
+  }, [inCall, callAttachmentsRef, takeQuotes, giveQuotesBack, channel.id]);
 
-  const addFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
-    if (files.length === 0) return;
-
-    const newEntries: PendingAttachment[] = files.map((file) => {
-      const isImg = file.type.startsWith("image/");
-      return {
-        localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        name: file.name || (isImg ? "photo.png" : "file"),
-        type: isImg ? "image" : "file",
-        sizeBytes: file.size,
-        previewUrl: isImg ? URL.createObjectURL(file) : undefined,
-        uploading: true,
-      };
-    });
-
-    setPendingAttachments((prev) => [...prev, ...newEntries]);
-
-    await Promise.all(
-      files.map(async (file, idx) => {
-        const localId = newEntries[idx].localId;
-        try {
-          const upload = api.uploadFile(file);
-          uploadsRef.current.set(localId, upload.catch(() => null));
-          const uploaded = await upload;
-          setPendingAttachments((prev) =>
-            prev.map((item) =>
-              item.localId === localId ? { ...item, uploading: false, uploaded } : item,
-            ),
-          );
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setPendingAttachments((prev) =>
-            prev.map((item) =>
-              item.localId === localId ? { ...item, uploading: false, error: msg } : item,
-            ),
-          );
-        }
-      }),
-    );
-  };
-
-  const removePending = (localId: string) => {
-    setPendingAttachments((prev) => {
-      const target = prev.find((p) => p.localId === localId);
-      if (target?.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((p) => p.localId !== localId);
-    });
-  };
-
+  const addFiles = (list: FileList | File[]) => addTo(channel.id, list);
+  const removePending = (localId: string) => dropFile(channel.id, localId);
   const hasUploading = pendingAttachments.some((p) => p.uploading);
-  const readyAttachments = pendingAttachments
-    .map((p) => p.uploaded)
-    .filter((a): a is DuetAttachment => Boolean(a));
   const canSend =
-    snapshot.connected &&
+    // With T3 away the message waits in Zeus. A call has nowhere to keep it.
+    (snapshot.connected || !inCall) &&
     !sending &&
     !hasUploading &&
-    (Boolean(input.trim()) || readyAttachments.length > 0 || quotes.length > 0);
+    (Boolean(input.trim()) || pendingAttachments.length > 0 || quotes.length > 0);
 
   /** For messages sent by a button, which have no text to give back. */
   const sendOrSay = (work: Promise<void>) => void work.catch((err) =>
@@ -469,7 +461,7 @@ export const FeedView: React.FC<Props> = ({
 
   const handleSubmit = async (e?: React.FormEvent, source: "chat" | "voice" = "chat") => {
     e?.preventDefault();
-    if (!canSend) return;
+    if (!canSend || preparingRef.current.has(channel.id)) return;
     sentAtRef.current = Date.now();
     if (listening) {
       try {
@@ -479,17 +471,18 @@ export const FeedView: React.FC<Props> = ({
       }
       setListening(false);
     }
-    const text = input.trim();
-    const atts = readyAttachments.length > 0 ? [...readyAttachments] : undefined;
+    const here = channel.id;
+    let text = input.trim();
 
     if (inCall) {
       setSending(true);
       setDictationError(null);
       setInput("");
+      const id = newId();
       try {
-        await onSendInCall(text || "Take a look at this.");
+        await onSendInCall(text || "Take a look at this.", id);
       } catch (err) {
-        setInput((cur) => cur || text);
+        giveBack(here, text, id);
         setDictationError(err instanceof Error ? err.message : String(err));
       } finally {
         setSending(false);
@@ -497,27 +490,56 @@ export const FeedView: React.FC<Props> = ({
       return;
     }
 
-    follow();
-    setInput("");
-    const sent = pendingAttachments;
-    setPendingAttachments([]);
-    const cited = takeQuotes();
-    setSending(true);
+    const prepared = () => { preparingRef.current.delete(here); setPreparing((list) => list.filter((c) => c !== here)); };
+    preparingRef.current.add(here);
+    setPreparing((list) => [...list, here]);
     setDictationError(null);
-    const settled = holdSending(channel.id, text), quotesSettled = holdQuotes(channel.id, cited);
+    // A photo that did not get through is never left out: it is tried again, or nothing goes.
+    const missing = await readyFiles(here);
+    if (missing) {
+      prepared();
+      if (openRef.current === here) setDictationError(missing);
+      return;
+    }
+    // The very message that came back goes under its old id, so it cannot be there twice. If something was added to it, ask first.
+    let id = triedBefore(here, text) ?? "";
+    if (!id && mayHaveArrived(here)) {
+      const now = await Promise.race([api.getSnapshot().catch(() => null), new Promise<null>((done) => window.setTimeout(done, 4000, null))]);
+      const all = now?.messagesByChannel[here] ?? [];
+      if (dropArrivedDraft(here, (one) => all.some((m) => m.clientId === one))) {
+        // The quotes above the box are what is on screen: let that catch up.
+        await new Promise((done) => window.setTimeout(done));
+        text = draftNow(here).trim();
+        if (!text && nothingAttached(here)) return prepared();
+      }
+    }
+    follow();
+    setInput((cur) => withoutSent(cur, text));
+    const cited = takeQuotes();
+    id ||= newId();
+    const sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
+    // Not sent, so give the words and files back, ahead of anything typed since.
+    let isBack = false;
+    const back = () => {
+      if (isBack) return;
+      isBack = true;
+      giveBack(here, text, id);
+      sent.giveBack();
+      giveQuotesBack(cited, id);
+      // The page may know by now that it did arrive.
+      if (openRef.current === here) dropArrived();
+    };
     try {
-      await onSend(text, source, atts, cited);
-      for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+      const going = onSend(text, source, sent.files.length ? sent.files : undefined, cited, id, back);
+      prepared();
+      await going;
     } catch (err) {
-      // Not sent, so give the words and files back, ahead of anything typed since.
-      setInput((cur) => [text, cur].filter(Boolean).join("\n"));
-      setPendingAttachments((prev) => [...sent, ...prev]);
-      giveQuotesBack(cited);
-      if (openRef.current === channel.id) setDictationError(err instanceof Error ? err.message : String(err));
+      back();
+      if (openRef.current === here && !messagesRef.current.some((m) => m.clientId === id)) setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
       settled();
       quotesSettled();
-      setSending(false);
+      sent.settled();
     }
   };
 
@@ -597,10 +619,10 @@ export const FeedView: React.FC<Props> = ({
   };
 
   const quickPrompts = [
-    "Give me a Morning Brief across all my active T3 Code sessions.",
-    "Which T3 Code sessions are currently running or waiting for my input?",
-    "Launch a T3 Code session in a new worktree to audit tests.",
-    "Create a Make dashboard summarizing my active T3 Code projects.",
+    "Give me a morning brief across all my active sessions.",
+    "Which sessions are running or waiting on me?",
+    "Start a session in a new worktree to audit the tests.",
+    "Make a document that sums up my active projects.",
   ];
 
   const pickerMsg = picker && messages.find((m) => m.id === picker.id);
@@ -611,12 +633,12 @@ export const FeedView: React.FC<Props> = ({
     ? channel.id === "everything"
       ? inCall ? "Message" : "Message Zeus"
       : `Message #${channel.name}`
-    : "Connect to T3 Code in Plugins…";
+    : "Can't reach your computer…";
 
   /** One message. */
   const drawRow = (msg: DuetMessage, index: number, inRun = false): React.ReactElement[] => {
     const row = keptRows.row(msg, () => {
-            const latest = index === end - 1;
+            const latest = index === newestOwn;
             const mine = msg.role === "user";
             const badgeRow = (
               <ReactionBadges
@@ -800,7 +822,7 @@ export const FeedView: React.FC<Props> = ({
                     showActions={!inCall}
                     speaking={speakingMsgId === msg.id}
                     copied={copiedMsgId === msg.id}
-                    onSpeak={() => handleSpeakMessage(msg)}
+                    onSpeak={onCall ? undefined : () => handleSpeakMessage(msg)}
                     onCopy={() => handleCopyMessage(msg)}
                     onOpenSession={onOpenSession}
                     onSuggest={snapshot.connected && !sending ? (text) => {
@@ -821,13 +843,9 @@ export const FeedView: React.FC<Props> = ({
                       onOpenSession={onOpenSession}
                       onOpenArtifact={onOpenArtifact}
                       onPinArtifact={onPinArtifact}
-                      onAskAboutSession={(tid, title) =>
-                        sendOrSay(onSend(
-                          card.status === "failed"
-                            ? `Diagnose why "${title}" (id: ${idForModel(tid)}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
-                            : `Summarize what happened in "${title}" (id: ${idForModel(tid)}) and recommend next steps.`,
-                        ))
-                      }
+                      onShowQuestion={summaryCards.has(card.id) ? showSummary : undefined}
+                      asking={Boolean(askingCard(card, pendingCards))}
+                      onAskAboutSession={askAbout(card)}
                     />
                     </div>
                   ))}
@@ -843,7 +861,7 @@ export const FeedView: React.FC<Props> = ({
               </div>
             );
           }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
-            channel.id, inCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
+            channel.id, inCall, onCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
             speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
           ]);
     return inRun ? [row] : withLine(msg.id, row);
@@ -874,7 +892,7 @@ export const FeedView: React.FC<Props> = ({
           <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
           <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
           <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Sent directly to Zeus &amp; your T3 Code coordinator thread
+            Sent to Zeus
           </div>
         </div>
       )}
@@ -940,7 +958,7 @@ export const FeedView: React.FC<Props> = ({
                 className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
                 style={{ color: "var(--text-muted)" }}
               >
-                Message Zeus, attach photos or files, or spin up parallel T3 Code sessions across any provider.
+                Message Zeus, attach photos or files, or ask for work to be started on your computer.
               </p>
               <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {quickPrompts.map((prompt) => (
@@ -971,11 +989,22 @@ export const FeedView: React.FC<Props> = ({
 
           {/* Messages */}
           {feed.flatMap((item) => {
+            if ("line" in item) return withLine(item.line, null);
             if (!("run" in item)) return drawRow(item.msg, item.index);
             const { run } = item, opened = run.some((m) => openRuns.has(m.id));
             if (!opened) return withLine(run[0].id, <SessionRun key={`run-${run[0].id}`} run={run} onOpen={() => openRun(run)} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label} />);
             return [...withLine(run[0].id, <RunHeader key={`run-${run[0].id}`} count={run.length} onClose={() => closeRun(run)} />), ...run.flatMap((m) => drawRow(m, messages.indexOf(m), true))];
           })}
+
+          {!history.elsewhere && notTaken.filter((m) => !live.some((had) => had.clientId === m.id)).map((m) => (
+            <div key={m.id} className="flex flex-col items-end space-y-2">
+              <SentQuotes quotes={m.quotes} other="Zeus" />
+              <div className="duet-bubble duet-user-bubble w-fit max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%]" style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}>
+                {[m.content, m.files ? `${m.files} file${m.files === 1 ? "" : "s"}` : ""].filter(Boolean).join("\n")}
+              </div>
+              <div role="status" className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>Waiting for the connection</div>
+            </div>
+          ))}
 
           {history.bottom && (
             <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
@@ -1021,7 +1050,7 @@ export const FeedView: React.FC<Props> = ({
       >
         <ChatFade edge="bottom" inCall={inCall} />
         <JumpToLatest visible={away} onJump={follow} padTop={16} solid="66%" maxWidth="max-w-2xl" cloud={false} />
-        {inCall && <div ref={callIndicatorRef} className="mx-auto flex h-[116px] max-w-2xl flex-col items-center pt-5" />}
+        {inCall && <div ref={callIndicatorRef} className="mx-auto flex min-h-[116px] max-w-2xl flex-col items-center pt-5 pb-2" />}
         <div data-composer className="pointer-events-auto relative mx-auto max-w-2xl">
           {/* Live Dictation Pill or Error Notice */}
           {(listening || dictationError || looking) && (
@@ -1205,7 +1234,7 @@ export const FeedView: React.FC<Props> = ({
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Moon className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  <span>Run EOD Wrap-Up</span>
+                  <span>Evening summary</span>
                 </button>
 
                 <button
@@ -1218,7 +1247,7 @@ export const FeedView: React.FC<Props> = ({
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  <span>Open Make Studio</span>
+                  <span>Documents</span>
                 </button>
               </div>
             )}
@@ -1261,7 +1290,7 @@ export const FeedView: React.FC<Props> = ({
             />
 
             {/* Dictation. In a call the call's own mic button replaces it; typed text gets the room instead. */}
-            {!inCall && (listening || !typing) && <button
+            {!onCall && (listening || !typing) && <button
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}
@@ -1282,7 +1311,7 @@ export const FeedView: React.FC<Props> = ({
               {listening ? <MicOff className="h-[20px] w-[20px]" /> : <Mic className="h-[20px] w-[20px]" strokeWidth={1.8} />}
             </button>}
 
-            {(input.trim() || readyAttachments.length > 0 || hasUploading || quotes.length > 0) && (
+            {(input.trim() || pendingAttachments.length > 0 || quotes.length > 0) && (
               <button
                 type="submit"
                 disabled={!canSend}

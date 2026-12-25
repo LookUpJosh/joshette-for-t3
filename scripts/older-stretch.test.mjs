@@ -35,6 +35,22 @@ test("a message kept with the live ones shows in the old stretch it belongs to",
   assert.deepEqual(stretchRows(stretch, [msg(3), msg(11), msg(500)]).map((m) => m.id), ["m10", "m11", "m12"]);
 });
 
+test("an old card that still waits can be opened in its place, though it is kept with the live messages", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-stretch-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const store = new DuetStore(dir), service = new DuetService(store);
+  store.getState().messagesByChannel.everything.length = 0;
+  for (let i = 0; i < 700; i++) store.addMessage(msg(i, i === 201 ? { cards: [{ id: "c", kind: "approval", title: "Allow?", status: "pending", createdAt: at(i) }] } : {}));
+  const { messagesByChannel: { everything: live } } = store.getState();
+  assert.ok(live.find((m) => m.id === "m201").apart);
+  const page = service.messagesNear("everything", "m201"), ids = page.messages.map((m) => Number(m.id.slice(1)));
+  assert.deepEqual(ids, Array.from({ length: 2 * PAGE + 1 }, (_, i) => 201 - PAGE + i));
+  // Without it, the same place has no gap either: it comes from the live list.
+  const near = service.messagesNear("everything", "m210"), rows = stretchRows(near, live).map((m) => Number(m.id.slice(1)));
+  assert.ok(!near.messages.some((m) => m.id === "m201") && rows.every((n, i) => !i || n === rows[i - 1] + 1));
+  store.flush();
+});
+
 test("on a phone, with 12,000 messages", { timeout: 300_000, skip: !browser }, async (t) => {
   const N = 12_000, quoted = "msg_deep_9000", old = "msg_deep_40";
   const z = await zeus(t, (store) => {

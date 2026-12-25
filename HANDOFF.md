@@ -1,18 +1,20 @@
 # Handoff: Zeus for T3
 
-Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md). This file covers the current state only.
+Updated 2026-12-25. Setup, run and security rules are in [AGENTS.md](./AGENTS.md). This file covers the current state only.
 
 ## Start here
 
-**Live: voice 21.1** (`5a6cb5e`, since 2026-12-25, 4:24 AM Central), on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`, apart from this file. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
+**Live: voice 21.3** (`3217b07a`, since 2026-12-25, 2:45 PM Central), on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`, apart from this file. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
-**Released on 2026-12-24:** 20.1 (`ef7bffb`, see "New in 20.1"), then 21.0, which contains it: every linked computer, instant alerts and better than Duet (see "Candidate `zeus/next`"). An independent session rechecked `a3cff9d` (510 of 510 tests) and it passed on WebKit for Windows. Neither release is confirmed on the iPhone, and 21.0 has not been tried with a real second computer. Both are committed locally only; ask before pushing.
+**Released on 2026-12-25:** 21.1 (`5a6cb5e`: icon badge, closed-app reply alert, iPhone zoom and post-call audio fixes; Home Screen icon badge count and clearing confirmed on real iPhone, closed-app reply alert still unconfirmed on iPhone), then **21.2** (`9c4ab1a2`, `zeus/round3-fixes`: rounds 1 to 3 fixes, missed question cards, yearless due dates, per-chat offline send queue, draft and launch-form project preservation, single-send/approval guards, call word handling; see "Rounds 1 to 3 and 21.1 together"). An independent session passed exact commit `9c4ab1a2` (664 of 664 tests, WebKit on port 4684 passed; simulated only, not confirmed on real iPhone). Then **21.3** (`3217b07a`, `zeus/new-design` merged with 21.2: return summary, question cards with 5 s server-side hold/undo, finished-session cards in three outcomes with one-way hidden outcome reader, new Tasks page, plain wording, approval cards explaining what is asked; see "New in 21.3"). An independent session passed exact commit `3217b07a` (771 of 771 tests, WebKit on port 4684, `21.2 <-> 21.3` round-trip and rollback clean; simulated only, not confirmed on real iPhone or against the real T3 hidden readers). Committed locally only; ask before pushing.
 
-**Released on 2026-12-25:** 21.1: the number on the app's icon, the alert for a reply, two iPhone fixes (page zoom, sound after a call) and the follow-ups under "New in 21.1". An independent session passed the exact commit and it passed on WebKit for Windows (the cite test needed its second try; a bare page loses the same paste right after a cut). Not confirmed on an iPhone. Committed locally only.
+**Known in 21.1–21.3, can wait:** deleting a chat with unread replies does not tell other open devices, so their icon keeps the old number until the next change; after an outage of the alert provider each unseen reply of the last hour gives its own alert; a reply within about 20 s of a restart can alert although the app is open; one icon call that takes over 4 s can leave an old number; pasting words that come with a picture keeps only the picture; in `server/src/duet/sortReply.ts` (around line 46), the "fine" rule strips some plain failure phrasings (13 of 30 fresh failure endings became rules-clean, e.g. "The report job crashes now."), leaving green cards on those replies reliant on the real hidden outcome reader answering `PROBLEM`; a bullet option without a blank line before a trailing sentence glues onto the last option button; `"Stopped:"` is used for both user-stopped runs and failed sessions in the return summary; a valid-JSON near-empty `state.json` is accepted without backup recovery and overwrites `state.json.bak` (pre-existing from 21.2).
 
-**Known in 21.1, can wait:** deleting a chat with unread replies does not tell other open devices, so their icon keeps the old number until the next change; after an outage of the alert provider each unseen reply of the last hour gives its own alert; a reply within about 20 s of a restart can alert although the app is open; one icon call that takes over 4 s can leave an old number; pasting words that come with a picture keeps only the picture.
+**Back to 21.2:** stop Zeus, rename `dist` to something else and `dist-21.2` to `dist`, start it again. The data from just before the switch is in `.duet-data/backups/2026-12-25-pre-21.3/`. `dist-21.1` + `.duet-data/backups/2026-12-25-pre-21.2/` and `dist-21.0` + `.duet-data/backups/2026-12-25-pre-21.1/` are the steps before that.
 
-**Back to 21.0:** stop Zeus, rename `dist` to something else and `dist-21.0` to `dist`, start it again. 21.0 opens data saved by 21.1; waiting alerts go out once at once, even for a reply already read. The data from just before the switch is in `.duet-data/backups/2026-12-25-pre-21.1/`. `dist-20.1` and `.duet-data/backups/2026-12-24-pre-21.0/` are the step before that.
+**Released on 2026-12-24:** 20.1 (`ef7bffb`, see "New in 20.1"), then 21.0, which contains it: every linked computer, instant alerts and better than Duet (see "Candidate `zeus/next`"). Committed locally only; ask before pushing.
+
+**Prepared, not live: voice 21.4** (branch `zeus/natural-calls`, with live 21.3 `ff35d872` merged in; see "Prepared: 21.4"). It waits for the independent check and the user's go. After it: **21.5** (`zeus/five-rounds`: Rounds 4–5 plus four approved Round 5 changes), then `zeus/proactive` (Off only) and post-train clean-ups (including tightening `sortReply.ts` line 46).
 
 **Last task:** 20.0, highlight, copy and cite (see "New in 20.0"; it needs the iPhone list at the end of that section). Before it: 19.9, repeated "Finished" notices (see "New in 19.9"). Before it: 19.8, pictures from the PC in replies (see "New in 19.8"). Before it: 19.7, replies that never appeared in the chat (see "New in 19.7"). Earlier: 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
@@ -54,7 +56,231 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
-## New in 21.1 (live; simulated only, never confirmed on an iPhone)
+## Prepared: 21.4, natural calls on top of 21.3 (branch `zeus/natural-calls`; not live, not pushed; simulated only, no real voice, T3 or iPhone)
+
+`VOICE_VERSION` is `"21.4"`. The merge commit is the tip of `zeus/natural-calls`; its parents are e93e9c9 (natural calls, after the second check) and ff35d872 (`main`, 21.3 live). What 21.4 adds to 21.3 is the whole of "Natural calls" below and nothing else: `git diff ff35d872 -- web/src server/src` shows seven files, 118 lines added and 23 removed.
+
+**Checked on the merged tree** (2026-12-25, with a fake T3, invented data, `ZEUS_PUSH_FAKE=1`): `npm run typecheck` and `npm run build` clean; the whole suite 784 of 784 in 74 files (`npx tsx --test --test-concurrency=2 scripts/*.test.mjs`: 21.3's 771 and the 13 of `natural-calls.test.mjs`), run after 08:30 local; `ZEUS_BENCH_PORT=4684 node scripts/bench/webkit.mjs` all passed (42 checks of the main paths and the live stream, 102 tests in 12 files). The only change after that run is this file. The same gate is run once more on the commit itself before it goes to the checker, with no edit after it; those counts are in the report to the coordinator.
+
+**Choices made in the merge** (2 files had conflicts; every other file merged by itself and was read afterwards)
+- **`web/src/components/VoiceModeOverlay.tsx`** merged without a conflict. It is 21.3's file with five additions and the version: the `replyOver` state, its two `setReplyOver(true)` at the ends of a reply, its reset when the stage leaves "speaking", the Mute branch at the top of `handleMicToggle`, and the mic button's label. 21.2's `endTurn` ("hold on", "hang up", the mic reopened after "hold on" and a return to the app) is untouched; so is every wait.
+- **`web/src/voiceAudio.ts`** (conflict in the imports only): both are kept, `tailFor` / `TAIL_SEC` for the pauses and 21.3's `pointInside` for sentence ends. `inClosingSilence()` is still false for the plain player (`route === "Native"`).
+- **`scripts/lib/callPage.mjs`** (conflict): 21.3's file is taken whole. 21.3 moved the older `onACall` into `scripts/lib/onACall.mjs` with settings as its third argument; the two things this branch needs were added there: a fourth argument `before` (script that runs first, used to turn "Interrupt while speaking" off) and `window.speech` (the test supplies the voice's sound). `natural-calls.test.mjs` and `bench/natural-check.mjs` pass `{}` for the settings.
+- **`service.ts`, `contextBuilder.ts`, `voice.ts`** merged by themselves: 21.3's cards, Tasks, return summary, outcome reader and command reader are as on main; this branch's part is `pumpVoiceSentences(text, whole)`, one sentence of the voice prompt, and `sayArrows` / `sayWords` in `synthesizeSpeech`.
+- **Waiting rules:** `phrase.ts` and `turnPause.ts` did not change between 21.1 and 21.3, so "as in 21.1" below also means "as in 21.3", and the fixture `waits-21.1.json` still holds.
+
+**Going live and back.** Before the switch keep the running build as `dist-21.3` and copy the data to `.duet-data/backups/<date>-pre-21.4/` (`npm run backup -- <folder>`). Back to 21.3: stop Zeus, rename `dist` away and `dist-21.3` to `dist`, start it again. 21.4 writes nothing new to the data folder (it changes only the phone's call code, the text handed to the voice and the voice prompt), so 21.3 reads everything 21.4 leaves behind.
+
+**Not proven, needs the real iPhone** (nothing below was tried on one): the five steps and the listening list at the end of "Natural calls"; a tap on the mic button in the middle of a reply with "Interrupt while speaking" off or in the car; and from 21.2, "hold on" and "hang up" in a real call. **Needs the real model:** the new sentence in the voice prompt.
+
+## New in 21.3 (live since 2026-12-25, 2:45 PM Central; merge of 21.2 into `zeus/new-design`; simulated only, not confirmed on real iPhone or real T3)
+
+`VOICE_VERSION` is `"21.3"`. The merge commit is the tip of `zeus/new-design`; its parents are a97e5f8 (design branch) and 90a3f84 (`main`, 21.2 live). Nothing was pushed.
+
+**Checked on the merged tree** (2026-12-25, with a fake T3 and invented data): `npm run typecheck` and `npm run build` clean; the whole suite 771 of 771 in 73 files (`npx tsx --test --test-concurrency=2 scripts/*.test.mjs`); `ZEUS_BENCH_PORT=4684 node scripts/bench/webkit.mjs` all passed. The only change after that run is this file. The run before it had 769 of 771: "Add a routine shows its form" failed in Chromium and in WebKit on a busy machine, see the last choice below.
+
+**Choices made in the merge** (12 files had conflicts):
+- **Settings tab:** it stays "Alerts & briefs". `scripts/icon-badge.test.mjs` from 21.1 now looks for that name.
+- **A reply that ends with a question** (`service.ts`): 21.2's words and title ("finished and asks: …", "Finished, with a question: …") on the design's card with its metadata. `outcome.ts` strips that longer title too.
+- **Finished and stopped sessions** (`service.ts`): the design's wording and three outcomes with the model's second reading, plus 21.2's stopped runs ("Stopped: …", no alert) and the session id in the toast. The evening summary goes through 21.2's `presentBrief` and is titled "Evening summary".
+- **Which replies get a question card** (`waits.ts`): 21.2's `askedInReply`, which finds the missed questions, with the list of questions the design's card needs. When one of them ends in a question mark, lines that end in a full stop are left out of that list.
+- **A typed answer** (`QuestionCard.tsx`): the design's card uses `useTypedAnswer` / `useKept`, so what was typed is kept in memory only (matching 21.2 and never written to disk, since it can be a secret) — it survives card updates/closures in the same tab, not a full page reload — and a closed card says "Your answer was not sent: …" when it never went out. The old card's copy in `DuetCardView.tsx` is gone with the old card.
+- **Tasks page** (`TasksView.tsx`): the design's page, with 21.2's changes put in by hand: drafts kept per task (`draftKeys`, `EditWithoutTask`), notes on a new task, the first 8 sessions and "Show all N", a routine's time in words (`sayWhen`), the routine form brought into view, and a row in "Needs you" for a session that waits while session questions are off.
+- **Right panel:** 21.2's "Waiting for you" (it counts questions with the approvals) replaces the design's "Waiting for approval".
+- **Saved state** (`db.ts`): 21.2's loader with backup recovery; the design's renewal of the old welcome and channel words runs on what it returns.
+- **Small ones:** the design's "Can't reach your computer…" line with 21.2's wrapping; "Tools" as the plug-in group with 21.2's "Built in" or "Not in this browser"; 21.2's removal of the "Session started" toast; `emitSnapshot()` without its old argument.
+- **Tests after 08:30:** 21.2's bench writes `morningBriefEnabled: false` into every new data folder, so the lines added for that in `instant-alerts` and `together` are gone; `waiting` keeps its own.
+- **21.2's tests on the new screens:** `chat-use`, `typed-kept`, `by-hand` and `late-replies` open a task's row before Edit, reach routines and sessions through their rows, and use the new names ("New session", "Toggle navigation", "Evening summary", "Add a routine"). What they prove is unchanged.
+- **Found by the merge and fixed in the app:** the Tasks page went to its top one frame after a page change, which on a slow machine undid the routine form's move into view. It now happens with the page change (`useLayoutEffect` in `TasksView.tsx`).
+
+**Going live and back.** Before the switch keep the running build as `dist-21.2` and copy the data to `.duet-data/backups/<date>-pre-21.3/` (`npm run backup -- <folder>` copies `replies` too). Back to 21.2: stop Zeus, rename `dist` away and `dist-21.2` to `dist`, start it again. 21.2 reads data written by 21.3: card titles and bodies are what it expects and the new facts are in `metadata` and in settings it ignores (`outcomeReaderThreadId`, the command reader's id); the `replies` folder is left alone. There the cards have 21.2's look again, and the welcome and channel descriptions keep their new words.
+
+**Not proven, needs the real T3:** the two hidden sessions (`[zeus-internal] Command reader`, `[zeus-internal] Outcome reader`): that they answer without a tool, how long they take and what each costs per approval and per finished reply. Until one answers, an approval card keeps its general sentence and a finished card stays unclear, so neither can do harm by failing.
+
+**Not proven, needs the real iPhone:** everything in "Needs the real iPhone" of the design section below, the closed-app reply alert from 21.1, and everything under "Must not regress".
+
+## Design branch `zeus/new-design`: five design changes (live in 21.3; simulated only, nothing confirmed on the iPhone)
+
+Built on `zeus/next` (merged up to 7587cff, which carries `zeus/20.1-fix` ef7bffb and the fix for the cite test). One commit per change, then small follow-ups: 205c09c questions, 71f0b90 finished sessions, e33333d on return, 4fa8166 tasks, a2c3e07 wording. They are not fully independent: the return summary uses the question and finished cards, tasks and the summary share `web/src/components/cards.css`, and the wording commit touches many files. Before and after pictures at phone size are in `design-build/` (not committed).
+
+**1. On return** (`web/src/returnSummary.ts`, `ReturnSummary.tsx`, `FeedView.tsx`). Under the New line: one sentence, the waiting questions, what stopped, one folded card of what finished. The sentence is counted from the cards after the last read message and nothing else: "In the last 5 hours, 6 sessions finished, 1 stopped, and 2 are waiting on you." A finished notice whose summary says the work was not done (`saysNotDone`) is not counted as finished. A question shown in the summary is a short row in the history below that leads back up. The history has time lines between days and after gaps of an hour. The summary goes when the New line goes.
+
+**2. Questions** (`server/src/duet/questionParts.ts`, `QuestionCard.tsx`, `service.ts`, `routes/api.ts`). The question is the headline; several questions are asked one at a time and sent as one message. One tap on an option holds the answer for five seconds with Undo. **The hold is on the server** (`card.answer`: id, label, state, sendAt): nothing reaches the session until it ends. Closing the app or losing the connection does not stop it; a reload shows the same hold. The phone repeats a tap with the same id, so one tap is never sent twice. If Zeus restarts during the hold, the answer is marked failed and the card says nothing went out; if it restarts while sending, the card says it cannot tell and asks the user to look. A typed answer is kept in memory only, never in the saved state. Approval cards keep their explicit buttons and secret requests are handled as before. Splitting uses what `askedInReply` found (`found`); when a reply cannot be split with confidence the card shows the session's own words and one reply box. **Do not add a second detector; build on `waits.ts`.**
+
+**3. Finished sessions** (`server/src/duet/outcome.ts`, `SessionCard.tsx`). A short card: title, the session's own first sentence, and in amber the first later sentence that reads like a caveat. Zeus never rewrites the outcome, so a failure cannot become good news. The card opens to the full reply as Markdown, read from `<data>/replies/<cardId>.md` (redacted, at most 40,000 characters, the oldest removed past 500) through `GET /api/cards/:id/reply`. Card title and body are unchanged, the new facts are in `metadata`, so the older version still reads the saved state. `npm run backup -- <folder>` (`scripts/backup.mjs`) copies the whole data folder, `replies` included; before it there was no backup code in the repository, only copies made by hand.
+
+**4. Tasks** (`web/src/taskGroups.ts`, `TasksView.tsx`). Needs you first, then Overdue, Today, This week, Later, No date. Inside a group the earlier date leads, then importance; an important open row says "High". Dates in words. A small header with two round buttons; the add form opens from the plus. Sessions and routines are one row each at the end and open their own views.
+
+**5. Wording** (`scripts/wording.test.mjs` holds the list). One plain name per thing: Documents, Zeus's model, Rules, Alerts & briefs, Evening summary, Send. **Not done:** the long paragraphs in Settings are not rewritten.
+
+**Tests:** `question-cards`, `finished-cards`, `return-summary` (with a phone-size browser), `tasks-tab`, `wording`. Bench scenes with invented data: `scripts/bench/seed.mjs` (`away`, `again` for the second round, `quiet`, `one`, `plain`, `empty`), `fresh.sh`, `open.sh`, `tab.sh`, `at.sh`, `scenes.sh`. **The bench phone loses its size and theme between commands;** reload inside a held `eval`, and a picture waits for colour fades.
+
+**Second round, after the independent check of d11e7d3** (tests `answer-flow`, `backup`, and new ones in `question-cards`, `finished-cards`, `session-runs`, `return-summary`, `tasks-tab`, `wording`):
+- **Choices under a question** (`questionParts.ts`): a list under a question is its `options`, each one a button; words after it are kept as `after`. A list in which a line itself asks something is not guessed at: the card shows the session's own words and the reply box. No word from the first question on is dropped. `waits.ts` is untouched; another branch (`zeus/round3-fixes`) changes which replies get a card.
+- **A lost reply is never "Not sent"** (`web/src/answerFlow.ts`, `GET /api/cards/:id/answer/:answerId`, `answerState` in `service.ts`). The phone retries the tap with the same id for 45 seconds, then stops sending and asks Zeus what became of that id until Zeus answers. Until then the card says it isn't known yet. "Not sent" is said in two places only: when Zeus said so, and when Zeus recorded a failure on the card. A tap that never arrived is sealed first, so a late copy cannot send anything afterwards. The tap's id stays in `localStorage` until that is settled, so a reload asks too.
+- **Which computer:** question and session cards keep `metadata.computer`; cards saved before are read from the start of their `subtitle` (`cardComputer` in `outcome.ts`).
+- **Dismiss** is back for questions read out of plain text (`wait: "reply"`), not for ones T3 asked itself.
+- **Bad news is never under the green tick** (`outcome.ts`): every "n't" with either apostrophe, "no longer" unless what stopped was a fault, and clear words anywhere in the whole reply ("but" and "however" only near the outcome). Such a card is amber (`doubt` in `sessionCardWords`), is not folded, and the summary counts it as "finished with something to check". Expect more amber than misses: one too many costs an amber line.
+- **A session that ended with a question** has `metadata.asks` (the question's `requestId`) on its finished card. While that question is pending the session counts as waiting, in project channels too (`askingCard` in `sessionRuns.ts`), and the summary there shows the question itself, answerable.
+- **Nothing twice:** while the summary stands, the history leaves out what the summary shows (`shown`, the `line` item of `foldRuns`); stopped and doubtful sessions are full cards in the summary. Each keeps an element with `data-msg`, and what counts as read goes by the order the messages came (`lastSeenId`), not the order on screen.
+- **Tasks:** `watchDay` regroups just after midnight and when the app comes back. A due time written as a moment elsewhere (`…Z`) is shown in the phone's day and time. The page runs under the top controls with the chat's `ChatFade`. The Documents and session screens have their own header under the controls and are unchanged.
+- **Words the server writes:** "A session has a question" (`QUESTION_ALERT`), "finished", "Evening summary" (`EVENING_TITLE`; the page tells an evening card by `EOD` or `Evening summary`), "Check the session". Two places matched on the old words and were changed with them: the "unsure" test on an error's text in `service.ts`, and the evening label in `DuetCardView.tsx`. Saved data with the old welcome or the old channel descriptions, word for word, gets the new ones on load (`WORDS_BEFORE` in `db.ts`). **An older version shows a new evening card with the "Morning brief" label**, because it looks for a title that starts with `EOD`.
+
+**Needs the real iPhone:** one tap and Undo with a thumb; a real connection drop during a tap; the fade over Tasks with the iOS blur; the keyboard over the reply box; the summary's place under the New line after a real absence; opening a long reply; a question alert on the lock screen (the alert code is unchanged); everything under "Must not regress".
+
+**Third round: the "Approval needed" card says what is asked** (`server/src/duet/commandSentence.ts`, `web/src/approvalCard.ts`, test `approval-card`; simulated only):
+
+- **What T3 gives for an approval** (read from the installed T3's code, not from a live session): one text, which is the whole command and then, on a last line of its own, the reason its provider asked (Claude Code's `decisionReason`; absent when there is none or it equals the command). There is no description by the session: T3 drops the Bash tool's description when a command exists. T3 cuts the text at the size the reader asks for and marks it `textTruncated`. Zeus asked for 600 characters and kept 300 on one line, so the reason, which comes last, was lost on every long command.
+- The card now leads with one sentence, then what fixed rules found in the command ("It includes steps that delete files or data…", scripts whose contents aren't shown, a command built while it runs), then "Why it asks:" with T3's reason if it gave one, then the command folded under "Show command" (a `details`; whole, line breaks kept, scrolls inside the card), the cancel warning and the two links as before. A command T3 would not give whole says so.
+- The sentence starts as "This session wants to run a command." A hidden session (`[zeus-internal] Command reader`, mode `approval-required`, a Haiku-class model on the account the chat uses, turned on in `index.ts` by `startCommandWriter`) is asked once per request for a better one. Its reply is used only if it is one sentence beginning "This session wants to" with no word about safety, approving or allowing, no code and no hidden value (`acceptSentence`), and only if the session used no tool. It is saved in the card's `metadata.says`. The card, the push and the toast never wait for it; a failure, a slow reply or a request answered meanwhile leaves the card as it was.
+- The command is untrusted: it is shown as text and given to the model between two random marks, with credentials hidden first (`redactSecrets`). What it deletes, sends or hides is found by rules in code (`commandNotes`), never by the model. A last line that vouches for itself ("safe", "approved") is not taken for T3's reason.
+- The chat line and the push no longer carry the command. The push says what it said. The toast inside the open app adds the sentence in `says`; its `body`, which can become a system notification, does not. The one-line row (Tasks, the return summary) uses the same sentence through `questionLine`.
+- A card's `title` and `body` are what 21.1 wrote, so new cards read the same there. Cards saved by 21.1 open with the general sentence and their 300 characters under "Show command", with a line saying an older Zeus cut them.
+- Not proven: the hidden session against the real T3 (that `approval-required` lets it answer, how long it takes, what it costs per approval); reading a cut approval item to its end on the real T3 (`readFullItemText` with `view: "messages"`); the reason format of providers other than Claude Code; a screen reader; the iPhone.
+
+**Third round, after the recheck of 19c06d1: three outcomes for a finished session** (`server/src/duet/sortReply.ts`, tests `sort-reply`, `question-cards`; simulated only):
+
+- A finished session's reply is sorted **clean**, **unclear** or **problem** (`sortReply`). Clean: every sentence says something the rules know as done, and nothing gives pause. Only these get the green tick and fold into "N sessions finished". Problem: a clear shape of failure (a count of failures, an exit code, "could not", "below the target", "mocked for now"…); amber. Unclear is everything else: a plain card of its own with the session's words, no tick and no amber. A reply with a question mark or a request to the reader is never clean, whatever `waits.ts` makes of it.
+- The server sorts the whole reply when it writes the card (`metadata.sort`). A card saved before is sorted from the part it kept; a long or cut one is never called clean.
+- **How good it is, measured** (`npx tsx scripts/outcome-score.mjs scripts/fixtures/endings-<set>.json --misses`; `scripts/outcome-why.mjs "<reply>"` says why). On 19c06d1, of 32 invented endings with a problem 24 were green, and of the check's 16, 15. Now: 0 of both. But on wording written after the rules and scored once, problems still came out green: 6 of 30 (second set), then, after requiring every sentence to say "done", 8 of 30 (third set). After changes made because of those two sets: 0 and 2 of 30, which is no longer a blind score. **Word rules cannot keep an unseen problem from being green** ("The query is correct and takes 40 seconds."). And they are strict enough that long, ordinary replies rarely fold: of the bench's invented multi-paragraph replies, none does. The next step that could do both is to let a model read the reply and only ever take the tick away, never grant it; not built.
+- Question cards: "…rounded prices. Pick one:" over a list is a question with the list as buttons; Markdown in a choice is drawn and the session gets the bare words (`bareOption`); a question over 160 characters shows four lines and "Show all of the question"; at 320 px the four links fit one line (measured in the bench with `BENCH_WIDTH=320`).
+- A finished reply the rules call clean is read once more by a small model before it may be green (`server/src/duet/outcomeCheck.ts`, `scripts/outcome-check.test.mjs`). It goes one way: the model is never asked about a reply the rules sorted as unclear or a problem, and `afterCheck` can only keep clean or take it away. The card is written as unclear with `metadata.check: "pending"`; a plain CLEAN makes it clean (`check: "done"`), PROBLEM n makes it amber with sentence n of the reply as its caveat, and anything else, no answer in 60 seconds, a tool used, a refusal or a usage limit leaves it unclear (`check: "failed"`). It is asked once, when the card is written; a card still pending after a restart stays unclear and is not asked about again. The hidden session is `[zeus-internal] Outcome reader`, its own session beside the command reader's (`settings.outcomeReaderThreadId`), same account, smallest model, tightest mode, fresh context per reply, secrets redacted, replies over 8,000 characters not sent. `index.ts` turns it on; a `DuetService` built without `startOutcomeReader()` (tests of other things) uses the rules alone. The "Session finished" toast is green only for a reply already known clean, so on the real server it is plain. Cards saved before this have no `check` and are sorted by the rules from what they kept, as before. Not proven against the real T3: time and cost per reply, and how often the real model says CLEAN to a problem. The bench's fake T3 answers the reader with CLEAN unless told otherwise (`{"verdict":...}`).
+- The recheck's small ones are done (`scripts/small-ones.test.mjs`): a tap on Cancel that could not be confirmed leaves "Cancel taken" where the button was; the Connect, Sync and Disconnect buttons wrap inside their card; the Sessions sheet says Sessions, Document, What Zeus knows, Working now, Waiting for you (21.2's name, taken in the merge); the scroll-down arrow steps aside while it would lie over an answer to a question (`web/src/keepClear.ts`) and comes back once it is clear. Still old: the settings heading says "Chief of Staff brain".
+- **The merge with main** is done as 21.3 (see "Prepared: 21.3"): the tab is "Alerts & briefs" and main's icon-badge test follows it.
+## Rounds 1 to 3 and 21.1 together (merge of `5a6cb5e` into `zeus/round3-fixes`; simulated only; not released)
+
+`VOICE_VERSION` is 21.2, raised for the release after the merge. Where both sides had changed one thing:
+
+- **Alert retries** (`push.ts`): 21.1's (5 s doubling to 5 minutes until the alert is too old, 404 and 410 remove the device, written only on a change, history at sending). Added: an alert the phone confirmed is dropped, also when the provider's answer to that try was lost, and a longer `Retry-After` is waited for. The field is `retryAt`; a saved queue with the older `next` is read.
+- **Sessions** (`watchSessions`): answered question cards close there, for this PC and for every linked computer, and keep what was asked.
+- **Send, start, stop** happen once and on the right computer. "Did it arrive?" (`sendOnce`) reads the session where it is, so a lost answer from another computer no longer gives an error when the message is there. A start whose answer got lost still says "may have arrived"; tried again it carries the same id, and T3 starts it once. The fake T3 only shows that the id is the same.
+- **Calls**: the one timer that sends (`submitIn`) goes through `endTurn`, so "hold on" and "hang up" are never sent as a message. So do the two ways a turn ends early: a tap on the circle, and coming back to the app. After "hold on" and a return to the app, the mic is opened again, because iOS had taken it.
+- **Unread**: there is one count, 21.1's (`unseen` in `db.ts`). `addUnread` of the rounds is gone; `emitSnapshot` takes no argument.
+- **Chat rows** (`drawRow` in `FeedView.tsx`): no Listen during a call, also on rows kept drawn. Suggestions stay under Zeus's last own message. Messages that wait for the connection show at the end, not in an old stretch.
+- **Older messages**: an old card that still waits shows at its own time, also in an old stretch, and the search can open the chat at it (`near` in `history.ts` takes it from the live list).
+- **A session on a slow line**: asked again only after 20 s without an answer; `moreBefore` says that earlier messages are missing.
+- **Wrap-up card**: `presentBrief(msg, true)`, with `sameAs`, so it counts once.
+- **Launch form**: the kept words come back with the project they were for (`new-session:project`), and so with its computer. The project on screen is saved as soon as words are typed and again at launch, also when nobody touched the menu, and cleared once the session has started. "New session in …" under a project (`explicitProjectId`) wins over the kept project, and the kept words then belong to that one; the main button and a channel's project (`defaultProjectId`) do not. Without kept words the form opens on the usual project. The account and model are not kept, so choosing another one and then reloading gives a retry a new id.
+
+**Tests:** every test of both sides is there. Added for the combinations: four in `computers`, two in `icon-badge`, one each in `call-words`, `older-stretch` and `history`, six in `chat-use`. Two more in `call-words` for the turns that end early. The two launches in `chat-use` and these two fail on 0638091; "New session in a project wins…" fails on 17ac3bc. Changed:
+- `call-words`, "a warning about the mic…": the warning now also says where the words went (rounds).
+- `session-updates`, "closed app, signed encrypted request…": both sides had changed how it skips the wait; it now sets `retryAt` to 0.
+- `history`, "older messages arrive above…": 21.1's expectations for a jump, because a jump now opens a stretch.
+- `by-hand`, "a session: the second tap on Send…": the taps are timed in the page. On a busy PC the last one could come after the guarded second and count as Stop (seen once).
+- `turn-outcome`, "a reply in a channel marks it as unread…": it reads the count that is shown now (`unseenByChat`), because the stored one is not used any more.
+- `scripts/bench/webkitPaths.mjs`, "a document: open, change, save": asks for the document itself, because the snapshot lists documents without their text (rounds).
+- `scripts/lib/callPage.mjs` holds the rounds' pretend phone, and 21.1's `onACall` is in `scripts/lib/onACall.mjs`. Added since: `run(code, { reload: true })` keeps what the phone had saved, `onACall` takes settings, and `window.away` puts its app in the background.
+- **The time of day**: from 08:30 to 11:30 the made-up Zeus of some tests sent its own morning brief, so one test each in `waiting`, `instant-alerts` and `together` failed then (`waiting` and `instant-alerts` also on 0638091, where they were tried). `scripts/bench/zeus.mjs` now starts a new folder with the brief off, and so do the tests and benches that fill the folder themselves.
+- `webkitPaths`, "a growing reply keeps its end in view": failed now and then, because the reply to the check before it could come while no page was open, and the chat then opens at New line, by design. It now goes to the end first.
+
+**Checked:** type check, build, the full suite (664 of 664, two files at a time, connections off this PC blocked and logged; none was tried) and `node scripts/bench/webkit.mjs` (all passed; WebKit on Windows, not iOS). In one earlier full run "in another chat nothing else takes the mic…" in `call-hold` hung until its time limit. The cause was not found; 14 runs of that file alone and the later full runs passed it. `app-failures`, "nothing typed is lost…", fails now and then (about 1 in 12 alone, once in the full run before the last): it asks the page something while it still loads ("Execution context was destroyed"). Not changed; `onACall` shows how to wait for the page. Two WebKit benches at once on the same ports stop each other's Zeus: give each its own `ZEUS_BENCH_PORT`.
+
+**Only the real things can show:** the iPhone (calls, alerts, the icon), a real T3, a real second computer, and a real push provider.
+
+## Fixes after the check of round 2 (on `zeus/round3-fixes`, from cc651c2; simulated only; not released)
+
+An independent check of 038ebcf found these. The version number is unchanged.
+
+**Questions** (`waits.ts`, rules rewritten)
+- A question gets a card unless a rule says plainly that it is not for the user: quoted, settled by the next words, an extra on offer, an explainer, a report's own (20.1), or part of a letter, survey or list written for others (`passedOn`). Labels (question, decision, need) and work that is blocked or waiting always pass.
+- Requests without a question mark count too: `NEEDS`, `STILL`, `CANNOT`, `ON_YOU`, `YOURS`, `INSTRUCTION`, `ASKING_LABEL`. Once one question counts, all are shown (8 at most). "Your call." brings the sentence before it. A request for a password or code links to T3 also without a question mark.
+- Missed / false cards:
+
+| Replies | ef7bffb | cc651c2 | now |
+|---|---|---|---|
+| Checker's (68 real, 26 not) | 43 / 3 | 37 / 1 | 0 / 0 |
+| Builder's (40, 20) | 22 / 10 | 0 / 2 | 0 / 1 |
+| Own, written before the change (35, 32) | 21 / 4 | 18 / 2 | 0 / 0 |
+| Checker's 33 targeted | 13 | 29 | 0 |
+
+- **These zeros are not what new wording gives:** the rules were changed with the sets in view. Five more sets, each scored before anything was changed for it, missed 7 of 30, 5 of 25, 3 of 20, 7 of 25 and 7 of 20 (29 of 120; ef7bffb 88, cc651c2 83), with 6 false cards in 80. Expect roughly one in four unusual wordings to be missed still, mostly requests without a question mark. All sets are in `scripts/fixtures/replies-*.mjs`.
+
+**Dates** (`dueDate.ts`, `dayWithoutYear`): a date without a year has passed only when it is at most 3 calendar months back (three months before May 31 is the last day of February). Otherwise it is the next one ahead. On Jan 3, "Dec 28" and "Oct 10" are last year's and "Aug 1" is this coming August. "Feb 29" is the next real one, even if that is years away. Decided by the coordinator. "last August" and "next March" stay as written. Saved dates stay as they are, also when only repeated. "Today" goes by the computer's time zone, not the phone's.
+
+**Sending without a connection** (`outbox.ts`): Send stays on. Messages of one chat go one after another, other chats have their own line. When one fails, those behind it are not sent; all come back in the box in order. All of them outlive a reload (`sending` in `drafts.ts`, see the next section). A T3 session's own message box still sends one at a time.
+
+**Smaller:** a stop of the user's own is remembered over a restart (`watch.stopped`); a launch keeps its repeat id when the form is closed or the app reloaded; tests cannot open a line to the voice service.
+
+**Checked:** type check, build and the full suite (527 of 527, two files at a time) with connections off this PC blocked and logged; none was tried. The new tests fail on cc651c2.
+
+**Left:** a list for others that is not named as a survey, quiz, FAQ or the like still gets a card (riddles, a checklist), as do a research report's open questions. After a reload the launch form has its words, but project and model are back at their defaults; launched with others, it counts as a new launch.
+
+## Fixes after the check of bb1d585 (on `zeus/round3-fixes`; simulated only; not released)
+
+Tests: `scripts/sent-once.test.mjs`. Each of its three tests fails on bb1d585.
+
+- **A chat message that arrived although it was called "not sent"** leaves the box, with its quotes, files and the error, as soon as the chat shows it, also without a reload (`unsure` in `drafts.ts`, saved as `back`). Sent again before that, unchanged, it keeps its id (`triedBefore` in `cite.ts`), so Zeus takes it once. If something was added to it, Zeus is asked first what arrived. Words from a call do the same. Words changed in the middle are the user's own and stay.
+- **A message to a T3 session keeps its id over a reload.** Not kept over a reload: the choice of a fresh session.
+- **Going back to 21.0 keeps every word.** `sending` is one text again, which 21.0 reads; the list is in `line` and counts only while both say the same. Forward again nothing doubles. Tested with 21.0's real `drafts.ts` (`scripts/fixtures/drafts-21.0.ts`), and once by hand with the whole 21.0 page. **21.0 cannot show photos and files that wait in a box; they are not lost** and are there again in the newer version. In 21.0 a message goes without them.
+- **What is said goes one after another, also from one call to the next** (`afterTheLast` in `VoiceModeOverlay.tsx`). If the last words of an ended call hang on a dead line, the first ones of the next call wait for them. A reload during a call still drops words that were on their way.
+
+**Checked:** type check, build and the full suite (539 of 539, two files at a time) with connections off this PC blocked and logged; none was tried. Not seen on an iPhone.
+
+## Round 3 of five (on `zeus/five-rounds`; simulated only; not released)
+
+Three testers, on messages, calls and the rest of the app.
+
+**Sent and allowed once** (`service.ts`)
+- What goes to a session has an id from the phone (`id`, `again` in `POST /t3/threads/:id/send`; `sendOnce`). After a lost answer Zeus looks in the thread before it says "not sent" or sends again. T3 takes no id with files, so there the words decide; a file without words can still go twice.
+- Approval cards keep their id over a restart, and T3 gets `zeus-<card>` as the request id. `metadata.tried` is on disk before the action runs. Allowed again, Zeus looks first. An automatic action cut off by a crash comes back as a card that says so.
+- A schedule without a task or a readable time makes no card, and the chat says why; it used to run hourly with an empty task. Cards and rows say when it runs (`schedules.ts`, `sayWhen`). A yes to a kind of action Zeus cannot do by itself goes to the model.
+- A brief asked for just before a restart is made after it (`briefAskedAt`). An end-of-day wrap-up gets its card after a restart too.
+- A thumb while T3 is away or Zeus is busy is not kept for later: it says so and can be tapped again.
+
+**Files and typed words** (`web/src/files.ts`, `drafts.ts`)
+- One place holds the files of every message box, also over a reload. A failed upload is tried again at Send; if it fails again nothing is sent. When T3 is away a chat message waits together with its files.
+- One slow message no longer blocks Send in other chats. An answer typed on a question that was answered elsewhere stays on the card, or goes to the session's box.
+- Saving a document over a text not begun from always keeps that text as a version (`began`). Task fields are also compared on the server (`was`). An edit whose task was deleted meanwhile can be added again.
+
+**Calls** (`VoiceModeOverlay.tsx`)
+- A send belongs to its call: one that fails later no longer mutes the next call. Cancel works at once. Mute and the sound tests put unsent words in the message box.
+- When the voice cannot be made the call says so until the user speaks. One sentence has 12 s per try. The small bar on other screens shows errors.
+- The sound of a voice holds the message for 0.9 s so the words can follow. The longer pause after talking over Zeus also holds after a breath.
+- A tap on the circle within 0.5 s of the last does not close the mic. Typing as an update begins is sent, and the update waits.
+- During a call other chats have no Listen and no dictation button. The waiting photo goes along from every screen.
+- Speech does not pause inside "20.1", "9 a.m.", "app.tsx" or "1." (`sentences.ts`). Code after "Run this:" is mentioned.
+
+**App:** long words in memories wrap; "Launch" says why it is grey; the session list shows 8 and "Show all"; Plugins no longer says "Connected" for things that are only possible.
+
+**Checked:** type check, build and the full suite (517 of 517) on this code. The new tests fail on the code before it (`once`, `call-hold`, `typed-kept`, and additions to `late-replies` and `by-hand`).
+
+**Left**
+- HTML documents cannot run scripts: the page's `script-src 'self'` counts inside the frame. Allowing it loosens a security header, so it is for the user.
+- Settings: "Auto-approve read-only inspection" does nothing since the safety fix. Remove it? Also for the user: undo or a question for deleting schedules, documents, rules and memories, and before "Rotate Access Token".
+- Without a test: the longer pause after talking over, the Plugins words, the quotes on a message that waits for the connection.
+
+## Round 2 of five (on `zeus/five-rounds`, after 20.1; simulated only; not released)
+
+**Saved data** (`store/db.ts`)
+- A save is on the disk (fsync) before it replaces the old file. `state.json.bak` is the last good copy, made from a file that could be read. A damaged or missing `state.json` is set aside, the copy is used, and Zeus says so in the chat.
+
+**Alerts, approvals, questions**
+- An alert is tried again by itself, not only when the next one comes (since the merge with 21.1 with its waits). "Always allow" saves its rule only after the action worked.
+- Questions without a label or a question mark ("Say yes and I'll begin", "It ships once you approve") get a card; those in a letter, a survey or a list written for others do not (`STEP`, `STATED`, `LOOKS`, `SETTLED`, `elsewhere` in `waits.ts`). When unclear, still show the card.
+- A closed question keeps what was asked. The answer is still never stored. The right panel counts questions with the approvals ("Waiting for you").
+- A session the user stops from Zeus is reported calmly, without an alert (`stoppedHere`). A project's own channel says when its session asks something.
+- Reminder cards nobody needs to answer close by themselves, hourly (`Reminders.settledCards`): raised again under the same key, task done, entry gone, long past. Approvals and questions are never closed like that.
+- "Start this" shows words in the chat; T3 gets the details with their warning (`told` on the message).
+
+**Loading**
+- Documents travel only when opened: the state has their titles, `GET /api/artifacts/:id` the text (`documentText.ts`). **An old app page that is still open after the update shows documents without text until it is fully closed and opened again.**
+- A state that did not change is not sent. Each state carries `made: {run, n}`, and the app ignores one older than what it shows.
+- The first message after a restart reads only the end of the chief's thread (`readTail`). Reading long sessions from the end exists on `zeus/all-computers` (`readEnd`, 8c7cbc1) and was not built again here.
+
+**Messages**
+- Sent without a connection: it stays in the chat as "Waiting for the connection" for about a minute, goes out as soon as the phone is online, and else comes back in the box. Calls still give up after about 9 s.
+- Words that Zeus had taken just before the page closed do not come back in the box (`dropArrived`, by `clientId`). Sessions do not have this.
+- The New Session and Make forms and a task being edited outlive a reload. A task field changed meanwhile by Zeus is shown before it is written over.
+- A brief that ends after a restart gets its card and its copy in #morning-brief (`presentBrief`).
+
+**Checked:** type check, build and the full suite (485 of 485) on this code. Every fix has a test that fails on the code before it, except the notice over an open session and the text on a slow start.
+
+**Left**
+- Words just before a code block can end up in the document when the document before them was closed without a blank line ("Run this" and a fence). The text alone does not say which is meant.
+- A hard kill within 0.4 s of a small change; a cancelled call turn leaves its words without a note; older session messages take the new model's name; Copy and Cite drop list numbers; a half-typed answer on a question card is not kept over a reload (it could be a secret).
+- For the user to decide: a sign that Zeus is away while the app is open.
+
+## New in 21.1 (prepared, not released; simulated only, never seen on an iPhone)
 
 21.1 is 21.0 with the number on the app's icon and the alert for a reply (next section, checked twice by an independent session), and these follow-ups from the second check. `VOICE_VERSION` is 21.1.
 
@@ -62,7 +288,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - **A lock that fails does not leave the number stuck.** The worker and the page give `navigator.locks` 4 s (`LOCK_WAIT_MS` in `push-worker.js` and `badge.ts`). If the request is refused or not granted by then, it is called off and the step is done once without the lock. A lock granted late does nothing more.
 - **`state.json` is written for alerts only when the queue changed** (`queueMark` in `push.ts`): which alerts wait, for whom, whether they wait for a reader, and how many tries they had. A check that changes nothing writes nothing. Before a send, what waits is on disk.
 - **A device's history holds what was sent, or given up for a reason.** A line is written when the provider took the alert, or when it was dropped as expired, turned off, answered or refused. An alert that was read before it went out leaves no line, so reply alerts read on the computer no longer push real alerts out of the 20 lines. "Send test" reports its own line (`status(endpoint, id)`), also when another alert went out to the device meanwhile.
-- **With the internet or the provider out, an alert is tried until it is too old** (its own expiry, one hour for most), not five times. Waits double from 5 s up to 5 minutes (`retryMs`, `retryMaxMs`) and the time of the next try is kept in the queue, also across a restart. No code, 429 and 5xx are waited out. 404 and 410 remove the device at once, with everything waiting for it. Any other refusal is final and gets a history line. An alert leaves the queue the moment the provider takes it, so it is not sent twice. Not prevented: if a try timed out here but did reach the provider, the next try is a second copy; it has the same `tag`, so the phone shows one.
+- **With the internet or the provider out, an alert is tried until it is too old** (its own expiry, one hour for most), not five times. Waits double from 5 s up to 5 minutes (`retryMs`, `retryMaxMs`) and the time of the next try is kept in the queue, also across a restart. No code, 429 and 5xx are waited out. 404 and 410 remove the device at once, with everything waiting for it. Any other refusal is final and gets a history line. An alert leaves the queue the moment the provider takes it, so it is not sent twice. Not prevented: if a try timed out here but did reach the provider, the next try is a second copy, unless the phone has confirmed the first by then; it has the same `tag`, so the phone shows one.
 - **A very short session that begins while a check is under way is announced** (an older bug, also in 21.0; it made `instant-alerts.test.mjs` fail now and then). Zeus took the time of a check after it had the list of sessions, so a session made in between was older than "the last check" and never told. The time is now taken before the list is asked for (`listingAt` in `service.ts`). Only this computer's sessions use it; linked computers go by their own clocks as before. The checker's loop: 0 never told in 44 rounds, and 0 in 44 with a wait for Zeus's first check. The test waits for that first check, because a session from before Zeus ever looked is old on purpose. Nothing old is announced after a restart (same test, two restarts, one with a slow T3).
 - **Tests never reach a real push provider.** With `ZEUS_PUSH_FAKE=1`, or inside `node --test` (`NODE_TEST_CONTEXT`), `push.ts` uses a sender that sends nothing. `realZeus.mjs` and `bench/zeus.mjs` set it for the servers they start. Before, a server started on saved data with a waiting alert could try `web.push.apple.com`. **Never set `ZEUS_PUSH_FAKE` for the live Zeus.**
 - **Left as it is (the checker's point E):** a reply that arrives in the first seconds after a restart. Nothing was changed for it.
@@ -144,7 +370,7 @@ One build of three finished branches, for one release after 20.1. Each merge is 
 
 **Not proven:** the iPhone; a real link, with Zeus's own sign-in and with two T3 versions (the rules above were read in T3's code and copied into the fake T3); the real T3 update.
 
-## Not released: natural calls (branch `zeus/natural-calls`, with 21.1 merged in; simulated only, no real voice or iPhone)
+## Natural calls (in prepared 21.4; branch `zeus/natural-calls`; simulated only, no real voice or iPhone)
 
 **The rule, set by the user after the independent check: never cut people off more than 21.1 does. Speed only where the sentence is clearly finished. Faster settings are the user's choice, later.**
 

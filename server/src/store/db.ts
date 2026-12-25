@@ -21,7 +21,7 @@ import type {
   StandingRule,
   T3ConnectionConfig,
 } from "../types.js";
-import { computerTimeZone, dayInZone } from "../duet/dates.js";
+import { computerTimeZone, datesIn, dayInZone } from "../duet/dates.js";
 import { settleDueDate } from "../duet/dueDate.js";
 
 export interface PersistedDuetState {
@@ -36,6 +36,8 @@ export interface PersistedDuetState {
     /** When a computer went out of T3's list of links. */
     unlinked?: Record<string, string>;
     threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
+    /** Runs the user stopped from here, by session, until the stop is reported. */
+    stopped?: Record<string, string | null>;
   };
   push?: import("../duet/push.js").PushState;
   /** Which replies have reached the chat, by thread. */
@@ -86,6 +88,11 @@ function loadMessages(channels: Record<string, DuetMessage[]>, replies: Persiste
           activities: msg.activities?.map((a) => a.status === "running" ? { ...a, status: "error" as const } : a) });
       }
       if (msg.reactions) msg.reactions = loadReactions(msg.reactions, msg.updatedAt ?? msg.createdAt);
+      for (const card of msg.cards ?? []) {
+        // An answer that was still waiting out its undo time is not sent after a restart, and one on its way is not sent again.
+        if (card.answer?.state === "waiting") Object.assign(card.answer, { state: "failed", note: "Zeus restarted before this was sent, so nothing went out. Answer again." });
+        else if (card.answer?.state === "sending") Object.assign(card.answer, { state: "unsure", note: "Zeus restarted while sending this. Check the session before answering again." });
+      }
       const answer = msg.reactionAnswer;
       if (answer?.state === "waiting") {
         Object.assign(answer, { state: "failed", note: "Zeus restarted first, so no answer was sent." });
@@ -99,6 +106,30 @@ function loadMessages(channels: Record<string, DuetMessage[]>, replies: Persiste
 
 export function uid(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
+}
+
+/** The words a new Zeus starts with. */
+const WORDS = {
+  everything: "Everything in one place: your sessions, the summaries, and what needs you.",
+  brief: "The morning brief each day: what is running, what is stuck, and what needs your decision.",
+  triage: "Start, follow and steer several sessions at once.",
+  prs: "Pull requests: failing checks, review comments and the fixes that follow.",
+  welcome: "Welcome to **Zeus**. I'm connected to T3 Code on your computer and keep an eye on your sessions.\n\nAsk me to start a session, tell you what is running or stuck, keep a task for you, or write the **Morning brief**. What a session asks, and what it finishes, shows up here.",
+};
+/** The same texts as older versions wrote them. Saved data that still has one word for word gets today's; anything the user changed is left alone. */
+const WORDS_BEFORE: Record<string, string> = {
+  "Your continuous chief-of-staff feed across all T3 Code projects, sessions, briefs, and approvals.": WORDS.everything,
+  "Daily executive briefings synthesizing active T3 Code threads, PR checks, and priorities.": WORDS.brief,
+  "Coordinate parallel coding sessions, worktrees, and cross-provider handoffs in T3 Code.": WORDS.triage,
+  "Track open pull requests, CI checks, review comments, and follow-up fixes.": WORDS.prs,
+  "Welcome to **Zeus for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on Master Chief of Staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), track open loops and PR checks, run a **Morning Brief**, or draft a living brief in **Make**.": WORDS.welcome,
+};
+/** Swaps the starting texts of older versions for today's, in place. */
+function renewWords(state: PersistedDuetState): PersistedDuetState {
+  for (const c of state.channels) if (c.description && WORDS_BEFORE[c.description]) c.description = WORDS_BEFORE[c.description];
+  const first = state.messagesByChannel.everything?.[0];
+  if (first && WORDS_BEFORE[first.content]) first.content = WORDS_BEFORE[first.content];
+  return state;
 }
 
 function createDefaultState(): PersistedDuetState {
@@ -147,7 +178,7 @@ function createDefaultState(): PersistedDuetState {
         id: "everything",
         name: "Everything",
         icon: "sparkles",
-        description: "Your continuous chief-of-staff feed across all T3 Code projects, sessions, briefs, and approvals.",
+        description: WORDS.everything,
         groupId: null,
         isSystem: true,
         unreadCount: 0,
@@ -158,7 +189,7 @@ function createDefaultState(): PersistedDuetState {
         id: "ch_morning_brief",
         name: "morning-brief",
         icon: "sun",
-        description: "Daily executive briefings synthesizing active T3 Code threads, PR checks, and priorities.",
+        description: WORDS.brief,
         groupId: "grp_workflows",
         systemInstructions:
           "Focus on concise daily briefings, priorities, stalled threads, and decisions waiting on the user.",
@@ -170,7 +201,7 @@ function createDefaultState(): PersistedDuetState {
         id: "ch_session_triage",
         name: "session-triage",
         icon: "git-branch",
-        description: "Coordinate parallel coding sessions, worktrees, and cross-provider handoffs in T3 Code.",
+        description: WORDS.triage,
         groupId: "grp_workflows",
         systemInstructions:
           "Help launch, monitor, steer, and synthesize outputs across parallel T3 Code coding sessions.",
@@ -182,7 +213,7 @@ function createDefaultState(): PersistedDuetState {
         id: "ch_pr_watch",
         name: "pr-watch",
         icon: "git-pull-request",
-        description: "Track open pull requests, CI checks, review comments, and follow-up fixes.",
+        description: WORDS.prs,
         groupId: "grp_workflows",
         systemInstructions:
           "Monitor pull requests linked to T3 Code threads, highlight failing checks, and propose targeted fix sessions.",
@@ -199,7 +230,7 @@ function createDefaultState(): PersistedDuetState {
           role: "assistant",
           source: "proactive",
           content:
-            "Welcome to **Zeus for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on Master Chief of Staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), track open loops and PR checks, run a **Morning Brief**, or draft a living brief in **Make**.",
+            WORDS.welcome,
           createdAt: now,
         },
       ],
@@ -218,7 +249,7 @@ function createDefaultState(): PersistedDuetState {
         updatedAt: now,
         content: `# Zeus for T3 — Orchestration Playbook
 
-Welcome to your **Make** workspace. Living artifacts created during conversations (Morning Briefs, EOD Wrap-Ups, architecture docs, session digests, interactive HTML dashboards) live here and can be pinned to your sidebar.
+Welcome to your **Make** workspace. Living artifacts created during conversations (Morning briefs, evening summaries, architecture docs, session digests, interactive HTML dashboards) live here and can be pinned to your sidebar.
 
 ## What Zeus Can Orchestrate in T3 Code
 
@@ -227,7 +258,7 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
 - **Executive Session & PR Radar:** Zeus watches all T3 Code threads and PR checks in the background, posting outcome briefings in **Everything** when runs finish, fail, pause for input, or change CI status.
 - **Open Loops & Commitments:** Track follow-ups across chat, voice, and delegated coding sessions so no ball is ever dropped.
 - **Approval Cards & Standing Rules:** High-impact actions surface interactive cards (*Allow once*, *Always allow*, *Deny*) governed by **Settings → Rules**.
-- **Morning Brief, EOD Wrap-Up & Scheduled Routines:** Trigger briefs anytime or schedule recurring T3 Code tasks from the **Tasks** tab.
+- **Morning brief, evening summary & routines:** Trigger briefs anytime or schedule recurring T3 Code tasks from the **Tasks** tab.
 `,
       },
     ],
@@ -274,10 +305,35 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
   };
 }
 
+/** Saved state with the parts it lacks filled in. */
+function complete(parsed: Partial<PersistedDuetState>): PersistedDuetState {
+  const defaults = createDefaultState();
+  return renewWords({
+    ...defaults,
+    ...parsed,
+    settings: {
+      ...defaults.settings,
+      ...(parsed.settings ?? {}),
+      voiceId: resolveVoiceId(parsed.settings?.voiceId) ?? DEFAULT_VOICE_ID,
+    },
+    groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
+    channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
+    messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel, parsed.replies),
+    artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
+    rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
+    memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
+    loops: Array.isArray(parsed.loops) ? parsed.loops : defaults.loops,
+  });
+}
+
 export class DuetStore {
   readonly dataDir: string;
   readonly history: MessageHistory;
   private readonly statePath: string;
+  /** The save before the newest one, for when state.json comes back damaged. */
+  private readonly backupPath: string;
+  /** Size of the state.json this store wrote or read. A file that differs is not ours and never becomes the backup. */
+  private goodSize = -1;
   private state: PersistedDuetState;
   private saveTimer: NodeJS.Timeout | null = null;
   private unsavedSince: number | null = null;
@@ -285,6 +341,7 @@ export class DuetStore {
   constructor(dataDir?: string) {
     this.dataDir = dataDir || path.resolve(process.cwd(), ".duet-data");
     this.statePath = path.join(this.dataDir, "state.json");
+    this.backupPath = this.statePath + ".bak";
     fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     this.history = new MessageHistory(this.dataDir);
     this.keepCopyBeforeHistory();
@@ -298,10 +355,10 @@ export class DuetStore {
   }
 
   /** Waits out a short lock, as from a file sync or a virus scan. */
-  private readState(): string {
+  private readWhole(file: string): string {
     for (let tries = 5; ; tries--) {
       try {
-        return fs.readFileSync(this.statePath, "utf8");
+        return fs.readFileSync(file, "utf8");
       } catch (err) {
         if (!tries) throw err;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
@@ -309,50 +366,94 @@ export class DuetStore {
     }
   }
 
-  private load(): PersistedDuetState {
-    let raw: string | null = null;
+  /** What a saved file holds, or null when there is none or it is damaged. A damaged one is kept under another name. */
+  private open(file: string): Partial<PersistedDuetState> | null {
+    if (!fs.existsSync(file)) return null;
+    // Throws when the file is only out of reach: saving over it would lose every chat and setting in it.
+    const raw = this.readWhole(file);
     try {
-      if (fs.existsSync(this.statePath)) {
-        raw = this.readState();
-        const parsed = JSON.parse(raw) as Partial<PersistedDuetState>;
-        const defaults = createDefaultState();
-        return {
-          ...defaults,
-          ...parsed,
-          settings: {
-            ...defaults.settings,
-            ...(parsed.settings ?? {}),
-            voiceId: resolveVoiceId(parsed.settings?.voiceId) ?? DEFAULT_VOICE_ID,
-          },
-          groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
-          channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
-          messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel, parsed.replies),
-          artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
-          rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
-          memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
-          loops: Array.isArray(parsed.loops) ? parsed.loops : defaults.loops,
-        };
-      }
+      const parsed = JSON.parse(raw) as Partial<PersistedDuetState> | null;
+      if (parsed?.settings || parsed?.messagesByChannel || parsed?.channels) return parsed;
+      throw new Error("nothing saved in it");
     } catch (err) {
-      // Saving over a file that is only out of reach would lose every chat and setting in it.
-      if (raw === null) throw err;
-      const kept = path.join(this.dataDir, `state.damaged-${Date.now()}.json`);
-      fs.copyFileSync(this.statePath, kept);
-      console.warn(`[ZeusStore] state.json is damaged. Kept it as ${path.basename(kept)} and started fresh:`, err);
+      const kept = `state.damaged-${Date.now()}${file === this.backupPath ? "-backup" : ""}.json`;
+      fs.copyFileSync(file, path.join(this.dataDir, kept));
+      console.warn(`[ZeusStore] ${path.basename(file)} is damaged. Kept it as ${kept}:`, err instanceof Error ? err.message : err);
+      return null;
     }
-    const fresh = createDefaultState();
-    this.writeNow(fresh);
-    return fresh;
+  }
+
+  private load(): PersistedDuetState {
+    const had = fs.existsSync(this.statePath), newest = this.open(this.statePath);
+    if (newest) {
+      this.goodSize = fs.statSync(this.statePath).size;
+      return complete(newest);
+    }
+    const copyFrom = fs.existsSync(this.backupPath) ? fs.statSync(this.backupPath).mtime : null;
+    const copy = this.open(this.backupPath), state = copy ? complete(copy) : createDefaultState();
+    // A first start has no file, no copy of one and no history.
+    if (had || copyFrom || this.history.channels().length) {
+      const when = copyFrom?.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: computerTimeZone() });
+      const what = had ? "was damaged" : "was missing";
+      const id = uid("msg"), createdAt = nowIso();
+      (state.messagesByChannel.everything ??= []).push({ id, createdAt, channelId: "everything", role: "assistant", source: "proactive", content: copy
+        ? `**My saved data ${what} when I started, so I went back to my last good copy, from ${when}.** Anything newer than that is gone, so please check your latest messages and tasks.`
+        : `**My saved data ${what} when I started, and there was no good copy to go back to.** I had to start empty: chats, tasks, notes and settings are gone from here.${had || copyFrom ? " The damaged file is still in my data folder on the PC." : ""} Older messages may still show when you scroll up.` });
+      const channel = state.channels.find((ch) => ch.id === "everything");
+      if (channel) channel.unreadCount += 1;
+      // The icon's number begins with this one when it begins anew.
+      state.badge ??= { since: new Date(Date.parse(createdAt) - 1).toISOString(), count: 0, rev: Date.now() };
+      console.warn(`[ZeusStore] state.json ${what}. Started ${copy ? `from the copy of ${when}` : "empty"}.`);
+    }
+    this.writeNow(state);
+    return state;
   }
 
   private writeNow(state: PersistedDuetState): void {
-    const tmp = `${this.statePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf8", mode: 0o600 });
+    const tmp = `${this.statePath}.tmp`, text = Buffer.from(JSON.stringify(state, null, 2));
+    const fd = fs.openSync(tmp, "w", 0o600);
+    try {
+      fs.writeFileSync(fd, text);
+      // On the disk before it takes the old file's place. After a power cut the new name could else lead to zeros.
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    this.keepBackup();
     fs.renameSync(tmp, this.statePath);
+    this.goodSize = text.length;
     try {
       fs.chmodSync(this.statePath, 0o600);
     } catch {
       // no-op on Windows
+    }
+  }
+
+  /** The file about to be replaced becomes the backup, if it is still as it was saved. state.json itself stays in place. */
+  private keepBackup(): void {
+    try {
+      if (!this.stillGood()) return;
+      const next = `${this.backupPath}.tmp`;
+      fs.rmSync(next, { force: true });
+      try { fs.linkSync(this.statePath, next); } catch { fs.copyFileSync(this.statePath, next); }
+      fs.renameSync(next, this.backupPath);
+    } catch (err) {
+      // The older backup stays, and saving goes on.
+      console.warn("[ZeusStore] No new backup this time:", err instanceof Error ? err.message : err);
+    }
+  }
+
+  private stillGood(): boolean {
+    let fd: number;
+    try { fd = fs.openSync(this.statePath, "r"); } catch { return false; }
+    try {
+      const { size } = fs.fstatSync(fd), ends = Buffer.alloc(2);
+      if (size !== this.goodSize || size < 2) return false;
+      fs.readSync(fd, ends, 0, 1, 0);
+      fs.readSync(fd, ends, 1, 1, size - 1);
+      return ends.toString() === "{}";
+    } finally {
+      fs.closeSync(fd);
     }
   }
 
@@ -617,6 +718,7 @@ export class DuetStore {
       console.error("[Zeus] Could not write the history, so nothing was moved:", err instanceof Error ? err.message : err);
       return;
     }
+    for (const m of list.slice(0, cut)) m.apart = true;
     this.state.messagesByChannel[channelId] = list.filter(stays);
   }
 
@@ -749,11 +851,11 @@ export class DuetStore {
   }
 
   /** A change to the text, title or summary keeps the version it replaces. `by` says who made it. */
-  updateArtifact(id: string, patch: Partial<MakeArtifact>, by: "zeus" | "user" = "user"): MakeArtifact | null {
+  updateArtifact(id: string, patch: Partial<MakeArtifact>, by: "zeus" | "user" = "user", overOther = false): MakeArtifact | null {
     const art = this.state.artifacts.find((a) => a.id === id);
     if (!art) return null;
     const now = nowIso();
-    recordVersion(art, patch, by, now, uid("ver"));
+    recordVersion(art, patch, by, now, uid("ver"), overOther);
     Object.assign(art, patch, { updatedAt: now });
     this.scheduleSave();
     return art;
@@ -880,7 +982,8 @@ export class DuetStore {
     const loop = this.state.loops.find((l) => l.id === id);
     if (!loop) return null;
     const prevStatus = loop.status;
-    if (patch.dueAt) patch = { ...patch, dueAt: settleDueDate(patch.dueAt, dayInZone(Date.now(), computerTimeZone())) };
+    // A date that is only repeated keeps the year it was saved for.
+    if (patch.dueAt && !(patch.dueAt.trim() === loop.dueAt && datesIn(loop.dueAt).length)) patch = { ...patch, dueAt: settleDueDate(patch.dueAt, dayInZone(Date.now(), computerTimeZone())) };
     Object.assign(loop, patch, { updatedAt: nowIso() });
     if (patch.status === "done" && prevStatus !== "done") {
       loop.completedAt = nowIso();
@@ -916,6 +1019,12 @@ export class DuetStore {
     const near = all.filter((l) => l.status !== "done" && ` ${norm(l.title)} `.includes(words));
     const mine = near.filter((l) => home && l.channelId === home);
     return near.length === 1 ? near[0] : mine.length === 1 ? mine[0] : null;
+  }
+
+  /** Whether part of a title fits more than one open task, so that nobody can say which is meant. */
+  fitsSeveralLoops(query: string): boolean {
+    const norm = (s: string) => s.toLowerCase().replace(/[\s"'“”‘’]+/g, " ").trim(), q = ` ${norm(this.splitChannelTitle(query).title)} `;
+    return this.state.loops.filter((l) => l.status !== "done" && ` ${norm(l.title)} `.includes(q)).length > 1;
   }
 
   deleteLoop(id: string): boolean {

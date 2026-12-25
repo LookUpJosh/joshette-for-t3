@@ -1,4 +1,4 @@
-import type { MakeArtifact, MakeArtifactVersion } from "../types.js";
+import type { DocumentSummary, MakeArtifact, MakeArtifactVersion } from "../types.js";
 
 /** Earlier versions kept for each document. The oldest go first. */
 export const MAX_VERSIONS = 30;
@@ -25,10 +25,11 @@ function keep(art: MakeArtifact, at: string, by: MakeArtifactVersion["by"], id: 
  * Called just before `art` is changed to `next`. Keeps what it looks like now when the change is real.
  * Returns whether anything was kept.
  */
-export function recordVersion(art: MakeArtifact, next: Change, by: "zeus" | "user", at: string, id: string): boolean {
+export function recordVersion(art: MakeArtifact, next: Change, by: "zeus" | "user", at: string, id: string, overOther = false): boolean {
   if (!differs(art, next)) return false;
   const last = art.versions?.[0];
-  if (by === "user" && last?.by === "user" && Date.parse(at) - Date.parse(last.at) < COALESCE_MS) return false;
+  // `overOther`: written over a text the reader had not begun from. That one is not part of their own row of saves.
+  if (!overOther && by === "user" && last?.by === "user" && Date.parse(at) - Date.parse(last.at) < COALESCE_MS) return false;
   keep(art, at, by, id);
   return true;
 }
@@ -51,6 +52,12 @@ export function restoreVersion(art: MakeArtifact, versionId: string, at: string,
 export function withoutVersions(art: MakeArtifact): MakeArtifact {
   const { versions, ...rest } = art;
   return { ...rest, versionCount: versions?.length ?? 0 };
+}
+
+/** What every update carries of a document: enough for a list. */
+export function summaryOf(art: MakeArtifact): DocumentSummary {
+  const { content: _content, ...rest } = withoutVersions(art);
+  return rest;
 }
 
 /** The list the history shows: no full texts, just enough to tell them apart. */

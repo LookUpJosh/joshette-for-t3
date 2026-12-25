@@ -42,7 +42,7 @@ async function pair(t, { here = {}, laptop = {}, page = false } = {}) {
   if (page) {
     await buildPage({ configFile: path.resolve("web/vite.config.ts"), logLevel: "silent", build: { outDir: path.join(dir, "dist", "web"), emptyOutDir: true } });
     const store = new DuetStore(path.join(dir, "here", "data"));
-    store.updateSettings({ onboarded: true });
+    store.updateSettings({ onboarded: true, morningBriefEnabled: false });
     store.flush();
   }
   one = await start("here", page ? { BENCH_SOURCE: "1", BENCH_CWD: dir } : { BENCH_T3_ONLY: "1" });
@@ -91,6 +91,8 @@ test("on a phone: the same sessions on two computers, told, folded, searched and
   await w.laptop.ctl({ question: { threadId: "asks", question: "Which colour?", options: ["Blue", "Green"] } });
   await until(async () => (await cards()).some((c) => c.kind === "t3_question"), 25_000, "the question was not told");
   await wait(10_000);
+  // Each reply is read once more before it may fold, one at a time.
+  await until(async () => (await cards()).every((c) => c.metadata?.check !== "pending"), 60_000, "not every reply was read");
   const told = await cards();
   for (const [id, title] of jobs) {
     assert.deepEqual(told.filter((c) => c.title === `Finished: ${title}`).map((c) => [c.threadId, c.subtitle.startsWith("Kitchen laptop · ")]).sort(), [[id, false], [there(id), true]].sort(), "each once, with its computer");
@@ -104,7 +106,7 @@ test("on a phone: the same sessions on two computers, told, folded, searched and
   assert.match(run, /^6 sessions finished/);
   assert.match(run, /Kitchen laptop/, "the folded card says which are on the laptop");
   const shown = await p.js(`document.body.innerText`);
-  assert.match(shown, /Attention: Water the plants stopped/, "a stopped session keeps its card");
+  assert.match(shown, /Stopped: Water the plants/, "a stopped session keeps its card");
   assert.match(shown, /Which colour\?/, "a question keeps its card");
   const onLaptop = await p.js(`(() => { const row = [...document.querySelectorAll("[data-run] button[data-msg]")].find((b) => b.textContent.includes("Kitchen laptop")); const title = row.querySelector("span").textContent; row.click(); return title; })()`);
   assert.ok(await p.until(`document.body.innerText.includes(${JSON.stringify(`Done on the laptop: ${onLaptop}.`)})`), "a tap opens the laptop's session");

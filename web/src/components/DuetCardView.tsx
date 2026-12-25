@@ -1,21 +1,16 @@
-import { QuestionForm } from "./QuestionForm";
+import { QuestionCard } from "./QuestionCard";
+import { SessionCard } from "./SessionCard";
 import React, { useState } from "react";
 import {
-  AlertTriangle,
   ArrowUpRight,
   Check,
   CalendarClock,
-  CheckCircle2,
   Clock,
-  ExternalLink,
   FileText,
-  HelpCircle,
-  KeyRound,
   Pin,
   ShieldCheck,
   Sparkles,
   Sun,
-  Terminal,
   X,
   XCircle,
 } from "lucide-react";
@@ -33,6 +28,10 @@ interface Props {
   onOpenArtifact: (artifactId: string) => void;
   onPinArtifact?: (artifactId: string) => void;
   onAskAboutSession?: (threadId: string, title: string) => void;
+  /** This question is shown in full elsewhere on the screen; here it is one line that leads there. */
+  onShowQuestion?: () => void;
+  /** For a finished session's card: it ended with a question that is still open. */
+  asking?: boolean;
 }
 
 export const DuetCardView: React.FC<Props> = ({
@@ -42,6 +41,8 @@ export const DuetCardView: React.FC<Props> = ({
   onOpenArtifact,
   onPinArtifact,
   onAskAboutSession,
+  onShowQuestion,
+  asking,
 }) => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -91,7 +92,7 @@ export const DuetCardView: React.FC<Props> = ({
             className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
             style={{ background: "var(--bg-surface)", color: "var(--accent)" }}
           >
-            {card.title.startsWith("EOD") ? "Wrap-Up" : "Morning Brief"}
+            {/^(?:EOD|Evening summary)/.test(card.title) ? "Evening summary" : "Morning brief"}
           </span>
         </div>
       </div>
@@ -184,7 +185,7 @@ export const DuetCardView: React.FC<Props> = ({
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold">{card.title}</div>
             <div className="truncate text-xs" style={{ color: "var(--text-secondary)" }}>
-              {card.subtitle || "Make Artifact"} {card.body ? `· ${card.body}` : ""}
+              {card.subtitle || "Document"} {card.body ? `· ${card.body}` : ""}
             </div>
           </div>
         </div>
@@ -215,174 +216,9 @@ export const DuetCardView: React.FC<Props> = ({
     );
   }
 
-  if (card.kind === "session_event") {
-    const isFailed = card.status === "failed";
-    return (
-      <div
-        className="rounded-[21px] border px-3.5 py-3 shadow-[0_1px_4px_rgba(30,20,38,0.05)] sm:px-4"
-        style={{
-          background: "var(--bg-surface)",
-          borderColor: isFailed ? "var(--err)" : "var(--border-subtle)",
-        }}
-      >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
-            <div
-              className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-              style={{
-                background: isFailed ? "var(--err-soft)" : "var(--ok-soft)",
-                color: isFailed ? "var(--err)" : "var(--ok)",
-              }}
-            >
-              {isFailed ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[15.5px] font-semibold leading-snug break-words">{card.title}</div>
-              {card.subtitle && (
-                <div className="mt-0.5 text-xs font-mono-duet break-words" style={{ color: "var(--text-muted)" }}>
-                  {card.subtitle}
-                </div>
-              )}
-              {card.body && (
-                <div className="mt-1 whitespace-pre-line text-[14.5px] leading-relaxed break-words" style={{ color: "var(--text-secondary)" }}>
-                  {card.body.replace(/\*\*/g, "")}
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-9 sm:pl-0">
-            {card.threadId && (
-              <button
-                onClick={() => onOpenSession(card.threadId!)}
-                className="flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-80"
-                style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
-              >
-                <Terminal className="h-3 w-3" />
-                Inspect
-              </button>
-            )}
-            {card.threadId && onAskAboutSession && (
-              <button
-                onClick={() => onAskAboutSession(card.threadId!, card.title)}
-                className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
-                style={{
-                  background: isFailed ? "var(--err-soft)" : "var(--accent-soft)",
-                  color: isFailed ? "var(--err)" : "var(--accent)",
-                }}
-              >
-                <Sparkles className="h-3 w-3" />
-                {isFailed ? "Diagnose & Fix" : "Ask Zeus"}
-              </button>
-            )}
-            {card.prUrl && (
-              <a
-                href={card.prUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition hover:opacity-80"
-                style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                title={card.prNumber ? `Open PR #${card.prNumber}` : "Open Pull Request"}
-              >
-                {card.prNumber ? `PR #${card.prNumber}` : "PR"}
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-            {card.threadLink && (
-              <a
-                href={card.threadLink}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition hover:opacity-80"
-                style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                title="Open in T3 Code"
-              >
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  if (card.kind === "session_event") return <SessionCard card={card} onOpenSession={onOpenSession} onAskAboutSession={onAskAboutSession} asking={asking} />;
 
-  if (card.kind === "t3_question") {
-    const isPending = card.status === "pending";
-    const questions = card.questions ?? [];
-    const inT3 = card.wait === "secret" || card.wait === "approval" || (card.wait === "reply" && !questions.length);
-
-    return (
-      <div
-        className="rounded-xl border p-4 shadow-xs"
-        style={{
-          background: "var(--bg-surface)",
-          borderColor: isPending ? "var(--warn)" : "var(--border-subtle)",
-        }}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-start gap-2.5">
-            <div
-              className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-              style={{
-                background: isPending ? "var(--warn-soft)" : "var(--ok-soft)",
-                color: isPending ? "var(--warn)" : "var(--ok)",
-              }}
-            >
-              {card.wait === "secret" ? <KeyRound className="h-4 w-4" /> : card.wait === "approval"
-                ? <ShieldCheck className="h-4 w-4" /> : <HelpCircle className="h-4 w-4" />}
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold break-words">{card.title}</div>
-              {card.subtitle && (
-                <div className="text-xs break-words" style={{ color: "var(--text-muted)" }}>
-                  {card.subtitle}
-                </div>
-              )}
-            </div>
-          </div>
-          <span
-            className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-            style={{
-              background: isPending ? "var(--warn-soft)" : "var(--ok-soft)",
-              color: isPending ? "var(--warn)" : "var(--ok)",
-            }}
-          >
-            {isPending ? "Needs Input" : "Closed"}
-          </span>
-        </div>
-
-        {typeof card.metadata?.summary === "string" && (
-          <p className="mt-2 line-clamp-6 text-[13px] leading-relaxed break-words" style={{ color: "var(--text-secondary)" }}>
-            {card.metadata.summary}
-          </p>
-        )}
-        {isPending && inT3 ? (
-          <p className="mt-2 text-sm leading-relaxed whitespace-pre-line break-words">{card.body}</p>
-        ) : isPending ? (
-          <QuestionForm key={card.id} questions={questions} onSend={answers => onResolveCard(card.id, "respond", answers)} />
-        ) : <p className="mt-2 text-xs">{card.body}</p>}
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {card.threadLink && (
-            <a href={card.threadLink} target="_blank" rel="noreferrer"
-              className="flex items-center gap-1 rounded-lg border px-3 py-2 text-xs font-medium"
-              style={isPending && inT3 ? { background: "var(--accent)", borderColor: "var(--accent)", color: "#fff" }
-                : { borderColor: "var(--border-subtle)" }}>
-              {isPending && inT3 ? "Go answer in T3" : "Open in T3"}
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
-          {card.threadId && (
-            <button type="button" className="rounded-lg border px-3 py-2 text-xs"
-              onClick={() => onOpenSession(card.threadId!)}>Open session</button>
-          )}
-          {isPending && card.wait === "reply" && (
-            <button type="button" disabled={busy} className="rounded-lg px-3 py-2 text-xs disabled:opacity-50"
-              style={{ color: "var(--text-muted)" }} onClick={() => void runAction("deny")}>Dismiss</button>
-          )}
-        </div>
-        {err && <p role="alert" className="mt-2 text-xs" style={{ color: "var(--err)" }}>{err}</p>}
-      </div>
-    );
-  }
+  if (card.kind === "t3_question") return <QuestionCard key={card.id} card={card} onOpenSession={onOpenSession} onShow={onShowQuestion} onDismiss={() => onResolveCard(card.id, "deny")} />;
 
   // Default: Duet Recommendation / Approval Card
   const isPending = card.status === "pending";

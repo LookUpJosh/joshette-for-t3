@@ -51,7 +51,10 @@ export function lineScrollTop({ lineTop, height, view, padTop, padBottom }: Line
 export function lastSeenId(rows: { id: string; bottom: number; streaming?: boolean }[], visibleBottom: number, atEnd: boolean): string | null {
   const done = rows.filter((r) => !r.streaming);
   if (atEnd) return done.at(-1)?.id ?? null;
-  return done.filter((r) => r.bottom <= visibleBottom + 2).at(-1)?.id ?? null;
+  // Up to the first one not yet seen. The rows are in the order the messages came, which is not always the order on
+  // screen: what the summary shows stands above older messages.
+  const unseen = done.findIndex((r) => r.bottom > visibleBottom + 2);
+  return (unseen < 0 ? done.at(-1) : done[unseen - 1])?.id ?? null;
 }
 
 /** Coming back after this long counts as opening the chat again. */
@@ -157,6 +160,8 @@ export function useNewLine(
         const id = el.dataset.msg!, m = byId.get(id);
         return m ? [{ id, bottom: el.getBoundingClientRect().bottom, streaming: m.streaming }] : [];
       });
+      const place = new Map(latest.current.live.map((m, i) => [m.id, i]));
+      rows.sort((a, b) => place.get(a.id)! - place.get(b.id)!);
       const id = lastSeenId(rows, visibleBottom, Boolean(followingRef.current));
       const was = reported.current;
       if (!id || (was.channelId === latest.current.channelId && was.id === id)) return;

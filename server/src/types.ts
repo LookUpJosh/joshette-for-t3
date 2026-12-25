@@ -72,6 +72,10 @@ export interface T3Wait {
   id: string;
   position: number;
   label: string;
+  /** Approvals only: everything T3 gave for the command, the reason it asked, and whether part is missing. */
+  command?: string;
+  reason?: string;
+  cut?: boolean;
 }
 
 export interface T3TimelineItem {
@@ -230,6 +234,19 @@ export interface DuetApprovalAction {
   payload: Record<string, unknown>;
 }
 
+/** An answer tapped on a question card. It waits a few seconds, so it can be undone, before the session hears of it. */
+export interface CardAnswer {
+  /** Made by the phone, so a tap that is sent twice is one answer. */
+  id: string;
+  /** The option that was chosen, in the words on the card. Typed words are not kept: this then says "Your reply". */
+  label: string;
+  /** "waiting" can still be undone. "unsure" may have arrived, so it is never sent again by itself. */
+  state: "waiting" | "sending" | "sent" | "failed" | "unsure";
+  /** When it goes out. */
+  sendAt: string;
+  note?: string;
+}
+
 export interface DuetCard {
   id: string;
   kind: DuetCardKind;
@@ -249,6 +266,8 @@ export interface DuetCard {
   questions?: T3PendingQuestion[];
   /** A t3_question card T3 has no request for. Only "reply" (asked in plain text) can be answered here. */
   wait?: T3Wait["kind"] | "reply";
+  /** The answer on its way from this card, or the last one that went. */
+  answer?: CardAnswer;
   action?: DuetApprovalAction;
   rulePattern?: string;
   metadata?: Record<string, unknown>;
@@ -317,6 +336,8 @@ export interface DuetMessage {
   unsent?: string[];
   /** Sender's id, so a retried send is stored once. */
   clientId?: string;
+  /** What T3 is told instead of `content`, for a message a button wrote. */
+  told?: string;
   reactions?: DuetReaction[];
   /** A thumb on a yes-or-no question, on its way to whoever asked. */
   reactionAnswer?: ReactionAnswer;
@@ -325,6 +346,8 @@ export interface DuetMessage {
   failed?: boolean;
   /** Zeus stopped waiting, but T3 may still finish. The reply takes this message's place when it does. */
   late?: boolean;
+  /** Still in the live list although the messages around it have moved to the history, as with a card that waits. */
+  apart?: boolean;
   /** Written detail behind a short spoken line. Shown in the chat, never read aloud. */
   detail?: string;
   /** Short replies the user can send with one tap. */
@@ -366,6 +389,9 @@ export interface MakeArtifact {
   versions?: MakeArtifactVersion[];
   versionCount?: number;
 }
+
+/** A document as the state lists it. Its text is fetched when it is opened, or every update would carry them all. */
+export type DocumentSummary = Omit<MakeArtifact, "content" | "versions">;
 
 export interface StandingRule {
   id: string;
@@ -422,6 +448,8 @@ export interface DuetSettings {
   lastMorningBriefDate: string | null; // YYYY-MM-DD
   eodWrapEnabled?: boolean;
   eodWrapTime?: string; // "18:00" (24h HH:MM)
+  /** A morning brief was asked for and its turn has not begun. A restart meanwhile starts it again. */
+  briefAskedAt?: string | null;
   lastEodWrapDate?: string | null; // YYYY-MM-DD
   proactiveCheckInEnabled: boolean;
   proactiveCheckInIntervalMin: number; // e.g., 30
@@ -442,6 +470,10 @@ export interface DuetSettings {
   /** Voice the sentences after the first in groups of up to three. */
   voiceGrouping?: boolean;
   voiceCoordinatorThreadId?: string | null;
+  /** The hidden session that puts a command into one plain sentence for an approval card. */
+  commandReaderThreadId?: string | null;
+  /** The hidden session that reads a finished reply the rules called clean. */
+  outcomeReaderThreadId?: string | null;
   voiceCoordinatorProviderInstanceId?: string | null;
   voiceCoordinatorModel?: string | null;
 }
@@ -450,6 +482,8 @@ export interface DuetSettings {
 export interface IconBadge { count: number; rev: number }
 
 export interface DuetWorkspaceSnapshot {
+  /** Which run of Zeus made it, and its number there. An answer that was overtaken by a newer state is not shown. */
+  made?: { run: string; n: number };
   connected: boolean;
   httpsUrl?: string | null;
   connection: Omit<T3ConnectionConfig, "accessToken"> | null;
@@ -478,7 +512,7 @@ export interface DuetWorkspaceSnapshot {
   groups: DuetChannelGroup[];
   channels: DuetChannel[];
   messagesByChannel: Record<string, DuetMessage[]>;
-  artifacts: MakeArtifact[];
+  artifacts: DocumentSummary[];
   rules: StandingRule[];
   memories: DuetMemoryItem[];
   loops: DuetLoop[];

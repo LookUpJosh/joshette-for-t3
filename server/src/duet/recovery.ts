@@ -104,7 +104,7 @@ export async function recoverCap(client: T3McpClient, t: T3Thread, records: Reco
       ? old.tried.map(k => k.includes("::") ? k : triedKey(instance, k)) : [triedKey(instance, model)],
     task: continuing ? old.task : /\b(summarize|summarise|typo|rename|translate|formatting|quick lookup)\b/i.test(task) &&
       !/\b(implement|investigate|debug|deploy|architecture|security|refactor|migration|test)\b/i.test(task) && task.length < 400 ? "quick" : "complex",
-    notice:"Usage cap reached. Recovery was interrupted. Check the thread and selected model before resuming manually."};
+    notice:"Usage cap reached. Recovery was interrupted. Check the session and its model before starting it again by hand."};
   const stop = (reason:string) => {
     state.notice = "Usage cap reached on " + model + ". " + reason;
     return state;

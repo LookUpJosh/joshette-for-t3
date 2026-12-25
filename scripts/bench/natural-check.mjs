@@ -274,7 +274,7 @@ const states = `${lib}
   out.doubles = sent.filter((s, i) => sent.indexOf(s) !== i); out.sentAll = sent; return out;`;
 
 const [what, mode = "plain"] = process.argv.slice(2), after = [], t = { after: (f) => after.push(f) };
-const run = async (script) => onACall(t, script.replaceAll("MODE_NAME", mode), what === "native" ? `localStorage.setItem("zeus.voice.bargeIn", "false");` : "");
+const run = async (script) => onACall(t, script.replaceAll("MODE_NAME", mode), {}, what === "native" ? `localStorage.setItem("zeus.voice.bargeIn", "false");` : "");
 let got;
 if (jobs[what]) {
   const n = 4, parts = await Promise.all([...Array(n).keys()].map((i) => { const [script, list, shard] = jobs[what](mode, [i, n]); return run(script.replace("LIST", () => JSON.stringify(pick(list, shard)))); }));

@@ -3,11 +3,15 @@
 // The fake T3 is steered over HTTP, POST http://127.0.0.1:<fakeT3Port>/ctl with JSON:
 //   {"replies":[{"text":"...","delayMs":3000,"steps":["Read file"],"status":"completed|failed","ghost":true}]}  the next replies, in order
 //   {"delayMs":800}      how long replies without their own delay take
+//   {"verdict":"PROBLEM 2","verdictMs":150}   what the hidden reader of finished replies answers from now on: CLEAN (the
+//                        default), UNCLEAR, PROBLEM n, any other text, or "silent" for a run that fails without a word
 //   {"down":true}        T3 stops answering; {"down":false} brings it back
 //   {"refuseSend":"why"} T3 turns messages down; null accepts them again
 //   {"wake":{"threadId":"...","text":"..."}}   a run T3 starts by itself, as when a background command ends
 //   {"session":{"title":"...","status":"running|completed|failed","texts":["..."]}}   makes or changes a project session
 //   {"question":{"threadId":"...","question":"...","options":["A","B"]}}
+//   {"approval":{"threadId":"...","text":"the command\nwhy T3 asks"}}   the session stops for an approval, as T3 shows it:
+//                        the whole command, then the reason on a last line. {"approval":{"threadId":"...","done":true}} answers it
 //   {"restart":true}     kills Zeus hard and starts it again; {"stop":true} / {"start":true} do one half
 //   {"links":[{"environmentId":"b","label":"Laptop","status":"reachable|unreachable|expired","access":"full-access","port":4431}]}   computers this T3 is
 //                        linked to. Each is another fake T3: run this file with BENCH_T3_ONLY=1 for one without a Zeus
@@ -31,7 +35,7 @@ const dir = path.resolve(process.argv[2] ?? "bench-data");
 const zeusPort = Number(process.argv[3] ?? 4410), t3Port = Number(process.argv[4] ?? 4411);
 if (zeusPort === 4310 || dir.includes(".duet-data")) throw new Error("That is the live Zeus.");
 const now = () => new Date().toISOString();
-const S = { threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {}, links: [], slowMs: 0,
+const S = { checked: [], verdict: null, verdictMs: null, threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {}, links: [], slowMs: 0,
   newT3: false, heartbeatMs: 0, events: [], eventCalls: [],
   projects: [{ id: "proj-garden", title: "Garden planner", workspaceRoot: "/work/garden" }, { id: "proj-site", title: "Recipe site", workspaceRoot: "/work/recipes" }] };
 const streams = new Set();
@@ -84,6 +88,12 @@ const fit = (list) => {
 };
 const say = (t, run, text) => add(t, run, { type: "assistant_message", role: "assistant", text, createdBy: "agent", creationSource: "provider" });
 const answer = (t, run, message) => {
+  // Zeus's hidden reader of finished replies. It has its own answer and takes none of the queued replies.
+  if (/^\[zeus-internal\] Outcome reader/.test(t.title)) {
+    const v = S.verdict ?? "CLEAN";
+    S.checked.push(message);
+    return void setTimeout(() => { if (run.status !== "running") return; if (v !== "silent") say(t, run, v); end(run, v === "silent" ? "failed" : undefined); }, S.verdictMs ?? 150);
+  }
   const r = S.replies.shift() ?? {}, delay = r.delayMs ?? S.delayMs, steps = r.steps ?? [];
   steps.forEach((s, i) => setTimeout(() => run.status === "running" && add(t, run, { type: "dynamic_tool", toolName: s, title: s }), (delay * (i + 1)) / (steps.length + 1)));
   setTimeout(() => {
@@ -127,7 +137,10 @@ const tools = {
       ...(S.newT3 ? { earlierPosition: newest && items.length < all.length ? items[0].position : null } : {}) };
   },
   t3_thread_launch: (a) => {
-    const t = newThread({ title: a.title, projectId: a.projectId ?? null, ...(a.modelSelection ? { modelSelection: { ...model, ...a.modelSelection } } : {}) });
+    // T3 answers a repeated launch with the one it made, as does this one.
+    const had = a.clientRequestId && Object.values(S.threads).find((x) => x.launchedAs === a.clientRequestId);
+    if (had) return { threadId: had.threadId, projectId: had.projectId, runId: had.runs[0]?.runId ?? null, link: info(had).link };
+    const t = newThread({ title: a.title, projectId: a.projectId ?? null, launchedAs: a.clientRequestId, ...(a.modelSelection ? { modelSelection: { ...model, ...a.modelSelection } } : {}) });
     const run = a.message ? send({ ...a, threadId: t.threadId }).runId : null;
     return { threadId: t.threadId, projectId: t.projectId, runId: run, link: info(t).link };
   },
@@ -183,6 +196,8 @@ const control = async (c) => {
     for (let i = 0; i < (c.sendEvents.times ?? 1); i++) list.forEach(deliver);
   }
   if (c.replies) S.replies.push(...c.replies);
+  if ("verdict" in c) S.verdict = c.verdict;
+  if ("verdictMs" in c) S.verdictMs = c.verdictMs;
   if (c.wake) { const t = need(c.wake.threadId), run = start(t); add(t, run, { type: "notification", text: "Command finished" }); say(t, run, c.wake.text); end(run); }
   let made;
   if (c.session) {
@@ -192,6 +207,11 @@ const control = async (c) => {
     else if (status === "running" && made.runs.at(-1).status !== "running") start(made);
     for (const x of texts) say(made, made.runs.at(-1), x);
     if (status && status !== "running") end(made.runs.at(-1), status);
+  }
+  if (c.approval) {
+    const t = need(c.approval.threadId); if (t.runs.at(-1)?.status !== "running") start(t);
+    if (c.approval.done) { for (const i of t.items) if (i.type === "approval_request") i.status = "completed"; t.updatedAt = now(); }
+    else add(t, t.runs.at(-1), { type: "approval_request", status: "waiting", title: "Approval requested", text: c.approval.text });
   }
   if (c.question) {
     const { threadId, question, options = ["Yes", "No"] } = c.question;
@@ -248,6 +268,12 @@ http.createServer(async (req, res) => {
   fs.writeFileSync(path.join(home, "userdata", "server-runtime.json"), JSON.stringify({ origin: `http://127.0.0.1:${t3Port}`, port: t3Port, pid: 0 }));
   fs.writeFileSync(path.join(home, "bin", "t3.cmd"), '@echo {"token":"bench"}\r\n');
   fs.writeFileSync(path.join(home, "bin", "t3"), '#!/bin/sh\necho \'{"token":"bench"}\'\n', { mode: 0o755 });
+  // A new folder starts without the morning brief, which would come by itself between 08:30 and 11:30.
+  const state = path.join(dir, "data", "state.json");
+  if (!t3Only && !fs.existsSync(state)) {
+    fs.mkdirSync(path.dirname(state), { recursive: true });
+    fs.writeFileSync(state, JSON.stringify({ version: 1, settings: { morningBriefEnabled: false } }));
+  }
   startZeus();
   console.log(`Zeus http://127.0.0.1:${zeusPort}  fake T3 http://127.0.0.1:${t3Port}/ctl  files ${dir}`);
 });

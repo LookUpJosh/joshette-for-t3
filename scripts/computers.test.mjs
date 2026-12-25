@@ -341,8 +341,8 @@ test("a session that began and ended between two looks is told, whatever the oth
   await until("the laptop's is told", async () => { await w.sync(); return ended(w).length === 2; }, 9000);
   await w.sync(); await sleep(200);
   assert.deepEqual(ended(w).map((c) => [c.threadId, c.subtitle.split(" · ")[0]]), [["s1", "home project"], [there("s1"), "LAPTOP"]]);
-  assert.match(ended(w)[0].said, /^\*\*Tidy the photos\*\* finished in T3 Code\.\n/);
-  assert.match(ended(w)[1].said, /^\*\*Tidy the photos\*\* finished in T3 Code on LAPTOP\.\n/);
+  assert.match(ended(w)[0].said, /^\*\*Tidy the photos\*\* finished\.\n/);
+  assert.match(ended(w)[1].said, /^\*\*Tidy the photos\*\* finished on LAPTOP\.\n/);
 });
 
 /** Takes the laptop's link away, as T3 does or the user, and gives the way back. */
@@ -374,10 +374,10 @@ test("a question still waiting comes back when its computer is linked again, and
     for (let i = 0; i < 260; i++) w.service.store.addMessage({ channelId: "everything", role: "user", source: "chat", content: `Line ${i}` });
     if (long) longAgo(w);
     await back();
-    assert.deepEqual(cards().map((c) => [c.id, c.body, c.questions, c.metadata]), [[first.id, first.body, first.questions, undefined]]);
+    assert.deepEqual(cards().map((c) => [c.id, c.body, c.questions, c.metadata]), [[first.id, first.body, first.questions, { computer: "LAPTOP" }]]);
     const thread = w.service.getSnapshot().t3.threads.find((x) => x.threadId === there("t1"));
     assert.equal(thread.hasPendingRequest, true);
-    assert.deepEqual(alerts, long ? ["T3 question"] : [], "told again only after a longer time away");
+    assert.deepEqual(alerts, long ? ["A session has a question"] : [], "told again only after a longer time away");
   }
   await w.service.respondToPendingRequest(there("t1"), "q1", { a: "Yes" });
   assert.equal(w.others.laptop.calls.at(-1).tool, "t3_pending_request");
@@ -593,4 +593,91 @@ test("a reply opens the session on the computer it names, or none when that is u
   assert.equal(mentionedThread("Tidy the photos on HOME is done.", [b, a]), a);
   assert.equal(mentionedThread("Tidy the photos is done.", [a, b]), null);
   assert.equal(mentionedThread("Tidy the photos is done.", [a]), a);
+});
+
+/** From now on T3 there keeps what it is sent, like the real one: under its id, and once per id. Its answers get lost. */
+function losesAnswers(t3) {
+  const plain = t3.run, starts = new Set();
+  t3.run = async (tool, a) => {
+    if (tool !== "t3_thread_send" && tool !== "t3_thread_launch") return plain(tool, a);
+    if (tool === "t3_thread_launch") { t3.calls.push({ tool, ...a }); starts.add(a.clientRequestId); }
+    else {
+      const messageId = `message:mcp:client:thread-send:${a.clientRequestId}`, items = t3.items[a.threadId];
+      if (!items.some((i) => i.messageId === messageId)) items.push({ itemId: `s${items.length}`, position: items.length, type: "user_message", role: "user", text: a.message, status: "completed", messageId, createdAt: new Date().toISOString() });
+    }
+    throw failure("orchestration_error", "The linked environment stopped answering.");
+  };
+  return { starts, sent: () => t3.items.t1.filter((i) => i.type === "user_message").map((i) => i.text) };
+}
+
+test("a message to a session on another computer whose answer got lost: Zeus looks in that session, and it is there once", async t => {
+  const w = await setup(t);
+  await w.ready();
+  const laptop = losesAnswers(w.others.laptop);
+  await w.service.sendToSession(there("t1"), "Water the beans", false, undefined, "send-12345678");
+  assert.deepEqual(laptop.sent(), ["Water the beans"]);
+  // The phone never heard either and asks again, after a restart of Zeus. T3 is not asked to send it a second time.
+  w.service.store.flush();
+  const later = w.zeus();
+  await w.ready("laptop", later);
+  let sends = 0; const run = w.others.laptop.run;
+  w.others.laptop.run = async (tool, a) => { if (tool === "t3_thread_send") sends++; return run(tool, a); };
+  await later.sendToSession(there("t1"), "Water the beans", false, undefined, "send-12345678", true);
+  assert.equal(sends, 0);
+  // The same from an approval, tapped again after a restart in the middle.
+  const allow = { type: "send_message", summary: "", payload: { threadId: there("t1"), message: "And the roses" } };
+  assert.match(await later.executeApprovalAction(allow, "card_1"), /on LAPTOP/);
+  await later.executeApprovalAction(allow, "card_1", true);
+  assert.equal(sends, 1);
+  assert.deepEqual(laptop.sent(), ["Water the beans", "And the roses"]);
+  assert.deepEqual(w.home.calls, [], "nothing went to this PC's session of the same id");
+  assert.equal(w.home.items.t1.length, 1);
+});
+
+test("a start allowed twice carries the same id to the project's computer, and nothing starts here", async t => {
+  const w = await setup(t);
+  await w.ready();
+  const laptop = losesAnswers(w.others.laptop), allow = { type: "launch_session", summary: "", payload: { title: "New", projectId: there("p1") } };
+  await assert.rejects(w.service.executeApprovalAction(allow, "card_2"), /may have arrived/);
+  await assert.rejects(w.service.executeApprovalAction(allow, "card_2", true), /may have arrived/);
+  assert.deepEqual([...laptop.starts], ["zeus-card_2"]);
+  assert.equal(w.others.laptop.calls.at(-1).projectId, "p1");
+  assert.deepEqual(w.home.calls, []);
+});
+
+test("a session the user stopped on another computer is no trouble to report, also after a restart; the one here with the same id is", async t => {
+  const w = await setup(t);
+  for (const t3 of [w.home, w.others.laptop]) t3.threads.t1.status = "running";
+  await w.ready();
+  await w.service.interruptSession(there("t1"));
+  assert.deepEqual([w.home.calls.length, w.others.laptop.calls.map((c) => c.tool)], [0, ["t3_thread_interrupt"]]);
+  w.service.store.flush();
+  const later = w.zeus();
+  for (const t3 of [w.home, w.others.laptop]) Object.assign(t3.threads.t1, { status: "interrupted", updatedAt: new Date().toISOString() });
+  await w.ready("laptop", later); await w.sync(later);
+  const told = () => later.getSnapshot().messagesByChannel.everything.filter((m) => m.source === "proactive").map((m) => m.content);
+  await until("the one here is told", () => told().length);
+  await sleep(300);
+  assert.equal(told().length, 1, told().join(" | "));
+  assert.doesNotMatch(told()[0], /LAPTOP/);
+});
+
+test("a question answered in T3 closes its card on either computer, and the card still says what was asked", async t => {
+  const w = await setup(t);
+  for (const t3 of [w.home, w.others.laptop]) { t3.threads.t1.status = "waiting"; t3.requests.t1 = { q1: [{ id: "a", header: "Pick", question: `Which bed first, ${t3.name}?`, options: [{ label: "Left" }, { label: "Right" }] }] }; }
+  await w.ready();
+  const open = () => w.service.getSnapshot().pendingCards.map((c) => c.threadId).sort();
+  await until("two cards", () => open().length === 2);
+  const ids = Object.fromEntries(w.service.getSnapshot().pendingCards.map((c) => [c.threadId, c.id]));
+  const card = (thread) => w.service.store.findCard(ids[thread]).card;
+  // The laptop's is answered at the laptop.
+  w.others.laptop.requests.t1 = {}; w.others.laptop.threads.t1.status = "running";
+  await until("the laptop's closed", async () => { await w.sync(); return open().length === 1; });
+  assert.deepEqual(open(), ["t1"]);
+  w.home.requests.t1 = {}; w.home.threads.t1.status = "running";
+  await until("the one here closed", async () => { await w.sync(); return !open().length; });
+  for (const [thread, name] of [[there("t1"), "laptop"], ["t1", "home"]]) {
+    assert.equal(card(thread).status, "resolved");
+    assert.match(JSON.stringify(card(thread)), new RegExp(`Which bed first, ${name}\\?`));
+  }
 });

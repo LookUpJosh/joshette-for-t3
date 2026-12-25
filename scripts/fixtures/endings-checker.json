@@ -1,0 +1,43 @@
+{
+  "about": "What the independent check of 19c06d1 found wrong, each set in a short reply. Invented words around the checker's phrases.",
+  "problem": [
+    "Tests: 41 passed, 2 failed.",
+    "The build fails with 14 type errors.",
+    "2 of the 43 tests failed.",
+    "The script completed with exit code 1.",
+    "The sync finished, but only 212 of 1,480 files were copied.",
+    "Rolled back the change to the query planner. The performance problem remains.",
+    "I ran out of time before finishing the migration.",
+    "Coverage is at 61%, well below the 85% target.",
+    "The sign-up flow works end to end. The email sending is mocked for now.",
+    "I called the billing API with the new key and it was rejected with 401.",
+    "The chart is in. The legend overlaps the last bar.",
+    "Unfortunately the figure still comes out blank.",
+    "The feature is merged. Known issue: the list flickers when it reloads.",
+    "The upload was interrupted at 63% by a timeout.",
+    "Dark mode is in for the settings page. The rest of the app is still light only.",
+    "Der Import ist durchgelaufen, aber 12 Zeilen fehlen."
+  ],
+  "clean": [
+    "I ran everything twice. Nothing is broken.",
+    "Updated the version number. Nothing else needed changing.",
+    "The cleanup is finished and there is nothing left to do.",
+    "The new path is faster in every run and never slower.",
+    "I switched the logger over and the error rate did not move.",
+    "The whole suite ran without a single failure.",
+    "I added a test that failed before and passes now.",
+    "The client doesn't retry on 4xx, which is what we want.",
+    "I added error handling to the upload and a test for it.",
+    "I fixed a broken link in the footer.",
+    "The build is clean and the old warning is gone.",
+    "All 96 tests pass, 3 skipped.",
+    "3 skipped, 96 passed. The feature is in."
+  ],
+  "ask": [
+    "The export is ready. Where should it go?\n\n- The shared drive\n- An email\n- Nowhere yet\n\nI can change it later if you pick wrongly.",
+    "Which paper size should be the default?\n\n1. 62 mm roll\n2. A4 sheets\n\nTell me and I will set it."
+  ],
+  "skipProblem": [
+    "96 tests pass. 3 were skipped because the database container would not start."
+  ]
+}

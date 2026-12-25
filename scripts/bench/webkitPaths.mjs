@@ -22,7 +22,7 @@ fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }
 fs.mkdirSync(dir, { recursive: true });
 const { DuetStore } = await import(pathToFileURL(path.join(dist, "server/store/db.js")).href);
 const store = new DuetStore(path.join(dir, "data"));
-store.updateSettings({ onboarded: true });
+store.updateSettings({ onboarded: true, morningBriefEnabled: false });
 for (let i = 0; i < 80; i++) store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Line ${i}. ${"Some words about the garden and the shed. ".repeat(i % 2 ? 9 : 2)}` });
 store.addLoop({ title: "Send the invoice", notes: "To the printer", priority: "normal", owner: "user", status: "open", channelId: "everything" });
 store.createArtifact({ title: "Trip plan", type: "doc", content: "# Trip\n\nLeave at nine.", pinnedToSidebar: false });
@@ -125,6 +125,8 @@ try {
       const f = await phone({ reducedMotion }), p = await f.page(), gaps = [];
       try {
         await p.goto(site); await ready(p); await sleep(1500);
+        // The reply to the check before can come while no page is open. The chat then opens at New line, by design.
+        if (await p.evaluate(() => window.gap() > 2)) { await tap(p, p.locator('button[aria-label*="latest" i]').first()); await until(() => p.evaluate(() => window.gap() <= 2), "at the end"); await sleep(500); }
         const start = await p.evaluate(() => `${window.gap()} px from the end at the start, New line: ${!!document.querySelector("[data-new-line]")}`);
         // Steps of every pace: a quick stream, and long silences in which nothing else moves on the screen.
         for (let n = 1; n <= 12; n++) { await grow(p, "grows", n); await sleep(n < 8 ? 120 : 1300); if (n >= 8) gaps.push(await p.evaluate(() => window.gap())); }
@@ -192,13 +194,19 @@ try {
       await ctl({ question: { threadId, question: "Which colour for the shed?", options: ["Moss green", "Barn red"] } });
       await p.goto(site); await ready(p);
       await until(async () => (await p.getByRole("button", { name: /Moss green/ }).count()) || (await fetch(`${site}/api/sync`, { method: "POST", headers: { cookie: `${cookies[0].name}=${cookies[0].value}`, origin: site, "x-duet-client": "1", "content-type": "application/json" }, body: "{}" }), 0), "the card", 40_000);
-      const form = p.locator("form", { has: p.getByRole("button", { name: /Moss green/ }) }).last();
-      const size = await form.locator("textarea").evaluate((e) => parseFloat(getComputedStyle(e).fontSize)); must(size >= 16, `iPhone zooms in on ${size}px`);
+      // One tap on a choice holds it for five seconds with Undo; taken back, the question is there again.
+      const form = p.locator("[data-question]", { has: p.getByRole("button", { name: /Moss green/ }) }).last();
       await tap(p, form.getByRole("button", { name: /Moss green/ }));
-      must(await form.getByRole("button", { name: /Moss green/ }).getAttribute("aria-pressed") === "true", "the choice is marked");
+      const held = p.locator("[data-question]", { hasText: "Sending in a moment" }).last();
+      await tap(p, held.getByRole("button", { name: "Undo" }));
+      await until(async () => await form.getByRole("button", { name: /Moss green/ }).count(), "undone, the choices are back");
+      must(!(await ctl()).calls.some((c) => c.name === "t3_pending_request" && c.args.answers), "nothing went to T3");
+      // The user's own words: typed, sent, and with the session once the time to undo is over.
+      await tap(p, form.getByRole("button", { name: "Type it" }));
+      const size = await form.locator("textarea").evaluate((e) => parseFloat(getComputedStyle(e).fontSize)); must(size >= 16, `iPhone zooms in on ${size}px`);
       await tap(p, form.locator("textarea")); await p.keyboard.type("Dark green, two coats");
-      await tap(p, form.getByRole("button", { name: "Send answer to T3" }));
-      const call = await until(async () => (await ctl()).calls.find((c) => c.name === "t3_pending_request" && c.args.answers), "T3 gets the answer");
+      await tap(p, form.getByRole("button", { name: "Send", exact: true }));
+      const call = await until(async () => (await ctl()).calls.find((c) => c.name === "t3_pending_request" && c.args.answers), "T3 gets the answer", 20_000);
       must(JSON.stringify(call.args.answers).includes("Dark green, two coats"), JSON.stringify(call.args.answers));
     } finally { await f.close(); }
   });
@@ -248,18 +256,25 @@ try {
   });
 
   await onPhone("a task, with the keyboard only", async (p) => {
-    await nav(p, /^Tasks/); await tap(p, p.getByRole("button", { name: "Edit Send the invoice" }));
+    await nav(p, /^Tasks/); await tap(p, p.locator("[data-task] .zt-main", { hasText: "Send the invoice" })); await tap(p, p.getByRole("button", { name: "Edit Send the invoice" }));
     const form = p.locator('form[aria-label="Edit Send the invoice"]'); await form.locator("input").first().tap();
     for (let i = 0; i < 40; i++) await p.keyboard.press("Backspace"); await p.keyboard.press("End"); for (let i = 0; i < 20; i++) await p.keyboard.press("Backspace");
     await p.keyboard.type("Pay the invoice"); await p.keyboard.press("Tab"); await p.keyboard.press("End"); await p.keyboard.type(" today");
     await p.keyboard.press("Tab"); await p.keyboard.type("Friday"); await p.keyboard.press("Enter");
-    await until(async () => !(await form.count()), "saved with Enter"); await has(p, "Pay the invoice"); await has(p, "To the printer today");
+    await until(async () => !(await form.count()), "saved with Enter"); await has(p, "Pay the invoice");
+    // The notes are in the task's details, one tap in.
+    if (!(await p.evaluate(() => document.body.innerText.includes("To the printer today")))) await tap(p, p.locator("[data-task] .zt-main", { hasText: "Pay the invoice" }));
+    await has(p, "To the printer today");
   });
 
   await onPhone("a document: open, change, save", async (p) => {
-    await nav(p, "Make"); await tap(p, p.getByRole("button", { name: /Trip plan/ })); await has(p, "Leave at nine.");
+    await nav(p, "Documents"); await tap(p, p.getByRole("button", { name: /Trip plan/ })); await has(p, "Leave at nine.");
     await tap(p, button(p, "Edit")); const box = p.locator('textarea[aria-label="Document text"]').last(); await box.tap(); await box.press("Control+End"); await p.keyboard.type(" Bring water.");
-    const saved = async () => (await p.evaluate(() => fetch("/api/snapshot").then((r) => r.json()))).artifacts.some((d) => d.content.includes("Bring water."));
+    // The snapshot lists documents without their text.
+    const saved = () => p.evaluate(async () => {
+      const get = (at) => fetch(at).then((r) => r.json()), { artifacts } = await get("/api/snapshot");
+      return (await Promise.all(artifacts.map((d) => get(`/api/artifacts/${d.id}`)))).some((d) => d.artifact.content.includes("Bring water."));
+    });
     await box.blur(); for (const name of ["Save", "Done"]) if (await button(p, name).count()) await tap(p, button(p, name)).catch(() => {});
     await until(saved, "Zeus has the change");
   });
@@ -283,7 +298,7 @@ try {
   });
 
   await onPhone("alerts on a phone that has none: a reason, no error", async (p) => {
-    await tap(p, p.getByRole("button", { name: "Open settings" }).first()); await tap(p, p.getByRole("button", { name: "Proactive & Brief" }).last());
+    await tap(p, p.getByRole("button", { name: "Open settings" }).first()); await tap(p, p.getByRole("button", { name: "Alerts & briefs" }).last());
     await until(() => p.locator("#device-push-status").count(), "the alerts part");
     return (await p.locator("#device-push-status").innerText()).replace(/\s+/g, " ").slice(0, 120);
   });

@@ -3,6 +3,7 @@ import { api } from "./api";
 import { analyseClip, EchoPath, hopFor } from "./echoModel";
 import type { EchoReference } from "./bargeIn";
 import { TAIL_SEC, tailFor } from "./speechRhythm";
+import { pointInside } from "../../server/src/duet/sentences";
 
 /**
  * Split replies sentence-by-sentence so sentence 1 starts playing almost
@@ -20,9 +21,14 @@ export function splitIntoSpeechChunks(raw: string): string[] {
 
   if (!cleaned) return [];
 
-  const rawSentences = (cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [cleaned])
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const rawSentences: string[] = [];
+  let from = 0;
+  for (const end of cleaned.matchAll(/[.!?]+["')\]]*(?=\s|$)/g)) {
+    if (end[0][0] === "." && end.index + 1 < cleaned.length && pointInside(cleaned, end.index)) continue;
+    rawSentences.push(cleaned.slice(from, end.index + end[0].length).trim());
+    from = end.index + end[0].length;
+  }
+  if (cleaned.slice(from).trim()) rawSentences.push(cleaned.slice(from).trim());
 
   if (rawSentences.length <= 1) return rawSentences;
 
@@ -52,7 +58,7 @@ export function splitIntoSpeechChunks(raw: string): string[] {
     }
   }
 
-  return chunks.slice(0, 16);
+  return chunks;
 }
 
 export interface VoiceSentenceEvent {
@@ -61,6 +67,8 @@ export interface VoiceSentenceEvent {
   seq: number;
   text: string;
   final: boolean;
+  /** Sent before, and now again because this phone had lost the line. */
+  again?: boolean;
 }
 
 type VoiceSentenceListener = (ev: VoiceSentenceEvent) => void;
@@ -1288,6 +1296,16 @@ export class ZeusVoicePlayer {
     });
     void this.runStreamConsumer(session);
     return true;
+  }
+
+  /** Ends a reply whose last sentences will not come any more. What is already here is still played. */
+  endStream(streamId: string): void {
+    const session = this.activeStream;
+    if (!session || session.id !== streamId || session.finalSeq !== null) return;
+    session.finalSeq = Math.max(-1, ...session.orderedTexts.keys());
+    const wake = session.notify;
+    session.notify = null;
+    wake?.();
   }
 
   pushStreamSentence(streamId: string, seq: number, text: string, isFinal: boolean): void {

@@ -219,6 +219,6 @@ test("with \"Interrupt while speaking\" off (the plain player), a tap on the mic
       micButton().click(); await wait(1500);
       out.push({ playing, native: player.route === "Native", label, then: stage(), mic: Boolean(window.mic?.open), opened: window.opened - opened, quiet: Boolean(player.native?.paused) });
     }
-    return out;`, `localStorage.setItem("zeus.voice.bargeIn", "false");`);
+    return out;`, {}, `localStorage.setItem("zeus.voice.bargeIn", "false");`);
   for (const tap of taps) assert.deepEqual(tap, { playing: true, native: true, label: "Interrupt and speak", then: "Listening", mic: true, opened: 1, quiet: true });
 });

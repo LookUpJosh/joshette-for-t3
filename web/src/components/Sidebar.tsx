@@ -88,6 +88,8 @@ function channelIconNode(icon: string) {
       return <GitPullRequest className="h-4 w-4" />;
     case "sparkles":
       return <Sparkles className="h-4 w-4" />;
+    case "hash":
+      return <Hash className="h-4 w-4" />;
     default:
       return <BookOpen className="h-4 w-4" />;
   }
@@ -339,7 +341,7 @@ export const Sidebar: React.FC<Props> = ({
                 onClick={() => onOpenNewSession()}
                 className="flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-75"
                 style={{ color: "var(--text-secondary)" }}
-                title="Launch new T3 Code session"
+                title="New session"
               >
                 <Plus className="h-4 w-4" />
               </button>
@@ -421,7 +423,7 @@ export const Sidebar: React.FC<Props> = ({
               onClick={() => onOpenNewSession()}
               className="flex h-7 w-7 items-center justify-center rounded-full transition hover:opacity-75"
               style={{ color: "var(--text-secondary)" }}
-              title="Launch new T3 Code session"
+              title="New session"
             >
               <Plus className="h-4 w-4" />
             </button>
@@ -610,7 +612,7 @@ export const Sidebar: React.FC<Props> = ({
               className="px-1 text-[11px] font-semibold uppercase tracking-wider"
               style={{ color: "var(--text-muted)" }}
             >
-              Pinned in Make
+              Pinned documents
             </div>
             {pinnedArtifacts.map((art) => (
               <button
@@ -672,7 +674,7 @@ export const Sidebar: React.FC<Props> = ({
           style={{
             color: activeNav.kind === "tasks" ? "var(--accent)" : "var(--text-primary)",
           }}
-          title="Tasks, Open Loops & Schedules"
+          title="Tasks"
         >
           <Ticket className="h-4 w-4" />
           {(pendingCount + openLoopCount) > 0 && (
@@ -706,13 +708,13 @@ export const Sidebar: React.FC<Props> = ({
             }}
           >
             <FileText className="h-3.5 w-3.5" />
-            Make
+            Documents
           </button>
           <button
             onClick={() => onOpenSettings("connection")}
             className="flex h-8 w-8 items-center justify-center rounded-full transition hover:opacity-75"
             style={{ color: "var(--text-secondary)" }}
-            title="Settings & Standing Rules"
+            title="Settings"
           >
             <Settings className="h-4 w-4" />
           </button>

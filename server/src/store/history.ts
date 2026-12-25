@@ -76,8 +76,11 @@ export class MessageHistory {
   }
 
   /** A page on each side of `id` and the message itself, or only the page after it. Nothing when it is not kept. */
-  near(channelId: string, id: string, keep: (m: DuetMessage) => boolean, onlyAfter = false): { messages: DuetMessage[]; more: boolean; newer: boolean } {
-    const list = this.all(channelId).filter(keep), at = list.findIndex((m) => m.id === id);
+  near(channelId: string, id: string, keep: (m: DuetMessage) => boolean, onlyAfter = false, live?: DuetMessage): { messages: DuetMessage[]; more: boolean; newer: boolean } {
+    const list = this.all(channelId).filter(keep);
+    // A card that still waits is not in the history yet, but it has its place there.
+    if (live && !list.some((m) => m.id === id)) list.splice(list.filter((m) => m.createdAt <= live.createdAt).length, 0, live);
+    const at = list.findIndex((m) => m.id === id);
     if (at < 0) return { messages: [], more: false, newer: false };
     const start = onlyAfter ? at + 1 : Math.max(0, at - PAGE), end = at + 1 + PAGE;
     return { messages: list.slice(start, end), more: start > 0, newer: end < list.length };

@@ -3996,7 +3996,7 @@ function getStreamableVoicePrefix(raw: string): string {
  * Extract the next complete sentence (or first clause >= 45 chars at a strong pause
  * when nothing has been spoken yet) starting from `offset`.
  */
-function extractNextStreamableVoiceChunk(
+export function extractNextStreamableVoiceChunk(
   text: string,
   offset: number,
   isFirstChunk: boolean,

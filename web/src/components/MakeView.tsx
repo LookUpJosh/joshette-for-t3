@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from "react";
+import { useDocDraft } from "../docDraft";
+import { useCopy } from "../useCopy";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
 import remarkGfm from "remark-gfm";
 import {
+  Check,
   Code2,
   Copy,
   Download,
@@ -41,8 +44,13 @@ export const MakeView: React.FC<Props> = ({
 }) => {
   const active = artifacts.find((a) => a.id === selectedId) ?? artifacts[0] ?? null;
   const [mode, setMode] = useState<"preview" | "edit">("preview");
-  const [draftTitle, setDraftTitle] = useState("");
-  const [draftContent, setDraftContent] = useState("");
+  // Without an unsaved edit the document shows as it is now, also when Zeus has just changed it.
+  const [draft, setDraft] = useDocDraft(active?.id);
+  const draftTitle = draft?.title ?? active?.title ?? "";
+  const draftContent = draft?.content ?? active?.content ?? "";
+  const changedUnderneath = Boolean(draft?.base && active && draft.base !== active.updatedAt);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [copied, copy] = useCopy();
   const [creatingOpen, setCreatingOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newType, setNewType] = useState<MakeArtifactType>("doc");
@@ -50,22 +58,40 @@ export const MakeView: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (active) {
-      setDraftTitle(active.title);
-      setDraftContent(active.content);
-    }
+    setProblem(null);
   }, [active?.id]);
 
-  const handleSave = async () => {
+  const edit = (patch: { title?: string; content?: string }) => {
     if (!active) return;
-    await onUpdate(active.id, { title: draftTitle, content: draftContent });
+    setDraft((cur) => {
+      const next = { title: active.title, content: active.content, base: active.updatedAt, ...cur, ...patch };
+      return next.title === active.title && next.content === active.content ? null : next;
+    });
+  };
+  /** Shows why something did not work. False when it failed. */
+  const attempt = async (what: string, work: () => Promise<unknown>) => {
+    setProblem(null);
+    try {
+      await work();
+      return true;
+    } catch (err) {
+      setProblem(`${what} ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  };
+  const handleSave = async (over = false) => {
+    if (!active || !draft || (changedUnderneath && !over)) return;
+    const { title, content } = draft;
+    if (await attempt("Not saved. Your text is still here.", () => onUpdate(active.id, { title: title.trim() || active.title, content }))) {
+      setDraft((cur) => (!cur || (cur.title === title && cur.content === content) ? null : { ...cur, base: null }));
+    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
     setBusy(true);
-    try {
+    await attempt("Not made.", async () => {
       const created = await onCreate({
         title: newTitle.trim(),
         type: newType,
@@ -75,9 +101,8 @@ export const MakeView: React.FC<Props> = ({
       setNewTitle("");
       setNewPrompt("");
       setCreatingOpen(false);
-    } finally {
-      setBusy(false);
-    }
+    });
+    setBusy(false);
   };
 
   const handleExport = () => {
@@ -147,7 +172,7 @@ export const MakeView: React.FC<Props> = ({
               rows={2}
               value={newPrompt}
               onChange={(e) => setNewPrompt(e.target.value)}
-              placeholder="Optional: ask Duet to generate this from your T3 sessions…"
+              placeholder="Optional: ask Zeus to generate this from your T3 sessions…"
               className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
               style={{ background: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
             />
@@ -170,6 +195,7 @@ export const MakeView: React.FC<Props> = ({
                 {busy ? "Building…" : newPrompt.trim() ? "Generate" : "Create"}
               </button>
             </div>
+            {problem && <p role="alert" className="text-xs" style={{ color: "var(--err)" }}>{problem}</p>}
           </form>
         )}
 
@@ -212,7 +238,8 @@ export const MakeView: React.FC<Props> = ({
           >
             <input
               value={draftTitle}
-              onChange={(e) => setDraftTitle(e.target.value)}
+              onChange={(e) => edit({ title: e.target.value })}
+              aria-label="Title"
               onBlur={() => void handleSave()}
               className="font-serif-duet min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none"
             />
@@ -246,7 +273,7 @@ export const MakeView: React.FC<Props> = ({
               </div>
 
               <button
-                onClick={() => void onUpdate(active.id, { pinnedToSidebar: !active.pinnedToSidebar })}
+                onClick={() => void attempt("Not changed.", () => onUpdate(active.id, { pinnedToSidebar: !active.pinnedToSidebar }))}
                 className="flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-80"
                 style={{
                   borderColor: active.pinnedToSidebar ? "var(--accent)" : "var(--border-subtle)",
@@ -259,12 +286,13 @@ export const MakeView: React.FC<Props> = ({
               </button>
 
               <button
-                onClick={() => void navigator.clipboard.writeText(draftContent)}
+                onClick={() => void copy(draftContent)}
                 className="rounded-lg border p-1.5 transition hover:opacity-80"
                 style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                title="Copy contents"
+                title={copied || "Copy contents"}
+                aria-label={copied || "Copy contents"}
               >
-                <Copy className="h-3.5 w-3.5" />
+                {copied === "Copied" ? <Check className="h-3.5 w-3.5" style={{ color: "var(--ok)" }} /> : <Copy className="h-3.5 w-3.5" />}
               </button>
               <button
                 onClick={handleExport}
@@ -275,21 +303,33 @@ export const MakeView: React.FC<Props> = ({
                 <Download className="h-3.5 w-3.5" />
               </button>
               <button
-                onClick={() => void onDelete(active.id)}
+                onClick={() => void attempt("Not deleted.", () => onDelete(active.id))}
                 className="rounded-lg border p-1.5 transition hover:opacity-80"
                 style={{ borderColor: "var(--border-subtle)", color: "var(--err)" }}
                 title="Delete artifact"
+                aria-label="Delete artifact"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             </div>
           </header>
 
+          {copied && copied !== "Copied" && <p role="alert" className="px-6 pt-3 text-[13px]" style={{ color: "var(--err)" }}>{copied}</p>}
+          {problem && !creatingOpen && <p role="alert" className="px-6 pt-3 text-[13px]" style={{ color: "var(--err)" }}>{problem}</p>}
+          {changedUnderneath && (
+            <div role="alert" className="mx-6 mt-3 flex flex-wrap items-center gap-3 rounded-xl px-3.5 py-2.5 text-[13px]" style={{ background: "var(--accent-soft)", color: "var(--text-primary)" }}>
+              <span className="min-w-0 flex-1">This changed while you were editing, so your text is not saved yet.</span>
+              <button type="button" className="font-semibold underline" onClick={() => void handleSave(true)}>Save mine</button>
+              <button type="button" className="font-semibold underline" onClick={() => setDraft(null)}>Use the new text</button>
+            </div>
+          )}
+
           {mode === "edit" ? (
             <div className="flex flex-1 flex-col p-6">
               <textarea
                 value={draftContent}
-                onChange={(e) => setDraftContent(e.target.value)}
+                onChange={(e) => edit({ content: e.target.value })}
+                aria-label="Document text"
                 onBlur={() => void handleSave()}
                 className="font-mono-duet h-full w-full flex-1 resize-none rounded-xl border p-4 text-xs leading-relaxed outline-none"
                 style={{

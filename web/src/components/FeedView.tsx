@@ -41,6 +41,7 @@ import { ChannelItems } from "./ChannelItems";
 import { ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
 import { holdSending, useDraft, useKept } from "../drafts";
+import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 import { showMessage, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
@@ -256,6 +257,8 @@ export const FeedView: React.FC<Props> = ({
       window.removeEventListener("click", close);
     };
   }, [menuOpen]);
+
+  useEscape(menuOpen, () => setMenuOpen(false));
 
   // Cleanup object URLs & dictation on unmount
   useEffect(() => {

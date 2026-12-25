@@ -34,6 +34,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
+import { useEscape } from "../useEscape";
 import type {
   DuetApprovalAction,
   DuetSettings,
@@ -43,6 +44,7 @@ import type {
 import type { PairingPayload } from "../api";
 import type { ThemePreference } from "../theme";
 import { sharedVoicePlayer } from "../voiceAudio";
+import { useCopy } from "../useCopy";
 import { DEFAULT_VOICE_ID, VOICE_OPTIONS } from "../voices";
 import { AppearanceControl } from "./AppearanceControl";
 import { CalendarPanel } from "./CalendarPanel";
@@ -55,6 +57,9 @@ export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memo
  * Shared Modal Shell
  * ========================================================================== */
 
+/** A problem is said at the top of a long window, where someone who just tapped a button lower down would miss it. */
+const intoView = (el: HTMLElement | null) => el?.scrollIntoView({ block: "center" });
+
 const ModalShell: React.FC<{
   title: string;
   subtitle?: string;
@@ -62,13 +67,7 @@ const ModalShell: React.FC<{
   onClose: () => void;
   children: React.ReactNode;
 }> = ({ title, subtitle, maxWidthClass = "max-w-xl", onClose, children }) => {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(true, onClose);
 
   return (
     <div
@@ -228,6 +227,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
       <form onSubmit={handleSubmit} className="space-y-4 p-5 text-sm">
         {error && (
           <div
+            role="alert"
+            ref={intoView}
             className="rounded-xl border px-3 py-2 text-xs"
             style={{
               background: "var(--err-soft)",
@@ -526,20 +527,27 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
   const [description, setDescription] = useState("");
   const [systemInstructions, setSystemInstructions] = useState("");
   const [newGroupName, setNewGroupName] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const [addingGroup, setAddingGroup] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const handleAddGroup = async () => {
     if (!newGroupName.trim()) return;
-    await onCreateGroup(newGroupName.trim());
-    setNewGroupName("");
-    setAddingGroup(false);
+    setError(null);
+    try {
+      await onCreateGroup(newGroupName.trim());
+      setNewGroupName("");
+      setAddingGroup(false);
+    } catch (err) {
+      setError(`The group was not added. ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     setBusy(true);
+    setError(null);
     try {
       await onCreateChannel({
         name: name.trim(),
@@ -550,6 +558,8 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
         systemInstructions: systemInstructions.trim() || undefined,
       });
       onClose();
+    } catch (err) {
+      setError(`The channel was not made. ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -557,7 +567,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
 
   return (
     <ModalShell
-      title="New Duet Channel"
+      title="New Channel"
       subtitle="Create a focused project or topic channel backed by your Chief of Staff."
       onClose={onClose}
     >
@@ -712,7 +722,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
 
         <div>
           <label className="mb-1 block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-            Channel Instructions for Duet (optional)
+            Channel Instructions for Zeus (optional)
           </label>
           <textarea
             value={systemInstructions}
@@ -728,6 +738,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
           />
         </div>
 
+        {error && <p role="alert" className="text-xs" style={{ color: "var(--err)" }}>{error}</p>}
         <div className="flex items-center justify-end gap-2 pt-2">
           <button
             type="button"
@@ -887,6 +898,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } finally { setPushBusy(""); }
   };
   const lastPush = pushSetup?.status.last;
+  const [copied, copy] = useCopy();
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
     setErr(null);
@@ -947,6 +959,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex-1 space-y-5 p-5 text-sm">
           {err && (
             <div
+              role="alert"
+              ref={intoView}
               className="rounded-xl border px-3 py-2 text-xs"
               style={{
                 background: "var(--err-soft)",
@@ -1207,11 +1221,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </code>
                           <button
                             type="button"
-                            onClick={() => void navigator.clipboard.writeText(pairing.code)}
+                            onClick={() => void copy(pairing.code)}
                             className="rounded-lg border px-2 py-1 text-[11px] font-medium"
                             style={{ borderColor: "var(--border-subtle)" }}
                           >
-                            Copy
+                            {copied || "Copy"}
                           </button>
                         </div>
                       </div>
@@ -1229,11 +1243,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <code className="font-mono-duet break-all text-[11px]">{rotatedToken}</code>
                         <button
                           type="button"
-                          onClick={() => void navigator.clipboard.writeText(rotatedToken)}
+                          onClick={() => void copy(rotatedToken)}
                           className="shrink-0 rounded-lg border px-2 py-1 text-[11px] font-medium"
                           style={{ borderColor: "var(--border-subtle)" }}
                         >
-                          Copy
+                          {copied || "Copy"}
                         </button>
                       </div>
                     </div>
@@ -2018,6 +2032,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                       <button
                         onClick={() => runAction(`del-mem-${m.id}`, () => onDeleteMemory(m.id))}
+                        aria-label={`Delete memory: ${m.content.slice(0, 60)}`}
                         className="rounded p-1 transition hover:opacity-75"
                         style={{ color: "var(--text-muted)" }}
                       >

@@ -10,6 +10,7 @@ import {
   ExternalLink,
   ListChecks,
   Moon,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
 import { DuetCardView } from "./DuetCardView";
+import { startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
 
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
@@ -41,6 +43,8 @@ interface Props {
     owner?: DuetLoop["owner"];
   }) => Promise<void>;
   onUpdateLoop: (id: string, patch: Partial<Pick<DuetLoop, "status" | "priority" | "title">>) => Promise<void>;
+  /** Fails with the reason, for the form to show. */
+  onEditLoop: (id: string, patch: Partial<TaskFields>) => Promise<void>;
   onDeleteLoop: (id: string) => Promise<void>;
   onCreateScheduledTask: (payload: {
     title: string;
@@ -53,6 +57,115 @@ interface Props {
   onSyncNow: () => Promise<void>;
 }
 
+const TaskRow: React.FC<{
+  loop: DuetLoop;
+  onUpdate: Props["onUpdateLoop"];
+  onEdit: Props["onEditLoop"];
+  onDelete: Props["onDeleteLoop"];
+  onOpenSession: Props["onOpenSession"];
+}> = ({ loop, onUpdate, onEdit, onDelete, onOpenSession }) => {
+  const [edit, setEdit] = useTaskEdit(loop.id);
+  const [asking, setAsking] = useState(false);
+  const isDone = loop.status === "done";
+  const isHigh = loop.priority === "high";
+  return (
+    <div
+      className="flex flex-wrap items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5"
+      style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+    >
+      <button
+        type="button"
+        onClick={() => void onUpdate(loop.id, { status: isDone ? "open" : "done" })}
+        className="-m-3 mt-[-10px] shrink-0 p-3 transition hover:opacity-80"
+        style={{ color: isDone ? "var(--ok)" : isHigh ? "var(--err)" : "var(--text-muted)" }}
+        title={isDone ? "Reopen task" : "Mark done"}
+        aria-label={`${isDone ? "Reopen" : "Mark done"}: ${loop.title}`}
+      >
+        {isDone ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
+      </button>
+      {edit ? <TaskEditor edit={edit} onChange={setEdit} onSave={(patch) => onEdit(loop.id, patch)} /> : <>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`text-xs font-semibold ${isDone ? "line-through opacity-60" : ""}`}
+          >
+            {loop.title}
+          </span>
+          {isHigh && !isDone && (
+            <span
+              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+              style={{ background: "var(--err-soft)", color: "var(--err)" }}
+            >
+              high
+            </span>
+          )}
+          {loop.status === "waiting" && (
+            <span
+              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+              style={{ background: "var(--warn-soft)", color: "var(--warn)" }}
+            >
+              waiting
+            </span>
+          )}
+          {loop.owner !== "user" && (
+            <span
+              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+              style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}
+            >
+              {loop.owner === "zeus" ? "Zeus" : "T3 session"}
+            </span>
+          )}
+          {loop.dueAt && (
+            <span className="flex items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <Clock className="h-3 w-3" />
+              {loop.dueAt}
+            </span>
+          )}
+        </div>
+        {loop.notes && (
+          <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+            {loop.notes}
+          </div>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {loop.threadId && (
+          <button
+            type="button"
+            onClick={() => onOpenSession(loop.threadId!)}
+            className="rounded-lg border px-2 py-1 text-[11px] font-medium transition hover:opacity-80"
+            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+          >
+            Session
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setEdit(startTaskEdit(loop))}
+          className="-my-1 rounded-lg p-3 transition hover:opacity-75"
+          style={{ color: "var(--text-muted)" }}
+          title="Edit task"
+          aria-label={`Edit ${loop.title}`}
+        >
+          <Pencil className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setAsking(true)}
+          className="-my-1 -mr-2 rounded-lg p-3 transition hover:opacity-75"
+          style={{ color: "var(--text-muted)" }}
+          title="Delete task"
+          aria-label={`Delete ${loop.title}`}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {asking && <TaskDeleteCheck title={loop.title} onDelete={() => onDelete(loop.id)} onKeep={() => setAsking(false)} />}
+      </>}
+    </div>
+  );
+};
+
 export const TasksView: React.FC<Props> = ({
   snapshot,
   onResolveCard,
@@ -64,6 +177,7 @@ export const TasksView: React.FC<Props> = ({
   onRunEndOfDayWrapUp,
   onAddLoop,
   onUpdateLoop,
+  onEditLoop,
   onDeleteLoop,
   onCreateScheduledTask,
   onDeleteScheduledTask,
@@ -208,7 +322,9 @@ export const TasksView: React.FC<Props> = ({
                 className="rounded-xl border px-4 py-4 text-xs"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
               >
-                All clear—no T3 Code sessions or Zeus recommendations are waiting for your approval right now.
+                {snapshot.connected
+                  ? "All clear—no T3 Code sessions or Zeus recommendations are waiting for your approval right now."
+                  : "Zeus can't reach T3 Code right now, so it can't tell whether a session is waiting for you."}
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -313,92 +429,9 @@ export const TasksView: React.FC<Props> = ({
               </div>
             ) : (
               <div className="space-y-2">
-                {visibleLoops.map((loop) => {
-                  const isDone = loop.status === "done";
-                  const isHigh = loop.priority === "high";
-                  return (
-                    <div
-                      key={loop.id}
-                      className="flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5"
-                      style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void onUpdateLoop(loop.id, { status: isDone ? "open" : "done" })}
-                        className="-m-3 mt-[-10px] shrink-0 p-3 transition hover:opacity-80"
-                        style={{ color: isDone ? "var(--ok)" : isHigh ? "var(--err)" : "var(--text-muted)" }}
-                        title={isDone ? "Reopen loop" : "Mark done"}
-                      >
-                        {isDone ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`text-xs font-semibold ${isDone ? "line-through opacity-60" : ""}`}
-                          >
-                            {loop.title}
-                          </span>
-                          {isHigh && !isDone && (
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                              style={{ background: "var(--err-soft)", color: "var(--err)" }}
-                            >
-                              high
-                            </span>
-                          )}
-                          {loop.status === "waiting" && (
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                              style={{ background: "var(--warn-soft)", color: "var(--warn)" }}
-                            >
-                              waiting
-                            </span>
-                          )}
-                          {loop.owner !== "user" && (
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                              style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}
-                            >
-                              {loop.owner === "zeus" ? "Zeus" : "T3 session"}
-                            </span>
-                          )}
-                          {loop.dueAt && (
-                            <span className="flex items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                              <Clock className="h-3 w-3" />
-                              {loop.dueAt}
-                            </span>
-                          )}
-                        </div>
-                        {loop.notes && (
-                          <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                            {loop.notes}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {loop.threadId && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenSession(loop.threadId!)}
-                            className="rounded-lg border px-2 py-1 text-[11px] font-medium transition hover:opacity-80"
-                            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                          >
-                            Session
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteLoop(loop.id)}
-                          className="rounded-lg p-1.5 transition hover:opacity-75"
-                          style={{ color: "var(--text-muted)" }}
-                          title="Delete loop"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                {visibleLoops.map((loop) => (
+                  <TaskRow key={loop.id} loop={loop} onUpdate={onUpdateLoop} onEdit={onEditLoop} onDelete={onDeleteLoop} onOpenSession={onOpenSession} />
+                ))}
               </div>
             )}
           </section>

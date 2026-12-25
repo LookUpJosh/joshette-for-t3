@@ -13,7 +13,7 @@ import { askedInReply, openWaits, redactSecrets, runThatWorked } from "../server
 import { DuetStore } from "../server/src/store/db.ts";
 import { BUILDER } from "./fixtures/replies-builder.mjs";
 import { CHECKER, TARGETED } from "./fixtures/replies-checker.mjs";
-import { LATER_1, LATER_2, LATER_3 } from "./fixtures/replies-later.mjs";
+import { LATER_1, LATER_2, LATER_3, LATER_4, LATER_5 } from "./fixtures/replies-later.mjs";
 import { OWN as OWN_SET } from "./fixtures/replies-own.mjs";
 
 const LINK = "https://app.t3.codes/threads/example/work";
@@ -477,7 +477,7 @@ test("none of the replies aimed at the rules loses its card to a greeting, a lis
 });
 
 test("in every set of replies the questions are found and shown whole, and few others get a card", () => {
-  const sets = { checker: CHECKER, builder: BUILDER.map(([asks, id, text]) => [id, asks, text]), own: OWN_SET, later1: LATER_1, later2: LATER_2, later3: LATER_3 };
+  const sets = { checker: CHECKER, builder: BUILDER.map(([asks, id, text]) => [id, asks, text]), own: OWN_SET, later1: LATER_1, later2: LATER_2, later3: LATER_3, later4: LATER_4, later5: LATER_5 };
   for (const [name, cases] of Object.entries(sets)) {
     const wrong = [];
     for (const [id, asks, text, words = []] of cases) {

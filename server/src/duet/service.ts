@@ -96,7 +96,7 @@ export class DuetService {
   private t3Events: T3Events | null = null;
   /** T3 told of a change that no check has looked at yet. */
   private changeWaiting = false;
-  /** A session ended but its last words were not there yet, so look again soon. */
+  /** A session on this PC ended but its last words were not there yet, so look again soon. */
   private outcomeWaiting = false;
   private coordinatorBusy = false;
   private voiceCoordinatorBusy = false;
@@ -185,6 +185,9 @@ export class DuetService {
         for (const t of c.threads) this.flagWaiting(t);
       }),
       removed: (id) => {
+        // Linked again later, its sessions from the time between are no news.
+        delete this.store.getState().watch?.computers?.[id];
+        this.store.scheduleSave();
         for (const card of this.store.getAllPendingCards()) {
           if (card.kind === "t3_question" && card.threadId && card.requestId && whereIs(card.threadId).environmentId === id) {
             this.closeQuestion(card.threadId, card.requestId, "T3 is no longer linked to this computer.");
@@ -721,7 +724,7 @@ export class DuetService {
     this.syncWaitCards(threads, waitsChecked);
     await this.closeMovedOnReplies(client, threads, here);
     for (const t of threads) this.flagWaiting(t);
-    await this.detectProactiveEvents(threads, pendingRequests, checked);
+    await this.detectProactiveEvents(threads, pendingRequests, checked, computer);
     for (const t of threads) this.flagWaiting(t);
     this.emitSnapshot(false);
   }
@@ -920,7 +923,7 @@ export class DuetService {
     }
   }
 
-  private async detectProactiveEvents(threads: T3Thread[], pendingRequests: T3PendingRequest[], checked = new Set(threads.map(t => t.threadId))): Promise<void> {
+  private async detectProactiveEvents(threads: T3Thread[], pendingRequests: T3PendingRequest[], checked = new Set(threads.map(t => t.threadId)), computer?: string): Promise<void> {
     const settings = this.store.getState().settings;
     const coordId = settings.coordinatorThreadId;
     const voiceCoordId = settings.voiceCoordinatorThreadId;
@@ -958,7 +961,7 @@ export class DuetService {
           channelId: "everything",
           role: "assistant",
           source: "proactive",
-          content: `**${req.threadTitle || "A T3 Code session"}** paused and needs your input before continuing.`,
+          content: `**${req.threadTitle || "A T3 Code session"}**${req.computer ? ` on ${req.computer}` : ""} paused and needs your input before continuing.`,
           cards: [card],
         },
         true,
@@ -983,7 +986,7 @@ export class DuetService {
       this.emitSnapshot();
       void this.push.drain();
     }
-    await this.watchOutcomes(threads, new Set(pendingRequests.map(r => r.threadId)));
+    await this.watchOutcomes(threads, new Set(pendingRequests.map(r => r.threadId)), computer);
     void this.push.drain();
 
     // Track thread status & PR/CI transitions (skip initial sync so we don't spam historical state)
@@ -1085,14 +1088,17 @@ export class DuetService {
     }
   }
 
-  private async watchOutcomes(threads: T3Thread[], pending: Set<string>): Promise<void> {
+  private async watchOutcomes(threads: T3Thread[], pending: Set<string>, computer?: string): Promise<void> {
     const state = this.store.getState();
     const now = new Date().toISOString();
     let dirty = !state.watch;
-    const initial = !state.watch;
+    const firstEver = !state.watch;
     const watch = state.watch ??= { at: now, threads: {} };
-    const since = Date.parse(watch.at);
-    this.outcomeWaiting = false;
+    // Each computer is read in its own time and has its own clock, so each has its own record of what is new.
+    const known = computer ? watch.computers?.[computer] : watch.at;
+    const initial = computer ? !known : firstEver;
+    const since = Date.parse(known ?? now);
+    if (!computer) this.outcomeWaiting = false;
     for (const t of threads) {
       const key = "thread:" + t.threadId;
       const prev = watch.threads[key];
@@ -1126,7 +1132,7 @@ export class DuetService {
           } catch {
             if ((prev?.attempts ?? 0) < 2) {
               watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
-              this.outcomeWaiting = true;
+              if (!computer) this.outcomeWaiting = true;
               continue;
             }
             worked = { runId: run, status };
@@ -1178,7 +1184,7 @@ export class DuetService {
         const snippet = recovery ? recovery.notice.replace(". ", ". Next: ") : reply && plainSummary(reply);
         if ((enabled() || mayAsk) && !snippet && (prev?.attempts ?? 0) < 2) {
           watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
-          this.outcomeWaiting = true;
+          if (!computer) this.outcomeWaiting = true;
           continue;
         }
         for (const loop of state.loops) {
@@ -1200,8 +1206,15 @@ export class DuetService {
       if (terminal && run) next.handled = run;
       watch.threads[key] = next;
     }
+    if (computer) {
+      const newest = threads.reduce((last, t) => (Date.parse(t.createdAt ?? "") > (Date.parse(last) || 0) ? t.createdAt! : last), known ?? "") || now;
+      if (newest !== known) {
+        (watch.computers ??= {})[computer] = newest;
+        dirty = true;
+      }
+    }
     if (dirty) {
-      watch.at = now;
+      if (!computer) watch.at = now;
       this.store.scheduleSave();
     }
   }
@@ -1240,6 +1253,8 @@ export class DuetService {
     const next = action?.[1]?.slice(0, 180)
       || (isFailed ? "Inspect the stopped run before retrying." : "Review the result in T3 Code.");
     const body = summary + "\nNext: " + next;
+    // Two computers can have a session with the same name.
+    const on = t.computer ? ` on ${t.computer}` : "";
     const primaryPr = t.pullRequests?.[0];
     const prBadge = primaryPr
       ? `PR #${primaryPr.number}${primaryPr.checksState ? ` (${primaryPr.checksState})` : ""}`
@@ -1264,7 +1279,7 @@ export class DuetService {
     };
 
     if (asked) {
-      this.postSessionEvent(t, `**${t.title}** finished in T3 Code.\n\n${body}`, card, false, false);
+      this.postSessionEvent(t, `**${t.title}** finished in T3 Code${on}.\n\n${body}`, card, false, false);
       this.postNeedsAnswer(t, {
         wait: "reply",
         requestId: "reply:" + t.latestRunId,
@@ -1274,17 +1289,17 @@ export class DuetService {
         prNumber: primaryPr?.number,
         questions: asked.secret ? undefined : [{ id: "reply", question: asked.text, allowCustomAnswer: true, required: true }],
         metadata: { run: latestRun, question: asked.text, summary },
-      }, `**${t.title}** finished and asks: ${asked.text}`);
+      }, `**${t.title}** finished${on} and asks: ${asked.text}`);
       this.emitSnapshot(true);
       return;
     }
 
     const feedText = isFailed
-      ? `**${t.title}** ran into an issue (${t.status}).`
-      : `**${t.title}** finished in T3 Code.`;
+      ? `**${t.title}** ran into an issue${on} (${t.status}).`
+      : `**${t.title}** finished in T3 Code${on}.`;
     this.postSessionEvent(t, feedText + "\n\n" + body + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), card);
     const title = isFailed ? "Session stopped (" + t.status + ")" : "Session completed";
-    const notice = t.title.slice(0, 90) + ": " + summary.slice(0, 150) + "\nNext: " + next;
+    const notice = t.title.slice(0, 90) + on + ": " + summary.slice(0, 150) + "\nNext: " + next;
     this.push.enqueue({ title, body: notice, id: card.id, threadId: t.threadId, failed: isFailed });
     this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, tone: isFailed ? "error" : "success" } });
     this.emitSnapshot(true);
@@ -3620,7 +3635,7 @@ export class DuetService {
       if (cut && detail.items.length < 150) continue;
       if (this.readBack.size >= 100) this.readBack.clear();
       this.readBack.set(key, back);
-      return { ...detail, cut };
+      return { ...detail, cut: cut || detail.startMissing };
     }
   }
 

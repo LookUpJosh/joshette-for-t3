@@ -395,6 +395,8 @@ export class T3McpClient {
     hasMore: boolean;
     runs: Array<Record<string, unknown>>;
     raw: Record<string, unknown>;
+    /** T3 would not give the very first item. */
+    startMissing?: boolean;
   }> {
     const args: Record<string, unknown> = {
       threadId,
@@ -427,6 +429,7 @@ export class T3McpClient {
       hasMore,
       runs,
       raw,
+      ...(raw.startMissing ? { startMissing: true } : {}),
     };
   }
 
@@ -440,6 +443,14 @@ export class T3McpClient {
     if (args.afterPosition === undefined && typeof page.earlierPosition === "number") {
       page = await this.callTool("t3_thread_read", { ...args, afterPosition: -1 });
     }
+    // An older T3 here takes out that note when a newer one on another computer sends it, and refuses to pass on -1.
+    // So look from 0 whether anything comes before this page. That leaves out item 0 itself.
+    const start = (p: Record<string, unknown>) => Number((p.items as Array<{ position?: number }> | undefined)?.[0]?.position ?? 0);
+    let startMissing = false;
+    if (args.afterPosition === undefined && page === first && start(first) > 0 && (args.environmentId || whereIs(String(args.threadId)).environmentId)) {
+      const early = await this.callTool<Record<string, unknown>>("t3_thread_read", { ...args, afterPosition: 0 });
+      if (start(early) < start(first)) { page = early; startMissing = true; }
+    }
     const items = [...((page.items ?? []) as unknown[])];
     let from = Number(args.afterPosition ?? -1);
     while (page.hasMore === true && items.length < Number(args.limit) && Number(page.nextPosition ?? -1) > from) {
@@ -447,7 +458,7 @@ export class T3McpClient {
       page = await this.callTool("t3_thread_read", { ...args, afterPosition: from, limit: Number(args.limit) - items.length });
       items.push(...((page.items ?? []) as unknown[]));
     }
-    return page === first ? first : { ...page, items };
+    return page === first ? first : { ...page, items, ...(startMissing ? { startMissing } : {}) };
   }
 
   /**
@@ -470,12 +481,13 @@ export class T3McpClient {
     items: T3TimelineItem[];
     latestPosition: number;
     runs: Array<Record<string, unknown>>;
+    startMissing: boolean;
   }> {
     const pageLimit = Math.min(100, Math.max(1, opts.pageLimit ?? 100));
     const maxPages = opts.maxPages ?? 40;
     let cursor = opts.afterPosition;
     let latestPosition = opts.afterPosition ?? 0;
-    let lastThread: T3Thread | null = null;
+    let lastThread: T3Thread | null = null, startMissing = false;
     let lastRuns: Array<Record<string, unknown>> = [];
     const allItems: T3TimelineItem[] = [];
     const seenKeys = new Set<string>();
@@ -491,6 +503,7 @@ export class T3McpClient {
       });
 
       lastThread = res.thread;
+      startMissing ||= Boolean(res.startMissing);
       if (res.runs.length > 0) lastRuns = res.runs;
 
       for (const it of res.items) {
@@ -532,6 +545,7 @@ export class T3McpClient {
       items: allItems,
       latestPosition,
       runs: lastRuns,
+      startMissing,
     };
   }
 

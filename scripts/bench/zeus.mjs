@@ -39,6 +39,7 @@ const model = { instanceId: "claudeAgent", provider: "claudeAgent", model: "clau
 const t3Only = Boolean(process.env.BENCH_T3_ONLY);
 /** As T3 does it: a call that names a linked computer runs there, with T3's own words when it can't. */
 const forward = async (name, { environmentId, ...args }) => {
+  if (args.afterPosition < 0 && !S.newT3) refuse("Expected a value greater than or equal to 0");
   const link = S.links.find((l) => l.environmentId === environmentId), no = (code, message) => refuse(JSON.stringify({ _tag: "OrchestratorMcpFailure", code, message }));
   if (!link) no("invalid_request", `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`);
   if (link.status === "expired") no("capability_denied", `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`);
@@ -47,7 +48,9 @@ const forward = async (name, { environmentId, ...args }) => {
   try { res = await (await fetch(`http://127.0.0.1:${link.port}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: 1, method: "tools/call", params: { name, arguments: args } }) })).json(); }
   catch { no("orchestration_error", `${link.label} did not answer at http://127.0.0.1:${link.port}.`); }
   if (res.result.isError) refuse(res.result.content[0].text);
-  return res.result.structuredContent;
+  // An older T3 passes on only the fields it knows.
+  const { earlierPosition, ...known } = res.result.structuredContent;
+  return S.newT3 ? res.result.structuredContent : known;
 };
 
 const newThread = (more = {}) => {
@@ -160,7 +163,8 @@ const startZeus = () => {
   const built = path.join(process.env.BENCH_DIST ?? path.join(root, "dist"), "server/index.js");
   // BENCH_SOURCE=1 runs the source as it is now, with no build.
   const code = process.env.BENCH_SOURCE ? ["--import", pathToFileURL(path.join(root, "node_modules/tsx/dist/loader.mjs")).href, path.join(root, "server/src/index.ts")] : [built];
-  zeus = spawn(process.execPath, code, { cwd: root, stdio: ["ignore", log, log],
+  // BENCH_CWD is a folder whose dist/web holds the page to serve.
+  zeus = spawn(process.execPath, code, { cwd: process.env.BENCH_CWD ?? root, stdio: ["ignore", log, log],
     env: { ...env, ZEUS_PORT: String(zeusPort), ZEUS_DATA_DIR: path.join(dir, "data"), T3CODE_HOME: path.join(dir, "t3") } });
 };
 

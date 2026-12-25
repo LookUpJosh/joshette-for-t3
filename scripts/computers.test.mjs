@@ -317,6 +317,63 @@ test("a finished session there is reported once, with its computer; Zeus's own t
   assert.deepEqual(cards().map((c) => [c.title, c.threadId, c.subtitle.split(" · ")[0]]), [["Finished: laptop session", there("t1"), "LAPTOP"]]);
 });
 
+const ended = (w) => w.service.getSnapshot().messagesByChannel.everything.flatMap((m) => (m.cards ?? []).map((c) => ({ ...c, said: m.content }))).filter((c) => /^(Finished|Attention)/.test(c.title));
+/** A session that began and ended between two looks. */
+const short = (t3, id, createdAt, status = "completed") => {
+  t3.threads[id] = { threadId: id, projectId: "p1", title: "Tidy the photos", status, latestRunId: `run-${id}`, itemCount: 2, createdAt, updatedAt: createdAt };
+  t3.items[id] = [{ itemId: `i-${id}`, position: 1, type: "assistant_message", text: "All tidy.", status: "completed", runId: `run-${id}` }];
+};
+
+test("a session that began and ended between two looks is told, whatever the other computer did meanwhile and whatever its clock says", async t => {
+  const w = await setup(t);
+  await w.ready();
+  const looked = Date.now();
+  // Something changes on the laptop, and only then does Zeus look at this PC again.
+  await sleep(30);
+  w.others.laptop.threads.t1.itemCount = 2;
+  w.service.computers.refresh("env-laptop");
+  await until("the laptop's change is kept", () => w.service.store.getState().watch.threads["thread:" + there("t1")]?.count === 2);
+  short(w.home, "s1", new Date(looked + 5).toISOString());
+  await w.sync();
+  assert.deepEqual(ended(w).map((c) => c.threadId), ["s1"], "this PC's own is not lost");
+  // The laptop's clock is an hour behind, and this PC has just had news.
+  short(w.others.laptop, "s1", new Date(looked - 3_600_000).toISOString());
+  await until("the laptop's is told", async () => { await w.sync(); return ended(w).length === 2; }, 9000);
+  await w.sync(); await sleep(200);
+  assert.deepEqual(ended(w).map((c) => [c.threadId, c.subtitle.split(" · ")[0]]), [["s1", "home project"], [there("s1"), "LAPTOP"]]);
+  assert.match(ended(w)[0].said, /^\*\*Tidy the photos\*\* finished in T3 Code\.\n/);
+  assert.match(ended(w)[1].said, /^\*\*Tidy the photos\*\* finished in T3 Code on LAPTOP\.\n/);
+});
+
+test("linking a computer tells nothing of what ended there before, also when it was linked once already", async t => {
+  const w = await setup(t);
+  await w.ready();
+  const [link] = w.links.splice(0);
+  await w.sync();
+  await until("gone", () => !w.linked());
+  short(w.others.laptop, "s1", new Date().toISOString());
+  w.links.push(link);
+  await w.ready();
+  await w.sync(); await sleep(200);
+  assert.deepEqual(ended(w), []);
+  short(w.others.laptop, "s2", new Date().toISOString());
+  await until("a new one is told", async () => { await w.sync(); return ended(w).length; }, 9000);
+  assert.deepEqual(ended(w).map((c) => c.threadId), [there("s2")]);
+});
+
+test("a look at another computer does not put off the second look at a session here", async t => {
+  const w = await setup(t);
+  await w.ready();
+  short(w.home, "s1", new Date().toISOString());
+  w.home.items.s1 = [];
+  await w.sync();
+  assert.equal(w.service.computeNextWatchIntervalMs(), 2500);
+  const seen = w.linked() && w.service.computers.get("env-laptop").seenAt;
+  await until("the laptop is read again", () => { w.service.computers.refresh("env-laptop"); return w.service.computers.get("env-laptop").seenAt !== seen; });
+  await sleep(50);
+  assert.equal(w.service.computeNextWatchIntervalMs(), 2500);
+});
+
 test("the model gets T3's id and the computer, and what it writes back finds that computer", async t => {
   const w = await setup(t);
   await w.ready();

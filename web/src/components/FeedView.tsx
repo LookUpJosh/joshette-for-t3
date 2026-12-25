@@ -1,4 +1,5 @@
 import { idForModel } from "../../../server/src/t3/computerIds";
+import { otherComputer } from "../computers";
 import { NewLine } from "./NewLine";
 import { onReturn, useNewLine } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
@@ -953,7 +954,7 @@ export const FeedView: React.FC<Props> = ({
           {feed.flatMap((item) => {
             if (!("run" in item)) return drawRow(item.msg, item.index);
             const { run } = item, opened = run.some((m) => openRuns.has(m.id));
-            if (!opened) return withLine(run[0].id, <SessionRun key={`run-${run[0].id}`} run={run} onOpen={() => openRun(run)} onOpenSession={onOpenSession} />);
+            if (!opened) return withLine(run[0].id, <SessionRun key={`run-${run[0].id}`} run={run} onOpen={() => openRun(run)} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label} />);
             return [...withLine(run[0].id, <RunHeader key={`run-${run[0].id}`} count={run.length} onClose={() => closeRun(run)} />), ...run.flatMap((m) => drawRow(m, messages.indexOf(m), true))];
           })}
         </div>

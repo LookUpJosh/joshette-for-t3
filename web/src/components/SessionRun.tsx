@@ -5,7 +5,9 @@ import { whenSaid } from "../searchText";
 import { NAMED, noticeTitle } from "../sessionRuns";
 
 /** Many finished sessions in a row as one card: how many, the newest by name, and the rest on a tap. */
-export const SessionRun: React.FC<{ run: DuetMessage[]; onOpen: () => void; onOpenSession: (threadId: string) => void }> = ({ run, onOpen, onOpenSession }) => {
+export const SessionRun: React.FC<{ run: DuetMessage[]; onOpen: () => void; onOpenSession: (threadId: string) => void;
+  /** The other computer a session is on, if it is not on this one. */
+  computerOf: (threadId: string) => string | undefined }> = ({ run, onOpen, onOpenSession, computerOf }) => {
   const hidden = run.slice(0, -NAMED), named = run.slice(-NAMED);
   return (
     <div data-run className="overflow-hidden rounded-[21px] border py-1.5 shadow-[0_1px_4px_rgba(30,20,38,0.05)]" style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
@@ -18,10 +20,11 @@ export const SessionRun: React.FC<{ run: DuetMessage[]; onOpen: () => void; onOp
         <ChevronDown className="h-4 w-4 shrink-0" style={{ color: "var(--text-muted)" }} />
       </button>
       {named.map((m) => {
-        const id = m.cards![0].threadId;
+        const id = m.cards![0].threadId, computer = id && computerOf(id);
         return (
           <button key={m.id} data-msg={m.id} type="button" disabled={!id} onClick={() => id && onOpenSession(id)} className="duet-hover-subtle flex min-h-11 w-full items-center gap-3 py-1 pl-[52px] pr-3.5 text-left sm:pr-4">
             <span className="min-w-0 flex-1 truncate text-[14.5px]" style={{ color: "var(--text-secondary)" }}>{noticeTitle(m)}</span>
+            {computer && <span className="max-w-[35%] shrink-0 truncate text-[12px]" style={{ color: "var(--text-muted)" }}>{computer}</span>}
             <time dateTime={m.createdAt} className="shrink-0 text-[12px]" style={{ color: "var(--text-muted)" }}>{whenSaid(m.createdAt)}</time>
           </button>
         );

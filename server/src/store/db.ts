@@ -27,6 +27,8 @@ export interface PersistedDuetState {
   usageWarned?: import("../duet/usage.js").UsageWarned;
   watch?: {
     at: string;
+    /** The newest session seen on each other computer, by that computer's clock. A later one is new. */
+    computers?: Record<string, string>;
     threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
   };
   push?: import("../duet/push.js").PushState;

@@ -8,6 +8,8 @@
 //   {"wake":{"threadId":"...","text":"..."}}   a run T3 starts by itself, as when a background command ends
 //   {"session":{"title":"...","status":"running|completed|failed","texts":["..."]}}   makes or changes a project session
 //   {"question":{"threadId":"...","question":"...","options":["A","B"]}}
+//   {"approval":{"threadId":"...","text":"the command\nwhy T3 asks"}}   the session stops for an approval, as T3 shows it:
+//                        the whole command, then the reason on a last line. {"approval":{"threadId":"...","done":true}} answers it
 //   {"restart":true}     kills Zeus hard and starts it again; {"stop":true} / {"start":true} do one half
 //   {"links":[{"environmentId":"b","label":"Laptop","status":"reachable|unreachable|expired","access":"full-access","port":4431}]}   computers this T3 is
 //                        linked to. Each is another fake T3: run this file with BENCH_T3_ONLY=1 for one without a Zeus
@@ -188,6 +190,11 @@ const control = async (c) => {
     else if (status === "running" && made.runs.at(-1).status !== "running") start(made);
     for (const x of texts) say(made, made.runs.at(-1), x);
     if (status && status !== "running") end(made.runs.at(-1), status);
+  }
+  if (c.approval) {
+    const t = need(c.approval.threadId); if (t.runs.at(-1)?.status !== "running") start(t);
+    if (c.approval.done) { for (const i of t.items) if (i.type === "approval_request") i.status = "completed"; t.updatedAt = now(); }
+    else add(t, t.runs.at(-1), { type: "approval_request", status: "waiting", title: "Approval requested", text: c.approval.text });
   }
   if (c.question) {
     const { threadId, question, options = ["Yes", "No"] } = c.question;

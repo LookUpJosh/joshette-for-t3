@@ -1421,7 +1421,9 @@ export const App: React.FC = () => {
                     setQuestionId(t.questionId!);
                     setToasts(prev => prev.filter(item => item.id !== t.id));
                   }}>See what it needs</button>}
-                {t.body && (
+                {t.says ? (
+                  <div className="mt-0.5 line-clamp-4 text-[11px]" style={{ color: "var(--text-muted)" }}>{t.says}</div>
+                ) : t.body && (
                   <div className="mt-0.5 line-clamp-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
                     {t.body}
                   </div>

@@ -72,6 +72,10 @@ export interface T3Wait {
   id: string;
   position: number;
   label: string;
+  /** Approvals only: everything T3 gave for the command, the reason it asked, and whether part is missing. */
+  command?: string;
+  reason?: string;
+  cut?: boolean;
 }
 
 export interface T3TimelineItem {
@@ -451,6 +455,8 @@ export interface DuetSettings {
   /** Voice the sentences after the first in groups of up to three. */
   voiceGrouping?: boolean;
   voiceCoordinatorThreadId?: string | null;
+  /** The hidden session that puts a command into one plain sentence for an approval card. */
+  commandReaderThreadId?: string | null;
   voiceCoordinatorProviderInstanceId?: string | null;
   voiceCoordinatorModel?: string | null;
 }

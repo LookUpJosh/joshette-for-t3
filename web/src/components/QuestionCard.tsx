@@ -6,6 +6,7 @@ import { readQuestion } from "../../../server/src/duet/reactions";
 import { api } from "../api";
 import { deliver, findOut, unreachable, type AnswerCalls, type AnswerOutcome } from "../answerFlow";
 import { cardComputer } from "../cardComputer";
+import { CANCEL_WARNING, approvalLine, approvalParts } from "../approvalCard";
 import { Markdown } from "./Markdown";
 import { tableComponents } from "./MarkdownTable";
 
@@ -48,7 +49,8 @@ export function stepsOf(card: DuetCard): Step[] {
 
 /** The question a card asks, for a one-line row. */
 export function questionLine(card: DuetCard): string {
-  if (card.wait === "secret" || card.wait === "approval") return card.title;
+  if (card.wait === "approval") return approvalLine(card);
+  if (card.wait === "secret") return card.title;
   const steps = stepsOf(card);
   if (steps.length) return steps.length > 1 ? `${steps[0].question} (and ${steps.length - 1} more)` : steps[0].question;
   return askedOf(card)?.words.split("\n").find((l) => l.trim())?.trim() || card.questions?.[0]?.question || card.title;
@@ -212,10 +214,34 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
       </button>, "quiet");
   }
 
-  // Secrets and approvals are answered on the computer, in full view, never with a tap here.
-  if (card.wait === "secret" || card.wait === "approval" || !card.questions?.length) {
+  // An approval says what is asked in a sentence. The command itself is one tap away and never in the way.
+  if (card.wait === "approval") {
+    const a = approvalParts(card);
     return shell(<>
-      <div className="zq-eyebrow">{card.wait === "secret" ? <KeyRound className="h-3.5 w-3.5" /> : card.wait === "approval" ? <ShieldCheck className="h-3.5 w-3.5" /> : null}
+      <div className="zq-eyebrow"><ShieldCheck className="h-3.5 w-3.5" /><span>{eyebrow || "Session"}</span></div>
+      <p className="zq-kind">{card.title}</p>
+      <h3 className="zq-headline zq-says">{a.says}</h3>
+      {a.notes && <p className="zq-context">{a.notes}</p>}
+      {a.reason && <p className="zq-context"><span className="zq-why">Why it asks: </span>{a.reason}</p>}
+      {a.command && <details className="zq-command">
+        <summary>Show command</summary>
+        <pre tabIndex={0} role="region" aria-label="The command, exactly as the session wrote it">{a.command}</pre>
+        {a.cut && <p className="zq-cut">{a.cut === "t3"
+          ? "T3 gave Zeus only part of this command. Open the session to see all of it."
+          : "This card was saved by an older Zeus, which kept only the first 300 characters. Open the session to see all of it."}</p>}
+      </details>}
+      <p className="zq-context">{CANCEL_WARNING}</p>
+      <div className="zq-foot">
+        {card.threadLink && <a className="zq-main" href={card.threadLink} target="_blank" rel="noreferrer">Go answer in T3<ExternalLink className="h-3.5 w-3.5" /></a>}
+        {card.threadId && <button type="button" className="zq-link" onClick={open}>See session</button>}
+      </div>
+    </>);
+  }
+
+  // Secrets are answered on the computer, in full view, never with a tap here.
+  if (card.wait === "secret" || !card.questions?.length) {
+    return shell(<>
+      <div className="zq-eyebrow">{card.wait === "secret" ? <KeyRound className="h-3.5 w-3.5" /> : null}
         <span>{eyebrow || "Session"}</span></div>
       <h3 className="zq-headline">{card.title}</h3>
       {card.body && <p className="zq-context whitespace-pre-line">{card.body}</p>}

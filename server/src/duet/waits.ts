@@ -1,20 +1,10 @@
 import type { T3Thread, T3TimelineItem, T3Wait } from "../types.js";
+import { readApproval, redactSecrets } from "./commandSentence.js";
+
+export { looksLikeSecret, redactSecrets } from "./commandSentence.js";
 
 /** A message sent to the session now would cancel these, and lose what the user is entering. */
 const WAIT_TYPES: Record<string, T3Wait["kind"]> = { secret_request: "secret", approval_request: "approval" };
-
-const TOKEN = /\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|glpat-|npm_|AKIA|AIza|eyJ)[\w.-]{8,}/g;
-const ASSIGNED = /((?:authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?|\bbearer\s+|--?[\w-]*(?:pass(?:word|wd)?|token|secret|key)[= ]\s*["']?|(?:pass(?:word|wd)?|token|secret|api[_-]?key)["']?\s*[:=]\s*["']?))[^\s"']{6,}/gi;
-const URL_LOGIN = /(:\/\/[^\s/:@]+:)[^\s/@]+@/g;
-
-/** An approval shows a command line, which can carry a credential. */
-export function redactSecrets(text: string): string {
-  return text.replace(TOKEN, "[hidden]").replace(ASSIGNED, "$1[hidden]").replace(URL_LOGIN, "$1[hidden]@");
-}
-
-export function looksLikeSecret(text: string): boolean {
-  return text.search(TOKEN) >= 0;
-}
 
 export function openWaits(items: T3TimelineItem[]): T3Wait[] {
   const out: T3Wait[] = [];
@@ -24,7 +14,9 @@ export function openWaits(items: T3TimelineItem[]): T3Wait[] {
     const label = kind === "secret"
       ? it.title || "a secret value"
       : redactSecrets((it.text ?? "").replace(/\n?This command requires approval\s*$/i, "").trim()) || it.title || "an action";
-    out.push({ kind, id: it.itemId, position: it.position ?? 0, label: label.replace(/\s+/g, " ").slice(0, 300) });
+    out.push({ kind, id: it.itemId, position: it.position ?? 0, label: label.replace(/\s+/g, " ").slice(0, 300),
+      // The whole request, for the card: the command with its line breaks, and why T3 asked.
+      ...(kind === "approval" ? readApproval(it.text ?? "", it.textTruncated === true) : {}) });
   }
   return out;
 }

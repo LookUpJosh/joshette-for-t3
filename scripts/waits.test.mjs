@@ -145,7 +145,10 @@ test("an approval shows its command without credentials and can only be answered
   const card = f.world.add({ type: "approval_request", status: "waiting",
     text: "curl -H 'Authorization: Bearer abcdef123456' https://example.test\nThis command requires approval" });
   await f.service.syncFromT3();
-  assert.match(f.posts()[0].content, /waiting for your approval: curl/);
+  // The chat line names the session, never the command: that is on the card, folded (approval-card.test.mjs).
+  assert.match(f.posts()[0].content, /waiting for your approval\. Go allow or deny it in T3/);
+  assert.doesNotMatch(f.posts()[0].content, /curl/);
+  assert.match(markup(f.pending()[0]), /Show command<\/summary><pre[^>]*>curl -H &#x27;Authorization: Bearer \[hidden\]&#x27; https:\/\/example\.test<\/pre>/);
   assert.doesNotMatch(JSON.stringify(f.service.getSnapshot()), /abcdef123456/);
   assert.match(markup(f.pending()[0]), /Go answer in T3/);
   assert.doesNotMatch(markup(f.pending()[0]), /Allow once|Always allow/);

@@ -28,6 +28,7 @@ import { withQuotes } from "./quotes.js";
 import { canAlwaysAllow, ruleFor } from "./standingRules.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
 import { outcomeOf } from "./outcome.js";
+import { GENERAL_SENTENCE, SentenceWriter, acceptSentence, commandNotes, readApproval } from "./commandSentence.js";
 import { splitQuestions, type QuestionSplit } from "./questionParts.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
@@ -137,6 +138,8 @@ export class DuetService {
   private answering = new Set<string>();
   /** How long "Answering Yes" can be undone. */
   answerDelayMs = 5000;
+  /** Puts an approval's command into one plain sentence. Off until the server turns it on, so nothing else starts sessions. */
+  commandWriter: { write(command: string): Promise<string | null> } | null = null;
   /** Answers taken back before they arrived here. */
   private undone = new Set<string>();
   /** Answers nobody could confirm that were cleared to answer again. Asked about, they are still not "never sent". */
@@ -806,8 +809,50 @@ export class DuetService {
     this.waits.set(threadId, {
       sig, seen: res.latestPosition, ended,
       // A finished session cannot still be waiting, whatever a leftover item says.
-      open: TERMINAL_STATUSES.has(res.thread.status.toLowerCase()) ? [] : openWaits(res.items),
+      open: TERMINAL_STATUSES.has(res.thread.status.toLowerCase()) ? [] : await this.wholeApprovals(client, threadId, res.items),
     });
+  }
+
+  /** T3 cuts long item text. A command that came cut is read to its end once, before its card is made. */
+  private async wholeApprovals(client: T3McpClient, threadId: string, items: T3TimelineItem[]): Promise<T3Wait[]> {
+    const open = openWaits(items);
+    for (const w of open) {
+      if (w.kind !== "approval" || !w.cut || this.store.findCardByRequestId(threadId, w.id)) continue;
+      const item = items.find(i => i.itemId === w.id);
+      if (!item || typeof client.readFullItemText !== "function") continue;
+      const text = await client.readFullItemText(threadId, item, { maxChunks: 4 }).catch(() => "");
+      // Only a longer text is a better one. Whether it is whole now cannot be asked, so a very long one stays marked.
+      if (text.length > (item.text ?? "").length) {
+        const whole = readApproval(text, text.length >= 200_000);
+        w.command = whole.command; w.reason = whole.reason; w.cut = whole.cut;
+      }
+    }
+    return open;
+  }
+
+  /** Turns the sentence writer on: a hidden session on the account Zeus's own chat uses. */
+  startCommandWriter(): void {
+    this.commandWriter = new SentenceWriter({
+      client: () => this.client,
+      capabilities: () => this.capabilities,
+      account: () => this.store.getState().settings.coordinatorProviderInstanceId,
+      projectId: () => this.store.getState().settings.coordinatorProjectId,
+      threadId: () => this.store.getState().settings.commandReaderThreadId ?? null,
+      setThreadId: id => { this.store.updateSettings({ commandReaderThreadId: id }); },
+    });
+  }
+
+  /** Asks once for a better sentence. The card is already up and its alert sent: this only improves it later. */
+  private writeSentence(cardId: string, command: string): void {
+    if (!this.commandWriter || !command) return;
+    void this.commandWriter.write(command).then(reply => {
+      const says = reply ? acceptSentence(reply) : null;
+      const card = this.store.findCard(cardId)?.card;
+      // Answered in T3 meanwhile: the card is closed and stays as it was.
+      if (!says || !card || card.status !== "pending") return;
+      this.store.updateCard(cardId, { metadata: { ...card.metadata, says, saysBy: "model" } });
+      this.emitSnapshot();
+    }).catch(() => {});
   }
 
   private syncWaitCards(threads: T3Thread[], checked: Set<string>): void {
@@ -826,6 +871,7 @@ export class DuetService {
       for (const w of this.waits.get(threadId)?.open ?? []) {
         if (this.store.findCardByRequestId(threadId, w.id)) continue;
         const secret = w.kind === "secret";
+        const notes = secret ? "" : commandNotes(w.command ?? "", w.cut);
         this.postNeedsAnswer(t, {
           wait: w.kind,
           requestId: w.id,
@@ -833,10 +879,16 @@ export class DuetService {
           body: secret
             ? "Enter it on the card in T3, never here. Don't message this session until then: a message closes the card."
             : w.label + "\n\nAllow or deny it in T3. Don't message this session until then: a message cancels the request.",
-          metadata: { position: w.position },
+          // The body above is what 21.1 shows. From here on the card is drawn from these.
+          metadata: secret ? { position: w.position } : {
+            position: w.position, says: GENERAL_SENTENCE, command: w.command ?? "",
+            ...(notes ? { notes } : {}), ...(w.reason ? { reason: w.reason } : {}), ...(w.cut ? { cut: true } : {}),
+          },
         }, secret
           ? `**${t.title}** is waiting for a secret: ${w.label}. Go answer the card in T3. Never enter it here.`
-          : `**${t.title}** is waiting for your approval: ${w.label}. Go allow or deny it in T3.`);
+          : `**${t.title}** is waiting for your approval. Go allow or deny it in T3.`);
+        const made = secret ? null : this.store.findCardByRequestId(threadId, w.id);
+        if (made) this.writeSentence(made.id, w.command ?? "");
       }
     }
   }
@@ -878,7 +930,9 @@ export class DuetService {
       kind: full.wait === "secret" || full.wait === "approval" ? full.wait : "question" as const,
     };
     this.push.enqueue(notice);
-    this.emit({ type: "toast", payload: { ...notice, session: true, tone: "warning" } });
+    // Inside the open app the toast may say what is asked. `body` can become a system notification, so it never does.
+    const says = full.wait === "approval" ? [full.metadata?.says, full.metadata?.notes].filter(s => typeof s === "string" && s).join(" ") : "";
+    this.emit({ type: "toast", payload: { ...notice, ...(says ? { says } : {}), session: true, tone: "warning" } });
   }
 
   /** A question asked in plain text is settled once its session starts another run, or is put away. */

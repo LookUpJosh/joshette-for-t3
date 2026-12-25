@@ -30,6 +30,8 @@ export interface ToastNotice {
   id: string;
   title: string;
   body?: string;
+  /** Shown only in the app's own toast, never in a system notification. */
+  says?: string;
   tone: "info" | "success" | "warning" | "error";
 }
 

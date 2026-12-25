@@ -1,7 +1,8 @@
 // Invented data for a bench Zeus (scripts/bench/zeus.mjs must be running on the same folder and ports).
 //   node scripts/bench/seed.mjs <folder> <scene> [zeusPort] [fakeT3Port]
 // Scenes: away (six hours gone: 5 finished, 1 stopped, 2 questions, 41 tasks, long names), quiet (hours gone, nothing waiting),
-//         one (a single question with options), plain (questions asked in plain words), empty (nothing at all).
+//         one (a single question with options), plain (questions asked in plain words), empty (nothing at all),
+//         approval (a session stopped for an approval of a long command; "approval-plain" is the same with no model sentence).
 // Everything here is made up. No name, project or sentence comes from a real chat.
 import fs from "node:fs";
 import path from "node:path";
@@ -115,6 +116,23 @@ await ctl({ projects: PROJECTS, delayMs: 400 });
 await until("T3", (s) => s.connected);
 await api("PATCH", "/api/settings", { userInitials: "RK", onboarded: true });
 if (scene === "empty") { console.log("empty: nothing added"); process.exit(0); }
+
+if (scene.startsWith("approval")) {
+  // A long command with lines, quotes and a very long word, and the reason Claude Code gives when it cannot read a command.
+  const command = `cd /work/bench/r4-app; . ./lib.sh
+for i in $(seq 1 11); do
+  ./ctl "{\\"session\\":{\\"title\\":\\"Session number $i $( [ $i = 5 ] && echo 'with a really long title Donaudampfschifffahrtsgesellschaftskapitaensmuetzenabzeichenverordnung that goes on' )\\",\\"status\\":\\"completed\\"}}" > /dev/null
+done
+./shot.sh tasks-eleven-light; ./dark.sh; ./shot.sh tasks-eleven-dark`;
+  const why = "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal.";
+  const made = await ctl({ session: { title: "Five build, test and fix rounds", status: "running", projectId: "proj-trail" } });
+  // The next reply goes to the hidden session that writes the sentence.
+  if (scene === "approval") await ctl({ replies: [{ text: "This session wants to add 11 made-up sessions to a test copy and take screenshots." }] });
+  await ctl({ approval: { threadId: made.threadId ?? made.made?.threadId, text: command + "\n" + why } });
+  await until("the approval card", (x) => cards(x).some((c) => c.wait === "approval" && (scene !== "approval" || c.metadata?.saysBy === "model")));
+  console.log(scene + ": one approval waiting");
+  process.exit(0);
+}
 
 // Earlier in the day: a short exchange, and work that was already seen.
 await ctl({ replies: [{ text: "Morning. Two sessions ran overnight and both finished cleanly. Nothing needs you right now." }] });

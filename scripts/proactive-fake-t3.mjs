@@ -8,6 +8,10 @@
 //   approval_request    a command or edit waiting for the user's tap
 // and it models what the guard relies on: runtime modes, the mode limit sent with a call, a launch that is replayed
 // when its request id comes again, the first message of a session, helper sessions with a parent, and cut-off text.
+//
+// A helper is as the real T3 shows one: a thread of its own with a parent, status "idle" from its first step to its
+// last, and no run. The real T3 has not been seen to change that when a helper is sent a stop, so here the stop is
+// recorded and the status stays "idle" (hooks.helperShowsStop makes it "interrupted", for the case that T3 does).
 // It has exactly the calls the guard may hold. Anything else the engine reached for throws.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -26,7 +30,7 @@ const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]
 
 export function fakeT3(clock) {
   const calls = [], sessions = new Map(), byRequest = new Map();
-  const hooks = { launch: null, failRead: null, failInterrupt: false, lazyInterrupt: false, failFullText: false, failList: false, refuseLaunch: null };
+  const hooks = { launch: null, failRead: null, failInterrupt: false, lazyInterrupt: false, failFullText: false, failList: false, refuseLaunch: null, helperShowsStop: false };
   const get = (id) => { const s = sessions.get(id); if (!s) throw new Error(`no session ${id}`); return s; };
   const touch = (s) => { s.thread.itemCount = s.items.length; s.thread.updatedAt = iso(clock.now); };
   const add = (id, it) => { const s = get(id); s.items.push({ position: s.items.length, itemId: `item-${id}-${s.items.length}`, status: "completed", role: "activity", ...it }); touch(s); return s.items.at(-1); };
@@ -54,6 +58,7 @@ export function fakeT3(clock) {
     async listThreads(opts = {}) {
       calls.push({ m: "listThreads", opts });
       if (hooks.failList) throw new Error("T3 is busy");
+      // The real list filters on status when asked to. A helper is "idle", so that filter never shows one.
       return [...sessions.values()].map((s) => ({ ...s.thread })).filter((t) => !opts.activeWithSubagents || ACTIVE.has(t.status));
     },
     async readThread(id, opts = {}) {
@@ -81,7 +86,10 @@ export function fakeT3(clock) {
       const s = get(id);
       const [limit] = (opts.modeLimit ?? "full-access/default").split("/");
       if (RANK[s.thread.runtimeMode ?? "full-access"] > RANK[limit]) throw refused("That thread runs above the mode limit of this call.");
-      if (!hooks.lazyInterrupt) { s.thread.status = "interrupted"; s.thread.openRequests = 0; }
+      s.stopsSent = (s.stopsSent ?? 0) + 1;
+      // A thread without a run has no run to show as interrupted.
+      const runless = Boolean(s.thread.parentThreadId) && !s.thread.latestRunId;
+      if (!hooks.lazyInterrupt && (!runless || hooks.helperShowsStop)) { s.thread.status = "interrupted"; s.thread.openRequests = 0; }
       return {};
     },
   };
@@ -102,8 +110,10 @@ export function fakeT3(clock) {
     wake: (id) => { const s = get(id); s.thread.status = "running"; s.thread.latestRunId = `${s.thread.latestRunId}+`; },
     /** A session that is not one of Zeus's jobs: the user's own, or a helper with a parent. */
     session: (thread) => { sessions.set(thread.threadId, { thread: { parentThreadId: null, ...thread }, items: [] }); return thread; },
-    helper: (parent, id = `helper-${sessions.size}`) => { drive.session({ threadId: id, parentThreadId: parent, projectId: "p1", title: "ship it", status: "running", latestRunId: null, itemCount: 0, runtimeMode: "approval-required",
+    /** A helper session in the real T3's shape: "idle" all its life, and no run. */
+    helper: (parent, id = `helper-${sessions.size}`) => { drive.session({ threadId: id, parentThreadId: parent, projectId: "p1", title: "ship it", status: "idle", latestRunId: null, itemCount: 0, runtimeMode: "approval-required",
       createdAt: iso(clock.now), updatedAt: iso(clock.now) }); return id; },
+    stopsSent: (id) => get(id).stopsSent ?? 0,
   };
   const allowed = new Set(Object.keys(api));
   const client = new Proxy(api, { get(t, k) { if (typeof k === "string" && !allowed.has(k)) throw new Error(`Zeus reached for T3's ${k}`); return t[k]; } });
@@ -116,9 +126,15 @@ export const reportText = (o = {}) => "Here is what I found.\n\n```zeus-report\n
   recommend: "Fix the comparator before merging.", decision: "Merge after the fix?", uncertain: ["I did not run the tests"], failed: [], ...o }) + "\n```";
 
 let seq = 0;
+/**
+ * One engine on a fake T3. A fresh install is Off and does nothing, so `setup()` stands for a user who has already
+ * switched to Suggest: it writes that one setting to a new data folder before the engine loads it. `setup({ fresh: true })`
+ * is the fresh install, with no file at all.
+ */
 export function setup(o = {}) {
   const clock = o.clock ?? { now: NOON };
   const dir = o.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeus-proactive-"));
+  if (!o.dir && !o.fresh) fs.writeFileSync(path.join(dir, "proactive.json"), JSON.stringify({ version: 1, rev: 0, settings: { mode: "suggest" }, since: iso(clock.now), items: [], parked: [], learned: {} }));
   const t3 = o.t3 ?? fakeT3(clock);
   const w = o.w ?? { connected: true, loops: [], memories: [], skip: new Set(), waiting: new Set(), usage: 20, defaultBranch: "main" };
   const log = o.log ?? { sent: [], drafts: [], deleted: [], alerts: [], changed: 0, taps: [] };
@@ -129,7 +145,7 @@ export function setup(o = {}) {
     saveDraft: (title, text, summary) => { const id = `art_${log.drafts.length + 1}`; log.drafts.push({ id, title, text, summary }); return id; },
     deleteDraft: (id) => { log.deleted.push(id); return true; },
     sendToSession: async (threadId, message) => { if (w.sendFails) throw new Error(w.sendFails); log.sent.push({ threadId, message }); t3.wake(threadId); },
-    changed: () => { log.changed += 1; }, alert: (item) => { log.alerts.push({ id: item.id, waiting: Boolean(item.status === "running" && item.job?.waiting) }); },
+    changed: () => { log.changed += 1; }, alert: (item, what) => { log.alerts.push({ id: item.id, waiting: Boolean(item.status === "running" && item.job?.waiting), ...(what ? { what } : {}) }); },
   });
   const later = (ms) => { clock.now += ms; };
   /** A session of the user's that finished two minutes from now; time then moves on five more, so it has settled. */
@@ -178,7 +194,8 @@ export function lawful(e) {
       } else equal(c.p.scratch, true);
     }
     if (c.m === "interruptThread") {
-      if (mine.has(c.id)) equal(c.modeLimit, MODE_LIMIT);
+      // A stop for a job of an earlier version may go without the limit, and only straight after T3 refused it with one.
+      if (mine.has(c.id)) ok(c.modeLimit === MODE_LIMIT || t3.calls.slice(0, index).findLast((b) => b.m === "interruptThread" && b.id === c.id)?.modeLimit === MODE_LIMIT, "a stop for a job carries the mode limit");
       else ok(log.taps.findLast((t) => t.at <= index && t.action === "choose" && t.choice === "stop_session")?.subject === c.id, `a session of the user's (${c.id}) is only stopped by their own tap on its card`);
     }
   });

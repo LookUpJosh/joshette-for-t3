@@ -6,20 +6,25 @@
  * `proactive.json` in the data folder. It reaches T3 only through ProactiveGuard. An item is written to disk as
  * `starting` before T3 is asked for anything, so no crash can start it twice. A job counts as stopped only when T3
  * shows that it ended; until then it is `stopping`, keeps its place, and is asked again.
+ *
+ * Off is where it starts: a fresh install, a missing file and a file that cannot be read are all Off, and while Off a
+ * tick reads nothing of T3 unless a job of its own still has to be stopped or watched. A job that has ended is looked at
+ * again for some hours; one that works again is stopped and the user is told. Pause and Off send the stop to every
+ * session of Zeus's own, ended or not.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DuetLoop, DuetMemoryItem, T3Thread, T3TimelineItem } from "../types.js";
 import { computerTimeZone } from "./dates.js";
-import { count, isOpenApproval, isStep, newTally, ruleLabel, unfinished, type AuditCtx, type AuditRule, type Sight, type Tally } from "./proactiveAudit.js";
+import { count, headTail, isOpenApproval, isStep, newTally, requestSight, ruleLabel, unfinished, type AuditCtx, type AuditRule, type Sight, type Tally } from "./proactiveAudit.js";
 import {
-  ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal,
+  ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal, shownEnded,
   type Consent, type JobLaunch, type ProactiveClient,
 } from "./proactiveGuard.js";
 import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, parseReport, plain, terms, type Coverage, type Report } from "./proactiveReport.js";
 import {
-  decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
+  ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
   standing, startedToday, userStartProblem, WAIT_LIMIT_MS,
   type Ctx, type ItemStatus, type Kind, type Learned, type ProactiveSettings, type Signal, type Subject, type Verdict, type World,
 } from "./proactiveRules.js";
@@ -53,10 +58,18 @@ export interface Job {
   misses?: number;
   /** What was seen of its steps and of its helpers' steps. */
   tally: Tally;
-  helpers?: Array<{ threadId: string; seen: number; done?: boolean; stopped?: boolean }>;
+  /** `read`: read at least once. `done`: T3 showed it ended at the last look. `sent`: a stop went out to it. */
+  helpers?: Array<{ threadId: string; seen: number; read?: boolean; done?: boolean; sent?: boolean }>;
   /** True once T3 has listed its helper sessions at least once; false when asking failed. */
   helpersListed?: boolean;
   helpersAt?: number;
+  /** The run T3 showed at the last look, and when it was last looked at after it had ended. */
+  lastRun?: string | null;
+  watchAt?: number;
+  /** When the user was last told that it worked again, so that a session no stop reaches does not ring every half minute. */
+  againAt?: number;
+  /** T3 refuses every stop for it. The card says to stop it in T3; asking again would change nothing. */
+  refusesStop?: boolean;
 }
 
 export interface Item {
@@ -73,12 +86,14 @@ export interface Item {
   createdAt: string;
   startedAt?: string;
   startedBy?: "user";
+  /** Found on disk with a job the user never tapped for: an earlier version started it. Stopped if it can be, never followed. */
+  legacy?: boolean;
   endedAt?: string;
   /** Its start was sent and T3 never answered, or it was stopped before T3 answered. Its session is still looked for. */
   lost?: boolean;
   job?: Job;
   /** While `stopping`: why, and how it ends once T3 shows the session ended. */
-  stop?: { base: string; after: "stopped" | "failed"; tries: number; lastAt: number; nextAt: number; alert: boolean; unlisted?: boolean };
+  stop?: { base: string; after: "stopped" | "failed"; tries: number; lastAt: number; nextAt: number; alert: boolean; refused?: number; /** What could not be shown of its helpers. */ caveat?: string };
   report?: Report;
   /** The look at a stalled session. Its steps are data. */
   look?: { steps: string[]; silentMin: number; count: number; at: string };
@@ -97,6 +112,10 @@ export interface ProactiveView {
   today: { started: number; limit: number };
   usage: number | null;
   waitLimitMin: number;
+  /** How long a job is still looked at after it has ended. */
+  watchHours: number;
+  /** Said before Suggest is switched on, and for as long as it is on. */
+  warning: string;
   items: ItemView[];
   parked: Array<{ id: string; words: string; at: string }>;
   learned: Array<{ kind: Kind; name: string; plural: string; yes: number; no: number; standing: "ask" | "muted"; mutedUntil?: string }>;
@@ -131,7 +150,8 @@ export interface ProactiveDeps {
   /** Words for one of the user's own sessions. Only ever called behind a tap. Must refuse while that session has a card open. */
   sendToSession: (threadId: string, message: string) => Promise<void>;
   changed: () => void;
-  alert: (item: Item) => void;
+  /** `again`: a job that had ended worked again and was sent the stop. */
+  alert: (item: Item, what?: "again") => void;
 }
 
 const RUNNING = new Set(["running", "working", "in_progress", "starting", "streaming", "queued", "preparing"]);
@@ -146,6 +166,16 @@ const LOST_MS = 24 * 3_600_000;
 const MAX_MISSES = 60;
 /** How often a stop waits for T3 to list a job's helper sessions before it says that it could not. */
 const HELPER_TRIES = 12;
+/** How often a stop is tried for a job of an earlier version that T3 refuses to stop, before the card says to stop it in T3. */
+const LEGACY_TRIES = 5;
+/** A job that has ended is looked at again for this long: every half minute at first, then every two minutes. */
+export const WATCH_MS = 6 * 3_600_000;
+const WATCH_CLOSE_MS = 30 * 60_000;
+const WATCH_EVERY_MS = 30_000;
+const WATCH_LATER_MS = 2 * 60_000;
+const AGAIN_ALERT_MS = 30 * 60_000;
+const LEGACY_WHY = "An earlier version of me started this by itself. This version starts nothing without your tap, so I asked T3 to stop it.";
+const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 const STEP_CHARS = 20_000;
 const uid = () => `pro_${crypto.randomBytes(6).toString("hex")}`;
 const clamp = (v: unknown, lo: number, hi: number, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : fallback);
@@ -162,7 +192,7 @@ export function optionsFor(item: Item): Option[] {
     { id: "leave", label: "Leave it running", tone: "quiet" },
   ];
   if (item.kind === "review" && item.status === "done" && item.report?.found.length && !item.report.problem) return [
-    { id: "send_findings", label: "Send these findings to the session", tone: "primary", note: "Starts that session again with the findings. Refused while it is running." },
+    { id: "send_findings", label: "Send these findings to the session", tone: "primary", note: "Starts that session again, with its own permissions. The findings go as a quote, marked as a job's unverified claims. Refused while it is running." },
   ];
   return [];
 }
@@ -179,6 +209,8 @@ export class Proactive {
   /** Items whose launch call is in flight right now, and sessions already ruled out as a lost item's. */
   private readonly launching = new Set<string>();
   private readonly ruledOut = new Map<string, Set<string>>();
+  /** T3's list of sessions, asked for at most once in one tick or one tap. */
+  private listed: Promise<T3Thread[]> | null = null;
   private readonly now: () => number;
   private readonly tz: () => string;
 
@@ -206,7 +238,7 @@ export class Proactive {
       const items = raw.items.filter((i) => i && typeof i.id === "string" && typeof i.key === "string").map((i) => this.mend(i));
       return { ...fresh, ...raw, settings: this.cleanSettings(raw.settings ?? {}, fresh.settings), items, parked: Array.isArray(raw.parked) ? raw.parked : [], learned };
     } catch {
-      // No file yet, or one that cannot be read: start empty and suggest-only. Nothing is ever started from a file that was not understood.
+      // No file yet, or one that cannot be read: start empty and Off. Nothing is noticed, read or started from a file that was not understood.
       return fresh;
     }
   }
@@ -221,7 +253,24 @@ export class Proactive {
       j.tally = { ...newTally(), ...(j.tally && typeof j.tally === "object" ? j.tally : {}) };
       j.seen = typeof j.seen === "number" ? j.seen : -1;
     }
-    if (i.startedBy && i.startedBy !== "user") delete i.startedBy;
+    const tapped = i.startedBy === "user";
+    if (i.startedBy && !tapped) delete i.startedBy;
+    // Work no tap asked for comes from an earlier version. It is stopped if it can be, and never followed as a job.
+    const live = i.status === "starting" || i.status === "running" || i.status === "stopping";
+    if (!tapped && (j || live) && !(i.legacy && i.status === "stopping" && i.stop)) {
+      i.legacy = true;
+      if (j && live) {
+        i.status = "stopping";
+        i.stop = { base: LEGACY_WHY, after: "stopped", tries: 0, lastAt: 0, nextAt: 0, alert: true };
+        i.why = `${LEGACY_WHY} Waiting for T3 to confirm.`;
+        delete i.endedAt;
+      } else if (live) {
+        i.status = "failed";
+        i.why = "An earlier version of me was starting this by itself, and I have no session for it. This version starts nothing without your tap. If its session exists, stop it in T3.";
+        i.endedAt = new Date(this.now()).toISOString();
+        delete i.lost;
+      }
+    }
     return i;
   }
 
@@ -255,6 +304,8 @@ export class Proactive {
   // ---------- what others ask ----------
 
   owns(threadId: string): boolean { return this.guard.own.has(threadId); }
+  /** True for a job's session or a helper's, however T3 names it now. Throws when T3 cannot be asked. */
+  isJob(threadId: string): Promise<boolean> { return this.guard.isJob(threadId); }
   get settings(): ProactiveSettings { return this.s.settings; }
   item(id: string): Item | undefined { return this.s.items.find((i) => i.id === id); }
   private live(): boolean { return this.s.settings.mode !== "off" && !this.s.settings.paused; }
@@ -275,6 +326,8 @@ export class Proactive {
       today: { started: startedToday(this.s.items, now, this.tz()), limit: set.perDay },
       usage: this.usage.percent,
       waitLimitMin: Math.round(WAIT_LIMIT_MS / 60_000),
+      watchHours: WATCH_MS / 3_600_000,
+      warning: ALLOW_RULES_WARNING,
       items: this.s.items.slice(0, 80).map((i) => ({ ...i, options: optionsFor(i), label: KIND_WORDS[i.kind].name, terms: i.status === "suggested" ? terms(i.kind) : "" })),
       parked: this.s.parked,
       learned: KINDS.filter((k) => k !== "stalled").map((kind) => {
@@ -301,16 +354,25 @@ export class Proactive {
 
   // ---------- settings, parking, learning ----------
 
-  async set(patch: Partial<Record<keyof ProactiveSettings, unknown>>): Promise<void> {
+  /**
+   * `understood` must be true to go from Off to Suggest: the user has been told that their saved allow rules also
+   * apply inside a job.
+   */
+  async set(patch: Partial<Record<keyof ProactiveSettings, unknown>>, ack: { understood?: unknown } = {}): Promise<void> {
     if (patch.mode !== undefined && !isMode(patch.mode)) throw new Error("This version has Off and Suggest only. Nothing starts without your tap.");
     const before = this.s.settings, next = this.cleanSettings({ ...before, ...patch }, before);
+    if (before.mode === "off" && next.mode === "suggest" && ack.understood !== true) {
+      throw new Error(`Not switched on. Read this first, then confirm: ${ALLOW_RULES_WARNING}`);
+    }
+    this.listed = null;
     const wasLive = this.live();
     this.s.settings = next;
     const live = this.live();
     // Coming back from off or from a pause starts from now: nothing that happened meanwhile is dug up.
     if (!wasLive && live) { this.s.since = new Date(this.now()).toISOString(); this.progress = {}; this.lastLook = 0; }
     this.save();
-    if (wasLive && !live) await this.stopAll();
+    // Every time Pause or Off is set, not only the first: the stop goes to every session of mine.
+    if (!live && (wasLive || patch.paused === true || patch.mode === "off")) await this.stopAll();
   }
 
   park(words: unknown): void {
@@ -346,15 +408,20 @@ export class Proactive {
   async tick(force = false): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    this.listed = null;
     try {
       await this.adoptOrphans().catch((err) => this.warn("Looking for a lost start", err));
       // Paused or off, however it came about (a restart included): whatever still runs is stopped.
       if (!this.live()) for (const item of this.s.items) if (item.status === "running") this.beginStop(item, `${this.offWhy()} I asked T3 to stop this job.`, "stopped", false);
       for (const item of this.s.items.filter((i) => i.status === "stopping")) await this.tryStop(item).catch((err) => this.warn("Stopping a job", err));
       for (const item of this.s.items.filter((i) => i.status === "running")) await this.follow(item).catch((err) => this.warn("Following a job", err));
+      // Paused and off too: a job that has ended is still looked at, and stopped if it works again.
+      for (const item of this.watched()) await this.watch(item).catch((err) => this.warn("Looking at an ended job again", err));
       const now = this.now();
       if (!force && now >= this.lastLook && now - this.lastLook < LOOK_EVERY_MS) return;
       this.lastLook = now;
+      // Off with no card open: there is nothing to close and nothing to notice.
+      if (this.s.settings.mode === "off" && !this.s.items.some((i) => i.status === "suggested" || i.status === "asking")) return;
       const world = this.deps.world();
       if (!world.connected) return;
       // Cards whose reason has gone are closed even while paused: an old card must not outlive what it was about.
@@ -370,7 +437,7 @@ export class Proactive {
 
   private ctx(world: ReturnType<ProactiveDeps["world"]>): Ctx {
     return { now: this.now(), tz: this.tz(), settings: this.s.settings, connected: world.connected, items: this.s.items, parked: this.s.parked.map((p) => p.words),
-      parkedNotes: parkedNotes(world.memories), learned: this.s.learned, usage: this.usage.percent };
+      parkedNotes: parkedNotes(world.memories), learned: this.s.learned, usage: this.usage.percent, defaultBranch: (id) => this.deps.defaultBranch?.(id) ?? null };
   }
 
   private async look(world: ReturnType<ProactiveDeps["world"]>, alreadyChanged: boolean): Promise<void> {
@@ -439,14 +506,16 @@ export class Proactive {
   // ---------- starting: only ever from a tap ----------
 
   /** The one launch a job can have: ask-first mode, and in a project its own worktree on the default branch. */
-  private launchFor(item: Item): { launch: JobLaunch; about: { defaultBranch?: string | null; reviewed?: string | null } } {
+  private launchFor(item: Item): { launch: JobLaunch; about: { defaultBranch?: string | null; reviewed?: string | null; needsBranch?: boolean } } {
     const kind = item.kind as Exclude<Kind, "stalled">, s = item.subject, max = this.s.settings.maxMinutes;
     const base: JobLaunch = { title: `${JOB_TITLE_PREFIX}${KIND_WORDS[kind].name}: ${plain(s.title, 60) || "untitled"}`, runtimeMode: JOB_MODE, interactionMode: "default",
       clientRequestId: item.id, ...(this.deps.model() ? { modelSelection: this.deps.model() } : {}) };
     if (s.projectId) {
       const def = this.deps.defaultBranch?.(s.projectId) ?? null;
+      // A review or a diagnosis reads a branch of its own against the default branch. Without one, or with a name that is not plain, nothing goes out.
+      if (kind !== "prepare") { const problem = branchProblem(s, def); if (problem) throw new ProactiveRefusal(`${problem} Nothing was started.`); }
       if (def) {
-        return { about: { defaultBranch: def, reviewed: s.branch ?? null }, launch: { ...base, projectId: s.projectId,
+        return { about: { defaultBranch: def, reviewed: kind === "prepare" ? null : s.branch ?? null, needsBranch: kind !== "prepare" }, launch: { ...base, projectId: s.projectId,
           message: jobPrompt(kind, s, item.noticed, max, { requestId: item.id, defaultBranch: def }),
           workspaceStrategy: { type: "worktree", branch: `${JOB_BRANCH_PREFIX}${kind}-${item.id.slice(-8)}`, baseRef: def } } };
       }
@@ -558,38 +627,63 @@ export class Proactive {
     this.save();
   }
 
+  /** The stop for a job's own session and for every helper known for it. Sent every time; what T3 showed before is no reason not to. */
+  private async sendStops(job: Job): Promise<{ jobEnded: boolean; refused: boolean }> {
+    let jobEnded = false, refused = false;
+    try { const r = await this.guard.stopOwn(job.threadId, "Stopped by Zeus"); jobEnded = r.ended; refused = Boolean(r.refused); } catch { /* asked again on a later tick */ }
+    for (const h of job.helpers ?? []) {
+      try { const r = await this.guard.stopOwn(h.threadId, "Stopped by Zeus"); h.sent = h.sent || r.sent; h.done = r.ended; } catch { h.done = false; }
+    }
+    return { jobEnded, refused };
+  }
+
   private async tryStop(item: Item, now = this.now()): Promise<void> {
     const stop = item.stop, job = item.job;
     if (item.status !== "stopping" || !stop) return;
     if (!job) { this.finishStop(item); return; }
     if (stop.tries > 0 && now >= stop.lastAt && now < stop.nextAt) return;
     stop.tries += 1; stop.lastAt = now; stop.nextAt = now + (stop.tries <= 5 ? 0 : 30_000);
-    let confirmed = false;
-    try { confirmed = await this.guard.stopOwn(job.threadId, "Stopped by Zeus"); } catch { /* asked again on a later tick */ }
+    // Helpers first into the list, so that the same round sends them the stop too.
     const listed = await this.listHelpers(job);
-    let helpersEnded = true;
-    for (const h of job.helpers ?? []) {
-      if (h.stopped) continue;
-      try { h.stopped = await this.guard.stopOwn(h.threadId, "Stopped by Zeus"); } catch { /* asked again */ }
-      if (!h.stopped) helpersEnded = false;
-    }
+    const { jobEnded, refused } = await this.sendStops(job);
     if ((item.status as ItemStatus) !== "stopping") return;
-    if (confirmed && helpersEnded) {
-      // What it did up to its end belongs in what is said about it.
-      await this.scanAll(item, true).catch(() => null);
-      if ((item.status as ItemStatus) !== "stopping") return;
-      // A job that started helpers T3 will not list has not been shown to have stopped them. Asked a dozen times, then said.
-      const blind = !listed && job.tally.helperStarts > 0;
-      if (!blind || stop.tries > HELPER_TRIES) { stop.unlisted = blind; this.finishStop(item); return; }
+    if (refused) stop.refused = (stop.refused ?? 0) + 1;
+    // What it and its helpers did up to here belongs in what is said about it.
+    if (jobEnded) await this.scanAll(item, true).catch(() => null);
+    if ((item.status as ItemStatus) !== "stopping") return;
+    // While the stop is not confirmed for its helpers, what they go on doing is read and said.
+    if (jobEnded && (job.tally.steps > 0 || item.report)) {
+      const report = item.report ?? emptyReport(), notes = notesFrom(report, job.tally, job.ranMs, this.cover(job));
+      if (notes.join("\n") !== report.checked.join("\n")) { report.checked = notes; item.report = report; this.save(); }
     }
-    const why = `${stop.base} ${!confirmed ? UNCONFIRMED : helpersEnded ? "T3 confirmed that the job stopped, but did not list its helper sessions; they may still be running."
-      : "T3 confirmed that the job stopped, but not that its helper sessions did; they may still be running."} I keep asking.`;
+
+    const helpers = job.helpers ?? [], n = helpers.length;
+    const unshown = helpers.filter((h) => !h.done).length, unsent = helpers.filter((h) => !h.sent).length;
+    // It started helpers, and T3 lists none of them: they were never sent a stop.
+    const missing = job.tally.helperStarts > 0 && (!listed || n === 0);
+    if (jobEnded && !missing && unshown === 0) { this.finishStop(item); return; }
+    const caveat = missing ? "It started helper sessions that T3 did not list for me, so I could not send them the stop: its helpers may still be running."
+      : unsent ? `I could not send the stop to ${unsent === n ? `its ${many(n, "helper session")}` : `${unsent} of its ${n} helper sessions`}: its helpers may still be running.`
+      : `I sent the stop to its ${many(n, "helper session")} too, but T3 does not show that ${n === 1 ? "it has" : "they have"} ended: its helpers may still be running.`;
+    // A helper may never be shown as ended. Asked a dozen times, then said as it is.
+    if (jobEnded && stop.tries > HELPER_TRIES) { stop.caveat = `${caveat} Look in T3.`; this.finishStop(item); return; }
+    if (!jobEnded && item.legacy && (stop.refused ?? 0) >= LEGACY_TRIES) {
+      delete item.stop;
+      job.refusesStop = true;
+      this.end(item, "failed", `An earlier version of me started this by itself, and T3 refuses my stop for it. It may still be running: stop it in T3 yourself. Its session is called "${plain(job.title, 80)}".`);
+      this.save();
+      this.alertFor(item);
+      return;
+    }
+    const why = `${stop.base} ${!jobEnded ? UNCONFIRMED : `T3 confirmed that the job stopped. ${caveat}`} I keep asking.`;
     if (why !== item.why) { item.why = why; this.save(); }
   }
 
   private finishStop(item: Item): void {
     const stop = item.stop!, job = item.job;
-    const said = job ? `${stop.base} ${CONFIRMED}${stop.unlisted ? " T3 did not list its helper sessions; they may still be running. Look in T3." : ""}` : stop.base;
+    const n = job?.helpers?.length ?? 0;
+    const said = !job ? stop.base : stop.caveat ? `${stop.base} T3 confirmed that the job stopped. ${stop.caveat}`
+      : `${stop.base} ${CONFIRMED}${n ? ` T3 shows its ${many(n, "helper session")} as ended too.` : ""}`;
     if (job && (stop.alert || job.tally.steps > 0 || item.report)) {
       const report = item.report ?? emptyReport();
       report.failed = [said, ...report.failed.filter((f) => !f.startsWith(stop.base))];
@@ -602,7 +696,11 @@ export class Proactive {
     if (stop.alert) this.alertFor(item);
   }
 
-  /** Pause or Off. Everything running is asked to stop now; `tick` keeps asking until T3 confirms each one. */
+  /**
+   * Pause or Off. Everything running is asked to stop now; `tick` keeps asking until T3 confirms each one. Every job
+   * that has ended and is still watched is looked at once more and sent the stop as well, whatever T3 shows of it: a
+   * job can be between two runs, and a helper shows nothing.
+   */
   private async stopAll(): Promise<void> {
     const why = `${this.offWhy()} I asked T3 to stop this job.`;
     for (const item of this.s.items) {
@@ -614,21 +712,85 @@ export class Proactive {
       }
     }
     this.save();
+    const over = this.watched();
     for (const item of this.s.items.filter((i) => i.status === "stopping")) await this.tryStop(item).catch((err) => this.warn("Stopping a job", err));
+    for (const item of over) {
+      try {
+        // Working again: stopped and said. Otherwise the stop goes out all the same, quietly.
+        if (await this.watch(item, true)) continue;
+        await this.sendStops(item.job!);
+      } catch (err) { this.warn("Stopping an ended job", err); }
+    }
+    this.save();
+  }
+
+  // ---------- after a job has ended ----------
+
+  /** Jobs that have ended within the last hours. A clock set back keeps them in. */
+  private watched(now = this.now()): Item[] {
+    return this.s.items.filter((i) => i.job && !i.job.refusesStop && !OPEN.has(i.status) && i.endedAt && now - Date.parse(i.endedAt) <= WATCH_MS);
+  }
+
+  /**
+   * One more look at a job that has ended: its own session and its helpers'. T3 can start a new run in a session that
+   * had finished (a queued message, a schedule the job made, a helper that reports back), and a helper never shows
+   * whether it works. If anything works again, the stop is sent, the card says so and the user is told. True then.
+   */
+  private async watch(item: Item, force = false): Promise<boolean> {
+    const job = item.job!, now = this.now();
+    const age = Math.max(0, now - Date.parse(item.endedAt ?? ""));
+    const every = age <= WATCH_CLOSE_MS ? WATCH_EVERY_MS : WATCH_LATER_MS;
+    if (!force && now >= num(job.watchAt) && now - num(job.watchAt) < every) return false;
+    job.watchAt = now;
+    const before = new Set((job.helpers ?? []).map((h) => h.threadId));
+    const runBefore = job.lastRun, known = new Set((job.helpers ?? []).filter((h) => h.read).map((h) => h.threadId));
+    await this.listHelpers(job);
+    let seen: Awaited<ReturnType<Proactive["scanAll"]>>;
+    try { seen = await this.scanAll(item, true); } catch { return false; }
+    if (OPEN.has(item.status)) return false;
+    const t = seen.thread;
+    const newRun = runBefore !== undefined && Boolean(t.latestRunId) && (t.latestRunId ?? null) !== runBefore;
+    const active = !ended(t.status) || (t.openRequests ?? 0) > 0 || newRun;
+    // A helper's status says nothing, so new steps are the only sign that it works; one read for the first time has no
+    // "before". A helper that was not there when the job ended is a sign by itself.
+    const helperWorks = seen.helperSteps.some((h) => h.steps > 0 && known.has(h.threadId)) || (job.helpers ?? []).some((h) => !before.has(h.threadId));
+    const breach = seen.breach ?? seen.asked;
+    if (!active && !helperWorks && !breach) {
+      if (seen.moved && item.report) { item.report.checked = notesFrom(item.report, job.tally, job.ranMs, this.cover(job)); this.save(); }
+      return false;
+    }
+    const what = helperWorks && !active ? "a helper session of it went on working" : "its session started working again";
+    const base = breach
+      ? `After this job had ended, ${what}, and a step matched my list: ${breach.what} (${ruleLabel(breach.rule as AuditRule)}). I cannot undo that step: check whether it went through. I asked T3 to stop it.`
+      : `After this job had ended, ${what}. I asked T3 to stop it.`;
+    this.beginStop(item, base, item.status === "failed" ? "failed" : "stopped", false);
+    if (now - num(job.againAt) >= AGAIN_ALERT_MS || now < num(job.againAt)) { job.againAt = now; this.alertFor(item, "again"); }
+    await this.tryStop(item);
+    return true;
   }
 
   // ---------- following a job ----------
 
-  private auditCtx(item: Item): AuditCtx { return { folder: item.job?.folder ?? null, web: item.kind === "prepare" }; }
+  private auditCtx(item: Item): AuditCtx {
+    // The one session a job may read is the one it is about; its own it reads anyway.
+    const mayRead = [item.subject.type === "session" ? item.subject.id : "", item.job?.threadId ?? ""].filter(Boolean);
+    return { folder: item.job?.folder ?? null, web: item.kind === "prepare", mayRead };
+  }
 
-  /** The helper sessions T3 lists under a job. They are read and stopped with it. */
+  private allThreads(): Promise<T3Thread[]> {
+    this.listed ??= this.guard.listAll();
+    return this.listed;
+  }
+
+  /** The helper sessions T3 lists under a job, whatever their status. They are read and stopped with it. */
   private async listHelpers(job: Job): Promise<boolean> {
     try {
-      const found = await this.guard.helpers(job.threadId);
+      const found = await this.guard.helpers(job.threadId, await this.allThreads());
       job.helpersListed = true;
       for (const t of found) if (!job.helpers?.some((h) => h.threadId === t.threadId)) (job.helpers ??= []).push({ threadId: t.threadId, seen: -1 });
       return true;
     } catch {
+      this.listed = null;
       job.helpersListed = job.helpersListed ?? false;
       return false;
     }
@@ -636,25 +798,32 @@ export class Proactive {
 
   /**
    * Reads what is new in one session and counts every finished step. A step that has not finished, or a request that
-   * is still open, is looked at now and read again next time, so nothing is counted on half its text.
+   * is still open, is looked at now and read again next time, so nothing is counted on half its text. A request that is
+   * open is held against the list as well: `asked` is what it would do if the user approved it.
    */
-  private async scan(threadId: string, cursor: { seen: number }, tally: Tally, ctx: AuditCtx, final: boolean): Promise<{ thread: T3Thread; breach: Sight | null; asks: string; moved: boolean }> {
+  private async scan(threadId: string, cursor: { seen: number }, tally: Tally, ctx: AuditCtx, final: boolean): Promise<{ thread: T3Thread; breach: Sight | null; asked: Sight | null; asks: string; moved: boolean; steps: number }> {
     const res = await this.guard.readOn(threadId, { view: "activity", ...(cursor.seen >= 0 ? { afterPosition: cursor.seen } : {}), pageLimit: 100, maxPages: 30, maxCharsPerItem: STEP_CHARS });
     if (!ctx.folder && res.thread.worktreePath) ctx = { ...ctx, folder: res.thread.worktreePath };
-    let breach: Sight | null = null, asks = "", held = false, moved = false;
+    let breach: Sight | null = null, asked: Sight | null = null, asks = "", held = false, moved = false, steps = 0;
     const items = [...res.items].sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
     for (const it of items) {
       const pos = it.position ?? -1;
       if (pos <= cursor.seen) continue;
-      if (!final && isOpenApproval(it)) { asks = plain(it.text, 140) || "something"; held = true; continue; }
       let whole: T3TimelineItem = it, cut = false;
-      if (it.textTruncated && isStep(it)) {
+      if (it.textTruncated && (isStep(it) || isOpenApproval(it))) {
         try {
           const text = await this.guard.fullText(threadId, it, "activity");
           // No longer than before means the rest could not be fetched; at the cap means there may be more.
           cut = text.length <= (it.text ?? "").length || text.length >= STEP_CHARS + 8 * 50_000;
           whole = { ...it, text, textTruncated: cut };
         } catch { cut = true; }
+      }
+      if (!final && isOpenApproval(it)) {
+        // Shown with its end, since that is where a second command hides, and checked before anybody taps.
+        asks = headTail(plain(whole.text, 6000)) || "something";
+        asked = asked ?? requestSight(whole.text ?? "", ctx);
+        held = true;
+        continue;
       }
       if (!final && (held || (isStep(it) && unfinished(it)))) {
         // Looked at, so a match stops the job now. Counted once it has finished.
@@ -665,29 +834,36 @@ export class Proactive {
       }
       const sight = count(tally, whole, ctx, cut);
       if (sight?.level === "stop") breach = breach ?? sight;
+      if (isStep(it)) steps += 1;
       cursor.seen = pos;
       moved = true;
     }
     if (!held && res.latestPosition > cursor.seen) cursor.seen = res.latestPosition;
-    return { thread: res.thread, breach, asks, moved };
+    return { thread: res.thread, breach, asked, asks, moved, steps };
   }
 
   /** The job's own session and every helper session known for it. Throws when the job's own session cannot be read. */
-  private async scanAll(item: Item, final: boolean): Promise<{ thread: T3Thread; breach: Sight | null; asks: string; moved: boolean }> {
+  private async scanAll(item: Item, final: boolean): Promise<{ thread: T3Thread; breach: Sight | null; asked: Sight | null; asks: string; moved: boolean; helperSteps: Array<{ threadId: string; steps: number }> }> {
     const job = item.job!, ctx = this.auditCtx(item);
     const own = await this.scan(job.threadId, job, job.tally, ctx, final);
     job.folder = own.thread.worktreePath ?? job.folder ?? null;
-    let { breach, moved } = own;
+    job.lastRun = own.thread.latestRunId ?? null;
+    let { breach, asked, moved } = own;
+    const helperSteps: Array<{ threadId: string; steps: number }> = [];
     for (const h of job.helpers ?? []) {
       try {
         const res = await this.scan(h.threadId, h, job.tally, { ...ctx, folder: job.folder }, final);
-        h.done = ended(res.thread.status);
+        helperSteps.push({ threadId: h.threadId, steps: res.steps });
+        h.read = true;
+        // "idle" without a run is how T3 shows a helper all its life: only a status that says more counts as its end.
+        h.done = shownEnded(res.thread);
         breach = breach ?? res.breach;
+        asked = asked ?? res.asked;
         moved = moved || res.moved;
       } catch { h.done = false; }
     }
     job.steps = job.tally.steps;
-    return { thread: own.thread, breach, asks: own.asks, moved };
+    return { thread: own.thread, breach, asked, asks: own.asks, moved, helperSteps };
   }
 
   private cover(job: Job, thread?: T3Thread): Coverage {
@@ -695,7 +871,7 @@ export class Proactive {
     return {
       ...(thread && (thread.itemCount ?? 0) - 1 > job.seen ? { unread: (thread.itemCount ?? 0) - 1 - job.seen } : {}),
       ...(job.blindMs >= 60_000 ? { blindMin: Math.round(job.blindMs / 60_000) } : {}),
-      ...(job.tally.helperStarts || helpers.length ? { helpers: { found: helpers.length, read: helpers.filter((h) => h.done).length, listed: job.helpersListed === true } } : {}),
+      ...(job.tally.helperStarts || helpers.length ? { helpers: { found: helpers.length, read: helpers.filter((h) => h.read).length, ended: helpers.filter((h) => h.read && h.done).length, listed: job.helpersListed === true } } : {}),
     };
   }
 
@@ -718,13 +894,16 @@ export class Proactive {
       job.misses = 0;
       const breach = seenNow.breach ?? (job.helpers?.length ? { level: "stop", rule: "sessions", what: "starting a helper session" } satisfies Sight : null);
       if (breach) return stopFor(`A step matched my list: ${breach.what} (${ruleLabel(breach.rule as AuditRule)}). I cannot undo that step: check whether it went through. I asked T3 to stop the job.`);
+      const asksNew = Boolean(seenNow.asks) && seenNow.asks !== job.asks;
+      if (seenNow.asks) job.asks = seenNow.asks;
+      // What it asks for is on the list: approving it would do the very thing. The job goes, and the request is the user's to deny.
+      if (seenNow.asked) return stopFor(`It asked to do something on my list: ${seenNow.asked.what} (${ruleLabel(seenNow.asked.rule as AuditRule)}). Deny that request in T3: I cannot deny it for you. I asked T3 to stop the job.`);
       const status = seenNow.thread.status.toLowerCase();
       const waiting = Boolean(seenNow.asks) || this.deps.world().waiting.has(job.threadId) || (seenNow.thread.openRequests ?? 0) > 0 || /wait|approval|input|paused/.test(status);
       let moved = seenNow.moved;
-      if (waiting !== Boolean(job.waiting) || (waiting && seenNow.asks && seenNow.asks !== job.asks)) {
+      if (waiting !== Boolean(job.waiting) || (waiting && asksNew)) {
         job.waiting = waiting;
-        if (seenNow.asks) job.asks = seenNow.asks; else if (!waiting) delete job.asks;
-        if (!waiting) delete job.toldWaiting;
+        if (!waiting) { delete job.asks; delete job.toldWaiting; }
         moved = true;
       }
       if (waiting && !job.toldWaiting) { job.toldWaiting = true; moved = true; this.alertFor(item); }
@@ -766,10 +945,10 @@ export class Proactive {
     this.alertFor(item);
   }
 
-  private alertFor(item: Item): void {
+  private alertFor(item: Item, what?: "again"): void {
     const set = this.s.settings;
     if (!set.alerts || inQuietHours(this.now(), this.tz(), set.quietFrom, set.quietTo)) return;
-    try { this.deps.alert(item); } catch { /* an alert is a courtesy */ }
+    try { this.deps.alert(item, what); } catch { /* an alert is a courtesy */ }
   }
 
   /** A free, read-only look at a stalled session's last steps. */
@@ -789,6 +968,7 @@ export class Proactive {
   async act(id: string, action: ItemAction, choice?: unknown): Promise<Item> {
     const item = this.item(id);
     if (!item) throw new Error("That is no longer on the list.");
+    this.listed = null;
     const now = this.now(), world = this.deps.world();
     const consent = (a: Consent["action"]): Consent => ({ itemId: item.id, action: a });
     switch (action) {

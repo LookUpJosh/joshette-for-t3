@@ -55,7 +55,7 @@ import { replaceBlocks } from "./fences.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { versionList, withoutVersions } from "./documents.js";
 import { Proactive } from "./proactive.js";
-import { JOB_TITLE_PREFIX } from "./proactiveGuard.js";
+import { JOB_BRANCH_PREFIX, JOB_TITLE_PREFIX } from "./proactiveGuard.js";
 import { defaultBranchOf } from "./gitDefault.js";
 import { windowApplies } from "./usageRules.js";
 
@@ -208,10 +208,11 @@ export class DuetService {
       sendToSession: async (threadId, message) => { await this.sendToSession(threadId, message); },
       changed: () => this.emitSnapshot(),
       // Like a question's alert, it says nothing of the work itself on a lock screen.
-      alert: (item) => {
-        const waits = item.status === "running" && item.job?.waiting;
-        this.push.enqueue({ id: waits ? `${item.id}:waiting` : item.id, title: "Zeus has something for you", body: waits ? "A job you started is waiting for your tap in T3." : "Open For you to read the report.",
-          threadId: "", failed: !waits && item.status !== "done" });
+      alert: (item, what) => {
+        const waits = item.status === "running" && item.job?.waiting, again = what === "again";
+        this.push.enqueue({ id: again ? `${item.id}:again:${Date.now()}` : waits ? `${item.id}:waiting` : item.id, title: "Zeus has something for you",
+          body: again ? "A job that had ended started working again. I asked T3 to stop it. Open For you." : waits ? "A job you started is waiting for your tap in T3." : "Open For you to read the report.",
+          threadId: "", failed: again || (!waits && item.status !== "done") });
         void this.push.drain();
       },
     });
@@ -3070,8 +3071,15 @@ export class DuetService {
     const p = action.payload;
     // A job from For you is steered only there. No approval card and no standing rule reaches its session.
     const target = typeof p.threadId === "string" ? p.threadId : "";
-    if (target && (this.proactive.owns(target) || this.threads.find((t) => t.threadId === target)?.title.startsWith(JOB_TITLE_PREFIX))) {
-      throw new Error("That is one of the jobs in For you. Stop it there; I do not message or stop it from chat.");
+    if (target) {
+      const listed = this.threads.find((t) => t.threadId === target);
+      let job = this.proactive.owns(target) || Boolean(listed?.title.startsWith(JOB_TITLE_PREFIX) || listed?.branch?.startsWith(JOB_BRANCH_PREFIX) || (listed?.parentThreadId && this.proactive.owns(listed.parentThreadId)));
+      // T3 may have renamed it. Its first message still says what it is, and without that answer nothing goes out.
+      if (!job) {
+        try { job = await this.proactive.isJob(target); }
+        catch { throw new Error("I could not check whether that session is one of the jobs in For you, so I did nothing. Try again in a moment."); }
+      }
+      if (job) throw new Error("That is one of the jobs in For you. Stop it there; I do not message or stop it from chat.");
     }
     switch (action.type) {
       case "launch_session": {

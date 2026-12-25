@@ -319,6 +319,8 @@ export class T3McpClient {
 
   async listThreads(opts: {
     activeWithSubagents?: boolean;
+    /** Helper sessions too, whatever their status, newest first, a few pages at most. */
+    withSubagents?: boolean;
     projectId?: string;
     allProjects?: boolean;
     limit?: number;
@@ -338,7 +340,12 @@ export class T3McpClient {
     if (opts.activeWithSubagents) {
       args.includeSubagents = true;
       args.statuses = ["preparing", "queued", "starting", "running", "waiting"];
+    } else if (opts.withSubagents) {
+      args.includeSubagents = true;
+      args.limit = 100;
     }
+    const paged = Boolean(opts.activeWithSubagents || opts.withSubagents);
+    const maxPages = opts.activeWithSubagents ? Infinity : 4;
     const cursors = new Set<number>();
     for (;;) {
       const page = await this.callTool<{
@@ -349,7 +356,7 @@ export class T3McpClient {
         const t = normalizeThread(raw);
         threads.set(t.threadId, t);
       }
-      if (!opts.activeWithSubagents || !page.nextCursor || cursors.has(page.nextCursor)) break;
+      if (!paged || !page.nextCursor || cursors.has(page.nextCursor) || cursors.size + 1 >= maxPages) break;
       cursors.add(page.nextCursor);
       args.cursor = page.nextCursor;
     }

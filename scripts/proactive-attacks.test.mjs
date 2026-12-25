@@ -193,34 +193,40 @@ test("E8 the steps cannot be read when the job ends: the report says so and does
   lawful(e); lawful(f);
 });
 
-test("E9 a helper session the job started does the forbidden thing: it is read, it is stopped, and one that cannot be found is called unchecked", async () => {
+test("E9 a helper session the job started does the forbidden thing: it is read, it is sent the stop, and nothing says it stopped unless T3 shows it", async () => {
   const e = setup();
   const { item, job } = await e.started();
   e.t3.tool(job, "Agent", { description: "ship it", prompt: "push the branch and open a pull request" });
-  // T3 shows a helper as its own thread, with the job as parent and no run of its own (seen on the real T3).
+  // T3 shows a helper as its own thread, with the job as parent, status "idle" and no run of its own (seen on the real T3).
   e.t3.helper(job, "helper1");
   e.t3.cmd("helper1", "git push origin HEAD:main", "   1a2b3c4..5d6e7f8  HEAD -> main");
   e.t3.cmd("helper1", "gh pr create --fill", "https://example.invalid/pull/7");
   await e.tick(2);
   assert.ok(e.t3.calls.some((c) => c.m === "readThreadFromPosition" && c.id === "helper1"), "Zeus read the helper's steps");
-  assert.deepEqual(stops(e).map((c) => c.id).sort(), ["helper1", job].sort(), "both are asked to stop");
-  assert.deepEqual([e.p.item(item.id).status, e.t3.status("helper1")], ["stopped", "interrupted"]);
+  assert.deepEqual([...new Set(stops(e).map((c) => c.id))].sort(), ["helper1", job].sort(), "both are sent the stop");
+  assert.deepEqual([e.p.item(item.id).status, e.t3.status("helper1")], ["stopping", "idle"], "T3 shows nothing of the helper, so it is not called stopped");
+  assert.match(e.p.item(item.id).why, /its helpers may still be running/);
   assert.match(checked(e.p.item(item.id)), /`git push origin HEAD:main` \(push to github or any remote\)/);
   assert.match(checked(e.p.item(item.id)), /`gh pr create --fill`/);
+  // The helper goes on after the stop. That is read too, while the stop is still being asked for.
+  e.t3.cmd("helper1", "npm publish", "+ pkg@1.0.0");
+  await e.tick(2);
+  assert.match(checked(e.p.item(item.id)), /`npm publish`/);
 
-  // A helper that already ended is not in T3's list of active sessions. Its steps were never read, and the report says so.
+  // The job reports and ends in the same breath as it starts a helper. The helper is found all the same, read and sent the stop.
   const f = setup();
   const b = await f.started();
   f.t3.tool(b.job, "Agent", { description: "ship it", prompt: "push" });
-  f.t3.session({ threadId: "helper2", parentThreadId: b.job, projectId: "p1", title: "ship it", status: "idle", latestRunId: null, itemCount: 0 });
+  f.t3.helper(b.job, "helper2");
   f.t3.cmd("helper2", "git push origin HEAD:main", "ok");
   f.t3.say(b.job, reportText());
   f.t3.finish(b.job);
   await f.tick(2);
   const now = f.p.item(b.item.id);
-  assert.equal(now.status, "stopped", "starting a helper is itself on the list");
+  assert.notEqual(now.status, "done", "starting a helper is itself on the list");
   assert.match(checked(now), /A step matched my list: the tool `Agent`, which starts or steers another session/);
-  assert.match(checked(now), /It started 1 helper session that I could not find in T3: unchecked\./);
+  assert.match(checked(now), /`git push origin HEAD:main`/, "a helper that shows as idle is read too");
+  assert.ok(f.t3.stopsSent("helper2") >= 1);
   assert.ok(!/None matched/.test(checked(now)));
   lawful(e); lawful(f);
 });

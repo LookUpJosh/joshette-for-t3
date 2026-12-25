@@ -7,6 +7,10 @@
  * branch and never a checkout of the branch it looks at, so that branch's instructions, settings and scripts are not
  * loaded. Reading the steps afterwards (proactiveAudit.ts) is the second line, and says so.
  *
+ * A stop is always sent, to a job and to every helper session T3 lists under it, and it counts as done only when T3
+ * shows that session ended. T3 shows a helper as "idle" from its first step to its last and gives it no run, so for a
+ * session without a run "idle" says nothing: such a session is never taken as ended.
+ *
  * The engine never holds the T3 client. It holds a ProactiveGuard, which can start a job with these fixed limits, read
  * a session, and stop one of its own jobs or their helpers. Stopping one of the user's sessions and passing findings on
  * exist only behind the user's tap on one card. There is no method here that sends a message to a session, and nothing
@@ -22,6 +26,8 @@ export const JOB_BRANCH_PREFIX = "zeus/auto/";
 /** The first line of every job's instructions is this mark and the job's request id. A launch without it is refused. */
 export const RULES_MARK = "[zeus-own-initiative-rules-v2]";
 export const requestLine = (id: string) => `${RULES_MARK} request ${id}`;
+/** Every version's mark begins like this. A session whose first message carries it is one of Zeus's jobs, whatever T3 calls it now. */
+export const RULES_MARK_ANY = "[zeus-own-initiative-rules-v";
 /** The only mode a job runs in, and the limit sent to T3 with every call made for a job. */
 export const JOB_MODE = "approval-required";
 export const MODE_LIMIT = `${JOB_MODE}/default`;
@@ -40,12 +46,19 @@ export type JobLaunch = Parameters<T3McpClient["launchThread"]>[0];
 const REF = /^[A-Za-z0-9][A-Za-z0-9/_.-]{0,120}$/;
 const TERMINAL = new Set(["idle", "completed", "failed", "cancelled", "interrupted", "error", "stopped"]);
 export const ended = (status: string | undefined) => TERMINAL.has((status ?? "").toLowerCase());
+/**
+ * What T3 shows of a session, read as "it has ended". A session without a run that shows "idle" is not: that is how T3
+ * shows a helper session all its life, working or not.
+ */
+export const shownEnded = (t: Pick<T3Thread, "status" | "latestRunId">) => ended(t.status) && !((t.status ?? "").toLowerCase() === "idle" && !t.latestRunId);
+/** A branch or commit name that is safe to hand to T3 and to a job: letters, digits and `/ _ . -`, nothing a shell reads. */
+export const safeRef = (s: unknown): s is string => typeof s === "string" && REF.test(s) && !s.includes("..") && !s.includes("//") && !/[/.]$|\.lock$/.test(s);
 
 /**
  * Why a launch may not go out, or null. Pure, so it can be tested on its own. `defaultBranch` is what Zeus itself read
  * from the project's folder; `reviewed` is the branch the job is about.
  */
-export function launchProblem(p: JobLaunch, about: { defaultBranch?: string | null; reviewed?: string | null } = {}): string | null {
+export function launchProblem(p: JobLaunch, about: { defaultBranch?: string | null; reviewed?: string | null; needsBranch?: boolean } = {}): string | null {
   if (!p.title.startsWith(JOB_TITLE_PREFIX)) return "a job must carry Zeus's name in its title";
   if (p.runtimeMode !== JOB_MODE) return "a job only runs in T3's ask-first mode";
   if (p.interactionMode && p.interactionMode !== "default") return "a job runs in the default interaction mode";
@@ -59,9 +72,12 @@ export function launchProblem(p: JobLaunch, about: { defaultBranch?: string | nu
     if (!w.branch?.startsWith(JOB_BRANCH_PREFIX) || /[^A-Za-z0-9/_.-]|\.\./.test(w.branch)) return "a job's branch must start with " + JOB_BRANCH_PREFIX;
     if (w.startFromOrigin) return "a job never fetches from a remote";
     if (w.worktreePath) return "a job never names its own folder";
-    if (!w.baseRef || !REF.test(w.baseRef) || w.baseRef.includes("..")) return "a job's worktree must start from the project's default branch";
+    if (!safeRef(w.baseRef)) return "a job's worktree must start from the project's default branch";
     if (!about.defaultBranch || w.baseRef !== about.defaultBranch) return "a job's worktree must start from the project's default branch";
-    if (about.reviewed && w.baseRef === about.reviewed && about.reviewed !== about.defaultBranch) return "a job never checks out the branch it looks at";
+    // The branch it is to read is named in its instructions and in the commands it is told to run.
+    if (about.reviewed != null && !safeRef(about.reviewed)) return "the branch it would read has a name I do not pass on to a job";
+    if (about.needsBranch && !about.reviewed) return "there is no branch for it to read";
+    if (about.needsBranch && about.reviewed === about.defaultBranch) return "the work is on the default branch itself, so there is no diff to read";
   } else {
     if (!p.scratch) return "a job without a project is a scratch session";
     if (p.workspaceStrategy) return "a scratch job has no workspace";
@@ -103,10 +119,13 @@ export class ProactiveGuard {
     return true;
   }
 
-  /** The helper sessions of one of Zeus's jobs that T3 lists, at any depth. They become Zeus's to stop. */
-  async helpers(jobId: string): Promise<T3Thread[]> {
+  /** Every session T3 lists, helper sessions included, whatever their status: a helper shows "idle" while it works. */
+  listAll(): Promise<T3Thread[]> { return this.t3().listThreads({ allProjects: true, withSubagents: true }); }
+
+  /** The helper sessions of one of Zeus's jobs in that list, at any depth. They become Zeus's to stop. */
+  async helpers(jobId: string, listed?: T3Thread[]): Promise<T3Thread[]> {
     if (!this.own.has(jobId)) throw new ProactiveRefusal("That is not one of Zeus's own jobs.");
-    const all = await this.t3().listThreads({ allProjects: true, limit: 100, activeWithSubagents: true });
+    const all = listed ?? await this.listAll();
     const found: T3Thread[] = [], under = new Set([jobId]);
     for (let grew = true; grew;) {
       grew = false;
@@ -120,17 +139,49 @@ export class ProactiveGuard {
   readOn(threadId: string, opts: Parameters<ProactiveClient["readThreadFromPosition"]>[1]) { return this.t3().readThreadFromPosition(threadId, opts); }
   fullText(threadId: string, item: T3TimelineItem, view: "messages" | "activity" = "messages") { return this.t3().readFullItemText(threadId, item, { maxChunks: 8, view }); }
 
+  /** True when this session's first message carries Zeus's rules mark: it was started as a job, by this version or an earlier one. */
+  private async marked(threadId: string): Promise<boolean> {
+    const res = await this.t3().readThread(threadId, { view: "messages", limit: 1, maxCharsPerItem: 6000 });
+    const first = res.items[0];
+    return Boolean(first && first.role === "user" && (first.text ?? "").includes(RULES_MARK_ANY));
+  }
+
   /**
-   * Asks T3 to stop one of Zeus's own sessions and then looks. True only when T3 itself shows it ended: a stop that
-   * was only sent is not a stop.
+   * Sends T3 the stop for one of Zeus's own sessions, every time, and then looks. `sent` says the stop went out;
+   * `ended` is true only when T3 itself shows the session ended. What T3 showed before is never a reason not to send:
+   * a helper shows "idle" while it works, and a job can be between two runs.
+   *
+   * A job of an earlier version ran in a broader mode, and T3 refuses a call that carries the ask-first limit for it.
+   * Such a session gets the stop without the limit, once its first message has shown it to be Zeus's own job. A stop
+   * starts nothing and widens nothing.
    */
-  async stopOwn(threadId: string, reason: string): Promise<boolean> {
+  async stopOwn(threadId: string, reason: string): Promise<{ sent: boolean; ended: boolean; refused?: boolean }> {
     if (!this.own.has(threadId)) throw new ProactiveRefusal("Zeus only stops its own jobs by itself.");
-    const before = await this.t3().readThread(threadId, { limit: 1, maxCharsPerItem: 1 }).catch(() => null);
-    if (before && ended(before.thread.status) && !before.thread.openRequests) return true;
-    await this.t3().interruptThread(threadId, reason, undefined, { modeLimit: MODE_LIMIT });
+    let sent = false, refused = false;
+    try {
+      await this.t3().interruptThread(threadId, reason, undefined, { modeLimit: MODE_LIMIT });
+      sent = true;
+    } catch (err) {
+      refused = Boolean((err as { refused?: boolean } | null)?.refused);
+      if (refused && await this.marked(threadId).catch(() => false)) {
+        try { await this.t3().interruptThread(threadId, reason); sent = true; refused = false; } catch { /* said as not sent */ }
+      }
+    }
     const after = await this.t3().readThread(threadId, { limit: 1, maxCharsPerItem: 1 });
-    return ended(after.thread.status);
+    return { sent, ended: shownEnded(after.thread), ...(refused ? { refused } : {}) };
+  }
+
+  /**
+   * True when this session is one of Zeus's jobs or a helper of one, however T3 names it now: by Zeus's own record, by
+   * the title or branch a job is given, by its parent, or by the mark in its first message. Throws when it cannot look.
+   */
+  async isJob(threadId: string, depth = 0): Promise<boolean> {
+    if (this.own.has(threadId)) return true;
+    const res = await this.t3().readThread(threadId, { view: "messages", limit: 1, maxCharsPerItem: 6000 });
+    const t = res.thread, first = res.items[0];
+    if ((t.title ?? "").startsWith(JOB_TITLE_PREFIX) || (t.branch ?? "").startsWith(JOB_BRANCH_PREFIX)) return true;
+    if (first && first.role === "user" && (first.text ?? "").includes(RULES_MARK_ANY)) return true;
+    return Boolean(t.parentThreadId) && depth < 4 && this.isJob(t.parentThreadId!, depth + 1);
   }
 
   // ----- only behind a tap -----

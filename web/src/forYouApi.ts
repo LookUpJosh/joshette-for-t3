@@ -16,7 +16,8 @@ async function call(url: string, method = "GET", body?: unknown): Promise<Proact
 
 export const forYouApi = {
   get: () => call("/api/proactive"),
-  set: (patch: Partial<ProactiveSettings>) => call("/api/proactive/settings", "POST", patch),
+  /** `understood` goes with the switch from Off to Suggest: the screen has shown what saved allow rules mean inside a job. */
+  set: (patch: Partial<ProactiveSettings> & { understood?: true }) => call("/api/proactive/settings", "POST", patch),
   act: (id: string, action: ItemAction, choice?: OptionId) => call(`/api/proactive/items/${encodeURIComponent(id)}`, "POST", { action, choice }),
   park: (words: string) => call("/api/proactive/parked", "POST", { words }),
   unpark: (id: string) => call(`/api/proactive/parked/${encodeURIComponent(id)}`, "DELETE"),

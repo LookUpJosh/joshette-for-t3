@@ -10,7 +10,8 @@
 import type { DuetLoop, DuetMemoryItem, T3Thread } from "../types.js";
 import { daysBetween, dayInZone, firstDateIn, minutesInZone } from "./dates.js";
 import { isInternalThreadTitle } from "./internalThreads.js";
-import { JOB_TITLE_PREFIX } from "./proactiveGuard.js";
+import { redact } from "./proactiveAudit.js";
+import { JOB_TITLE_PREFIX, safeRef } from "./proactiveGuard.js";
 import { classify } from "./reminderRules.js";
 
 export type Kind = "review" | "diagnose" | "prepare" | "stalled";
@@ -45,9 +46,16 @@ export interface ProactiveSettings {
   alerts: boolean;
 }
 
+/** Off until the user turns it on: a fresh install, a missing file and a file that cannot be read all come out Off. */
 export const DEFAULT_SETTINGS: ProactiveSettings = {
-  mode: "suggest", paused: false, perDay: 4, atOnce: 1, quietFrom: "22:00", quietTo: "07:00", usageLimit: 70, stalledMin: 45, maxMinutes: 30, alerts: true,
+  mode: "off", paused: false, perDay: 4, atOnce: 1, quietFrom: "22:00", quietTo: "07:00", usageLimit: 70, stalledMin: 45, maxMinutes: 30, alerts: true,
 };
+
+/**
+ * Said before Suggest is turned on, and beside the switch for as long as it is on. A job is a session of the user's own
+ * Claude in T3: whatever that Claude is already allowed to do without asking, a job may do without asking too.
+ */
+export const ALLOW_RULES_WARNING = "A job runs as your own Claude in T3. Allow rules you have saved there (every \"always allow\" you tapped, and what your settings files permit) also apply inside these jobs: whatever they allow runs without waiting for your tap. Ask-first mode only holds back what your rules do not already allow, and I only read a job's steps after they happen.";
 
 /** However many the user taps, never more than this run at once. */
 export const HARD_AT_ONCE = 3;
@@ -73,7 +81,9 @@ export interface Subject {
   projectTitle?: string;
   threadId?: string;
   loopId?: string;
+  /** Kept only when it is a plain name. A name that is not is never written down: `branchUnsafe` says there was one. */
   branch?: string;
+  branchUnsafe?: boolean;
   worktreePath?: string;
   link?: string;
   pr?: number;
@@ -142,7 +152,7 @@ const RUNNING = new Set(["running", "working", "in_progress", "starting", "strea
 const DONE = new Set(["completed", "idle"]);
 const FAILED = new Set(["failed", "error"]);
 const RED = new Set(["failing", "failure", "failed", "error"]);
-const quote = (s: string) => `"${s.replace(/\s+/g, " ").replace(/"/g, "'").trim().slice(0, 80)}"`;
+const quote = (s: string) => `"${redact(s.replace(/\s+/g, " ").replace(/"/g, "'").trim()).slice(0, 80)}"`;
 const mins = (ms: number) => { const m = Math.round(ms / 60_000); return m < 90 ? `${m} minutes` : `${Math.round(m / 6) / 10} hours`; };
 
 export function dueDay(dueAt: string | undefined, today: string): string | null {
@@ -158,10 +168,11 @@ export function notice(w: World): Signal[] {
     if (w.own.has(t.threadId) || w.skip.has(t.threadId) || t.parentThreadId || isInternalThreadTitle(t.title) || t.title.startsWith(JOB_TITLE_PREFIX)) continue;
     const status = t.status.toLowerCase(), run = t.latestRunId ?? "", changed = Date.parse(t.updatedAt ?? "");
     const waiting = w.waiting.has(t.threadId) || Boolean(t.hasPendingRequest);
+    // The title is kept on disk and shown on a card. Anything in it that looks like a login or a token is hidden first.
     const subject: Subject = {
-      type: "session", id: t.threadId, threadId: t.threadId, title: t.title, runId: run || undefined,
-      ...(t.projectId ? { projectId: t.projectId } : {}), ...(t.projectTitle ? { projectTitle: t.projectTitle } : {}),
-      ...(t.branch ? { branch: t.branch } : {}), ...(t.worktreePath ? { worktreePath: t.worktreePath } : {}), ...(t.link ? { link: t.link } : {}),
+      type: "session", id: t.threadId, threadId: t.threadId, title: redact(t.title), runId: run || undefined,
+      ...(t.projectId ? { projectId: t.projectId } : {}), ...(t.projectTitle ? { projectTitle: redact(t.projectTitle) } : {}),
+      ...(!t.branch ? {} : safeRef(t.branch) ? { branch: t.branch } : { branchUnsafe: true }), ...(t.worktreePath ? { worktreePath: t.worktreePath } : {}), ...(t.link ? { link: t.link } : {}),
     };
     const text = [t.title, t.projectTitle, t.branch].filter(Boolean).join(" ");
     const fresh = Number.isFinite(changed) && changed >= w.since && w.now - changed <= FRESH_MS;
@@ -186,7 +197,7 @@ export function notice(w: World): Signal[] {
         noticed: `${quote(t.title)} stopped with an error ${mins(w.now - changed)} ago.` });
     } else if (DONE.has(status) && t.projectId && (t.branch || t.worktreePath || t.pullRequests?.length)) {
       out.push({ key: `review:${t.threadId}:${run}`, kind: "review", subject, firsthand: true, text,
-        noticed: `${quote(t.title)} finished ${mins(w.now - changed)} ago${t.branch ? ` on branch ${t.branch}` : ""}. Nobody has checked its work yet.` });
+        noticed: `${quote(t.title)} finished ${mins(w.now - changed)} ago${!t.branch ? "" : safeRef(t.branch) ? ` on branch ${t.branch}` : " on a branch whose name I do not repeat"}. Nobody has checked its work yet.` });
     }
   }
 
@@ -195,7 +206,7 @@ export function notice(w: World): Signal[] {
     // A dentist's appointment or a renewal is a reminder, not work that a draft helps with.
     const sort = classify(l.title);
     if (sort === "appointment" || sort === "renewal" || sort === "timesheet") continue;
-    const subject: Subject = { type: "task", id: l.id, loopId: l.id, title: l.title, ...(l.projectId ? { projectId: l.projectId } : {}) };
+    const subject: Subject = { type: "task", id: l.id, loopId: l.id, title: redact(l.title), ...(l.projectId ? { projectId: l.projectId } : {}) };
     const text = [l.title, l.notes].filter(Boolean).join(" ");
     const firsthand = l.source === "manual";
     const due = dueDay(l.dueAt, today), days = due ? daysBetween(today, due) : null;
@@ -267,13 +278,15 @@ export interface Ctx {
   learned: Partial<Record<Kind, Learned>>;
   /** Highest percent used of the limits that apply to the job's account, or null when they cannot be read. */
   usage: number | null;
+  /** The project's default branch as Zeus itself read it from the project's folder, or null. */
+  defaultBranch?: (projectId: string) => string | null;
 }
 
 /** There is no level that starts anything. */
 export type Level = "suggest" | "ask" | "hold" | "none";
 export interface Verdict {
   level: Level;
-  code: "off" | "paused" | "repeat" | "busy" | "cooling" | "crowded" | "parked" | "muted" | "stalled" | "secondhand" | "usage" | "ok";
+  code: "off" | "paused" | "repeat" | "busy" | "cooling" | "crowded" | "parked" | "muted" | "unsafe" | "stalled" | "secondhand" | "usage" | "ok";
   /** In words, for the user. Empty when there is nothing to explain. */
   why: string;
 }
@@ -293,6 +306,21 @@ export function startedToday(items: ItemFacts[], now: number, tz: string): numbe
 }
 export const runningNow = (items: ItemFacts[]) => items.filter((i) => i.status === "running" || i.status === "starting" || i.status === "stopping").length;
 
+/**
+ * Why a review or a diagnosis of this session cannot be offered, in words for its card, or null. A job reads the work
+ * as a diff between the project's default branch and the session's own branch, and both names go into its instructions
+ * and into the commands it is told to run. Without a branch of its own there is nothing to read; with a name that is
+ * more than letters, digits and `/ _ . -`, nothing is passed on.
+ */
+export function branchProblem(subject: Pick<Subject, "type" | "projectId" | "branch" | "branchUnsafe">, defaultBranch: string | null): string | null {
+  if (subject.type !== "session" || !subject.projectId) return null;
+  if (subject.branchUnsafe || (subject.branch && !safeRef(subject.branch))) return "Its branch has a name with characters I do not pass on to a job, so I do not offer this.";
+  if (!defaultBranch || !safeRef(defaultBranch)) return "I could not tell which branch is this project's default, so I have no clean copy to give a job.";
+  if (!subject.branch) return "It has no branch of its own, so there is no diff for a job to read. I do not offer this.";
+  if (subject.branch === defaultBranch) return `It worked on the default branch (${defaultBranch}) itself, so there is no diff against it for a job to read. I do not offer this.`;
+  return null;
+}
+
 export function decide(s: Signal, c: Ctx): Verdict {
   const v = (level: Level, code: Verdict["code"], why = ""): Verdict => ({ level, code, why });
   const set = c.settings;
@@ -307,6 +335,10 @@ export function decide(s: Signal, c: Ctx): Verdict {
   if (parked) return v("hold", "parked", `Parked: ${parked}.`);
   const learned = c.learned[s.kind] ?? NEW_LEARNED;
   if (standing(learned, c.now) === "muted") return v("hold", "muted", `You turned down my last ${KIND_WORDS[s.kind].plural}, so I am leaving these alone for now.`);
+  if (s.kind === "review" || s.kind === "diagnose") {
+    const unsafe = branchProblem(s.subject, s.subject.projectId ? c.defaultBranch?.(s.subject.projectId) ?? null : null);
+    if (unsafe) return v("hold", "unsafe", unsafe);
+  }
   if (c.items.filter((i) => i.status === "suggested" || i.status === "asking").length >= MAX_OPEN) return v("none", "crowded");
 
   // Stopping a session is never Zeus's to decide, so this one is always a question.

@@ -17,7 +17,8 @@ export function registerProactiveRoutes(router: Router, proactive: Proactive, wr
 
   router.post("/proactive/settings", wrap(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    await proactive.set(Object.fromEntries(SETTINGS.filter((k) => Object.hasOwn(body, k)).map((k) => [k, body[k]])));
+    // Off to Suggest needs `understood: true`: the screen has shown what saved allow rules mean inside a job.
+    await proactive.set(Object.fromEntries(SETTINGS.filter((k) => Object.hasOwn(body, k)).map((k) => [k, body[k]])), { understood: body.understood });
     send(res);
   }));
 

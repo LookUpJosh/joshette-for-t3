@@ -1,7 +1,8 @@
 /**
  * "For you": what Zeus noticed, the jobs the user started from it with a tap, and the decisions that are the user's.
  * The design is in PROACTIVE.md. Everything a job wrote is shown as plain text; buttons come from the server.
- * There are two settings, Off and Suggest. Nothing on this screen makes Zeus start work by itself.
+ * There are two settings, Off and Suggest, and Off is where it starts. Switching to Suggest shows one warning first and
+ * takes a second tap. Nothing on this screen makes Zeus start work by itself.
  */
 import { Check, ChevronDown, Lock, Pause, Play, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -93,6 +94,8 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
   const [confirmUndo, setConfirmUndo] = useState<string | null>(null);
   const [showLeft, setShowLeft] = useState(false);
   const [showHow, setShowHow] = useState(false);
+  /** The warning shown between a tap on Suggest and the switch itself. */
+  const [confirmOn, setConfirmOn] = useState(false);
   const [parkWords, setParkWords] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const alive = useRef(true);
@@ -123,7 +126,13 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
 
   const set = view.settings, live = set.mode !== "off" && !set.paused;
   const act = (i: ItemView, action: Parameters<typeof forYouApi.act>[1], choice?: OptionId) => run(`${i.id}:${choice ?? action}`, () => forYouApi.act(i.id, action, choice));
-  const save = (patch: Partial<ProactiveSettings>) => run("settings", () => forYouApi.set(patch));
+  const save = (patch: Partial<ProactiveSettings> & { understood?: true }) => run("settings", () => forYouApi.set(patch));
+  // Off to Suggest is two taps: the first shows what saved allow rules mean inside a job, the second switches.
+  const pickMode = (id: ProactiveSettings["mode"]) => {
+    if (id === "suggest" && set.mode === "off") { setConfirmOn(true); return; }
+    setConfirmOn(false);
+    if (id !== set.mode) void save({ mode: id });
+  };
 
   // A start T3 never confirmed, whose session I could not find: it may be running, so it stays in front of the user.
   const lostStart = (i: ItemView) => i.status === "failed" && Boolean(i.lost) && !i.job;
@@ -409,7 +418,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
           <div className={card} style={cardStyle}>
             <div className="flex rounded-full p-1" style={{ background: "var(--bg-subtle)" }} role="radiogroup" aria-label="How much I do on my own">
               {MODES.map((m) => (
-                <button key={m.id} type="button" role="radio" aria-checked={set.mode === m.id} data-fy={`mode-${m.id}`} disabled={busy === "settings"} onClick={() => void save({ mode: m.id })}
+                <button key={m.id} type="button" role="radio" aria-checked={set.mode === m.id} data-fy={`mode-${m.id}`} disabled={busy === "settings"} onClick={() => pickMode(m.id)}
                   className="h-9 flex-1 rounded-full text-[13.5px] font-medium transition"
                   style={set.mode === m.id ? { background: "var(--bg-surface)", color: "var(--accent)", boxShadow: "0 1px 3px rgba(30,20,38,0.12)" } : { color: "var(--text-secondary)" }}>
                   {m.name}
@@ -417,6 +426,20 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
               ))}
             </div>
             <p className="mt-2 px-1 text-[13px] leading-snug" style={{ color: "var(--text-secondary)" }}>{MODES.find((m) => m.id === set.mode)!.says}</p>
+            {confirmOn && set.mode === "off" && (
+              <div className="mt-3 rounded-xl px-3 py-3" role="alertdialog" aria-labelledby="fy-confirm-title" style={{ background: "var(--warn-soft)", color: "var(--text-primary)" }} data-fy="confirm-suggest">
+                <div id="fy-confirm-title" className="text-[13.5px] font-semibold">Before you switch me on</div>
+                <p className="mt-1 text-[13px] leading-snug">{view.warning}</p>
+                <p className="mt-1.5 text-[13px] leading-snug">What keeps a job in check is your tap on its card, and your tap on each request in T3. My own list is a second look, not a wall.</p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <Btn tone="primary" busy={busy === "settings"} onClick={() => { setConfirmOn(false); void save({ mode: "suggest", understood: true }); }} data-fy="confirm-suggest-yes">I understand. Switch to Suggest</Btn>
+                  <Btn onClick={() => setConfirmOn(false)} data-fy="confirm-suggest-no">Stay off</Btn>
+                </div>
+              </div>
+            )}
+            {set.mode === "suggest" && (
+              <p className="mt-1.5 px-1 text-[12px] leading-snug" style={{ color: "var(--text-muted)" }} data-fy="allow-note">Allow rules you have saved in Claude also apply inside these jobs: what they allow runs without your tap.</p>
+            )}
 
             {showHow && (
               <div data-fy="how-body">
@@ -439,7 +462,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
                 <ul className="space-y-1 text-[13px] leading-snug" data-fy="never">
                   {view.never.map((n) => <li key={n} className="flex items-start gap-2"><Lock className="mt-[3px] h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />{n}</li>)}
                 </ul>
-                <p className="mt-1.5 text-[12px] leading-snug" style={{ color: "var(--text-muted)" }}>Fixed. No setting changes these. A job runs in T3's ask-first mode, where what it wants to run or change waits for your tap in T3. I also read its steps and ask T3 to stop it if one matches this list. I cannot see inside scripts it runs, so my reading is not proof.</p>
+                <p className="mt-1.5 text-[12px] leading-snug" style={{ color: "var(--text-muted)" }}>Fixed. No setting changes these. A job runs in T3's ask-first mode, where what it wants to run or change waits for your tap in T3. I also read its steps and ask T3 to stop it if one matches this list. I cannot see inside scripts it runs, so my reading is not proof. After a job has ended I look at its session again for {view.watchHours} hours, and ask T3 to stop it if it starts working again.</p>
 
                 <Label>Parked topics</Label>
                 <div className="flex flex-wrap gap-1.5">

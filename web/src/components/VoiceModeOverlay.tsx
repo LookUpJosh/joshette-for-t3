@@ -223,6 +223,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const committedPrefixRef = useRef("");
   const incompleteResumesRef = useRef(0);
   const lastSpeechAtRef = useRef(0);
+  /** What has been understood of this turn so far, for the screen. */
+  const [heard, setHeard] = useState("");
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const iosHangRetriesRef = useRef(0);
@@ -711,6 +713,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
       if (opts.initialTranscript?.trim()) {
         transcriptRef.current = opts.initialTranscript.trim();
+        setHeard(transcriptRef.current);
         lastSpeechAtRef.current = Date.now();
         scheduleAutoSubmit(transcriptRef.current);
       }
@@ -756,6 +759,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         hadSpeech = true;
         if (!lastSpeechAtRef.current || saidMore(transcriptRef.current, combined)) lastSpeechAtRef.current = Date.now();
         transcriptRef.current = combined;
+        setHeard(combined);
 
         if (isIOS) {
           setAudioLevel(0.52);
@@ -900,6 +904,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         stopAllCapture();
         sharedVoicePlayer.stop();
         transcriptRef.current = "";
+        setHeard("");
         committedPrefixRef.current = "";
         bargeInEchoPrefixRef.current = "";
         incompleteResumesRef.current = 0;
@@ -1980,6 +1985,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       : outputMode === "handset" && !routeInfo.startsWith("Selected output") && routeInfo
         ? <span role="status">{routeInfo}</span>
         : stage === "muted" || stage === "tap" ? <span>{statusWord}</span> : null;
+  // The user's own words as they are understood, so nobody has to wonder whether the mic is getting them. The newest
+  // stay in view. A screen reader skips them: they would be read out over the person saying them.
+  const words = phase === "listening" && !error && heard
+    ? <div aria-hidden data-heard className="-mt-1.5 flex max-h-9 w-full max-w-[21rem] flex-col justify-end overflow-hidden px-3 text-center text-[14px] leading-[18px]"
+        style={{ color: "var(--text-secondary)" }}><p className="[overflow-wrap:anywhere]">{heard}</p></div>
+    : null;
 
   const mark = (
     <button type="button" onClick={handleOrbTap} className="pointer-events-auto block rounded-full transition-opacity duration-300" aria-label={statusWord}
@@ -2011,7 +2022,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         <>
           {mark}
           <span role="status" className="sr-only">{statusWord}</span>
-          {note && <div className="pointer-events-auto max-w-[20rem] px-2 text-center text-[12.5px] leading-tight"
+          {words}
+          {!words && note && <div className="pointer-events-auto max-w-[20rem] px-2 text-center text-[12.5px] leading-tight"
             style={{ color: "var(--text-secondary)" }}>{note}</div>}
         </>, indicatorSlot)}
       {controlsSlot && createPortal(buttons("h-[54px] w-[54px]"), controlsSlot)}

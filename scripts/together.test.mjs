@@ -104,7 +104,7 @@ test("on a phone: the same sessions on two computers, told, folded, searched and
   assert.match(run, /^6 sessions finished/);
   assert.match(run, /Kitchen laptop/, "the folded card says which are on the laptop");
   const shown = await p.js(`document.body.innerText`);
-  assert.match(shown, /Attention: Water the plants stopped/, "a stopped session keeps its card");
+  assert.match(shown, /Stopped: Water the plants/, "a stopped session keeps its card");
   assert.match(shown, /Which colour\?/, "a question keeps its card");
   const onLaptop = await p.js(`(() => { const row = [...document.querySelectorAll("[data-run] button[data-msg]")].find((b) => b.textContent.includes("Kitchen laptop")); const title = row.querySelector("span").textContent; row.click(); return title; })()`);
   assert.ok(await p.until(`document.body.innerText.includes(${JSON.stringify(`Done on the laptop: ${onLaptop}.`)})`), "a tap opens the laptop's session");

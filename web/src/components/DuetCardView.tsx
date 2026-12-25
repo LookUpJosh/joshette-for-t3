@@ -1,19 +1,16 @@
 import { QuestionCard } from "./QuestionCard";
+import { SessionCard } from "./SessionCard";
 import React, { useState } from "react";
 import {
-  AlertTriangle,
   ArrowUpRight,
   Check,
   CalendarClock,
-  CheckCircle2,
   Clock,
-  ExternalLink,
   FileText,
   Pin,
   ShieldCheck,
   Sparkles,
   Sun,
-  Terminal,
   X,
   XCircle,
 } from "lucide-react";
@@ -215,95 +212,7 @@ export const DuetCardView: React.FC<Props> = ({
     );
   }
 
-  if (card.kind === "session_event") {
-    const isFailed = card.status === "failed";
-    return (
-      <div
-        className="rounded-[21px] border px-3.5 py-3 shadow-[0_1px_4px_rgba(30,20,38,0.05)] sm:px-4"
-        style={{
-          background: "var(--bg-surface)",
-          borderColor: isFailed ? "var(--err)" : "var(--border-subtle)",
-        }}
-      >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
-            <div
-              className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-              style={{
-                background: isFailed ? "var(--err-soft)" : "var(--ok-soft)",
-                color: isFailed ? "var(--err)" : "var(--ok)",
-              }}
-            >
-              {isFailed ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[15.5px] font-semibold leading-snug break-words">{card.title}</div>
-              {card.subtitle && (
-                <div className="mt-0.5 text-xs font-mono-duet break-words" style={{ color: "var(--text-muted)" }}>
-                  {card.subtitle}
-                </div>
-              )}
-              {card.body && (
-                <div className="mt-1 whitespace-pre-line text-[14.5px] leading-relaxed break-words" style={{ color: "var(--text-secondary)" }}>
-                  {card.body.replace(/\*\*/g, "")}
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-9 sm:pl-0">
-            {card.threadId && (
-              <button
-                onClick={() => onOpenSession(card.threadId!)}
-                className="flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-80"
-                style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
-              >
-                <Terminal className="h-3 w-3" />
-                Inspect
-              </button>
-            )}
-            {card.threadId && onAskAboutSession && (
-              <button
-                onClick={() => onAskAboutSession(card.threadId!, card.title)}
-                className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition"
-                style={{
-                  background: isFailed ? "var(--err-soft)" : "var(--accent-soft)",
-                  color: isFailed ? "var(--err)" : "var(--accent)",
-                }}
-              >
-                <Sparkles className="h-3 w-3" />
-                {isFailed ? "Diagnose & Fix" : "Ask Zeus"}
-              </button>
-            )}
-            {card.prUrl && (
-              <a
-                href={card.prUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition hover:opacity-80"
-                style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                title={card.prNumber ? `Open PR #${card.prNumber}` : "Open Pull Request"}
-              >
-                {card.prNumber ? `PR #${card.prNumber}` : "PR"}
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-            {card.threadLink && (
-              <a
-                href={card.threadLink}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition hover:opacity-80"
-                style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                title="Open in T3 Code"
-              >
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  if (card.kind === "session_event") return <SessionCard card={card} onOpenSession={onOpenSession} onAskAboutSession={onAskAboutSession} />;
 
   if (card.kind === "t3_question") return <QuestionCard key={card.id} card={card} onOpenSession={onOpenSession} onShow={onShowQuestion} />;
 

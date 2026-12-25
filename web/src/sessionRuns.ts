@@ -12,8 +12,8 @@ export const isFinishedNotice = (m: DuetMessage): boolean =>
 export type FeedItem = { msg: DuetMessage; index: number } | { run: DuetMessage[] };
 
 /**
- * The chat with long runs of finished notices put together. Only what was there at `before` is folded: a notice that
- * arrives while the reader looks on shows in full, and nothing they are reading shrinks. The "New" line parts a run.
+ * The chat with long runs of finished notices put together. What was there at `before` is folded, and a notice that arrives
+ * later joins a folded card it lands beside. Nothing the reader has in full shrinks. The "New" line parts a run.
  */
 export function foldRuns(messages: DuetMessage[], before: string, lineId: string | null): FeedItem[] {
   const items: FeedItem[] = [];
@@ -24,7 +24,9 @@ export function foldRuns(messages: DuetMessage[], before: string, lineId: string
     run = [];
   };
   messages.forEach((msg, index) => {
-    const fits = isFinishedNotice(msg) && msg.createdAt <= before;
+    // One that arrives beside a folded card joins it, on either side of the "New" line. Beside cards shown in full it
+    // shows in full too, so those don't fold up under the reader.
+    const fits = isFinishedNotice(msg) && (msg.createdAt <= before || run.length >= FOLD_FROM);
     if (!fits || msg.id === lineId) close();
     if (fits) run.push({ msg, index });
     else items.push({ msg, index });

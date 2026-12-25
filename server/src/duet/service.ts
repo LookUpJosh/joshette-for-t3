@@ -26,6 +26,7 @@ import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
 import { excerpt, normalizeEmoji, notAnAnswer, openAnswer, thumbAnswer } from "./reactions.js";
 import { withQuotes } from "./quotes.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
+import { outcomeOf } from "./outcome.js";
 import { splitQuestions, type QuestionSplit } from "./questionParts.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
@@ -1268,10 +1269,23 @@ export class DuetService {
       : "";
 
     const subtitle = [t.computer, t.projectTitle, t.model, prBadge].filter(Boolean).join(" · ");
+    // The card's one line is the session's own first sentence, with the first sentence that takes something back.
+    const words = recoveryless(snippet) ? outcomeOf(snippet) : null;
+    const onBranch = t.branch && !/^(?:main|master|trunk|develop)$/i.test(t.branch);
+    const standing = [t.projectTitle, t.computer,
+      primaryPr ? [`PR #${primaryPr.number}`, primaryPr.state, primaryPr.checksState && `checks ${primaryPr.checksState}`].filter(Boolean).join(", ") : onBranch ? "on a branch" : ""]
+      .filter(Boolean).join(" · ");
+    const cardId = uid("card");
 
     const card: DuetCard = {
-      id: uid("card"),
+      id: cardId,
       kind: "session_event",
+      metadata: {
+        standing, ...(words ? { outcome: redactSecrets(words.outcome), ...(words.caveat ? { caveat: redactSecrets(words.caveat) } : {}) } : {}),
+        ...(action?.[1] ? { next: action[1].slice(0, 180) } : {}),
+        // The whole reply is kept beside the chat, not in it: the card opens to it.
+        ...(reply && this.keepReply(cardId, reply) ? { reply: cardId } : {}),
+      },
       title: isFailed ? `Attention: ${t.title} stopped (${t.status})` : `Finished: ${t.title}`,
       subtitle,
       body,
@@ -1311,6 +1325,35 @@ export class DuetService {
     this.push.enqueue({ title, body: notice, id: card.id, threadId: t.threadId, failed: isFailed });
     this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, tone: isFailed ? "error" : "success" } });
     this.emitSnapshot(true);
+  }
+
+  /** A finished session's whole reply, kept in a file of its own so the chat stays small. */
+  private keepReply(key: string, reply: string): boolean {
+    try {
+      const dir = path.join(this.store.dataDir, "replies");
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(dir, key + ".md"), redactSecrets(reply).slice(0, 40_000), { mode: 0o600 });
+      const files = fs.readdirSync(dir);
+      // The oldest go once there are many; their cards then open to the session.
+      if (files.length > 500) {
+        const byAge = files.map((f) => ({ f, at: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => a.at - b.at);
+        for (const { f } of byAge.slice(0, files.length - 400)) fs.rmSync(path.join(dir, f), { force: true });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The reply a finished session's card opens to, or null when it was not kept. */
+  cardReply(cardId: string): string | null {
+    const key = this.store.findCard(cardId)?.card.metadata?.reply ?? cardId;
+    if (typeof key !== "string" || !/^[\w-]{1,80}$/.test(key)) return null;
+    try {
+      return fs.readFileSync(path.join(this.store.dataDir, "replies", key + ".md"), "utf8");
+    } catch {
+      return null;
+    }
   }
 
   private async noteCallWork(coordId: string, item: T3TimelineItem): Promise<void> {
@@ -4191,6 +4234,9 @@ export function plainSummary(reply: string): string | null {
   return text.replace(/```[\s\S]*?```/g, " ")
     .replace(/!(?=\[[^\]]*\]\()/g, "").replace(/\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/[*#`]/g, "").trim() || null;
 }
+
+/** There is something to take an outcome from. */
+const recoveryless = (snippet: string | null): snippet is string => Boolean(snippet?.trim());
 
 /** A question card never shows a credential a session happened to quote. */
 function redactAsked(split: QuestionSplit): QuestionSplit {

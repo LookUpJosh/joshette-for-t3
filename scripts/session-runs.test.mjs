@@ -20,8 +20,13 @@ test("a stopped session, a question, a reaction and the New line stay in sight",
   assert.deepEqual(shape(foldRuns([1, 2, 3, 4, 5, 6].map((i) => notice(i)), at(59), "n4")), ["n1+n2+n3", "n4+n5+n6"]);
 });
 
-test("what arrives while the chat is open is shown in full", () => {
-  assert.deepEqual(shape(foldRuns([1, 2, 3, 4].map((i) => notice(i)), at(3), null)), ["n1+n2+n3", "n4"]);
+test("what arrives while the chat is open joins a folded card beside it, and never folds cards that are shown in full", () => {
+  assert.deepEqual(shape(foldRuns([1, 2, 3, 4, 5].map((i) => notice(i)), at(3), null)), ["n1+n2+n3+n4+n5"]);
+  // After the New line too.
+  assert.deepEqual(shape(foldRuns([1, 2, 3, 4, 5, 6, 7].map((i) => notice(i)), at(6), "n4")), ["n1+n2+n3", "n4+n5+n6+n7"]);
+  // Two in full and a third arriving: the reader keeps what they were reading.
+  assert.deepEqual(shape(foldRuns([1, 2, 3, 4].map((i) => notice(i)), at(2), null)), ["n1", "n2", "n3", "n4"]);
+  assert.deepEqual(shape(foldRuns([notice(1), notice(2), notice(3), talk(4), notice(5)], at(4), null)), ["n1+n2+n3", "m4", "n5"]);
 });
 
 test("on a phone: folded, opened, closed, and found by the search", { timeout: 240_000, skip: !browser }, async (t) => {
@@ -33,7 +38,7 @@ test("on a phone: folded, opened, closed, and found by the search", { timeout: 2
   });
   await t.test("in the browser", async (t) => {
     const p = await phone(z), press = (words) => p.js(`(() => { const b = [...document.querySelectorAll("button")].find((b) => b.getClientRects().length && b.textContent.includes(${JSON.stringify(words)})); b?.click(); return Boolean(b); })()`);
-    const cards = `[...document.querySelectorAll("[data-msg]")].filter((el) => /Inspect/.test(el.textContent)).length`;
+    const cards = `document.querySelectorAll("[data-msg] [data-session-card]").length`;
     await p.go(null);
     assert.ok(await p.until(`!!document.querySelector("[data-run]")`));
     assert.match(await p.js(`document.querySelector("[data-run]").textContent`), /^9 sessions finishedShow allJob 36.*Job 37.*Job 38/);

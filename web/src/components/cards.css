@@ -120,3 +120,42 @@
 .zq-row-act { flex: none; font-size: 14px; font-weight: 600; color: var(--warn); }
 .zq-dot { height: 8px; width: 8px; flex: none; border-radius: 50%; background: var(--warn); margin: 0 6px; }
 .zq-tick { display: grid; height: 22px; width: 22px; flex: none; place-items: center; border-radius: 50%; background: var(--ok-soft); color: var(--ok); }
+
+/* A session that finished or stopped: a few lines closed, the whole reply when opened. */
+.zs {
+  border-radius: 21px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(30, 20, 38, 0.05);
+  overflow-wrap: anywhere;
+}
+.zs-stopped { border-color: var(--err); }
+.zs-head { display: flex; width: 100%; align-items: flex-start; gap: 10px; padding: 13px 14px 11px; text-align: left; }
+.zs-mark { margin-top: 1px; display: grid; height: 22px; width: 22px; flex: none; place-items: center; color: var(--ok); }
+.zs-mark-stop { color: var(--err); }
+.zs-mark-run { color: var(--text-muted); }
+.zs-text { display: block; min-width: 0; flex: 1; }
+.zs-top { display: flex; align-items: baseline; gap: 10px; }
+.zs-title { min-width: 0; flex: 1; font-size: 15.5px; font-weight: 600; line-height: 1.3; color: var(--text-primary); }
+.zs-time { flex: none; font-size: 12.5px; color: var(--text-muted); }
+.zs-outcome { margin-top: 4px; display: block; font-size: 15px; line-height: 1.45; color: var(--text-primary); }
+.zs-caveat { margin-top: 4px; display: block; border-left: 2px solid var(--warn); padding-left: 9px; font-size: 14px; line-height: 1.45; color: var(--warn); }
+.zs-standing { margin-top: 5px; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.4; color: var(--text-muted); }
+.zs-standing > span { min-width: 0; flex: 1; }
+.zs-body { margin: 0 14px; border-top: 1px solid var(--border-subtle); padding: 12px 0 2px 32px; }
+.zs-reply { font-size: 15px; line-height: 1.55; color: var(--text-secondary); }
+.zs-reply > :first-child { margin-top: 0; }
+.zs-reply h1, .zs-reply h2, .zs-reply h3, .zs-reply h4 {
+  margin: 16px 0 6px; font-family: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-muted);
+}
+.zs-reply pre { max-width: 100%; overflow-x: auto; }
+.zs-rest, .zs-note { font-size: 14.5px; line-height: 1.55; color: var(--text-secondary); white-space: pre-line; }
+.zs-note { color: var(--text-muted); }
+.zs-next { margin-top: 10px; font-size: 14.5px; line-height: 1.5; color: var(--text-primary); }
+.zs-next b { margin-right: 6px; font-size: 12px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-muted); }
+.zs-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 14px 14px 46px; }
+.zs-btn {
+  display: inline-flex; min-height: 44px; align-items: center; gap: 6px; border-radius: 14px; border: 1px solid var(--border-strong);
+  padding: 0 14px; font-size: 14.5px; font-weight: 500; color: var(--text-primary);
+}
+.zs-btn-fix { border-color: transparent; background: var(--err-soft); color: var(--err); }

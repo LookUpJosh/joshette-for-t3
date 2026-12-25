@@ -221,6 +221,7 @@ export const api = {
       body: JSON.stringify({ id, again }),
       signal: AbortSignal.timeout?.(8_000),
     }),
+  cardReply: (cardId: string) => req<{ reply: string }>(`/api/cards/${encodeURIComponent(cardId)}/reply`),
   setCardLater: (cardId: string, later: boolean) =>
     req<{ card: DuetCard }>(`/api/cards/${encodeURIComponent(cardId)}/later`, { method: "POST", body: JSON.stringify({ later }) }),
 

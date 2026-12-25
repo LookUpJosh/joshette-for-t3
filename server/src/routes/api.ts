@@ -665,6 +665,15 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  router.get(
+    "/cards/:cardId/reply",
+    wrap(async (req, res) => {
+      const reply = duet.cardReply(String(req.params.cardId));
+      if (reply === null) return void res.status(404).json({ error: "The full reply was not kept. See the session." });
+      res.json({ reply });
+    }),
+  );
+
   router.post(
     "/cards/:cardId/later",
     wrap(async (req, res) => {

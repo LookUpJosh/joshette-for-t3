@@ -1910,6 +1910,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ))}
                 <label className="flex cursor-pointer items-center justify-between text-xs">
                   <span style={{ color: "var(--text-secondary)" }}>
+                    Alert me when Zeus replies (keeps the number on the iPhone icon up to date)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={snapshot.settings.notifyOnReply !== false}
+                    onChange={(e) => runAction("notifyOnReply", () => onUpdateSettings({ notifyOnReply: e.target.checked }))}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                </label>
+                <label className="flex cursor-pointer items-center justify-between text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>
                     Browser notifications and session push (all devices)
                   </span>
                   <input

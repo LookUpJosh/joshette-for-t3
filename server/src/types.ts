@@ -204,6 +204,8 @@ export interface DuetChannel {
   unreadCount: number;
   /** The newest message the user really had on screen. Kept here so the phone and the computer agree. */
   lastReadMessageId?: string;
+  /** When that message was written, for when it is no longer in the list. */
+  lastReadAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -328,6 +330,8 @@ export interface DuetMessage {
   /** Short replies the user can send with one tap. */
   suggestions?: string[];
   source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
+  /** One event posted to several chats: its copies share this. Seen in one chat, it is seen in all. */
+  sameAs?: string;
   activities?: DuetToolActivity[];
   cards?: DuetCard[];
   createdAt: string;
@@ -426,6 +430,8 @@ export interface DuetSettings {
   notifyOnSessionError: boolean;
   notifyOnNeedsInput: boolean;
   notifyOnPrChecks?: boolean;
+  /** A phone alert for each finished reply in a chat that no device has open. On unless the user turns it off. */
+  notifyOnReply?: boolean;
   browserNotifications?: boolean;
   autoApproveReadOnly: boolean;
   voiceId?: string;
@@ -439,6 +445,9 @@ export interface DuetSettings {
   voiceCoordinatorProviderInstanceId?: string | null;
   voiceCoordinatorModel?: string | null;
 }
+
+/** How many messages from Zeus the user has not seen. `rev` grows each time the number changes, so an older one is told apart. */
+export interface IconBadge { count: number; rev: number }
 
 export interface DuetWorkspaceSnapshot {
   connected: boolean;
@@ -464,6 +473,8 @@ export interface DuetWorkspaceSnapshot {
     busy: boolean;
   };
   settings: DuetSettings;
+  /** The number for the app's icon. See `DuetStore.badge`. */
+  badge?: IconBadge;
   groups: DuetChannelGroup[];
   channels: DuetChannel[];
   messagesByChannel: Record<string, DuetMessage[]>;

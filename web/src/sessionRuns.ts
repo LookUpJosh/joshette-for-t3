@@ -5,9 +5,19 @@ export const FOLD_FROM = 3;
 /** How many of the newest a folded run still names. */
 export const NAMED = 3;
 
-/** A plain "finished" notice. One that stopped, asks something or has a reaction keeps its own card. */
-export const isFinishedNotice = (m: DuetMessage): boolean =>
-  m.source === "proactive" && m.cards?.length === 1 && m.cards[0].kind === "session_event" && m.cards[0].status === "completed" && !m.reactions?.length;
+/**
+ * A summary that says outright that the work was not done. T3 calls such a session finished too. Only clear words count:
+ * one missed here is folded like before, and one too many only keeps its own card.
+ */
+const NOT_DONE = /(?:^|[.!?:]\s+)(?:sorry,? (?:but )?)?(?:(?:i|we)(?:'m| am|'re| are| was| were|'ve| have)?\s+(?:(?:still )?(?:could ?n[o']t|couldn't|cannot|can't|can not|unable to|not able to|wasn't able to|weren't able to|haven't been able to|failed to|blocked)|(?:did ?n[o']t|didn't|did not|have not|haven't|not) (?:finish|complete|do |start|manage|get to))|(?:could not|couldn't|cannot|can't|unable to|not able to|failed to|failed(?=:)|blocked|not done|not finished|not completed|incomplete|nothing was (?:done|changed)))\b/i;
+export const saysNotDone = (summary: string | undefined): boolean => NOT_DONE.test((summary ?? "").replace(/[\u2018\u2019]/g, "'").replace(/\nNext:[\s\S]*$/, ""));
+
+/** A plain "finished" notice of a session. One about a pull request, or one that stopped, asks something, was not done or has a reaction keeps its own card. */
+export const isFinishedNotice = (m: DuetMessage): boolean => {
+  const card = m.cards?.[0];
+  return m.source === "proactive" && m.cards?.length === 1 && card?.kind === "session_event" && card.status === "completed" &&
+    card.title.startsWith("Finished: ") && !saysNotDone(card.body) && !m.reactions?.length;
+};
 
 export type FeedItem = { msg: DuetMessage; index: number } | { run: DuetMessage[] };
 

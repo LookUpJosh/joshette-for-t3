@@ -9,7 +9,7 @@ import type {
   T3Thread,
 } from "../types.js";
 import { computerTimeZone, dayInZone } from "./dates.js";
-import { idForModel, whereIs } from "../t3/computerIds.js";
+import { HERE, idForModel, whereIs } from "../t3/computerIds.js";
 import { quoteHint } from "./quotes.js";
 
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
@@ -91,7 +91,7 @@ function computerNote(environments: T3LinkedEnvironment[] | undefined): string {
   if (!environments?.length) return "";
   return [
     ...environments.map((e) => `- ${e.label} (environmentId: ${e.environmentId}): ${!e.problem ? "reachable" : e.problem === "Checking" ? "not checked yet" : `NOT AVAILABLE. ${e.problem}`}${e.access && e.access !== "full-access" ? `; ${e.access} link, so only sessions started from this PC can be changed` : ""}`),
-    `Projects and sessions with an environmentId are on that computer. Pass it with their id in every T3 tool call, and put it next to threadId or projectId in duet blocks: the same id can mean something else on this PC. Say which computer you mean. LAST KNOWN means nobody can tell now whether it is still so. Files can't be sent there.`,
+    `Projects and sessions with an environmentId are on that computer. Pass it with their id in every T3 tool call, and put it next to threadId or projectId in duet blocks: the same id can mean something else on this PC. If an id is listed for more than one computer, put environmentId "${HERE}" next to it in duet blocks when you mean this PC. Say which computer you mean. LAST KNOWN means nobody can tell now whether it is still so. Files can't be sent there.`,
   ].join("\n");
 }
 

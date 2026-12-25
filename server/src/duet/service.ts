@@ -14,9 +14,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DuetStore, uid } from "../store/db.js";
-import { searchChat, type ChatHit } from "../store/history.js";
+import { searchSteps, type ChatHit } from "../store/history.js";
 import { T3McpClient, T3McpError } from "../t3/mcpClient.js";
-import { idForModel, onComputer, whereIs } from "../t3/computerIds.js";
+import { HERE, idForModel, isTaken, onComputer, whereIs } from "../t3/computerIds.js";
 import { Computers } from "./computers.js";
 import { T3Events } from "../t3/events.js";
 import { asksAboutUsage, dueWarnings, readUsage, usageText, warningText, type UsageReport } from "./usage.js";
@@ -25,6 +25,7 @@ import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoic
 import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
 import { excerpt, normalizeEmoji, notAnAnswer, openAnswer, thumbAnswer } from "./reactions.js";
 import { withQuotes } from "./quotes.js";
+import { canAlwaysAllow, ruleFor } from "./standingRules.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
@@ -59,6 +60,10 @@ import { versionList, withoutVersions } from "./documents.js";
 
 /** T3 takes no place below 0. Without one it reads from the start. */
 const after = (position: number) => position < 0 ? undefined : position;
+/** A link gone from T3's list for less than this counts as never gone. */
+const BRIEFLY_MS = 10 * 60_000;
+/** What a question card said before its computer was unlinked, and whether the phone alert about it was still to go out. */
+interface SetAside { at: string; body?: string; questions?: DuetCard["questions"]; untold: boolean }
 const TERMINAL_STATUSES = new Set(["idle", "completed", "failed", "cancelled", "interrupted", "error"]);
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
 
@@ -176,6 +181,7 @@ export class DuetService {
   constructor(readonly store: DuetStore) {
     this.pictures = new Pictures(store);
     this.push = new SessionPush(store);
+    this.push.watchedUntil = (channelId) => this.watchedUntil(channelId);
     this.computers = new Computers(store.dataDir, {
       client: () => this.client,
       own: () => this.ownName(),
@@ -185,13 +191,15 @@ export class DuetService {
         for (const t of c.threads) this.flagWaiting(t);
       }),
       removed: (id) => {
-        // Linked again later, its sessions from the time between are no news.
-        delete this.store.getState().watch?.computers?.[id];
+        const at = new Date().toISOString(), { watch } = this.store.getState();
+        if (watch) (watch.unlinked ??= {})[id] = at;
         this.store.scheduleSave();
         for (const card of this.store.getAllPendingCards()) {
-          if (card.kind === "t3_question" && card.threadId && card.requestId && whereIs(card.threadId).environmentId === id) {
-            this.closeQuestion(card.threadId, card.requestId, "T3 is no longer linked to this computer.");
-          }
+          if (card.kind !== "t3_question" || !card.threadId || !card.requestId || whereIs(card.threadId).environmentId !== id) continue;
+          // Only set aside: the session may still wait when the computer is linked again.
+          const unlinked: SetAside = { at, body: card.body, questions: card.questions, untold: this.push.isQueued(card.id) };
+          this.closeQuestion(card.threadId, card.requestId, "T3 is no longer linked to this computer.");
+          card.metadata = { ...card.metadata, unlinked };
         }
       },
       changed: () => this.emitSnapshot(false),
@@ -225,6 +233,8 @@ export class DuetService {
 
   async start(): Promise<void> {
     this.watchStopped = this.stopped = false;
+    // Alerts that were waiting when Zeus stopped.
+    void this.push.drain().catch(() => {});
     void this.detectTailscaleHttpsUrl();
     const saved = this.store.getState().connection;
     if (saved) {
@@ -266,6 +276,7 @@ export class DuetService {
 
   stop(): void {
     this.watchStopped = this.stopped = true;
+    this.push.stop();
     this.t3Events?.close();
     if (this.watchTimer) {
       clearTimeout(this.watchTimer);
@@ -398,7 +409,7 @@ export class DuetService {
       clearTimeout(this.watchTimer);
       this.watchTimer = null;
     }
-    const delayMs = overrideMs ?? (this.changeWaiting ? this.changeDelayMs() : this.computeNextWatchIntervalMs());
+    const delayMs = overrideMs ?? (this.changeWaiting && !this.syncInFlight ? this.changeDelayMs() : this.computeNextWatchIntervalMs());
     this.watchTimer = setTimeout(() => {
       this.watchTimer = null;
       // The check under way plans the next one when it ends.
@@ -467,19 +478,72 @@ export class DuetService {
     if (this.store.setLastRead(channelId, messageId)) this.emitSnapshot();
   }
 
+  /** The chat each device has on screen, by a name the page makes up for itself, and when it last said so. */
+  private viewers = new Map<string, { channelId: string; at: number }>();
+  /** A page that goes quiet, as a phone's does when the app is left, stops counting after this long. */
+  viewingMs = 45_000;
+
+  /** A device says which chat it shows, or null when it shows none or is hidden. It says so again while that lasts. */
+  setViewing(client: string, channelId: string | null): void {
+    this.viewers.delete(client);
+    if (channelId && this.viewers.size < 64) this.viewers.set(client, { channelId, at: Date.now() });
+    // It may have been the last one an alert was waiting for.
+    else void this.push.drain().catch(() => {});
+  }
+
+  /** Until when some device counts as showing this chat, or 0 when none does. */
+  private watchedUntil(channelId: string): number {
+    const from = Date.now() - this.viewingMs;
+    for (const [client, v] of this.viewers) if (v.at < from) this.viewers.delete(client);
+    return Math.max(0, ...[...this.viewers.values()].filter((v) => v.channelId === channelId).map((v) => v.at + this.viewingMs));
+  }
+
+  /**
+   * "Alert me when Zeus replies": a phone alert for a finished reply nobody is looking at. It says that there is a
+   * reply and nothing of what it says. Without it an iPhone's icon number only changes when the app is opened.
+   * On unless turned off, and like every alert only for devices that have alerts on. While a device shows the chat
+   * the alert waits (see `SessionPush.watchedUntil`). A "notice" is something Zeus says unasked that has no alert
+   * of its own, and no switch.
+   */
+  private alertReply(channelId: string, msg: DuetMessage | null | undefined, title = "New reply", kind: "reply" | "notice" = "reply"): void {
+    if (!msg || (kind === "reply" && this.store.getState().settings.notifyOnReply === false)) return;
+    if (msg.role !== "assistant" || msg.streaming || msg.late || msg.source === "voice") return;
+    this.push.enqueue({ id: msg.id, title, body: "Open Zeus to read it.", threadId: "", failed: false,
+      kind, reply: { channelId, messageId: msg.id } });
+    void this.push.drain().catch(() => {});
+  }
+
   /** Messages from before the ones on the phone, oldest first. */
   olderMessages(channelId: string, before?: string): { messages: DuetMessage[]; more: boolean } {
+    return this.store.history.page(channelId, before, this.isOlder(channelId, before));
+  }
+
+  /** The messages around one that is no longer on the phone, or the ones that follow it. */
+  messagesNear(channelId: string, id: string, onlyAfter = false): { messages: DuetMessage[]; more: boolean; newer: boolean } {
+    return this.store.history.near(channelId, id, this.isOlder(channelId, id), onlyAfter);
+  }
+
+  private isOlder(channelId: string, from?: string): (m: DuetMessage) => boolean {
     const live = new Set((this.store.getState().messagesByChannel[channelId] ?? []).map((m) => m.id));
-    return this.store.history.page(channelId, before, (m) => m.id === before || (!live.has(m.id) && !isInternalSessionEvent(m)));
+    return (m) => m.id === from || (!live.has(m.id) && !isInternalSessionEvent(m));
   }
 
   /** The user's own search through every message ever kept, in all channels. */
-  searchChats(query: string): ChatHit[] {
-    const byId = new Map<string, DuetMessage>(), { messagesByChannel, channels } = this.store.getState();
-    for (const { id } of channels) {
-      for (const m of [...this.store.history.all(id), ...(messagesByChannel[id] ?? [])]) if (!m.streaming && !isInternalSessionEvent(m)) byId.set(m.id, m);
+  async searchChats(query: string, stopped?: () => boolean): Promise<ChatHit[]> {
+    const byId = new Map<string, DuetMessage>();
+    for (const { id } of [...this.store.getState().channels]) {
+      for (const m of [...this.store.history.all(id), ...(this.store.getState().messagesByChannel[id] ?? [])]) if (!m.streaming && !isInternalSessionEvent(m)) byId.set(m.id, m);
+      // Reading a long history the first time takes a moment.
+      await new Promise((r) => setImmediate(r));
+      if (stopped?.()) return [];
     }
-    return searchChat([...byId.values()], query);
+    const search = searchSteps([...byId.values()], query);
+    for (;;) {
+      const step = search.next();
+      if (step.done) return step.value;
+      await new Promise((r) => setImmediate(r));
+      if (stopped?.()) return [];
+    }
   }
 
   /** How Zeus's threads search all messages. Only when they run on this computer, and from a built Zeus. */
@@ -520,7 +584,8 @@ export class DuetService {
     if (JSON.stringify(warned) !== before) this.store.scheduleSave();
     for (const w of due) {
       const { title, body } = warningText(w);
-      this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive", content: `**${title}.** ${body}` }, true);
+      const said = this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive", content: `**${title}.** ${body}` }, true);
+      this.alertReply("everything", said, "Usage warning", "notice");
       this.emitToast(title, body, "warning");
     }
     if (!due.length) return;
@@ -572,6 +637,9 @@ export class DuetService {
 
       let projects = this.projects;
       let threads: T3Thread[];
+      // Before the list is asked for: a session made while this check is under way is not in the list, and must
+      // still count as newer than this check when the next one finds it.
+      this.listingAt = new Date().toISOString();
       if (shouldRefreshProjects) {
         const [freshProjects, freshThreads] = await Promise.all([
           client.listProjects(),
@@ -656,6 +724,7 @@ export class DuetService {
       if (client === this.client) this.computers.tick(includeStaticMetadata);
     } finally {
       this.syncInFlight = false;
+      this.listingAt = undefined;
       if (this.changeWaiting && !this.ticking) this.scheduleNextTick();
     }
   }
@@ -663,6 +732,7 @@ export class DuetService {
   /** What the sessions of one computer wait for, and what changed in them. `keep` stores it before anything is posted. */
   private async watchSessions(client: T3McpClient, computer: string | undefined, threads: T3Thread[], active: T3Thread[],
     known: T3PendingRequest[], keep: (pending: T3PendingRequest[]) => void): Promise<void> {
+    const back = computer ? this.takeUpAgain(computer) : [];
     const here = (id: string) => whereIs(id).environmentId === computer;
     const questionThreads = new Map(threads.map(t => [t.threadId, t]));
     for (const t of active) {
@@ -726,7 +796,26 @@ export class DuetService {
     for (const t of threads) this.flagWaiting(t);
     await this.detectProactiveEvents(threads, pendingRequests, checked, computer);
     for (const t of threads) this.flagWaiting(t);
+    for (const { id, tell } of back) {
+      const card = this.store.findCard(id)?.card;
+      if (tell && card?.status === "pending" && this.store.getState().settings.notifyOnNeedsInput) {
+        this.tellNeedsAnswer(card, threads.find(t => t.threadId === card.threadId)?.title ?? "A T3 session");
+      }
+    }
     this.emitSnapshot(false);
+  }
+
+  /**
+   * The computer is linked again, so what its sessions asked counts as open until the checks that follow say otherwise.
+   * The user is told again unless the link was gone only for a moment and they had been told.
+   */
+  private takeUpAgain(computer: string): Array<{ id: string; tell: boolean }> {
+    return this.store.cardsSetAside().filter(c => c.threadId && whereIs(c.threadId).environmentId === computer).map(card => {
+      const { unlinked, checkedAt: _, ...metadata } = card.metadata as { unlinked: SetAside; checkedAt?: unknown };
+      this.store.updateCard(card.id, { status: "pending", resolvedAt: undefined, body: unlinked.body, questions: unlinked.questions,
+        metadata: Object.keys(metadata).length ? metadata : undefined });
+      return { id: card.id, tell: Boolean(unlinked.untold) || Date.now() - Date.parse(unlinked.at) > BRIEFLY_MS };
+    });
   }
 
   /**
@@ -803,8 +892,13 @@ export class DuetService {
     };
     this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive",
       content: text + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), cards: [full] }, true);
+    this.tellNeedsAnswer(full, t.title);
+    this.emitSnapshot();
+    void this.push.drain();
+  }
+
+  private tellNeedsAnswer(full: DuetCard, t3Title: string): void {
     // Say it on a live call too: a toast alone is easy to miss while talking.
-    const t3Title = t.title;
     this.emit({ type: "call_notice", payload: { id: "wait/" + full.id, text: prepareTextForSpeech(
       full.wait === "secret" ? `${t3Title} needs a secret. Answer the card in T3.`
         : full.wait === "approval" ? `${t3Title} needs your approval. Allow or deny it in T3.`
@@ -812,14 +906,12 @@ export class DuetService {
     // Lock screens show that something waits, never what or where.
     const notice = {
       title: full.wait === "secret" ? "T3 needs a secret" : full.wait === "approval" ? "T3 needs your approval" : "T3 question",
-      body: full.wait === "reply" ? "Open Zeus to answer a question." : "Open Zeus to see which session is waiting.",
+      body: !full.wait ? "Open Zeus to answer a pending question." : full.wait === "reply" ? "Open Zeus to answer a question." : "Open Zeus to see which session is waiting.",
       id: full.id, questionId: full.id, threadId: "", failed: false,
       kind: full.wait === "secret" || full.wait === "approval" ? full.wait : "question" as const,
     };
     this.push.enqueue(notice);
     this.emit({ type: "toast", payload: { ...notice, session: true, tone: "warning" } });
-    this.emitSnapshot();
-    void this.push.drain();
   }
 
   /** A question asked in plain text is settled once its session starts another run, or is put away. */
@@ -890,8 +982,20 @@ export class DuetService {
   /** The model names a computer next to an id. This PC's own name adds nothing. */
   private place(id: string, environmentId?: unknown): string {
     const own = this.store.getState().connection?.environmentId;
-    const at = whereIs(typeof environmentId === "string" && environmentId ? onComputer(environmentId, id) : id);
-    return at.environmentId === own ? at.id : onComputer(at.environmentId, at.id);
+    const said = typeof environmentId === "string" && environmentId ? environmentId : undefined;
+    const at = whereIs(id), here = said === HERE || (said !== undefined && said === own);
+    if (isTaken(at.id) || (at.environmentId && said && at.environmentId !== (here ? own : said))) throw new Error("That names two different computers.");
+    if (at.environmentId) return at.environmentId === own ? at.id : id;
+    return !said || here ? id : onComputer(said, id);
+  }
+
+  /** The computers that all have this id, when the model did not say which one it means. */
+  private unclearPlace(key: "threadId" | "projectId", id: string, environmentId: unknown): string[] {
+    if ((typeof environmentId === "string" && environmentId) || whereIs(id).environmentId) return [];
+    const has = (projects: T3Project[], threads: T3Thread[]) => key === "projectId" ? projects.some(p => whereIs(p.id).id === id) : threads.some(t => whereIs(t.threadId).id === id);
+    const found = this.computers.list().filter(c => has(c.projects, c.threads)).map(c => this.computers.name(c));
+    if (found.length && has(this.projects, this.threads)) found.unshift("this PC");
+    return found.length > 1 ? found : [];
   }
 
   /** A finished message as its page shows it. */
@@ -1088,16 +1192,28 @@ export class DuetService {
     }
   }
 
+  /** When this computer's sessions were last asked for, while that check runs. */
+  private listingAt: string | undefined;
+
   private async watchOutcomes(threads: T3Thread[], pending: Set<string>, computer?: string): Promise<void> {
     const state = this.store.getState();
-    const now = new Date().toISOString();
+    // The time the list was asked for, not the time it is looked at: see `syncFromT3`.
+    const now = (!computer && this.listingAt) || new Date().toISOString();
     let dirty = !state.watch;
     const firstEver = !state.watch;
     const watch = state.watch ??= { at: now, threads: {} };
     // Each computer is read in its own time and has its own clock, so each has its own record of what is new.
+    const gone = computer && watch.unlinked?.[computer];
+    if (gone) {
+      // After a longer time without a link, what ended there meanwhile is no news.
+      if (Date.now() - Date.parse(gone) > BRIEFLY_MS) delete watch.computers?.[computer];
+      delete watch.unlinked![computer];
+      dirty = true;
+    }
     const known = computer ? watch.computers?.[computer] : watch.at;
-    const initial = computer ? !known : firstEver;
-    const since = Date.parse(known ?? now);
+    const initial = computer ? known === undefined : firstEver;
+    // A computer that had no sessions gives no time to go by, and then every session on it is new.
+    const since = known === "" ? -Infinity : Date.parse(known ?? now);
     if (!computer) this.outcomeWaiting = false;
     for (const t of threads) {
       const key = "thread:" + t.threadId;
@@ -1207,7 +1323,7 @@ export class DuetService {
       watch.threads[key] = next;
     }
     if (computer) {
-      const newest = threads.reduce((last, t) => (Date.parse(t.createdAt ?? "") > (Date.parse(last) || 0) ? t.createdAt! : last), known ?? "") || now;
+      const newest = threads.reduce((last, t) => (Date.parse(t.createdAt ?? "") > (Date.parse(last) || 0) ? t.createdAt! : last), known ?? "");
       if (newest !== known) {
         (watch.computers ??= {})[computer] = newest;
         dirty = true;
@@ -1314,6 +1430,8 @@ export class DuetService {
   }
 
   private postSessionEvent(thread: T3Thread, text: string, card: DuetCard, mirrorPrWatch = false, main = true): void {
+    // One event, however many chats show it.
+    const sameAs = uid("evt");
     if (main) this.store.addMessage(
       {
         channelId: "everything",
@@ -1321,6 +1439,7 @@ export class DuetService {
         source: "proactive",
         content: text,
         cards: [card],
+        sameAs,
       },
       true,
     );
@@ -1341,6 +1460,7 @@ export class DuetService {
             source: "proactive",
             content: text,
             cards: [{ ...card, id: uid("card") }],
+            sameAs,
           },
           true,
         );
@@ -1356,6 +1476,7 @@ export class DuetService {
           source: "proactive",
           content: text,
           cards: [{ ...card, id: uid("card") }],
+          sameAs,
         },
         true,
       );
@@ -2570,6 +2691,7 @@ export class DuetService {
         cards: parsed.cards.length > 0 ? parsed.cards : undefined,
         streaming: false,
       });
+      this.alertReply(channelId, updated);
 
       // Emit final reply immediately so chat feed updates cleanly with zero sync delay
       this.emitSnapshot(true);
@@ -2612,6 +2734,8 @@ export class DuetService {
         streaming: false,
         activities: [{ id: uid("act"), label: "Coordinator turn failed", status: "error", detail: errMsg }],
       });
+      // It counts as unread, so the phone hears of it. Not while the reply may still come: that one is told.
+      this.alertReply(channelId, updated, "Not sent");
       this.emitSnapshot(true);
       return updated ?? assistantMsg;
     } finally {
@@ -2816,11 +2940,15 @@ export class DuetService {
         cards: reply.cards.length ? reply.cards : undefined,
         activities: now?.activities?.map((a) => ({ ...a, status: "done" as const })),
       };
-      if (now) this.store.updateMessage(channelId, id, done);
-      else this.store.addMessage({ ...done, id, channelId, role: "assistant", source: "chat" });
+      // What the user saw in its place said only that the reply was still to come.
+      if (now?.late) this.store.unsee(channelId, id);
+      const settled = now ? this.store.updateMessage(channelId, id, done)
+        : this.store.addMessage({ ...done, id, channelId, role: "assistant", source: "chat" });
       // A call looks for its answer at the end of the chat, so a spoken turn stays in its place.
       const at = part.texts.at(-1)?.createdAt;
       if (at && turn.source !== "voice" && (!now || at > now.createdAt)) this.store.placeMessage(channelId, id, at);
+      // Only now: where it stands decides whether it has been seen.
+      this.alertReply(channelId, settled);
     }
     this.contextManager.markOwnReply(threadId, id);
     const waiter = this.lateWaiters.get(id);
@@ -2852,6 +2980,7 @@ export class DuetService {
       }, true);
       record.messageId = msg.id;
       if (at) this.store.placeMessage(record.channelId, msg.id, at);
+      this.alertReply(record.channelId, msg);
       this.contextManager.markOwnReply(threadId, msg.id);
       this.emitSnapshot(true);
     } finally {
@@ -3074,10 +3203,27 @@ export class DuetService {
       const actionType = (String(block.actionType || "custom") as DuetApprovalAction["type"]);
       const summary = String(block.summary || block.title || "Execute T3 action");
       const payload = { ...(block.payload && typeof block.payload === "object" ? block.payload as Record<string, unknown> : {}) };
-      for (const key of ["threadId", "projectId"]) if (typeof payload[key] === "string") payload[key] = this.place(payload[key], payload.environmentId);
+      let unclear = "";
+      for (const key of ["threadId", "projectId"] as const) {
+        const id = payload[key];
+        if (typeof id !== "string") continue;
+        const on = this.unclearPlace(key, id, payload.environmentId);
+        if (on.length) unclear = `“${summary.slice(0, 80)}”, because that ${key === "projectId" ? "project" : "session"} is on ${on.slice(0, -1).join(", ")} and ${on.at(-1)}. Say which one you mean`;
+        try {
+          payload[key] = this.place(id, payload.environmentId);
+        } catch {
+          unclear = `“${summary.slice(0, 80)}”, because I named two different computers for it`;
+        }
+      }
+      if (payload.environmentId === HERE) delete payload.environmentId;
+      // Work that starts on the wrong computer can't be taken back.
+      if (unclear) {
+        problems.push(unclear);
+        continue;
+      }
 
       const action: DuetApprovalAction = { type: actionType, summary, payload };
-      const autoRule = again ? undefined : this.findMatchingRule(action);
+      const autoRule = again ? undefined : ruleFor(action, this.store.getState().rules);
 
       if (autoRule && autoRule.mode === "auto_allow") {
         let execResult = "Auto-executed via standing rule.";
@@ -3132,23 +3278,6 @@ export class DuetService {
     const spoken = beforeDetail(cleanText), detail = cleanText.slice(spoken.length);
     if (problems.length) cleanText = [spoken.trim(), `**Not saved:** ${problems.join("; ")}. Ask me to try again if you need it.`, detail].filter(Boolean).join("\n\n");
     return { cleanText: cleanText.trim(), cards, reactions, saved };
-  }
-
-  private findMatchingRule(action: DuetApprovalAction) {
-    const rules = this.store.getState().rules.filter((r) => r.enabled);
-    // Specific actionType matches take priority over "any"
-    const exact = rules.find(
-      (r) =>
-        r.actionType === action.type &&
-        (!r.matchPattern || action.summary.toLowerCase().includes(r.matchPattern.toLowerCase())),
-    );
-    if (exact) return exact;
-    return rules.find(
-      (r) =>
-        r.actionType === "any" &&
-        r.matchPattern &&
-        action.summary.toLowerCase().includes(r.matchPattern.toLowerCase()),
-    );
   }
 
   private async executeApprovalAction(action: DuetApprovalAction): Promise<string> {
@@ -3393,8 +3522,13 @@ export class DuetService {
     }
 
     if (card.action) {
-      if (params.decision === "always_allow") {
-        this.store.addRule({
+      let still = "";
+      const { rules } = this.store.getState(), type = card.action.type;
+      if (params.decision === "always_allow" && canAlwaysAllow(type)) {
+        const asks = rules.find((r) => r.enabled && r.mode === "always_ask" && !r.matchPattern?.trim() && (r.actionType === type || r.actionType === "any"));
+        if (asks) still = ` Your rule “${asks.name}” still asks first. You can turn it off in Settings, under Rules.`;
+        const has = rules.some((r) => r.enabled && r.mode === "auto_allow" && r.actionType === type && !r.matchPattern?.trim());
+        if (!has) this.store.addRule({
           name: params.ruleName || `Always allow ${card.action.type.replace(/_/g, " ")}`,
           description: `Created from card "${card.title}"`,
           actionType: card.action.type,
@@ -3403,7 +3537,7 @@ export class DuetService {
         });
       }
       this.answering.add(card.id);
-      const resultText = await this.executeApprovalAction(card.action).finally(() => this.answering.delete(card.id));
+      const resultText = (await this.executeApprovalAction(card.action).finally(() => this.answering.delete(card.id))) + still;
       this.store.updateCard(card.id, {
         status: "approved",
         body: resultText,
@@ -3490,6 +3624,7 @@ export class DuetService {
     const existingCards = msg.cards ?? [];
     this.store.updateMessage("everything", msg.id, {
       cards: [briefCard, ...existingCards],
+      sameAs: msg.id,
     });
     this.store.updateSettings({ lastMorningBriefDate: formatLocalDate(new Date()) });
 
@@ -3503,6 +3638,7 @@ export class DuetService {
           content: msg.content,
           // A reminder's buttons live on one card only. This copy shows it.
           cards: [briefCard, ...existingCards.map((c) => (c.kind === "reminder" ? { ...c, id: uid("card"), status: "info" as const } : c))],
+          sameAs: msg.id,
         },
         true,
       );
@@ -3554,6 +3690,7 @@ export class DuetService {
     const existingCards = msg.cards ?? [];
     this.store.updateMessage("everything", msg.id, {
       cards: [wrapCard, ...existingCards],
+      sameAs: msg.id,
     });
     this.store.updateSettings({ lastEodWrapDate: formatLocalDate(new Date()) });
 
@@ -3565,6 +3702,7 @@ export class DuetService {
           source: "morning_brief",
           content: msg.content,
           cards: [wrapCard, ...existingCards],
+          sameAs: msg.id,
         },
         true,
       );
@@ -4003,8 +4141,10 @@ export class DuetService {
         busy: this.voiceCoordinatorBusy,
       },
       settings: state.settings,
+      badge: this.store.badge(),
       groups: state.groups,
-      channels: state.channels,
+      // The dot on a chat says what the icon's number says: something from Zeus there has not been seen.
+      channels: ((unseen) => state.channels.map((c) => ({ ...c, unreadCount: unseen[c.id] ?? 0 })))(this.store.unseenByChat()),
       messagesByChannel: Object.fromEntries(
         Object.entries(state.messagesByChannel).map(([id, msgs]) => [
           id,

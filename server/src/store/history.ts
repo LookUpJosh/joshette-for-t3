@@ -31,9 +31,20 @@ export class MessageHistory {
       const torn = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
       fs.writeSync(fd, (torn ? "\n" : "") + messages.map((m) => JSON.stringify(m) + "\n").join(""));
       fs.fsyncSync(fd);
+      this.keepUp(channelId, size, torn ? null : messages, fs.fstatSync(fd).size);
     } finally {
       fs.closeSync(fd);
     }
+  }
+
+  /** Newer messages go at the end of what was read before, so a long file is not read again for each of them. */
+  private keepUp(channelId: string, before: number, added: DuetMessage[] | null, size: number): void {
+    const known = this.cache.get(channelId);
+    if (!known) return;
+    const ids = new Set(added?.map((m) => m.id)), last = known.list.at(-1)?.createdAt ?? "";
+    const inOrder = added?.every((m, i) => m.id && m.createdAt >= (added[i - 1]?.createdAt ?? last));
+    if (known.size !== before || !added || !inOrder || ids.size !== added.length || known.list.some((m) => ids.has(m.id))) this.cache.delete(channelId);
+    else this.cache.set(channelId, { size, list: [...known.list, ...added.map((m) => JSON.parse(JSON.stringify(m)) as DuetMessage)] });
   }
 
   /** Oldest first. */
@@ -62,6 +73,14 @@ export class MessageHistory {
     const at = before ? list.findIndex((m) => m.id === before) : list.length;
     const end = at < 0 ? 0 : at, start = Math.max(0, end - PAGE);
     return { messages: list.slice(start, end), more: start > 0 };
+  }
+
+  /** A page on each side of `id` and the message itself, or only the page after it. Nothing when it is not kept. */
+  near(channelId: string, id: string, keep: (m: DuetMessage) => boolean, onlyAfter = false): { messages: DuetMessage[]; more: boolean; newer: boolean } {
+    const list = this.all(channelId).filter(keep), at = list.findIndex((m) => m.id === id);
+    if (at < 0) return { messages: [], more: false, newer: false };
+    const start = onlyAfter ? at + 1 : Math.max(0, at - PAGE), end = at + 1 + PAGE;
+    return { messages: list.slice(start, end), more: start > 0, newer: end < list.length };
   }
 
   remove(channelId: string): void {
@@ -105,17 +124,38 @@ export interface ChatHit { id: string; channelId: string; role: DuetMessage["rol
  * wants every word, because a person adds words to narrow things down. The exact words come first, then the newest.
  */
 export function searchChat(messages: DuetMessage[], query: string, limit = 40): ChatHit[] {
+  const search = searchSteps(messages, query, limit);
+  for (;;) { const step = search.next(); if (step.done) return step.value; }
+}
+
+/** A search holds everything else up for no longer than this at a time. */
+const STEP_MS = 8;
+
+/** `searchChat` in short steps, so a long history leaves room for calls and other requests in between. */
+export function* searchSteps(messages: DuetMessage[], query: string, limit = 40): Generator<void, ChatHit[]> {
   const all = [...new Set(wordsOf(query))], useful = all.filter((w) => !COMMON.has(w)), terms = useful.length ? useful : all;
   if (!terms.length) return [];
   const phrase = query.toLowerCase().replace(/\s+/g, " ").trim();
   const hits: Array<ChatHit & { exact: boolean }> = [];
-  for (const message of messages) {
+  let exacts = 0, since = performance.now();
+  // The newest first: once there are enough with the exact words, nothing older can come before them.
+  const newest = [...messages].sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  for (const message of newest) {
+    if (exacts >= limit) break;
+    if (performance.now() - since > STEP_MS) { yield; since = performance.now(); }
+    const raw = textOf(message);
+    // Most messages lack a word. Taking a link's address out can join the letters around it, so those are looked at in full.
+    if (!raw.includes("](")) { const all = raw.toLowerCase(); if (!terms.every((t) => all.includes(t))) continue; }
     // As it reads in the chat, without Markdown's own signs.
-    const text = textOf(message).replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/[*`#|]+/g, " ").replace(/\s+/g, " ").trim(), low = text.toLowerCase();
+    const text = raw.replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/[*`#|]+/g, " ").replace(/\s+/g, " ").trim(), low = text.toLowerCase();
     if (!terms.every((t) => low.includes(t))) continue;
+    const exact = low.includes(phrase);
+    // Only the exact words can still bring an older one onto the list.
+    if (!exact && hits.length - exacts >= limit) continue;
     const words = wordsOf(low);
     if (!terms.every((t) => words.some((w) => w.startsWith(t)))) continue;
-    const exact = low.includes(phrase), first = terms.map((t) => low.search(new RegExp(`(?<![\\p{L}\\p{N}])${t}`, "u"))).filter((i) => i >= 0);
+    if (exact) exacts++;
+    const first = terms.map((t) => low.search(new RegExp(`(?<![\\p{L}\\p{N}])${t}`, "u"))).filter((i) => i >= 0);
     let from = Math.max(0, (exact ? low.indexOf(phrase) : Math.min(...first)) - 40);
     // Start at a word, not in the middle of one.
     if (from) from = low.indexOf(" ", from) + 1;

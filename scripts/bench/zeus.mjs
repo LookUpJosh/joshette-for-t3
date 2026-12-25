@@ -12,6 +12,7 @@
 //   {"links":[{"environmentId":"b","label":"Laptop","status":"reachable|unreachable|expired","access":"full-access","port":4431}]}   computers this T3 is
 //                        linked to. Each is another fake T3: run this file with BENCH_T3_ONLY=1 for one without a Zeus
 //   {"slowMs":5000}      T3 takes this long over every call    {"projects":[...]}   other projects
+//   {"afterList":[{"title":"X","status":"completed","texts":["Done."]}]}  sessions made right after Zeus next gets the list of sessions
 //   {"newT3":true}       acts like T3 0.1.17 and later: events, reads without a start give the newest items, pages end at 30,000 bytes,
 //                        and lists of scheduled tasks have no prompts. Without it, like 0.1.9: events are refused.
 //   {"dropEvents":true}  cuts every event connection; {"muteEvents":true} leaves those open but says nothing more on them, not even a heartbeat
@@ -109,6 +110,8 @@ const tools = {
   t3_thread_list: (a) => {
     const all = Object.values(S.threads).filter((t) => (!a.projectId || t.projectId === a.projectId) && (!a.statuses || a.statuses.includes(info(t).status))).map(info).reverse();
     const from = a.cursor ?? 0, threads = fit(all.slice(from, from + (a.limit ?? 50))), next = from + threads.length;
+    // Sessions that begin just after Zeus was given this list, so that it is not in it.
+    if (S.afterList && !a.statuses && !a.cursor) { const list = S.afterList; S.afterList = null; for (const session of list) void control({ session }); }
     return { threads, nextCursor: next < all.length ? next : null };
   },
   t3_thread_read: (a) => {
@@ -165,11 +168,12 @@ const startZeus = () => {
   const code = process.env.BENCH_SOURCE ? ["--import", pathToFileURL(path.join(root, "node_modules/tsx/dist/loader.mjs")).href, path.join(root, "server/src/index.ts")] : [built];
   // BENCH_CWD is a folder whose dist/web holds the page to serve.
   zeus = spawn(process.execPath, code, { cwd: process.env.BENCH_CWD ?? root, stdio: ["ignore", log, log],
-    env: { ...env, ZEUS_PORT: String(zeusPort), ZEUS_DATA_DIR: path.join(dir, "data"), T3CODE_HOME: path.join(dir, "t3") } });
+    // A bench never reaches a real push provider, whatever its saved data holds.
+    env: { ...env, ZEUS_PORT: String(zeusPort), ZEUS_DATA_DIR: path.join(dir, "data"), T3CODE_HOME: path.join(dir, "t3"), ZEUS_PUSH_FAKE: "1" } });
 };
 
 const control = async (c) => {
-  for (const k of ["delayMs", "down", "refuseSend", "newT3", "heartbeatMs", "links", "slowMs", "projects"]) if (k in c) S[k] = c[k];
+  for (const k of ["delayMs", "down", "refuseSend", "newT3", "heartbeatMs", "links", "slowMs", "projects", "afterList"]) if (k in c) S[k] = c[k];
   if (c.dropEvents || c.down) for (const s of streams) s.res.destroy();
   if (c.muteEvents) for (const s of streams) s.mute = true;
   if (c.holdEvents) heldEvents ??= [];

@@ -86,6 +86,7 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
   if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
   if (typeof clean.notifyOnPrChecks === "boolean") out.notifyOnPrChecks = clean.notifyOnPrChecks;
+  if (typeof clean.notifyOnReply === "boolean") out.notifyOnReply = clean.notifyOnReply;
   if (typeof clean.browserNotifications === "boolean") out.browserNotifications = clean.browserNotifications;
   if (typeof clean.autoApproveReadOnly === "boolean") out.autoApproveReadOnly = clean.autoApproveReadOnly;
   const voiceId = resolveVoiceId(clean.voiceId);
@@ -308,6 +309,14 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       res.status(400).json({ error: "Could not register this push subscription." });
     }
   });
+  // Which chat a device has on screen right now, so that a reply read as it arrives sends no alert.
+  router.post("/viewing", (req, res) => {
+    const { client, channelId } = (req.body ?? {}) as { client?: unknown; channelId?: unknown };
+    if (typeof client === "string" && /^[\w-]{6,40}$/.test(client)) {
+      duet.setViewing(client, typeof channelId === "string" && channelId.length <= 100 ? channelId : null);
+    }
+    res.json({ ok: true });
+  });
   router.delete("/push", (req, res) => {
     if (!req.body?.endpoint || typeof req.body.endpoint !== "string") return res.sendStatus(400);
     duet.push.remove(req.body.endpoint);
@@ -372,9 +381,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.get(
     "/channels/:id/older",
     wrap(async (req, res) => {
-      const before = typeof req.query.before === "string" ? req.query.before.slice(0, 80) : undefined;
+      const id = (name: string) => { const v = req.query[name]; return typeof v === "string" ? v.slice(0, 80) : undefined; };
+      const channel = String(req.params.id), around = id("around"), after = id("after");
       res.setHeader("Cache-Control", "no-store");
-      res.json(duet.olderMessages(String(req.params.id), before));
+      res.json(around ? duet.messagesNear(channel, around) : after ? duet.messagesNear(channel, after, true) : duet.olderMessages(channel, id("before")));
     }),
   );
 
@@ -382,7 +392,11 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     "/search",
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
-      res.json({ hits: duet.searchChats(String(req.query.q ?? "").slice(0, 200)) });
+      // Whoever types on has no use for the results of the words before.
+      let gone = false;
+      res.once("close", () => { gone = true; });
+      const hits = await duet.searchChats(String(req.query.q ?? "").slice(0, 200), () => gone);
+      if (!gone) res.json({ hits });
     }),
   );
 

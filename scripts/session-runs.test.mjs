@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { foldRuns } from "../web/src/sessionRuns.ts";
+import { foldRuns, saysNotDone } from "../web/src/sessionRuns.ts";
 import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
 
 const at = (i) => new Date(Date.UTC(2026, 11, 20, 10, i)).toISOString();
@@ -18,6 +18,14 @@ test("a stopped session, a question, a reaction and the New line stay in sight",
   assert.deepEqual(shape(foldRuns([notice(1), notice(2), notice(3), notice(4, "failed"), notice(5), notice(6), notice(7)], at(59), null)), ["n1+n2+n3", "n4", "n5+n6+n7"]);
   assert.deepEqual(shape(foldRuns([notice(1), notice(2, "completed", { reactions: [{ emoji: "👍" }] }), notice(3), notice(4)], at(59), null)), ["n1", "n2", "n3", "n4"]);
   assert.deepEqual(shape(foldRuns([1, 2, 3, 4, 5, 6].map((i) => notice(i)), at(59), "n4")), ["n1+n2+n3", "n4+n5+n6"]);
+});
+
+test("only finished sessions fold: a pull request notice and a session that says it could not do the work stay in sight", () => {
+  const titled = (i, title, body = "") => notice(i, "completed", { cards: [{ ...notice(i).cards[0], title, body }] });
+  assert.deepEqual(shape(foldRuns([titled(1, "PR #12 checks passing"), titled(2, "PR #12 merged"), notice(3), titled(4, "PR #7 merged"), notice(5)], at(59), null)), ["n1", "n2", "n3", "n4", "n5"]);
+  assert.deepEqual(shape(foldRuns([titled(1, "Finished: Deploy", "I could not deploy: the build fails.\nNext: fix the build"), notice(2), notice(3), notice(4)], at(59), null)), ["n1", "n2+n3+n4"]);
+  for (const said of ["I couldn’t reach the server.", "Unable to log in.", "I looked at it. We were unable to finish.", "Blocked by a missing key.", "I'm not able to push here.", "The page loads. I did not finish the tests."]) assert.ok(saysNotDone(said), said);
+  for (const said of ["Done.", "Fixed the bug where the login failed to load.", "Users who cannot log in now see why.", "All done.\nNext: Unable to say more.", "The spinner is no longer blocked.", undefined]) assert.ok(!saysNotDone(said), said);
 });
 
 test("what arrives while the chat is open is shown in full", () => {

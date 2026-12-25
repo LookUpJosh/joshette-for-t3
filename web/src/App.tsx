@@ -33,6 +33,8 @@ import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
+import { useBadge, useViewing } from "./badge";
+import { holdPresent, watchPresence } from "./presence";
 import { restAudioInBackground } from "./audioRest";
 import { isIOSDevice } from "./voiceOutput";
 import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
@@ -55,13 +57,38 @@ export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeNav, setActiveNav] = useState<ActiveNav>(() => {
-    const threadId = new URLSearchParams(location.search).get("session");
+    const asked = new URLSearchParams(location.search), threadId = asked.get("session");
     return threadId ? { kind: "session", threadId } : {
     kind: "channel",
-    channelId: "everything",
+    // From a tap on a reply's alert: the chat the reply is in.
+    channelId: asked.get("channel") || "everything",
     };
   });  const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
+  // The same tap while the app is already open, on whatever chat: the alert worker says where to go.
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has("channel")) {
+      url.searchParams.delete("channel");
+      history.replaceState(null, "", url);
+    }
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+    const told = (e: MessageEvent) => {
+      const channelId = (e.data as { zeusOpenChat?: unknown } | null)?.zeusOpenChat;
+      if (typeof channelId === "string" && channelId) setActiveNav({ kind: "channel", channelId });
+    };
+    worker.addEventListener("message", told);
+    return () => worker.removeEventListener("message", told);
+  }, []);
+  // A chat that is not there, or no longer: the main one.
+  const chatGone = activeNav.kind === "channel" && activeNav.channelId !== "everything" && snapshot !== null &&
+    !snapshot.channels.some((c) => c.id === activeNav.channelId);
+  useEffect(() => { if (chatGone) setActiveNav({ kind: "channel", channelId: "everything" }); }, [chatGone]);
+  useEffect(() => watchPresence(), []);
+  useBadge(snapshot?.badge);
+  useViewing(activeNav.kind === "channel" ? activeNav.channelId : null,
+    authState === "authenticated" && snapshot !== null && snapshot.settings.notifyOnReply !== false, api.viewing);
 
   const [questionId, setQuestionId] = useState(() => new URLSearchParams(location.search).get("question"));
   const questionCard = snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId);
@@ -78,6 +105,8 @@ export const App: React.FC = () => {
   const [documentId, setDocumentId] = useState<string | null>(null);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  // In a call the person is there without touching anything.
+  useEffect(() => (voiceModeOpen ? holdPresent() : undefined), [voiceModeOpen]);
   const voiceOpenRef = useRef(false);
   voiceOpenRef.current = voiceModeOpen;
   const [callSettingsOpen, setCallSettingsOpen] = useState(false);
@@ -96,7 +125,7 @@ export const App: React.FC = () => {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [jump, setJump] = useState<{ channelId: string; messageId: string; at: string } | null>(null);
+  const [jump, setJump] = useState<{ channelId: string; messageId: string } | null>(null);
 
   // Toasts & native background notifications
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -1288,7 +1317,7 @@ export const App: React.FC = () => {
           onClose={() => setSearchOpen(false)}
           onShowMessage={(hit) => {
             setSearchOpen(false);
-            setJump({ channelId: hit.channelId, messageId: hit.id, at: hit.createdAt });
+            setJump({ channelId: hit.channelId, messageId: hit.id });
             handleSelectNav({ kind: "channel", channelId: hit.channelId });
           }}
           onOpenChannel={(channelId) => { setSearchOpen(false); handleSelectNav({ kind: "channel", channelId }); }}

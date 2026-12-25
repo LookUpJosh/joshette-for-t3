@@ -59,6 +59,26 @@ test("a line cut off by a crash loses only itself, and a repeated message shows 
   assert.equal(h.all("everything")[1].content, "newer");
 });
 
+test("what is added after a long history was read is there without reading it again, in order", (t) => {
+  const dir = folder(t), h = new MessageHistory(dir), ids = () => h.all("everything").map((m) => m.id);
+  h.add("everything", [msg(1), msg(2)]);
+  assert.deepEqual(ids(), ["m1", "m2"]);
+  const read = fs.readFileSync; let reads = 0;
+  fs.readFileSync = (...a) => { reads++; return read(...a); };
+  t.after(() => { fs.readFileSync = read; });
+  h.add("everything", [msg(4), msg(5)]);
+  assert.deepEqual(ids(), ["m1", "m2", "m4", "m5"]);
+  assert.equal(reads, 0);
+  // An older one, and a newer copy of one, need the whole file.
+  h.add("everything", [msg(3)]); h.add("everything", [msg(2, { content: "newer" })]);
+  assert.deepEqual(ids(), ["m1", "m2", "m3", "m4", "m5"]);
+  assert.equal(h.all("everything")[1].content, "newer");
+  // Another program wrote to it.
+  fs.appendFileSync(path.join(dir, "history", "everything.jsonl"), JSON.stringify(msg(9)) + "\n");
+  h.add("everything", [msg(10)]);
+  assert.deepEqual(ids().slice(-2), ["m9", "m10"]);
+});
+
 test("a copy of state.json is kept once before anything moves", (t) => {
   const dir = folder(t), copy = path.join(dir, "state.before-history.json");
   const first = new DuetStore(dir); first.flush();
@@ -152,10 +172,13 @@ const msg = i => ({ id: "m" + i, channelId: "everything", role: "user", content:
 const range = (a, b) => Array.from({ length: b - a }, (_, i) => msg(a + i));
 let asked = [], fail = false, setLive;
 window.fetch = async url => {
-  const before = new URL(url, "http://x").searchParams.get("before"), end = before ? +before.slice(1) : 1000, start = Math.max(0, end - 40);
+  const q = new URL(url, "http://x").searchParams, num = k => q.get(k) && +q.get(k).slice(1), near = q.get("around") ?? q.get("after");
+  // As the server answers: the page before a message, the ones around it, or the ones after it.
+  const at = num("around") ?? num("after"), end = near ? Math.min(1000, at + 41) : num("before") ?? 1000, start = q.get("after") ? at + 1 : Math.max(0, near ? at - 40 : end - 40);
   asked.push(end); await wait(30);
   if (fail) return new Response("{}", { status: 500 });
-  return new Response(JSON.stringify({ messages: range(start, end), more: start > 0 }), { status: 200, headers: { "content-type": "application/json" } });
+  const page = near && !(at < 1000) ? { messages: [], more: false, newer: false } : { messages: range(start, end), more: start > 0, newer: end < 1000 };
+  return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
 };
 let top;
 const Chat = () => {
@@ -184,11 +207,11 @@ window.run = async () => {
   out.jumps = jumps; out.stoppedAfterFailure = ids()[0];
   box.scrollTop = box.scrollHeight; for (let i = 0; i < 100 && ids().length !== 250; i++) await wait(100); await wait(200);
   out.letGo = ids().length; out.atEnd = Math.abs(box.scrollHeight - box.scrollTop - box.clientHeight) < 2;
-  // A quote's original, some pages back; one that is gone; one that is already here.
-  window.following.current = false;
-  const sent = i => msg(i).createdAt;
-  out.found = await window.find("m905", sent(905)); out.fetchedTo = ids()[0]; out.drawn = Boolean(box.querySelector("[data-msg=m905]"));
-  out.gone = await window.find("nope", sent(870)); out.stoppedAt = ids()[0]; out.here = await window.find("m1100");
+  // A quote's original, far back; one that is gone; one among the newest.
+  window.following.current = false; const before = asked.length;
+  out.found = await window.find("m405"); out.around = [ids()[0], ids().at(-1)]; out.requests = asked.length - before;
+  out.gone = await window.find("nope"); out.stays = ids().includes(405) && steady(ids());
+  out.here = await window.find("m1100"); out.back = [ids()[0], ids().at(-1)];
   return out;
 };`;
 
@@ -225,5 +248,5 @@ test("older messages arrive above without moving the line being read", { skip: !
   });
   assert.equal(answer.exceptionDetails, undefined, answer.exceptionDetails?.exception?.description);
   assert.deepEqual(answer.result.value, { newestFirst: 24, quietAtStart: 0, firstPage: 960, held: true, slideHeld: true, failed: "failed", noRepeat: true, jumps: 0, stoppedAfterFailure: 0, letGo: 250, atEnd: true,
-    found: true, fetchedTo: 880, drawn: true, gone: false, stoppedAt: 840, here: true });
+    found: true, around: [365, 445], requests: 1, gone: false, stays: true, here: true, back: [1001, 1250] });
 });

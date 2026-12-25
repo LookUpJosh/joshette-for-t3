@@ -195,7 +195,7 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     if (!filling && !followingRef.current && (listRef.current?.scrollTop ?? Infinity) < AHEAD_PX) void load();
   }, [filling, followingRef, listRef, load]);
 
-  /** Whether this message is in the list, after opening the stretch it is in if need be. */
+  /** Whether this message is in the list, after opening the stretch it is in if need be. Throws when Zeus could not be asked. */
   const find = useCallback(async (id: string): Promise<boolean> => {
     const { channelId: open } = state.current;
     const idle = async () => { while (busy.current) await new Promise((r) => setTimeout(r, 40)); return state.current.channelId === open; };
@@ -219,8 +219,6 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
         setMore(page.newer || page.more);
       });
       return true;
-    } catch {
-      return false;
     } finally {
       busy.current = false;
     }

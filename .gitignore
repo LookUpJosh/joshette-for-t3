@@ -27,3 +27,6 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 bench-*/
+
+# WebKit for the optional bench run (scripts/bench/webkit.mjs)
+.webkit/

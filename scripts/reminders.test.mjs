@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseUpload } from "../server/src/duet/calendarEvents.ts";
 import { CalendarStore } from "../server/src/duet/calendarStore.ts";
 import { Reminders, calendarNotice } from "../server/src/duet/reminders.ts";
-import { classify, dayFacts, suggestEarlier, snoozeDays, untraced, KIND_RULES } from "../server/src/duet/reminderRules.ts";
+import { classify, dayFacts, fallbackWhy, suggestEarlier, snoozeDays, untraced, KIND_RULES } from "../server/src/duet/reminderRules.ts";
 import { datesIn, firstDateIn, dayLabel, weekdayOf } from "../server/src/duet/dates.ts";
 import { morningBriefAction } from "../server/src/duet/briefSchedule.ts";
 
@@ -343,4 +343,12 @@ test("the scheduler: due from the set time, waits while busy, retries a failed b
   assert.equal(morningBriefAction({ ...base, attemptsToday: 1, lastAttemptMs: base.nowMs - 6 * 60_000 }), "start");
   assert.equal(morningBriefAction({ ...base, attemptsToday: 3 }), "none");
   assert.equal(morningBriefAction({ ...base, nowMin: 12 * 60 }), "missed", "after its window");
+});
+
+test("the reason on a card reads as a sentence, also when it is late", () => {
+  const why = (kind, daysUntil) => fallbackWhy({ kind, daysUntil });
+  assert.equal(why("task", -4), "It was due 4 days ago.");
+  assert.equal(why("deadline", -1), "The deadline was 1 day ago.");
+  assert.equal(why("task", 0), "It is due today.");
+  assert.equal(why("timesheet", 3), "It is due in 3 days.");
 });

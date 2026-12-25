@@ -28,7 +28,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     return { status: r.status, ...(await r.json()) };
   };
   const task = async (id = ids.task) => (await api("/api/snapshot")).loops.find((l) => l.id === id);
-  const doc = async () => (await api("/api/snapshot")).artifacts.find((a) => a.id === ids.doc);
+  const doc = async () => (await api(`/api/artifacts/${ids.doc}`)).artifact;
   const p = await phone(z), { js, until } = p;
   const see = async (expr, why, ms) => assert.ok(await until(`Boolean(${expr})`, ms), `${why ?? expr}\n${await js("document.body.innerText.slice(0, 1500)")}`);
   const open = async (hold, at) => { await p.go(hold, at); await see(`document.querySelector("textarea")`, "the app opens", 20_000); };
@@ -147,7 +147,9 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     // The finger does not know that the button under it has changed.
     const place = `(() => { const r = [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Send").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`;
     const [x, y] = await js(place), press = `document.elementFromPoint(${x}, ${y})?.closest("button")?.click()`;
-    await js(press); for (const gap of [80, 150, 200, 200]) { await wait(gap); await js(press); }
+    // By the page's own clock: on a busy PC a tap could else come more than the guarded second later, which is a real Stop.
+    const taps = await js(`(async () => { const from = Date.now(); let n = 1; ${press}; for (const gap of [80, 150, 200, 200]) { await new Promise((r) => setTimeout(r, gap)); if (Date.now() - from < 900) { ${press}; n++; } } return n; })()`);
+    assert.ok(taps > 1);
     await wait(300); assert.deepEqual([sent, stops], [["Go on"], 0]);
 
     const long = await api("/api/t3/threads/abc/send", "POST", { message: "x".repeat(64_001) });
@@ -193,6 +195,116 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
     await api(`/api/loops/${loop.id}`, "PATCH", { status: "done" }); await api("/api/loops", "POST", { title: long });
     const again = await api(`/api/loops/${loop.id}`, "PATCH", { status: "open" }); assert.equal(again.status, 400); assert.match(again.error, /already an open task/);
+  });
+
+  await t.test("a session on a slow line still shows: a refresh does not throw the one before it away", async () => {
+    let asked = 0;
+    await open((url) => { if (!url.startsWith("/api/t3/threads/slow")) return null; asked++; return true; }, "/?session=slow");
+    await wait(13_500); assert.ok(asked <= 2, `asked ${asked} times without an answer`);
+    p.setHold(null); p.release();
+  });
+
+  await t.test("a message sent without a connection stays in view, says it waits, and goes out once when it is back", async () => {
+    await open(null); await see(shows("Hello."));
+    let tries = 0; const words = "Order more seeds", taken = [];
+    p.setHold((url, r) => r.method === "POST" && url === "/api/chat" && ++tries && "fail");
+    await js(typeInto("textarea", words)); await js(tap("Send"));
+    const inView = `(() => { const el = [...document.querySelectorAll(".duet-user-bubble")].filter((e) => e.textContent === ${JSON.stringify(words)}), r = el[0]?.getBoundingClientRect(), bar = document.querySelector("textarea").getBoundingClientRect(); return el.length === 1 && r.top > 0 && r.bottom <= bar.top; })()`;
+    await see(`${inView} && ${shows("Waiting for the connection")}`, "in view and waiting", 3000);
+    // Another screen and back, and past the point where it used to give up.
+    await js(tap("Tasks")); await wait(300); await js(tap("Chat")); await wait(12_000);
+    await see(`${inView} && ${shows("Waiting for the connection")}`, "still"); assert.ok(tries >= 5, String(tries));
+    // This Zeus has no T3 and would refuse it, so the test answers.
+    p.setHold((url, r) => (r.method === "POST" && url === "/api/chat" ? (taken.push(JSON.parse(r.postData).clientId), { status: 200, body: { accepted: true } }) : null));
+    await js(`window.dispatchEvent(new Event("online"))`);
+    await see(`!${shows("Waiting for the connection")} && document.querySelector("textarea").value === ""`, "taken at once when the connection is back", 2000);
+    await wait(1500); assert.equal(taken.length, 1);
+    // An ordinary one never shows it.
+    await js(`window.saw = 0; new MutationObserver(() => { if (document.body.innerText.includes("Waiting for the connection")) window.saw++; }).observe(document.body, { subtree: true, childList: true })`);
+    await js(typeInto("textarea", "And soil")); await js(tap("Send")); await wait(1500); assert.equal(await js("window.saw"), 0);
+  });
+
+  await t.test("closed right after a send: words that arrived do not come back in the box, others do", async () => {
+    const box = `document.querySelector("textarea").value`, arrived = "Prune the roses";
+    let sent;
+    await open((url, r) => (r.method === "POST" && url === "/api/chat" ? (sent = JSON.parse(r.postData), true) : null)); await see(shows("Hello."));
+    await js(typeInto("textarea", arrived)); await js(tap("Send")); await see(`${box} === ""`); await wait(300);
+    assert.equal(sent.content, arrived);
+    await open(null); await see(`${box} === ${JSON.stringify(arrived)}`, "not known to have arrived: kept");
+    await js(typeInto("textarea", "")); await wait(200);
+    p.setHold((url, r) => (r.method === "POST" && url === "/api/chat" ? (sent = JSON.parse(r.postData), true) : null));
+    await js(typeInto("textarea", arrived)); await js(tap("Send")); await see(`${box} === ""`); await wait(300);
+    const snap = await api("/api/snapshot");
+    snap.messagesByChannel.everything.push({ id: "msg_arrived", channelId: "everything", role: "user", source: "chat", content: arrived, clientId: sent.clientId, createdAt: new Date().toISOString() });
+    await open((url) => (url.startsWith("/api/snapshot") ? { status: 200, body: snap } : url.startsWith("/api/stream") || url.startsWith("/api/events") ? true : null));
+    await see(shows(arrived)); await wait(300);
+    assert.equal(await js(box), "", "Zeus has it");
+    p.setHold(null);
+  });
+
+  await t.test("without a connection messages wait in line: Send works in the same chat and in others, and the order holds", async () => {
+    const box = `document.querySelector("textarea").value`, chat = `(() => { const l = document.querySelectorAll(".duet-user-bubble"); return JSON.stringify([...l].slice(-3).map((e) => e.textContent)); })()`;
+    const go = (name) => `(() => { const b = [...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith(${JSON.stringify(name)})); b?.click(); return Boolean(b); })()`;
+    const say = async (words) => { await js(typeInto("textarea", words)); await see(`[...document.querySelectorAll('button[aria-label="Send"]')].some((b) => !b.disabled)`, `Send is on for ${words}`, 2000); await js(tap("Send")); await see(`${box} === ""`, "taken", 1000); };
+    const isChat = (url, r) => r.method === "POST" && url === "/api/chat", ok = { status: 200, body: { accepted: true } };
+    let tried = [], taken = [], lost = 0;
+    const offline = (url, r) => (isChat(url, r) && tried.push(JSON.parse(r.postData).content) ? "fail" : null);
+    const online = (url, r) => { if (!isChat(url, r)) return null; const m = JSON.parse(r.postData);
+      // The answer to one of them gets lost: it is asked again, under the same id.
+      taken.push(m); return m.content === "Second" && !lost++ ? "fail" : ok; };
+    const back = `window.dispatchEvent(new Event("online"))`;
+    await open(offline); await see(shows("Hello."));
+    await say("First"); await say("Second"); await say("Third");
+    await see(`${chat} === '["First","Second","Third"]'`, "all three in view, in order", 3000);
+    await js(go("pr-watch")); await see(`${box} === ""`); await say("Elsewhere"); await wait(600);
+    assert.deepEqual([...new Set(tried)].sort(), ["Elsewhere", "First"], "what is behind another one is not tried before it");
+    p.setHold(online); await js(back); await wait(1500);
+    const here = taken.filter((m) => m.channelId === "everything");
+    assert.deepEqual(here.map((m) => m.content), ["First", "Second", "Second", "Third"]); assert.equal(here[1].clientId, here[2].clientId);
+    assert.equal(taken.filter((m) => m.content === "Elsewhere").length, 1);
+    await js(go("Everything")); await see(`!${shows("Waiting for the connection")}`); assert.equal(await js(box), "");
+
+    // The page closes meanwhile: all of it is in the box again, in order. What Zeus has got does not come back.
+    await open(offline); await see(shows("Hello.")); await say("One"); await say("Two"); await js(typeInto("textarea", "Typed since")); await wait(200);
+    await open(null); await see(`${box} === "One\\nTwo\\nTyped since"`, "after a reload"); await js(typeInto("textarea", "")); await wait(200);
+
+    // The first is refused: those behind it would arrive without it, so all come back, ahead of what was typed since.
+    tried = []; p.setHold(offline); await say("One"); await say("Two"); await js(typeInto("textarea", "Typed since")); await wait(200);
+    taken = []; p.setHold((url, r) => (isChat(url, r) && taken.push(1) ? { status: 400, body: { error: "The disk is full." } } : null)); await js(back);
+    await see(`${box} === "One\\nTwo\\nTyped since"`, "back in order", 3000); assert.equal(taken.length, 1, "the second was not sent alone"); assert.ok(await js(shows("The disk is full.")));
+    await see(`!${shows("Waiting for the connection")}`); await wait(200);
+    assert.equal(await js(`JSON.parse(localStorage.getItem("zeus-drafts")).everything.sending?.length ?? 0`), 0);
+    // And the line is free again.
+    taken = []; p.setHold(online); await js(typeInto("textarea", "")); await say("After that"); await wait(300); assert.deepEqual(taken.map((m) => m.content), ["After that"]);
+    p.setHold(null);
+  });
+
+  await t.test("half-filled forms outlive a reload, and notes Zeus changed meanwhile are not written over unseen", async () => {
+    const { loop } = await api("/api/loops", "POST", { title: "Clean the gutters", notes: "Ladder first" });
+    const f = `form[aria-label="Edit Clean the gutters"]`;
+    await open(null); await js(tap("Tasks")); await see(tap("Edit Clean the gutters")); await see(`document.querySelector('${f}')`);
+    await js(typeInto(`${f} textarea`, "Mine\nin two lines")); await wait(200);
+    await open(null); await js(tap("Tasks")); await see(`document.querySelector('${f} textarea')?.value === "Mine\\nin two lines"`, "after a reload");
+    await api(`/api/loops/${loop.id}`, "PATCH", { notes: "Zeus was here" });
+    await open(null); await js(tap("Tasks")); await see(`document.querySelector('${f}')`);
+    await js(tap("Save")); await see(alertSays("changed meanwhile to “Zeus was here”")); assert.equal((await task(loop.id)).notes, "Zeus was here");
+    await js(tap("Save")); await see(`!document.querySelector('${f}')`); assert.equal((await task(loop.id)).notes, "Mine\nin two lines");
+    await see(shows("Mine\nin two lines"), "the lines stay apart");
+  });
+
+  await t.test("a photo in the message box is still there after a reload", async () => {
+    await open(null);
+    await js(`(() => { const d = new DataTransfer(); d.items.add(new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0))], "shed.png", { type: "image/png" }));
+      const i = [...document.querySelectorAll("input[type=file]")].find((i) => !i.capture); i.files = d.files; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await see(`JSON.parse(localStorage.getItem("zeus-drafts") ?? "{}")["files:everything"]`, "Zeus has it");
+    await open(null); await see(`document.querySelector('img[alt="shed.png"]')?.naturalWidth`, "after a reload");
+    assert.ok(await js(tap("Remove shed.png")));
+  });
+
+  await t.test("Add T3 Schedule shows its form", async () => {
+    await open(null); await js(tap("Tasks")); await see(tap("Add T3 Schedule")); await wait(400);
+    const box = await js(`(() => { const f = [...document.querySelectorAll("form")].find((f) => /schedule/i.test(f.innerText) || f.querySelector("textarea")), r = f.getBoundingClientRect(); return [r.top, r.bottom]; })()`);
+    assert.ok(box[0] >= 0 && box[0] < 500, JSON.stringify(box));
   });
 
   await t.test("the screen that says Zeus cannot be reached goes away by itself", async () => {

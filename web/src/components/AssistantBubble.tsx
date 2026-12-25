@@ -16,7 +16,8 @@ interface Props {
   showActions: boolean;
   speaking: boolean;
   copied: boolean;
-  onSpeak: () => void;
+  /** Absent while a call has the loudspeaker. */
+  onSpeak?: () => void;
   onCopy: () => void;
   onOpenSession: (threadId: string) => void;
   onSuggest?: (text: string) => void;
@@ -111,7 +112,7 @@ export const AssistantBubble: React.FC<Props> = ({
         <div className="mt-1 flex min-h-[30px] items-center gap-1 pl-1.5">
           <ReactButton onOpen={onReact} />
           {actions && <>
-          <button
+          {onSpeak && <button
             type="button"
             onClick={onSpeak}
             className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-medium transition active:scale-95"
@@ -120,7 +121,7 @@ export const AssistantBubble: React.FC<Props> = ({
           >
             {speaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
             <span>{speaking ? "Stop" : "Listen"}</span>
-          </button>
+          </button>}
           <button
             type="button"
             onClick={onCopy}

@@ -25,7 +25,7 @@ export function nextWaiting(channels: Record<string, DuetMessage[]>): { channelI
 
 /** One message goes as it was written. Several are numbered, so that none is overlooked. `cited` adds what they quote. */
 export function waitingText(messages: DuetMessage[], cited = false): string {
-  const said = (m: DuetMessage) => (cited ? withQuotes(m.content, m.quotes) : m.content);
+  const said = (m: DuetMessage) => (cited ? withQuotes(m.told ?? m.content, m.quotes) : m.content);
   if (messages.length === 1) return said(messages[0]);
   const lines = messages.map((m, i) => {
     const files = m.attachments?.map((a) => a.name).join(", ");

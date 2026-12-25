@@ -275,7 +275,8 @@ export function snoozeDays(daysUntil: number): number {
 
 export function fallbackWhy(i: Evaluated): string {
   const when = i.daysUntil < 0 ? `${-i.daysUntil} day${i.daysUntil === -1 ? "" : "s"} overdue` : i.daysUntil === 0 ? "today" : i.daysUntil === 1 ? "tomorrow" : `in ${i.daysUntil} days`;
-  const base = i.kind === "renewal" ? `Renewals can take a while to sort out, and this one is ${when}.`
+  const late = i.daysUntil < 0 && i.kind !== "renewal";
+  const base = late ? `${i.kind === "deadline" ? "The deadline" : "It"} was ${i.kind === "deadline" || i.kind === "appointment" ? "" : "due "}${when.replace("overdue", "ago")}.` : i.kind === "renewal" ? `Renewals can take a while to sort out, and this one is ${when}.`
     : i.kind === "timesheet" ? `It is due ${when}.`
     : i.kind === "deadline" ? `The deadline is ${when}.`
     : i.kind === "appointment" ? `It is ${when}.`

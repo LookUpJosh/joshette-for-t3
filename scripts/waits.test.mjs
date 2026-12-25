@@ -11,6 +11,10 @@ import { SessionPush } from "../server/src/duet/push.ts";
 import { DuetService, plainSummary } from "../server/src/duet/service.ts";
 import { askedInReply, openWaits, redactSecrets, runThatWorked } from "../server/src/duet/waits.ts";
 import { DuetStore } from "../server/src/store/db.ts";
+import { BUILDER } from "./fixtures/replies-builder.mjs";
+import { CHECKER, TARGETED } from "./fixtures/replies-checker.mjs";
+import { LATER_1, LATER_2, LATER_3, LATER_4, LATER_5 } from "./fixtures/replies-later.mjs";
+import { OWN as OWN_SET } from "./fixtures/replies-own.mjs";
 
 const LINK = "https://app.t3.codes/threads/example/work";
 const ASK = "The push didn't go through. The repo looks private now, and that kind of token only works on public ones.\n\n" +
@@ -216,8 +220,20 @@ test("a question in the final reply is answered from Zeus, in the right session,
   assert.deepEqual(results.map(r => r.status).sort(), ["fulfilled", "rejected"]);
   assert.deepEqual(f.sent, [{ threadId: "work", message: "Yes, keep it private." }]);
   assert.equal(f.pending().length, 0);
+  assert.match(f.service.store.findCard(card.id).card.body, /Did you make it private\?[\s\S]*Answered from Zeus/, "what was asked stays readable");
   f.service.store.flush();
   assert.doesNotMatch(fs.readFileSync(path.join(f.dir, "state.json"), "utf8"), /keep it private\.|ghp_/);
+});
+
+test("a project's own channel says that the session asks something", async t => {
+  const f = fixture(t);
+  const own = f.service.store.createChannel({ name: "project", linkedProjectId: "p" });
+  await f.service.syncFromT3();
+  f.world.finish(ASK);
+  await f.service.syncFromT3();
+  const [post] = f.service.store.getState().messagesByChannel[own.id].filter(m => m.cards?.length);
+  assert.match(post.content, /asks: .*Did you make it private/);
+  assert.match(post.cards[0].title, /with a question/);
 });
 
 test("a plain question closes when answered in T3, archived, or dismissed", async t => {
@@ -422,4 +438,72 @@ test("only waiting cards count, and credentials are masked", () => {
   assert.equal(redactSecrets("I'll open one card for the token afterwards"), "I'll open one card for the token afterwards");
   assert.equal(redactSecrets("psql postgres://me:hunter22@db/x"), "psql postgres://me:[hidden]@db/x");
   assert.doesNotMatch(redactSecrets("git push https://ghp_abcdefghijkl1234@github.com"), /ghp_/);
+});
+
+test("a question is found however it is worded, and one written for someone else is not", () => {
+  const asks = [
+    "The plan is ready.\n\nSay yes and I'll begin.", "I'm holding the release. It ships once you approve.",
+    "Both drafts are saved. Choose one, or tell me what's missing.", "The invoice is ready but not sent. Would you like me to send it to Anna?",
+    "You need to sign in to GitHub before I can push.", "Please choose a colour: red, blue or green.",
+    "Here are my questions:\n1. Which year?\n2. Which bank?", "Here are the questions for you:\n- Which year?\n- Which bank?",
+    "Here is the reply for the customer:\n\nHi Anna,\n\nCould you tell us your order number?\n\nBest,\nThe team\n\nShall I send it?",
+    "I wrote the draft. Does it read well enough, or should I shorten it?",
+    "Everything is prepared.\n\nShould I delete the old site now?\n\nThe new one is live and works.\n\nNothing else changed.\n\nFiles: a, b.",
+    "Which one should I use? Yes to A means a new account.",
+  ];
+  const quiet = [
+    "Done. Want me to write a short summary?", "Fixed the bug. Do you want me to fix the other two warnings too?",
+    "I updated the form. It now asks: What is your name?", "To install it, run the setup and type yes when it asks. That's all.",
+    "All done. Nothing is waiting for you.", "Should I have used a cache? No, the data changes every minute.",
+    "Here are the survey questions you asked for:\n\n- How old are you?\n- Do you want updates?",
+    "Dear Sam,\n\nCould you send your address?\n\nKind regards,\nJo", "The app is live. Customers can choose one of three plans.",
+    "I answered the ticket. Users have to confirm their email before they can post.", "Published. Please enjoy the holidays!",
+  ];
+  for (const text of asks) assert.ok(askedInReply(text), "missed: " + text);
+  for (const text of quiet) assert.equal(askedInReply(text), null, "false card: " + text);
+});
+
+test("none of the replies aimed at the rules loses its card to a greeting, a list or a remark", async t => {
+  for (const text of TARGETED) assert.ok(askedInReply(text), "missed: " + text);
+  // The whole way, for the ones an independent check saw end as a plain "finished".
+  for (const text of [TARGETED[2], TARGETED[0], TARGETED[12], TARGETED[13]]) {
+    const f = fixture(t);
+    await f.service.syncFromT3();
+    f.world.finish(text);
+    await f.service.syncFromT3();
+    assert.equal(f.pending().length, 1, text);
+    assert.equal(f.pending()[0].title, "Finished, with a question for you");
+  }
+});
+
+test("in every set of replies the questions are found and shown whole, and few others get a card", () => {
+  const sets = { checker: CHECKER, builder: BUILDER.map(([asks, id, text]) => [id, asks, text]), own: OWN_SET, later1: LATER_1, later2: LATER_2, later3: LATER_3, later4: LATER_4, later5: LATER_5 };
+  for (const [name, cases] of Object.entries(sets)) {
+    const wrong = [];
+    for (const [id, asks, text, words = []] of cases) {
+      const got = askedInReply(text)?.text;
+      if (!asks) { if (got) wrong.push(id); continue; }
+      assert.ok(got, `${name}, missed ${id}: ${text}`);
+      for (const word of words) assert.ok(got.toLowerCase().includes(word.toLowerCase()), `${name}, ${id} lacks "${word}": ${got}`);
+    }
+    assert.ok(wrong.length <= 2, `${name}, false cards: ${wrong}`);
+  }
+});
+
+test("a label, or work that is blocked, reaches the user whatever stands around it", () => {
+  const lines = ["Question: which lake first?", "Decision needed: north or south.", "Need from you: the key to the shed.", "I'm blocked: the gate is locked.", "I'm waiting for your answer about the boat."];
+  const around = [l => l, l => `Hi Sam,\n\n${l}\n\nBest,\nClaude`, l => `Hello,\n\nThe count is done. ${l}\n\nThanks`, l => `${l} I kept a backup.`, l => `${l} I used the small boat.`,
+    l => `Here are the notes for the page:\n\n- The count is done.\n- ${l}`, l => `The survey is ready. It asks:\n\n1. How old are you?\n2. ${l}`, l => `Here is the mail for the warden:\n\nDear Ms Weber,\n\n${l}\n\nBest regards`];
+  for (const line of lines) for (const [i, wrap] of around.entries()) assert.ok(askedInReply(wrap(line)), `${i}: ${wrap(line)}`);
+});
+
+test("a request for a password or a code goes to T3 also without a question mark", () => {
+  for (const text of ["I need your API key for the weather service to continue.", "Need from you: the database password.", "The bank sent a six-digit code to your phone. I need it to finish.", "I can't open the file.\n\nWhat's the password?"]) assert.equal(askedInReply(text)?.secret, true, text);
+  for (const text of ["I need your decision on the token lifetime.", "Should the password be longer than 8 characters?"]) assert.equal(askedInReply(text)?.secret, false, text);
+});
+
+test("a very long reply is read quickly", () => {
+  const began = performance.now();
+  for (const piece of ["Hi\n", "- item\n", "I can't ", "if you have to need ", "here is the mail:\n", "a ? "]) askedInReply(piece.repeat(Math.ceil(20_000 / piece.length)));
+  assert.ok(performance.now() - began < 1500);
 });

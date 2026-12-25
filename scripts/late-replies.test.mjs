@@ -404,6 +404,25 @@ test("a morning brief that takes long is finished when it comes, and not asked f
   assert.equal(z.t3.thread(CHIEF).runs.length, 1);
 });
 
+test("a morning brief that Zeus did not see end still gets its card and its copy in #morning-brief", async t => {
+  let z = await zeus(t);
+  z.service.googleCalendar.refresh = async () => {};
+  z.service.maxTurnMs = 50;
+  void z.service.runMorningBrief().catch(() => {});
+  await until(() => z.list().some(m => m.late));
+  z = await restart(t, z);
+  z.t3.say(CHIEF, lastRun(z), "Quiet day.");
+  z.t3.end(lastRun(z));
+  await z.tick();
+  const { messagesByChannel, settings } = z.store.getState();
+  for (const id of ["everything", "ch_morning_brief"]) {
+    const got = messagesByChannel[id].filter(m => /Quiet day/.test(m.content));
+    assert.equal(got.length, 1, id);
+    assert.equal(got[0].cards?.filter(c => c.kind === "morning_brief").length, 1, id);
+  }
+  assert.ok(settings.lastMorningBriefDate);
+});
+
 test("a slow reply still arrives when something else was sent and answered meanwhile", async t => {
   for (const crash of [false, true]) {
     let z = await zeus(t);
@@ -463,4 +482,35 @@ test("a message sent while T3 is away waits, on disk, and goes out once when it 
   await z.idle();
   assert.deepEqual(z.texts(), ["Water the garden", "Done."]);
   assert.equal(z.t3.thread(CHIEF).runs.length, 1);
+});
+
+test("an end-of-day wrap-up that Zeus did not see end still gets its card", async t => {
+  let z = await zeus(t);
+  z.service.maxTurnMs = 50;
+  void z.service.runEndOfDayWrapUp().catch(() => {});
+  await until(() => z.list().some(m => m.late));
+  z = await restart(t, z);
+  z.t3.say(CHIEF, lastRun(z), "Good day's work.");
+  z.t3.end(lastRun(z));
+  await z.tick();
+  const got = z.list().filter(m => /Good day's work/.test(m.content));
+  assert.equal(got.length, 1);
+  assert.match(got[0].cards?.find(c => c.kind === "morning_brief")?.title ?? "", /^EOD Wrap-Up/);
+  assert.ok(z.store.getState().settings.lastEodWrapDate);
+});
+
+test("a photo that cannot be handed to T3: the message waits while T3 is away, and otherwise says what was left out", async t => {
+  const z = await zeus(t), file = z.store.saveUpload({ name: "beans.png", mimeType: "image/png", buffer: Buffer.from([1, 2, 3]) });
+  let why = new TypeError("fetch failed");
+  z.service.client.uploadAttachmentToT3 = async () => { throw why; };
+  z.post("Look", "everything", { attachments: [file] });
+  await until(() => z.list()[0]?.deliveryStatus === "waiting");
+  assert.equal(z.t3.thread(CHIEF).runs.length, 0, "not sent without the photo");
+  why = new Error("too large");
+  z.service.sendWaiting();
+  await until(() => lastRun(z));
+  z.t3.say(CHIEF, lastRun(z), "No photo here.");
+  z.t3.end(lastRun(z));
+  await z.idle();
+  assert.ok(z.texts().some(x => /“beans\.png” could not be handed to T3 Code, so I have not seen it/.test(x)), z.texts().join(" | "));
 });

@@ -885,3 +885,40 @@ test("with the internet or the provider out, an alert is tried again ever more s
   assert.equal(store.getState().push.devices.length, 0);
   assert.equal(queue().length, 0);
 });
+
+test("a saved queue of either kind is read, waits its time, and an alert the phone has confirmed is not sent again; the number is exact", async (t) => {
+  const first = setup(t), phone = device("phone");
+  first.push.subscribe(phone);
+  const replies = ["One", "Two", "Three"].map((x) => first.zeus(x));
+  const job = (m, more) => ({ notice: { id: m.id, title: "New reply", body: "", threadId: "", failed: false, kind: "reply", reply: { channelId: "everything", messageId: m.id } },
+    endpoint: phone.endpoint, expires: Date.now() + 60_000, attempts: 1, ...more });
+  // One of a build that called it `next`, one of a build that calls it `retryAt`, and one from before either.
+  first.store.getState().push.queue = [job(replies[0], { next: Date.now() + 250 }), job(replies[1], { retryAt: Date.now() + 250 }), job(replies[2], {})];
+  first.store.flush();
+  const store = new DuetStore(first.dir), sent = [], push = new SessionPush(store, async (_sub, body) => { sent.push(JSON.parse(body)); });
+  push.graceMs = 0;
+  await push.drain();
+  assert.deepEqual(sent.map((a) => a.id), [replies[2].id], "the other two are not tried before their time");
+  assert.equal(sent[0].badge, 3);
+  // The answer to the earlier try got lost, but the phone has shown the first one.
+  push.acknowledge({ id: replies[0].id, received: Date.now(), displayed: Date.now() });
+  assert.equal(store.getState().push.queue.length, 1);
+  await sleep(500); await push.drain();
+  assert.deepEqual(sent.map((a) => a.id), [replies[2].id, replies[1].id]);
+  assert.equal(sent[1].badge, 3, "each reply counts once, however often its alert was tried");
+  assert.equal(store.getState().push.queue.length, 0);
+  assert.ok(!store.getState().push.devices[0].history.some((a) => a.skipped || a.error));
+  store.flush();
+});
+
+test("an end-of-day wrap-up is one on the icon, though it is in two chats", (t) => {
+  const { store, zeus } = setup(t), service = new DuetService(store);
+  assert.ok(store.getState().channels.some((c) => c.id === "ch_morning_brief"));
+  service.presentBrief(zeus("Good day's work.", { source: "morning_brief" }), true);
+  const { badge, channels } = service.getSnapshot();
+  assert.equal(badge.count, 1);
+  assert.deepEqual(channels.filter((c) => c.unreadCount).map((c) => [c.id, c.unreadCount]).sort(), [["ch_morning_brief", 1], ["everything", 1]]);
+  store.setLastRead("ch_morning_brief", store.getState().messagesByChannel.ch_morning_brief.at(-1).id);
+  assert.equal(service.getSnapshot().badge.count, 0);
+  service.stop();
+});

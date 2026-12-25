@@ -196,6 +196,7 @@ function evictWarmClient(key: string, expected?: MsEdgeTTS): void {
 }
 
 async function getWarmEdgeClient(voice: string, lane = 0): Promise<MsEdgeTTS> {
+  if (process.env.NODE_TEST_CONTEXT) throw new Error("Tests do not use the voice service.");
   const key = socketKey(voice, lane);
   const now = Date.now();
   const existing = warmEdgeClients.get(key);

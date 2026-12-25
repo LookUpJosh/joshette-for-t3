@@ -317,6 +317,8 @@ export interface DuetMessage {
   unsent?: string[];
   /** Sender's id, so a retried send is stored once. */
   clientId?: string;
+  /** What T3 is told instead of `content`, for a message a button wrote. */
+  told?: string;
   reactions?: DuetReaction[];
   /** A thumb on a yes-or-no question, on its way to whoever asked. */
   reactionAnswer?: ReactionAnswer;
@@ -325,6 +327,8 @@ export interface DuetMessage {
   failed?: boolean;
   /** Zeus stopped waiting, but T3 may still finish. The reply takes this message's place when it does. */
   late?: boolean;
+  /** Still in the live list although the messages around it have moved to the history, as with a card that waits. */
+  apart?: boolean;
   /** Written detail behind a short spoken line. Shown in the chat, never read aloud. */
   detail?: string;
   /** Short replies the user can send with one tap. */
@@ -366,6 +370,9 @@ export interface MakeArtifact {
   versions?: MakeArtifactVersion[];
   versionCount?: number;
 }
+
+/** A document as the state lists it. Its text is fetched when it is opened, or every update would carry them all. */
+export type DocumentSummary = Omit<MakeArtifact, "content" | "versions">;
 
 export interface StandingRule {
   id: string;
@@ -422,6 +429,8 @@ export interface DuetSettings {
   lastMorningBriefDate: string | null; // YYYY-MM-DD
   eodWrapEnabled?: boolean;
   eodWrapTime?: string; // "18:00" (24h HH:MM)
+  /** A morning brief was asked for and its turn has not begun. A restart meanwhile starts it again. */
+  briefAskedAt?: string | null;
   lastEodWrapDate?: string | null; // YYYY-MM-DD
   proactiveCheckInEnabled: boolean;
   proactiveCheckInIntervalMin: number; // e.g., 30
@@ -450,6 +459,8 @@ export interface DuetSettings {
 export interface IconBadge { count: number; rev: number }
 
 export interface DuetWorkspaceSnapshot {
+  /** Which run of Zeus made it, and its number there. An answer that was overtaken by a newer state is not shown. */
+  made?: { run: string; n: number };
   connected: boolean;
   httpsUrl?: string | null;
   connection: Omit<T3ConnectionConfig, "accessToken"> | null;
@@ -478,7 +489,7 @@ export interface DuetWorkspaceSnapshot {
   groups: DuetChannelGroup[];
   channels: DuetChannel[];
   messagesByChannel: Record<string, DuetMessage[]>;
-  artifacts: MakeArtifact[];
+  artifacts: DocumentSummary[];
   rules: StandingRule[];
   memories: DuetMemoryItem[];
   loops: DuetLoop[];

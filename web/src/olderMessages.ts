@@ -13,6 +13,9 @@ const MORE_ROWS = 40;
 /** Adding messages above during a flick would cut the flick short. */
 const CALM_MS = 140;
 
+/** Told about a message that changed but is not in the live list. */
+export const changedElsewhere = new Set<(m: DuetMessage) => void>();
+
 /** One list by time. A live message wins over an older copy of itself. */
 export function mergeMessages(older: DuetMessage[], live: DuetMessage[]): DuetMessage[] {
   if (!older.length) return live;
@@ -56,9 +59,12 @@ export class KeptRows<T> {
  * Older messages, fetched as the reader nears the top and let go once they are back at the newest. The line being
  * read keeps its place: Safari does not do that by itself.
  */
-export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channelId: string, live: DuetMessage[], followingRef: RefObject<boolean>, lastRead?: string,
+export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channelId: string, whole: DuetMessage[], followingRef: RefObject<boolean>, lastRead?: string,
   /** True while an old stretch is open, which ends before the newest message. */
   elsewhereRef?: RefObject<boolean>) {
+  // An old card that still waits stays in the live list alone. Shown there, it would stand at the top with nothing
+  // above it to scroll to, so it comes in with the messages of its own time.
+  const live = useMemo(() => (whole.some((m) => m.apart) ? whole.filter((m) => !m.apart) : whole), [whole]);
   const [older, setOlder] = useState<DuetMessage[]>([]);
   const [more, setMore] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -87,12 +93,19 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     if (gone.length) setOlder((o) => [...o, ...gone]);
   }
   const filling = rows < live.length;
-  const messages = useMemo(() => (stretch ? stretchRows(stretch, live) : filling ? live.slice(-rows) : mergeMessages(older, live)), [stretch, older, live, filling, rows]);
+  const apart = useMemo(() => new Set(whole.filter((m) => m.apart).map((m) => m.id)), [whole]);
+  const from = (stretch ? stretch.messages : older).find((m) => !apart.has(m.id));
+  const messages = useMemo(() => {
+    if (stretch) return stretchRows(stretch, whole);
+    if (filling) return live.slice(-rows);
+    const alone = apart.size ? whole.filter((m) => apart.has(m.id) && (!more || older.some((o) => o.id === m.id) || (from && m.createdAt >= from.createdAt))) : [];
+    return mergeMessages(older, alone.length ? [...alone, ...live] : live);
+  }, [stretch, older, live, whole, apart, from, more, filling, rows]);
   if (elsewhereRef) elsewhereRef.current = Boolean(stretch);
 
   const now = {
     channelId, messages, live, stretch,
-    first: (stretch ? stretch.messages : older)[0]?.id ?? "", more: stretch ? stretch.more : more,
+    first: from?.id ?? "", more: stretch ? stretch.more : more,
     any: older.length > 0, full: Boolean(stretch) || live.length >= FULL,
   };
   const state = useRef(now);
@@ -252,6 +265,12 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     setOlder(swap);
     setStretch((s) => s && { ...s, messages: swap(s.messages) });
   }, []);
+
+  // The same from another open page.
+  useEffect(() => {
+    changedElsewhere.add(replace);
+    return () => void changedElsewhere.delete(replace);
+  }, [replace]);
 
   return {
     messages, onScroll, replace, find, toNewest,

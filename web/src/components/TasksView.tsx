@@ -19,9 +19,11 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
+import { sayWhen } from "../../../server/src/duet/schedules";
 import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
+import { draftKeys } from "../drafts";
 import { DuetCardView } from "./DuetCardView";
-import { startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
+import { EditWithoutTask, startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
 
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
@@ -41,10 +43,11 @@ interface Props {
     priority?: DuetLoop["priority"];
     dueAt?: string;
     owner?: DuetLoop["owner"];
+    notes?: string;
   }) => Promise<void>;
   onUpdateLoop: (id: string, patch: Partial<Pick<DuetLoop, "status" | "priority" | "title">>) => Promise<void>;
   /** Fails with the reason, for the form to show. */
-  onEditLoop: (id: string, patch: Partial<TaskFields>) => Promise<void>;
+  onEditLoop: (id: string, patch: Partial<TaskFields>, was?: Partial<TaskFields>) => Promise<void>;
   onDeleteLoop: (id: string) => Promise<void>;
   onCreateScheduledTask: (payload: {
     title: string;
@@ -83,7 +86,7 @@ const TaskRow: React.FC<{
       >
         {isDone ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
       </button>
-      {edit ? <TaskEditor edit={edit} onChange={setEdit} onSave={(patch) => onEdit(loop.id, patch)} /> : <>
+      {edit ? <TaskEditor edit={edit} task={loop} onChange={setEdit} onSave={(patch, was) => onEdit(loop.id, patch, was)} /> : <>
       <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
           <span
@@ -123,7 +126,7 @@ const TaskRow: React.FC<{
           )}
         </div>
         {loop.notes && (
-          <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <div className="mt-0.5 text-[11px] whitespace-pre-line" style={{ color: "var(--text-muted)" }}>
             {loop.notes}
           </div>
         )}
@@ -166,6 +169,13 @@ const TaskRow: React.FC<{
   );
 };
 
+/** A form that opens further down is brought on screen, clear of the bar at the bottom. */
+const bringIntoView = (el: HTMLElement | null) => {
+  if (!el) return;
+  el.style.scrollMargin = "24px 0 130px";
+  el.scrollIntoView({ block: "nearest" });
+};
+
 export const TasksView: React.FC<Props> = ({
   snapshot,
   onResolveCard,
@@ -193,6 +203,7 @@ export const TasksView: React.FC<Props> = ({
   const [formError, setFormError] = useState<{ form: "loop" | "schedule"; text: string } | null>(null);
   const said = (form: "loop" | "schedule") => (err: unknown) => setFormError({ form, text: `Not saved. ${err instanceof Error ? err.message : String(err)}` });
 
+  const [allThreads, setAllThreads] = useState(false);
   const [showNewSchedule, setShowNewSchedule] = useState(false);
   const [schedTitle, setSchedTitle] = useState("");
   const [schedPrompt, setSchedPrompt] = useState("");
@@ -322,7 +333,9 @@ export const TasksView: React.FC<Props> = ({
                 className="rounded-xl border px-4 py-4 text-xs"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
               >
-                {snapshot.connected
+                {snapshot.connected && snapshot.t3.threads.some((t) => t.hasPendingRequest)
+                  ? "A session waits for you. Its question is not shown here because session questions are turned off in Settings. Open it below."
+                  : snapshot.connected
                   ? "All clear—no T3 Code sessions or Zeus recommendations are waiting for your approval right now."
                   : "Zeus can't reach T3 Code right now, so it can't tell whether a session is waiting for you."}
               </div>
@@ -418,6 +431,10 @@ export const TasksView: React.FC<Props> = ({
 
             {formError?.form === "loop" && <p role="alert" className="px-1 text-xs" style={{ color: "var(--err)" }}>{formError.text}</p>}
 
+            {draftKeys("task:").filter((id) => !allLoops.some((l) => l.id === id)).map((id) => (
+              <EditWithoutTask key={id} id={id} onAdd={(t) => onAddLoop({ ...t, notes: t.notes.trim() || undefined, dueAt: t.dueAt.trim() || undefined })} />
+            ))}
+
             {visibleLoops.length === 0 ? (
               <div
                 className="rounded-xl border px-4 py-4 text-xs"
@@ -461,7 +478,7 @@ export const TasksView: React.FC<Props> = ({
             </div>
 
             <div className="space-y-2">
-              {threads.map((t) => {
+              {(allThreads ? threads : threads.slice(0, 8)).map((t) => {
                 const s = t.status.toLowerCase();
                 const isRunning = s === "running" || s === "working" || s === "in_progress";
                 const isFailed = s === "failed" || s === "error";
@@ -471,10 +488,10 @@ export const TasksView: React.FC<Props> = ({
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 transition hover:shadow-xs"
                     style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
                   >
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-52">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`h-2 w-2 rounded-full ${isRunning ? "animate-pulse-soft" : ""}`}
+                          className={`h-2 w-2 shrink-0 rounded-full ${isRunning ? "animate-pulse-soft" : ""}`}
                           style={{
                             background: t.hasPendingRequest
                               ? "var(--warn)"
@@ -492,7 +509,7 @@ export const TasksView: React.FC<Props> = ({
                           {t.title}
                         </button>
                         <span
-                          className="rounded-full px-2 py-0.5 text-[10px] font-medium capitalize"
+                          className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap capitalize"
                           style={{
                             background: isRunning
                               ? "var(--ok-soft)"
@@ -562,6 +579,10 @@ export const TasksView: React.FC<Props> = ({
                   </div>
                 );
               })}
+              {!allThreads && threads.length > 8 && (
+                <button type="button" onClick={() => setAllThreads(true)} className="min-h-10 w-full rounded-xl border px-3 text-xs font-medium"
+                  style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>Show all {threads.length}</button>
+              )}
             </div>
           </section>
 
@@ -650,6 +671,7 @@ export const TasksView: React.FC<Props> = ({
 
             {showNewSchedule && (
               <form
+                ref={bringIntoView}
                 onSubmit={handleCreateSchedule}
                 className="space-y-3 rounded-xl border p-4"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
@@ -756,6 +778,7 @@ export const TasksView: React.FC<Props> = ({
                   <p className="mt-0.5 truncate text-xs" style={{ color: "var(--text-secondary)" }}>
                     {task.prompt}
                   </p>
+                  {sayWhen(task.schedule) && <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>{sayWhen(task.schedule)}</div>}
                   {task.nextRunAt && (
                     <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                       Next run: {new Date(task.nextRunAt).toLocaleString()}

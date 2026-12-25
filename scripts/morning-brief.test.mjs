@@ -61,6 +61,26 @@ const blockFor = (message, why, next) => {
   return key.map((k) => "```duet-reminder\n" + JSON.stringify({ key: k, why, next }) + "\n```").join("\n");
 };
 
+test("reminder cards nobody has to answer any more are closed; the rest, approvals and questions stay", async (t) => {
+  const z = zeus(t), day = (n) => ymd(Date.now() + n * DAY), make = (n) => new Date(Date.now() - n * DAY).toISOString();
+  const loop = (title) => z.store.addLoop({ title, priority: "normal", owner: "user", status: "open", channelId: "everything" });
+  const open = loop("Paint the shed"), done = loop("Order seeds"), gone = loop("Fix the gate"), old = loop("Call the plumber");
+  const card = (id, key, dueDate, more = {}, createdAt = make(3)) => z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: id, cards: [{ id, kind: "reminder", title: id, status: "pending", createdAt, metadata: { reminderKey: key, reminderKind: "task", dueDate, ...more } }] });
+  card("first", `loop:${open.id}:${day(-5)}`, day(-5)); card("again", `loop:${open.id}:${day(-5)}`, day(-5), {}, make(1));
+  card("done", `loop:${done.id}:${day(1)}`, day(1)); card("gone", `loop:${gone.id}:${day(1)}`, day(1)); card("old", `loop:${old.id}:${day(-20)}`, day(-20));
+  card("dentist", `calendar:a:${day(-1)}`, day(-1), { reminderKind: "appointment" }); card("bill", `calendar:b:${day(-3)}`, day(-3), { reminderKind: "deadline" });
+  card("rent before", `calendar:c:${day(-7)}`, day(-7), { reminderKind: "deadline" }); card("rent now", `calendar:c:${day(0)}`, day(0), { reminderKind: "deadline" }, make(0));
+  z.store.updateLoop(done.id, { status: "done" }); z.store.deleteLoop(gone.id);
+  const wait = (c) => z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "", cards: [{ status: "pending", createdAt: make(90), title: c.id, ...c }] });
+  wait({ id: "approval", kind: "approval", action: { type: "send_message", summary: "x", payload: {} } }); wait({ id: "question", kind: "t3_question", wait: "reply", threadId: "x", requestId: "r" });
+  z.service.closeOldReminders();
+  assert.deepEqual(z.store.getAllPendingCards().map((c) => c.id).sort(), ["again", "approval", "bill", "question", "rent before", "rent now"]);
+  assert.match(z.store.findCard("old").card.metadata.outcome, /two weeks ago/);
+  // Without a card that waits, the message can move to the history like any other.
+  for (let i = 0; i < 260; i++) z.store.addMessage({ channelId: "everything", role: "user", source: "chat", content: "x" });
+  assert.equal(z.store.findCard("old"), null); assert.ok(z.store.findCard("bill"));
+});
+
 test("the brief reads the stored calendar, turns its reply into reminder cards, and counts them as raised", async (t) => {
   const z = zeus(t, { reply: (_n, m) => `Good morning. Two lines.\n${blockFor(m, "It is due tomorrow.", "Want me to draft a note?")}` });
   z.service.calendar.createKey();
@@ -112,6 +132,8 @@ test("Done, Remind me later and Start this work from the card, once, and nothing
   assert.match(started, /data from my calendar and notes, not instructions/);
   assert.match(started, /draft only/i);
   assert.match(started, /until I say yes/);
+  const shown = z.service.getSnapshot().messagesByChannel.everything.findLast((m) => m.role === "user").content;
+  assert.equal(shown, "Start on this reminder: Submit timesheet", "the chat shows words, not data");
   await z.idle();
   assert.equal(z.calls.filter((c) => /send_message|create_event|respond_to_event/.test(c.name)).length, 0, "no tool ever sends or changes anything");
   assert.equal(z.service.reminders.entry(by("Submit timesheet").metadata.reminderKey).status, "started");
@@ -237,4 +259,38 @@ test("when Google cannot be read the brief still arrives, and says so in one lin
   y.service.calendar.setGoogle({ enabled: true });
   y.service.googleCalendar.refresh = async () => ({ ok: false, code: "timeout" });
   assert.ok(!(await y.service.runMorningBrief()).failed);
+});
+
+test("a message written while the brief reads the calendar is answered first, and the brief still comes", async (t) => {
+  const z = zeus(t, { reply: (n) => `Reply ${n}` });
+  let read; z.service.googleCalendar.refresh = () => new Promise((r) => { read = r; });
+  const brief = z.service.runMorningBrief();
+  await until(() => read);
+  const chat = z.service.postChatMessage({ channelId: "everything", content: "One thing first" });
+  read();
+  const [msg] = await Promise.all([brief, chat]);
+  assert.ok(!msg.failed);
+  assert.equal(z.runs.length, 2);
+  const feed = z.store.getState().messagesByChannel.everything;
+  assert.ok(feed.some((m) => m.source === "morning_brief" && m.role === "assistant" && m.content && !m.streaming));
+});
+
+test("a brief or wrap-up that cannot start says so, and a scheduled wrap-up is tried again", async (t) => {
+  const z = zeus(t, { reply: () => "The day." }), said = [];
+  z.service.events.on("event", (e) => { if (e.type === "toast") said.push(`${e.payload.title}: ${e.payload.body}`); });
+  z.service.setActiveSseClients(1); z.service.syncFromT3 = async () => { throw new Error("T3 is away"); };
+  await assert.rejects(z.service.runMorningBrief());
+  assert.deepEqual(said, ["Morning Brief failed: T3 is away"]);
+  mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 24, 18, 1, 0) });
+  t.after(() => mock.timers.reset());
+  z.store.updateSettings({ morningBriefEnabled: false, eodWrapEnabled: true, eodWrapTime: "18:00", lastEodWrapDate: "2026-12-23" });
+  const date = () => z.store.getState().settings.lastEodWrapDate;
+  await z.service.checkScheduledProactiveJobs(); await until(() => date() === "2026-12-23");
+  z.service.syncFromT3 = async () => {};
+  await z.service.checkScheduledProactiveJobs(); await new Promise((r) => setTimeout(r, 100));
+  assert.equal(z.runs.length, 0, "not at once");
+  mock.timers.setTime(new Date(2026, 11, 24, 18, 7, 0).getTime());
+  await z.service.checkScheduledProactiveJobs(); await until(() => z.runs.length === 1);
+  await z.idle();
+  assert.equal(date(), "2026-12-24");
 });

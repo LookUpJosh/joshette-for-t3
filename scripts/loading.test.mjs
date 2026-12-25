@@ -120,7 +120,7 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
     const whole = await raw(z, "/api/snapshot"), small = await raw(z, "/api/snapshot", "gzip");
     assert.equal(small.res.headers["content-encoding"], "gzip");
     assert.ok(small.body.length < whole.body.length / 2);
-    const same = (b) => { const s = JSON.parse(b); delete s.t3.lastSyncedAt; return s; };
+    const same = (b) => { const s = JSON.parse(b); delete s.t3.lastSyncedAt; delete s.made; return s; };
     assert.deepEqual(same(zlib.gunzipSync(small.body)), same(whole.body));
     assert.equal((await raw(z, "/api/auth/status", "gzip")).res.headers["content-encoding"], undefined);
   });

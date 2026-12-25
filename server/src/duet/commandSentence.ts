@@ -141,6 +141,8 @@ export interface SentenceWriterOptions {
   /** The hidden session from last time, and where to keep a new one. */
   threadId: () => string | null;
   setThreadId: (id: string) => void;
+  /** The hidden session's name. It starts with the mark that keeps it out of the feed. */
+  title?: string;
   timeoutMs?: number;
   pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -165,20 +167,28 @@ export class SentenceWriter {
   }
 
   write(command: string): Promise<string | null> {
-    const run = this.queue.then(() => this.run(command)).catch(() => null);
+    if (!command.trim()) return Promise.resolve(null);
+    return this.ask(sentencePrompt(redactSecrets(command)), acceptSentence);
+  }
+
+  /**
+   * One question to the hidden session, one at a time. The answer counts only if the session used no tool, asked for
+   * nothing and ended in time, and only as far as `accept` takes it. Never throws: null means there is no answer.
+   */
+  ask<T>(prompt: string, accept: (reply: string) => T | null): Promise<T | null> {
+    const run = this.queue.then(() => this.run(prompt, accept)).catch(() => null);
     this.queue = run;
     return run;
   }
 
-  private async run(command: string): Promise<string | null> {
+  private async run<T>(prompt: string, accept: (reply: string) => T | null): Promise<T | null> {
     const client = this.o.client();
-    if (!client || !command.trim()) return null;
+    if (!client || !prompt.trim()) return null;
     const threadId = await this.ensureThread(client);
     if (!threadId) return null;
     const before = await client.readThreadFromPosition(threadId, { view: "activity", pageLimit: 100 });
     const baseline = Math.max(before.items.length ? before.latestPosition : -1, ...before.items.map(i => i.position ?? -1), -1);
     const id = `zeuscmd${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
-    const prompt = sentencePrompt(redactSecrets(command));
     const sent = await client.sendMessage(threadId, prompt, { freshContext: true, clientRequestId: id })
       .catch((err: unknown) => {
         if ((err as { refused?: boolean })?.refused) return client.sendMessage(threadId, prompt, { clientRequestId: id + "b" });
@@ -204,7 +214,7 @@ export class SentenceWriter {
         if (RUNNING.has(status)) sawRunning = true;
         if (TERMINAL.has(status) && (run || sawRunning || items.length > 0 || Date.now() - started > 5000)) {
           const last = [...items].reverse().find(i => (i.type ?? i.kind) === "assistant_message" && (i.text ?? "").trim());
-          return last && !last.textTruncated ? acceptSentence(last.text ?? "") : null;
+          return last && !last.textTruncated ? accept(last.text ?? "") : null;
         }
       }
       if (Date.now() > deadline) {
@@ -231,7 +241,7 @@ export class SentenceWriter {
     }
     const projectId = this.o.projectId?.() ?? null;
     const launched = await client.launchThread({
-      title: WRITER_THREAD_TITLE,
+      title: this.o.title ?? WRITER_THREAD_TITLE,
       ...(projectId ? { projectId } : { scratch: true }),
       modelSelection: { provider: cap.provider, instanceId: cap.instanceId, model: model.slug, ...(Object.keys(options).length ? { options } : {}) },
       // The tightest mode T3 has: nothing that changes anything runs without an approval, and Zeus never gives one.

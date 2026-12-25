@@ -45,6 +45,7 @@ async function main() {
   store.logVoiceEvent("server-start", "");
   const duet = new DuetService(store);
   duet.startCommandWriter();
+  duet.startOutcomeReader();
 
   const app = express();
   app.disable("x-powered-by");

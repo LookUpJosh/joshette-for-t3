@@ -29,6 +29,7 @@ import { canAlwaysAllow, ruleFor } from "./standingRules.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
 import { outcomeOf } from "./outcome.js";
 import { GENERAL_SENTENCE, SentenceWriter, acceptSentence, commandNotes, readApproval } from "./commandSentence.js";
+import { OutcomeReader, afterCheck, verdictSentence, type Verdict } from "./outcomeCheck.js";
 import { bareOption, splitQuestions, type QuestionSplit } from "./questionParts.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
@@ -140,6 +141,11 @@ export class DuetService {
   answerDelayMs = 5000;
   /** Puts an approval's command into one plain sentence. Off until the server turns it on, so nothing else starts sessions. */
   commandWriter: { write(command: string): Promise<string | null> } | null = null;
+  /**
+   * The second reading of a finished reply the rules called clean. Off only where the server is built without it, as
+   * in tests of other things: the real server always turns it on, and there a reply is green only after it said so.
+   */
+  outcomeReader: { check(reply: string): Promise<Verdict | null> } | null = null;
   /** Answers taken back before they arrived here. */
   private undone = new Set<string>();
   /** Answers nobody could confirm that were cleared to answer again. Asked about, they are still not "never sent". */
@@ -842,6 +848,44 @@ export class DuetService {
     });
   }
 
+  /** Turns the second reading of finished replies on: its own hidden session on the account Zeus's chat uses. */
+  startOutcomeReader(): void {
+    this.outcomeReader = new OutcomeReader({
+      client: () => this.client,
+      capabilities: () => this.capabilities,
+      account: () => this.store.getState().settings.coordinatorProviderInstanceId,
+      projectId: () => this.store.getState().settings.coordinatorProjectId,
+      threadId: () => this.store.getState().settings.outcomeReaderThreadId ?? null,
+      setThreadId: id => { this.store.updateSettings({ outcomeReaderThreadId: id }); },
+    });
+  }
+
+  /**
+   * Has a reply the rules called clean read once more. The card is already up as unclear and stays so unless the
+   * answer is a plain CLEAN. Called once, when the card is written: a card still marked "pending" after a restart is
+   * never asked about again, and stays unclear.
+   */
+  private checkOutcome(posted: DuetCard, reply: string): void {
+    const cardId = posted.id, { threadId, createdAt } = posted;
+    const settle = (verdict: Verdict | null) => {
+      const sort = afterCheck("clean", verdict), caveat = verdictSentence(reply, verdict);
+      let changed = false;
+      // The card is copied, under an id of its own, into every channel linked to its project: each copy gets the same answer.
+      for (const list of Object.values(this.store.getState().messagesByChannel)) for (const m of list) for (const card of m.cards ?? []) {
+        if (card.metadata?.check !== "pending" || (card.id !== cardId && !(card.kind === "session_event" && card.threadId === threadId && card.createdAt === createdAt))) continue;
+        card.metadata = { ...card.metadata, sort, check: verdict ? "done" : "failed",
+          ...(caveat && !String(card.metadata?.outcome ?? "").includes(caveat) ? { caveat: redactSecrets(caveat).slice(0, 300) } : {}) };
+        changed = true;
+      }
+      if (!changed) return;
+      this.store.updateCard(cardId, {});
+      this.emitSnapshot();
+    };
+    const reader = this.outcomeReader;
+    if (!reader) return settle(null);
+    void reader.check(reply).then(settle, () => settle(null));
+  }
+
   /** Asks once for a better sentence. The card is already up and its alert sent: this only improves it later. */
   private writeSentence(cardId: string, command: string): void {
     if (!this.commandWriter || !command) return;
@@ -1398,6 +1442,9 @@ export class DuetService {
     const subtitle = [t.computer, t.projectTitle, t.model, prBadge].filter(Boolean).join(" · ");
     // The card's one line is the session's own first sentence, with the first sentence that takes something back.
     const words = recoveryless(snippet) ? outcomeOf(snippet, reply) : null;
+    // The rules alone never make a card green where the second reading is on: until it answers, the card is unclear.
+    const checking = !isFailed && !asked && words?.sort === "clean" && !!this.outcomeReader;
+    if (words && checking) words.sort = "unclear";
     const onBranch = t.branch && !/^(?:main|master|trunk|develop)$/i.test(t.branch);
     const standing = [t.projectTitle, t.computer,
       primaryPr ? [`PR #${primaryPr.number}`, primaryPr.state, primaryPr.checksState && `checks ${primaryPr.checksState}`].filter(Boolean).join(", ") : onBranch ? "on a branch" : ""]
@@ -1410,7 +1457,7 @@ export class DuetService {
       metadata: {
         standing, ...(t.computer ? { computer: t.computer } : {}),
         // It ended with a question: while that is open, the session waits on the user and is not counted as finished.
-        ...(asked ? { asks: "reply:" + t.latestRunId } : {}), ...(words ? { outcome: redactSecrets(words.outcome), sort: words.sort, ...(words.caveat ? { caveat: redactSecrets(words.caveat) } : {}) } : {}),
+        ...(asked ? { asks: "reply:" + t.latestRunId } : {}), ...(words ? { outcome: redactSecrets(words.outcome), sort: words.sort, ...(checking ? { check: "pending" } : {}), ...(words.caveat ? { caveat: redactSecrets(words.caveat) } : {}) } : {}),
         ...(action?.[1] ? { next: action[1].slice(0, 180) } : {}),
         // The whole reply is kept beside the chat, not in it: the card opens to it.
         ...(reply && this.keepReply(cardId, reply) ? { reply: cardId } : {}),
@@ -1453,8 +1500,10 @@ export class DuetService {
     // The alert and the toast name a next step only when the session gave one.
     const notice = t.title.slice(0, 90) + on + ": " + summary.slice(0, 150) + (action?.[1] ? "\nNext: " + next : "");
     this.push.enqueue({ title, body: notice, id: card.id, threadId: t.threadId, failed: isFailed });
-    this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, tone: isFailed ? "error" : "success" } });
+    // Green is for a reply known to be clean. One still being read, or with something to read in it, is announced plainly.
+    this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, tone: isFailed ? "error" : words?.sort === "clean" ? "success" : "info" } });
     this.emitSnapshot(true);
+    if (checking) this.checkOutcome(card, reply ?? snippet ?? "");
   }
 
   /** A finished session's whole reply, kept in a file of its own so the chat stays small. */

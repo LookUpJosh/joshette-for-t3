@@ -457,6 +457,8 @@ export interface DuetSettings {
   voiceCoordinatorThreadId?: string | null;
   /** The hidden session that puts a command into one plain sentence for an approval card. */
   commandReaderThreadId?: string | null;
+  /** The hidden session that reads a finished reply the rules called clean. */
+  outcomeReaderThreadId?: string | null;
   voiceCoordinatorProviderInstanceId?: string | null;
   voiceCoordinatorModel?: string | null;
 }

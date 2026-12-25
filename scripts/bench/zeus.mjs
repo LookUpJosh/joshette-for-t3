@@ -3,6 +3,8 @@
 // The fake T3 is steered over HTTP, POST http://127.0.0.1:<fakeT3Port>/ctl with JSON:
 //   {"replies":[{"text":"...","delayMs":3000,"steps":["Read file"],"status":"completed|failed","ghost":true}]}  the next replies, in order
 //   {"delayMs":800}      how long replies without their own delay take
+//   {"verdict":"PROBLEM 2","verdictMs":150}   what the hidden reader of finished replies answers from now on: CLEAN (the
+//                        default), UNCLEAR, PROBLEM n, any other text, or "silent" for a run that fails without a word
 //   {"down":true}        T3 stops answering; {"down":false} brings it back
 //   {"refuseSend":"why"} T3 turns messages down; null accepts them again
 //   {"wake":{"threadId":"...","text":"..."}}   a run T3 starts by itself, as when a background command ends
@@ -32,7 +34,7 @@ const dir = path.resolve(process.argv[2] ?? "bench-data");
 const zeusPort = Number(process.argv[3] ?? 4410), t3Port = Number(process.argv[4] ?? 4411);
 if (zeusPort === 4310 || dir.includes(".duet-data")) throw new Error("That is the live Zeus.");
 const now = () => new Date().toISOString();
-const S = { threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {}, links: [], slowMs: 0,
+const S = { checked: [], verdict: null, verdictMs: null, threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {}, links: [], slowMs: 0,
   newT3: false, heartbeatMs: 0, events: [], eventCalls: [],
   projects: [{ id: "proj-garden", title: "Garden planner", workspaceRoot: "/work/garden" }, { id: "proj-site", title: "Recipe site", workspaceRoot: "/work/recipes" }] };
 const streams = new Set();
@@ -85,6 +87,12 @@ const fit = (list) => {
 };
 const say = (t, run, text) => add(t, run, { type: "assistant_message", role: "assistant", text, createdBy: "agent", creationSource: "provider" });
 const answer = (t, run, message) => {
+  // Zeus's hidden reader of finished replies. It has its own answer and takes none of the queued replies.
+  if (/^\[zeus-internal\] Outcome reader/.test(t.title)) {
+    const v = S.verdict ?? "CLEAN";
+    S.checked.push(message);
+    return void setTimeout(() => { if (run.status !== "running") return; if (v !== "silent") say(t, run, v); end(run, v === "silent" ? "failed" : undefined); }, S.verdictMs ?? 150);
+  }
   const r = S.replies.shift() ?? {}, delay = r.delayMs ?? S.delayMs, steps = r.steps ?? [];
   steps.forEach((s, i) => setTimeout(() => run.status === "running" && add(t, run, { type: "dynamic_tool", toolName: s, title: s }), (delay * (i + 1)) / (steps.length + 1)));
   setTimeout(() => {
@@ -181,6 +189,8 @@ const control = async (c) => {
     for (let i = 0; i < (c.sendEvents.times ?? 1); i++) list.forEach(deliver);
   }
   if (c.replies) S.replies.push(...c.replies);
+  if ("verdict" in c) S.verdict = c.verdict;
+  if ("verdictMs" in c) S.verdictMs = c.verdictMs;
   if (c.wake) { const t = need(c.wake.threadId), run = start(t); add(t, run, { type: "notification", text: "Command finished" }); say(t, run, c.wake.text); end(run); }
   let made;
   if (c.session) {

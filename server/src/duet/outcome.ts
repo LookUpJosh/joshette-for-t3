@@ -98,7 +98,9 @@ export function sessionCardWords(card: CardLike): SessionCardWords {
   // that part may be cut, so it can show a problem but cannot vouch for a long reply.
   const kept = meta.sort === "clean" || meta.sort === "unclear" || meta.sort === "problem" ? (meta.sort as Sort) : undefined;
   const old: Sort = !read ? "unclear" : read.sort === "clean" && (summary.trim().length >= 400 || /…$/.test(summary.trim())) ? "unclear" : read.sort;
-  const sort: Sort = stopped || card.status !== "completed" ? "unclear" : kept ?? old;
+  // A second reading that is still out, or never came back, vouches for nothing.
+  const waits = typeof meta.check === "string" && meta.check !== "done";
+  const sort: Sort = stopped || card.status !== "completed" ? "unclear" : kept === "clean" && waits ? "unclear" : kept ?? old;
   const found = text(meta.outcome)
     ? { outcome: text(meta.outcome)!, caveat: kept ? text(meta.caveat) : read?.caveat && !text(meta.outcome)!.includes(read.caveat) ? read.caveat : sort === "clean" ? undefined : text(meta.caveat) }
     : read;

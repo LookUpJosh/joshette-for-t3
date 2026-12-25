@@ -6,7 +6,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Live: voice 20.0**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
-**Prepared, not released:** 20.1 on `zeus/five-rounds`, round 1 of five test and fix rounds (see "New in 20.1"). It is live only once the user has said yes, it is merged into `main`, built there and Zeus restarted.
+**Prepared, not released:** 20.1 on `zeus/20.1-fix`: round 1 of five test and fix rounds from `zeus/five-rounds`, and three fixes on top (see "New in 20.1"). Later rounds on `zeus/five-rounds` are not part of it. It is live only once the user has said yes, it is merged into `main`, built there and Zeus restarted.
 
 **Last task:** 20.0, highlight, copy and cite (see "New in 20.0"; it needs the iPhone list at the end of that section). Before it: 19.9, repeated "Finished" notices (see "New in 19.9"). Before it: 19.8, pictures from the PC in replies (see "New in 19.8"). Before it: 19.7, replies that never appeared in the chat (see "New in 19.7"). Earlier: 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
@@ -53,6 +53,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 **Opening the app**
 - `web/index.html` holds a starting screen (`#start`) that shows before any file has come; fonts and styles no longer hold up the page (`stylesLater` in `vite.config.ts`). Files under `/assets` are kept by the phone for good and sent packed; `index.html` is never kept. The build makes `.br` and `.gz` copies.
 - `/api/events` is packed too, flushed after each event (`server/src/compress.ts`). `?plain=1` turns that off, and the app falls back to it by itself. A snapshot has an id; a phone that comes back names the one it shows (`?have=`) and gets `snapshot_same`. **A browser's own retry repeats the old address, so `have` is ignored when `Last-Event-ID` is there.** Every answer must carry an id.
+- Safari leaves out every stylesheet that comes after one still on its way, so the fonts' stylesheet counts as print only until it has come (`styles.ts`). Chromium does not show this; check it on WebKit.
 - The newest 24 messages are drawn first, the rest in steps (`olderMessages.ts`). One `app-open` line per start in `voice-events.log` says where the time went.
 - `node scripts/bench/load.mjs <folder>` measures it. Median of 5 with a processor 4 times slower and 485 KB of state, 19.9 to 20.1: weak 4G first open 2860 to 184 ms until something shows, 6388 to 1882 ms until the chat; later open 344 to 252 and 3814 to 988 ms; good 4G later open 1367 to 772 ms and 1450 to 41 KB.
 
@@ -61,7 +62,13 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Session messages: shown once, long ones read whole (`wholeItem`), over 64,000 characters refused instead of cut. A failure gives words, files and quotes back and says why, also when the session is no longer on screen. A second tap on Send does not press Stop or the microphone that take its place (`justSent`).
 - Tapping a quote from far back stays there (`leave` in `followLatest.ts`).
 - "Zeus Daemon Unreachable" goes away by itself.
-- A label such as "Question:" inside a report is not a question for the user (`askedInReply` in `waits.ts`): the same label again in other parts marks a report, and in a long reply a label has to ask for the user's choice. A finished session's preview starts at the reply's own summary, else after titles and file paths.
+- A long report's own questions are not questions for the user (`reportLabels` in `waits.ts`): only when the reply has 1,500 characters or more and repeats the same label, without a number, in three sections or more, and the question is not plainly for the user. **Every other labelled question gets a card, as in 20.0: a missed question is worse than a card too many.** A finished session's preview starts at the reply's own summary, else after titles and file paths.
+
+**Approvals** (`server/src/duet/standingRules.ts`)
+- An action runs by itself only when a rule for that very kind of action allows it. A rule for "any" action allows nothing: no action only reads. The saved "read-only" rule matched "read" in "thread" and "already", and could launch a session without asking; it is still in the data, unchanged, and now does nothing.
+- Asking wins over allowing. Words in a rule match whole words. "Any action, always ask" without words now applies too.
+- "Always allow" saves its rule once, says so when another rule still asks first, and is not offered for actions Zeus does not know.
+- Not covered: Zeus's own T3 thread has T3's tools and can start or message sessions with them directly. Only its instructions ask it to use a card there.
 
 **By hand**
 - Tasks can be edited (`TaskEditor.tsx`), and deleting one asks first. The server refuses a second open task with the same name in a channel, and notes over 800 characters.

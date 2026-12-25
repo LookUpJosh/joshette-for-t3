@@ -132,9 +132,15 @@ export const CiteButton: React.FC<{ listRef: React.RefObject<HTMLElement | null>
 const who = (q: DuetQuote, other: string) => (q.by === "user" ? "You" : other);
 
 /** The quotes that go with the next message. */
-export const QuoteDrafts: React.FC<{ quotes: DuetQuote[]; note: string; other: string; onRemove: (quote: DuetQuote) => void }> = ({ quotes, note, other, onRemove }) =>
-  quotes.length || note ? (
-    <div className="duet-quote-drafts">
+export const QuoteDrafts: React.FC<{ quotes: DuetQuote[]; note: string; other: string; onRemove: (quote: DuetQuote) => void }> = ({ quotes, note, other, onRemove }) => {
+  const listRef = useRef<HTMLDivElement>(null), had = useRef(quotes.length);
+  // The list scrolls once it is long, and what was just added, or the reason it was not, is at its end.
+  useEffect(() => {
+    if (listRef.current && (note || quotes.length > had.current)) listRef.current.scrollTop = listRef.current.scrollHeight;
+    had.current = quotes.length;
+  }, [quotes.length, note]);
+  return quotes.length || note ? (
+    <div ref={listRef} className="duet-quote-drafts">
       {quotes.map((q, i) => (
         <div key={`${q.messageId} ${q.text}`} className="duet-quote duet-quote-draft">
           <div className="min-w-0 flex-1">
@@ -150,6 +156,7 @@ export const QuoteDrafts: React.FC<{ quotes: DuetQuote[]; note: string; other: s
       <div role="status" className="duet-quote-note px-1 empty:hidden">{note}</div>
     </div>
   ) : null;
+};
 
 /** The quotes above a message that was sent with them. Tapping one shows where it came from. */
 export const SentQuotes: React.FC<{ quotes?: DuetQuote[]; other: string; onShow?: (quote: DuetQuote) => void }> = ({ quotes, other, onShow }) =>

@@ -42,7 +42,7 @@ import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type Picke
 import { holdSending, useDraft, useKept } from "../drafts";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { showMessage, useQuotes } from "../cite";
+import { holdQuotes, showMessage, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 interface PendingAttachment {
@@ -140,6 +140,11 @@ export const FeedView: React.FC<Props> = ({
   /** Send's place is taken by another button at once, so the second tap of a double tap must do nothing. */
   const sentAtRef = useRef(0);
   const justSent = () => Date.now() - sentAtRef.current < 600;
+  const openRef = useRef(channel.id);
+  openRef.current = channel.id;
+  /** Fetching the older message a quote came from. */
+  const [looking, setLooking] = useState(false);
+  useEffect(() => { setDictationError(null); setLooking(false); }, [channel.id]);
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listening, setListening] = useState(false);
@@ -167,7 +172,7 @@ export const FeedView: React.FC<Props> = ({
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
-  const { followingRef, away, onScroll, follow } = useFollowLatest(scrollRef, channel.id);
+  const { followingRef, away, onScroll, follow, leave } = useFollowLatest(scrollRef, channel.id);
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
   const { messages, olderIds } = history;
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
@@ -224,7 +229,7 @@ export const FeedView: React.FC<Props> = ({
     };
   }).current;
 
-  const { quotes, note: quoteNote, cite, take: takeQuotes, giveBack: giveQuotesBack, remove: removeQuote } = useQuotes(textareaRef);
+  const { quotes, note: quoteNote, cite, take: takeQuotes, giveBack: giveQuotesBack, remove: removeQuote } = useQuotes(textareaRef, channel.id);
   const quotesRef = useRef(quotes);
   quotesRef.current = quotes;
 
@@ -232,11 +237,16 @@ export const FeedView: React.FC<Props> = ({
   const showQuoted = async ({ messageId, at }: DuetQuote) => {
     const list = scrollRef.current, was = followingRef.current;
     if (!list || !messageId) return;
-    followingRef.current = false;
+    const arrived = leave(), slow = window.setTimeout(() => setLooking(true), 250);
     const known = await history.find(messageId, at);
+    window.clearTimeout(slow);
+    setLooking(false);
     const el = known && list.querySelector<HTMLElement>(`[data-msg="${CSS.escape(messageId)}"]`);
-    if (el) return showMessage(list, el);
-    followingRef.current = was;
+    if (el) showMessage(list, el);
+    else followingRef.current = was;
+    // Once the scroll events of that have come.
+    window.setTimeout(arrived, 200);
+    if (el) return;
     setDictationError("The original message could not be found.");
   };
 
@@ -441,7 +451,7 @@ export const FeedView: React.FC<Props> = ({
     const cited = takeQuotes();
     setSending(true);
     setDictationError(null);
-    const settled = holdSending(channel.id, text);
+    const settled = holdSending(channel.id, text), quotesSettled = holdQuotes(channel.id, cited);
     try {
       await onSend(text, source, atts, cited);
       for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
@@ -450,15 +460,17 @@ export const FeedView: React.FC<Props> = ({
       setInput((cur) => [text, cur].filter(Boolean).join("\n"));
       setPendingAttachments((prev) => [...sent, ...prev]);
       giveQuotesBack(cited);
-      setDictationError(err instanceof Error ? err.message : String(err));
+      if (openRef.current === channel.id) setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
       settled();
+      quotesSettled();
       setSending(false);
     }
   };
 
   const toggleVoice = () => {
-    if (!SpeechRecognitionCtor) return;
+    // The microphone takes the place of Send once the box is empty.
+    if (!SpeechRecognitionCtor || justSent()) return;
     setDictationError(null);
     if (listening) {
       try {
@@ -941,7 +953,7 @@ export const FeedView: React.FC<Props> = ({
         {inCall && <div ref={callIndicatorRef} className="mx-auto flex h-[116px] max-w-2xl flex-col items-center pt-5" />}
         <div data-composer className="pointer-events-auto relative mx-auto max-w-2xl">
           {/* Live Dictation Pill or Error Notice */}
-          {(listening || dictationError) && (
+          {(listening || dictationError || looking) && (
             <div className="mb-2 flex items-center justify-between px-1">
               <div
                 className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-xs"
@@ -957,7 +969,7 @@ export const FeedView: React.FC<Props> = ({
                     style={{ background: "var(--accent)" }}
                   />
                 )}
-                <span>{dictationError || "Dictating… tap mic to finish"}</span>
+                <span>{dictationError || (looking ? "Looking for the original message…" : "Dictating… tap mic to finish")}</span>
                 {dictationError && (
                   <button
                     type="button"

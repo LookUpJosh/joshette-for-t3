@@ -246,10 +246,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  updateArtifact: (id: string, patch: Partial<MakeArtifact>) =>
+  updateArtifact: (id: string, patch: Partial<MakeArtifact>, base?: string) =>
     req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>(
       `/api/artifacts/${encodeURIComponent(id)}`,
-      { method: "PATCH", body: JSON.stringify(patch) },
+      { method: "PATCH", body: JSON.stringify({ ...patch, base }) },
     ),
   /** Earlier versions of a document, newest first: when, by whom, and a few words of each. */
   artifactVersions: (id: string) =>

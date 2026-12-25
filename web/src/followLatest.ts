@@ -29,6 +29,8 @@ const spot = (el: HTMLElement): ScrollSpot => ({ top: el.scrollTop, height: el.s
 export function useFollowLatest(listRef: RefObject<HTMLElement | null>, key: string) {
   const followingRef = useRef(true);
   const lastRef = useRef<ScrollSpot>({ top: 0, height: 0, view: 0 });
+  /** Set while we take the reader to an older message: what loads above scrolls the list, and that is not theirs. */
+  const awayRef = useRef(false);
   const openedRef = useRef(0);
   const timerRef = useRef(0);
   const [away, setAway] = useState(false);
@@ -37,7 +39,7 @@ export function useFollowLatest(listRef: RefObject<HTMLElement | null>, key: str
     const el = listRef.current;
     if (!el) return;
     const now = spot(el);
-    followingRef.current = stillFollowing(followingRef.current, lastRef.current, now);
+    followingRef.current = !awayRef.current && stillFollowing(followingRef.current, lastRef.current, now);
     lastRef.current = now;
     setAway(!followingRef.current && left(now) > 140 && now.height > now.view + 220);
   }, [listRef]);
@@ -67,12 +69,21 @@ export function useFollowLatest(listRef: RefObject<HTMLElement | null>, key: str
 
   /** The reader sent something or asked for the newest, wherever they were. */
   const follow = useCallback(() => {
+    awayRef.current = false;
     followingRef.current = true;
     setAway(false);
     toEnd();
   }, [toEnd]);
 
+  /** Stops following until the result is called. */
+  const leave = useCallback(() => {
+    awayRef.current = true;
+    followingRef.current = false;
+    return () => { awayRef.current = false; };
+  }, []);
+
   useEffect(() => {
+    awayRef.current = false;
     openedRef.current = Date.now();
     followingRef.current = true;
     setAway(false);
@@ -109,5 +120,5 @@ export function useFollowLatest(listRef: RefObject<HTMLElement | null>, key: str
     };
   }, [listRef, note, toEnd]);
 
-  return { followingRef, away, onScroll: note, follow };
+  return { followingRef, away, onScroll: note, follow, leave };
 }

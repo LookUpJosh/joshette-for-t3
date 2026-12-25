@@ -50,7 +50,9 @@ export const TaskEditor: React.FC<{
     }
   };
   return (
-    <form onSubmit={(e) => void save(e)} aria-label={`Edit ${edit.from.title}`} className="min-w-0 flex-1 space-y-2.5">
+    <form onSubmit={(e) => void save(e)} aria-label={`Edit ${edit.from.title}`} className="min-w-0 flex-1">
+      {/* Nothing can be typed while it is being saved: it would be lost. */}
+      <fieldset disabled={busy} className="m-0 min-w-0 space-y-2.5 border-0 p-0">
       <label className="block text-xs" style={quiet}>Title
         <input value={now.title} maxLength={200} onChange={(e) => set({ title: e.target.value })} className={`${field} mt-1`} style={box} />
       </label>
@@ -84,6 +86,7 @@ export const TaskEditor: React.FC<{
         <button type="submit" disabled={busy || !now.title.trim()} className="min-h-10 rounded-full px-4 text-[13.5px] font-semibold disabled:opacity-50" style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}>{busy ? "Saving…" : "Save"}</button>
         <button type="button" disabled={busy} onClick={() => onChange(null)} className="min-h-10 rounded-full px-3 text-[13.5px] font-medium" style={quiet}>Cancel</button>
       </div>
+      </fieldset>
     </form>
   );
 };

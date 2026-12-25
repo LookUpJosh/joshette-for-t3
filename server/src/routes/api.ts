@@ -130,6 +130,11 @@ function pickRulePatch(raw: unknown): Partial<StandingRule> {
   return out;
 }
 
+/** Cutting a message would lose its end without a word. */
+const refuseTooLong = (text: string) => {
+  if (text.length > 64_000) throw new Error(`This message has ${text.length.toLocaleString("en-US")} characters and Zeus can send 64,000 at most. Split it, or attach it as a file.`);
+};
+
 /** Node's own words for a T3 that is off or does not answer say nothing to the user. */
 const plainReason = (err: unknown) =>
   err instanceof Error && (err.name === "TimeoutError" || (err.name === "TypeError" && /fetch failed/i.test(err.message)))
@@ -544,7 +549,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         attachments?: Array<{ id?: string }>;
       };
       const cleanContent = typeof content === "string" ? content.trim() : "";
-      if (cleanContent.length > 64_000) throw new Error(`This message has ${cleanContent.length.toLocaleString("en-US")} characters and Zeus can send 64,000 at most. Split it, or attach it as a file.`);
+      refuseTooLong(cleanContent);
 
       // Strictly verify every attachment ID against real server-stored uploads (blocks forged URLs)
       const verifiedAttachments: DuetAttachment[] = [];
@@ -740,7 +745,13 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.patch(
     "/artifacts/:id",
     wrap(async (req, res) => {
-      const artifact = duet.store.updateArtifact(String(req.params.id), pickArtifactPatch(req.body));
+      const patch = pickArtifactPatch(req.body), base: unknown = req.body?.base;
+      const current = duet.store.getState().artifacts.find((a) => a.id === req.params.id);
+      // A phone that was away does not know yet that the text is no longer the one it shows.
+      if (current && typeof base === "string" && base !== current.updatedAt && (patch.content !== undefined || patch.title !== undefined)) {
+        throw new Error("This document has changed since. Look at the new text first, then save again.");
+      }
+      const artifact = duet.store.updateArtifact(String(req.params.id), patch);
       if (!artifact) throw new Error("Artifact not found");
       res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
     }),
@@ -889,6 +900,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         }
         patch.title = title;
       }
+      const closed = duet.store.getState().loops.find((l) => l.id === req.params.id && l.status === "done");
+      if (closed && typeof body.status === "string" && body.status !== "done" && duet.store.getState().loops.some((l) => l !== closed && l.status !== "done" && l.channelId === closed.channelId && l.title.trim().toLowerCase() === closed.title.trim().toLowerCase())) {
+        throw new Error("There is already an open task with this name.");
+      }
       if (typeof body.notes === "string") {
         if (body.notes.trim().length > 800) throw new Error("Notes can have up to 800 characters.");
         patch.notes = body.notes.trim() || undefined;
@@ -939,7 +954,9 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         freshSession?: boolean;
         attachments?: Array<{ id?: string }>;
       };
-      const cleanMessage = withQuotes(typeof message === "string" ? message.trim().slice(0, 64_000) : "", readQuotes(quotes));
+      const typed = typeof message === "string" ? message.trim() : "";
+      refuseTooLong(typed);
+      const cleanMessage = withQuotes(typed, readQuotes(quotes));
 
       const verifiedAttachments: DuetAttachment[] = [];
       if (Array.isArray(attachments)) {

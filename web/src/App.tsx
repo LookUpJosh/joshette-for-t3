@@ -515,6 +515,28 @@ export const App: React.FC = () => {
     [pushToast],
   );
 
+  // The screen that says Zeus cannot be reached goes away by itself once it can.
+  const stuck = Boolean(loadError) && !snapshot && authState !== "locked";
+  useEffect(() => {
+    if (!stuck) return;
+    let trying = false;
+    const again = async () => {
+      if (trying || document.hidden) return;
+      trying = true;
+      try {
+        if (authState === "checking") {
+          const { authenticated } = await api.authStatus();
+          setAuthState(authenticated ? "authenticated" : "locked");
+        } else setSnapshot(await api.getSnapshot());
+        setLoadError(null);
+        setStreamGeneration((n) => n + 1);
+      } catch { /* the reason is on screen */ }
+      trying = false;
+    };
+    const timer = window.setInterval(() => void again(), 3000);
+    return () => window.clearInterval(timer);
+  }, [stuck, authState]);
+
   if (authState === "locked") {
     return (
       <AuthGate
@@ -1010,9 +1032,10 @@ export const App: React.FC = () => {
                   setRightArtifactId(res.artifact.id);
                   return res.artifact;
                 }}
-                onUpdate={async (id, patch) => {
-                  const res = await api.updateArtifact(id, patch);
+                onUpdate={async (id, patch, base) => {
+                  const res = await api.updateArtifact(id, patch, base);
                   setSnapshot(res.snapshot);
+                  return res.artifact;
                 }}
                 onDelete={async (id) => {
                   const next = await api.deleteArtifact(id);
@@ -1040,6 +1063,7 @@ export const App: React.FC = () => {
                   const next = await api.syncNow();
                   setSnapshot(next);
                 }}
+                onSendFailed={(title) => pushToast({ title: `Your message to ${title} was not sent`, body: "It is back in that session's message box.", tone: "error" })}
               />
             </div>
           )}
@@ -1081,8 +1105,8 @@ export const App: React.FC = () => {
         <DocumentSheet
           artifact={snapshot.artifacts.find((a) => a.id === documentId)}
           onClose={() => setDocumentId(null)}
-          onSave={async (id, patch) => {
-            const res = await api.updateArtifact(id, patch);
+          onSave={async (id, patch, base) => {
+            const res = await api.updateArtifact(id, patch, base);
             setSnapshot(res.snapshot);
           }}
           onRestore={async (id, versionId) => {

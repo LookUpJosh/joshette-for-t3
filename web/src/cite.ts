@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { DuetQuote } from "../../server/src/types";
 import { MAX_QUOTES, MAX_QUOTE_CHARS, cutQuote } from "../../server/src/duet/quotes";
+import { holdSending, useDraft } from "./drafts";
 
 /**
  * Highlighting part of a message, then copying or citing it. Whatever can be cited sits in an element with
@@ -99,36 +100,54 @@ export function citeTop(marked: { top: number; bottom: number }, room: { top: nu
   return Math.max(8, covers && free ? high : low);
 }
 
-/** The quotes waiting above a message box. They live and die with the text typed in it. */
-export function useQuotes(boxRef: RefObject<HTMLTextAreaElement | null>) {
-  const [quotes, setQuotes] = useState<DuetQuote[]>([]);
-  const [note, setNote] = useState("");
+/** One list per line: a list that was being sent when the page closed is put back as a line of its own. */
+export const readQuotesDraft = (raw: string): DuetQuote[] => raw.split("\n").flatMap((line) => {
+  try {
+    const list: unknown = JSON.parse(line);
+    return Array.isArray(list) ? list.filter((q): q is DuetQuote => typeof q?.text === "string") : [];
+  } catch { return []; }
+});
+const draftKey = (key: string) => `quotes:${key}`;
+const pack = (quotes: DuetQuote[]) => (quotes.length ? JSON.stringify(quotes) : "");
+const isSame = (a: DuetQuote, b: DuetQuote) => a.messageId === b.messageId && a.text === b.text;
+/** Quotes that are on their way, for a page that closes meanwhile. Call the result once that is settled. */
+export const holdQuotes = (key: string, quotes: DuetQuote[]) => holdSending(draftKey(key), pack(quotes));
+
+/** The quotes waiting above the message box of one chat or session. They are kept like the text typed in it. */
+export function useQuotes(boxRef: RefObject<HTMLTextAreaElement | null>, key: string) {
+  const [raw, setRaw] = useDraft(draftKey(key));
+  const quotes = useMemo(() => readQuotesDraft(raw), [raw]);
+  const setQuotes = useCallback((next: (cur: DuetQuote[]) => DuetQuote[]) => setRaw((cur) => pack(next(readQuotesDraft(cur)))), [setRaw]);
+  const [full, setFull] = useState(false);
   const now = useRef(quotes);
   now.current = quotes;
+  useEffect(() => setFull(false), [key]);
 
   const cite = useCallback((passages: Passage[]) => {
     const fresh = passages.map((p): DuetQuote => ({ ...cutQuote(p.text), by: p.by, messageId: p.messageId || undefined }))
-      .filter((q) => !now.current.some((o) => o.messageId === q.messageId && o.text === q.text));
-    const room = MAX_QUOTES - now.current.length;
-    now.current = [...now.current, ...fresh.slice(0, room)];
-    setQuotes(now.current);
-    setNote(fresh.length > room ? `A message can hold ${MAX_QUOTES} quotes. Remove one to add another.` : "");
+      .filter((q) => !now.current.some((o) => isSame(o, q)));
+    const room = Math.max(0, MAX_QUOTES - now.current.length);
+    const all = now.current = [...now.current, ...fresh.slice(0, room)];
+    setQuotes(() => all);
+    setFull(fresh.length > room);
     // Within the tap itself: an iPhone opens its keyboard only then.
     const box = boxRef.current;
     box?.focus({ preventScroll: true });
     box?.setSelectionRange(box.value.length, box.value.length);
-  }, [boxRef]);
+  }, [boxRef, setQuotes]);
 
-  /** Hands over what is there and empties the list. `giveBack` undoes that when the message was not sent. */
+  /** Hands over what fits in one message; the rest waits for the next. `giveBack` undoes that when it was not sent. */
   const take = useCallback(() => {
-    const taken = now.current;
-    now.current = [];
-    setQuotes([]);
-    setNote("");
+    const taken = now.current.slice(0, MAX_QUOTES), rest = now.current.slice(MAX_QUOTES);
+    now.current = rest;
+    setQuotes(() => rest);
+    setFull(false);
     return taken;
-  }, []);
-  const giveBack = useCallback((taken: DuetQuote[]) => setQuotes((cur) => [...taken, ...cur]), []);
-  const remove = useCallback((quote: DuetQuote) => { setNote(""); setQuotes((cur) => cur.filter((q) => q !== quote)); }, []);
+  }, [setQuotes]);
+  const giveBack = useCallback((taken: DuetQuote[]) => setQuotes((cur) => [...taken, ...cur.filter((q) => !taken.some((o) => isSame(o, q)))]), [setQuotes]);
+  const remove = useCallback((quote: DuetQuote) => { setFull(false); setQuotes((cur) => cur.filter((q) => !isSame(q, quote))); }, [setQuotes]);
+  const note = quotes.length > MAX_QUOTES ? `A message can hold ${MAX_QUOTES} quotes. The rest stay here for the next one.`
+    : full ? `A message can hold ${MAX_QUOTES} quotes. Remove one to add another.` : "";
   return { quotes, note, cite, take, giveBack, remove };
 }
 

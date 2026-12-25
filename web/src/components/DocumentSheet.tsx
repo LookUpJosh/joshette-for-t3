@@ -11,7 +11,8 @@ interface Props {
   /** The document as the app has it now. It changes when Zeus edits it. Undefined once it is gone. */
   artifact: MakeArtifact | undefined;
   onClose: () => void;
-  onSave: (id: string, patch: { title: string; content: string }) => Promise<void>;
+  /** `base` is the version on screen. The server refuses when there is a newer one. */
+  onSave: (id: string, patch: { title: string; content: string }, base: string) => Promise<unknown>;
   onRestore: (id: string, versionId: string) => Promise<void>;
 }
 
@@ -86,7 +87,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
     setError(null);
     setMode("edit");
   };
-  const act = async (work: () => Promise<void>, done: () => void) => {
+  const act = async (work: () => Promise<unknown>, done: () => void) => {
     setBusy(true);
     setError(null);
     ours.current = true;
@@ -102,7 +103,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
     }
   };
   const save = () => void act(
-    () => onSave(artifact.id, { title: title.trim() || artifact.title, content: text }),
+    () => onSave(artifact.id, { title: title.trim() || artifact.title, content: text }, artifact.updatedAt),
     () => { setDraft(null); setMode("read"); },
   );
   const restore = (versionId: string) => void act(
@@ -138,6 +139,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
           {mode === "edit" ? (
             <input
               value={title}
+              readOnly={busy}
               onChange={(e) => edit({ title: e.target.value })}
               aria-label="Title"
               className="duet-doc-title w-full bg-transparent outline-none"
@@ -174,6 +176,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
               )}
               <textarea
                 value={text}
+                readOnly={busy}
                 onChange={(e) => edit({ content: e.target.value })}
                 aria-label="Document text"
                 className="duet-doc-edit rounded-2xl border p-4 outline-none"

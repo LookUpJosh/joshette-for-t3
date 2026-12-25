@@ -1,22 +1,33 @@
 import { useEffect } from "react";
 import type { IconBadge } from "../../server/src/types";
 
-type BadgeNavigator = { setAppBadge?: (count?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+type BadgeNavigator = {
+  setAppBadge?: (count?: number) => Promise<void>; clearAppBadge?: () => Promise<void>;
+  locks?: { request: (name: string, work: () => Promise<void>) => Promise<unknown> };
+};
+
+/** Where a browser has no locks, this page's own changes still take turns. */
+let turn: Promise<void> = Promise.resolve();
 
 /**
  * Puts Zeus's number on the app's icon, or takes it off at zero. Zeus works the number out; nothing is counted here.
  * The newest `rev` is kept where the alert worker (push-worker.js) keeps it too, so that an alert arriving late
- * cannot bring back a number from before this one. A browser without icon numbers does nothing at all.
+ * cannot bring back a number from before this one. Looking that up, comparing, keeping the new one and setting the
+ * icon are one step, under a lock shared with the worker. A browser without icon numbers does nothing at all.
  */
 export async function showBadge(badge: IconBadge | undefined, nav: BadgeNavigator = navigator,
   store: CacheStorage | undefined = typeof caches === "undefined" ? undefined : caches): Promise<void> {
   try {
     if (!badge || !Number.isInteger(badge.count) || badge.count < 0 || !nav.setAppBadge || !nav.clearAppBadge) return;
-    const kept = await store?.open("zeus-badge").catch(() => null);
-    const last = Number(await kept?.match("/badge-rev").then((r) => r?.text()).catch(() => 0)) || 0;
-    if (badge.rev < last) return;
-    await kept?.put("/badge-rev", new Response(String(badge.rev))).catch(() => {});
-    await (badge.count ? nav.setAppBadge(badge.count) : nav.clearAppBadge());
+    const step = async () => {
+      const kept = await store?.open("zeus-badge").catch(() => null);
+      const last = Number(await kept?.match("/badge-rev").then((r) => r?.text()).catch(() => 0)) || 0;
+      if (badge.rev < last) return;
+      await kept?.put("/badge-rev", new Response(String(badge.rev))).catch(() => {});
+      await (badge.count ? nav.setAppBadge!(badge.count) : nav.clearAppBadge!());
+    };
+    if (nav.locks?.request) await nav.locks.request("zeus-badge", step);
+    else await (turn = turn.then(step, step));
   } catch {
     // Not allowed, or not an installed app: the icon stays as it is.
   }

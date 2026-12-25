@@ -181,6 +181,7 @@ export class DuetService {
   constructor(readonly store: DuetStore) {
     this.pictures = new Pictures(store);
     this.push = new SessionPush(store);
+    this.push.watchedUntil = (channelId) => this.watchedUntil(channelId);
     this.computers = new Computers(store.dataDir, {
       client: () => this.client,
       own: () => this.ownName(),
@@ -232,6 +233,8 @@ export class DuetService {
 
   async start(): Promise<void> {
     this.watchStopped = this.stopped = false;
+    // Alerts that were waiting when Zeus stopped.
+    void this.push.drain().catch(() => {});
     void this.detectTailscaleHttpsUrl();
     const saved = this.store.getState().connection;
     if (saved) {
@@ -273,6 +276,7 @@ export class DuetService {
 
   stop(): void {
     this.watchStopped = this.stopped = true;
+    this.push.stop();
     this.t3Events?.close();
     if (this.watchTimer) {
       clearTimeout(this.watchTimer);
@@ -477,31 +481,36 @@ export class DuetService {
   /** The chat each device has on screen, by a name the page makes up for itself, and when it last said so. */
   private viewers = new Map<string, { channelId: string; at: number }>();
   /** A page that goes quiet, as a phone's does when the app is left, stops counting after this long. */
-  static readonly VIEWING_MS = 45_000;
+  viewingMs = 45_000;
 
   /** A device says which chat it shows, or null when it shows none or is hidden. It says so again while that lasts. */
   setViewing(client: string, channelId: string | null): void {
     this.viewers.delete(client);
     if (channelId && this.viewers.size < 64) this.viewers.set(client, { channelId, at: Date.now() });
+    // It may have been the last one an alert was waiting for.
+    else void this.push.drain().catch(() => {});
   }
 
-  private isOnScreen(channelId: string): boolean {
-    const from = Date.now() - DuetService.VIEWING_MS;
+  /** Until when some device counts as showing this chat, or 0 when none does. */
+  private watchedUntil(channelId: string): number {
+    const from = Date.now() - this.viewingMs;
     for (const [client, v] of this.viewers) if (v.at < from) this.viewers.delete(client);
-    return [...this.viewers.values()].some((v) => v.channelId === channelId);
+    return Math.max(0, ...[...this.viewers.values()].filter((v) => v.channelId === channelId).map((v) => v.at + this.viewingMs));
   }
 
   /**
    * "Alert me when Zeus replies": a phone alert for a finished reply nobody is looking at. It says that there is a
    * reply and nothing of what it says. Without it an iPhone's icon number only changes when the app is opened.
-   * On unless turned off, and like every alert only for devices that have alerts on.
+   * On unless turned off, and like every alert only for devices that have alerts on. While a device shows the chat
+   * the alert waits (see `SessionPush.watchedUntil`). A "notice" is something Zeus says unasked that has no alert
+   * of its own, and no switch.
    */
-  private alertReply(channelId: string, msg: DuetMessage | null | undefined): void {
-    if (!msg || this.store.getState().settings.notifyOnReply === false) return;
-    if (msg.role !== "assistant" || msg.streaming || msg.late || msg.source === "voice" || this.isOnScreen(channelId)) return;
-    this.push.enqueue({ id: msg.id, title: "New reply", body: "Open Zeus to read it.", threadId: "", failed: false,
-      kind: "reply", reply: { channelId, messageId: msg.id } });
-    void this.push.drain();
+  private alertReply(channelId: string, msg: DuetMessage | null | undefined, title = "New reply", kind: "reply" | "notice" = "reply"): void {
+    if (!msg || (kind === "reply" && this.store.getState().settings.notifyOnReply === false)) return;
+    if (msg.role !== "assistant" || msg.streaming || msg.late || msg.source === "voice") return;
+    this.push.enqueue({ id: msg.id, title, body: "Open Zeus to read it.", threadId: "", failed: false,
+      kind, reply: { channelId, messageId: msg.id } });
+    void this.push.drain().catch(() => {});
   }
 
   /** Messages from before the ones on the phone, oldest first. */
@@ -575,7 +584,8 @@ export class DuetService {
     if (JSON.stringify(warned) !== before) this.store.scheduleSave();
     for (const w of due) {
       const { title, body } = warningText(w);
-      this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive", content: `**${title}.** ${body}` }, true);
+      const said = this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive", content: `**${title}.** ${body}` }, true);
+      this.alertReply("everything", said, "Usage warning", "notice");
       this.emitToast(title, body, "warning");
     }
     if (!due.length) return;
@@ -1412,6 +1422,8 @@ export class DuetService {
   }
 
   private postSessionEvent(thread: T3Thread, text: string, card: DuetCard, mirrorPrWatch = false, main = true): void {
+    // One event, however many chats show it.
+    const sameAs = uid("evt");
     if (main) this.store.addMessage(
       {
         channelId: "everything",
@@ -1419,6 +1431,7 @@ export class DuetService {
         source: "proactive",
         content: text,
         cards: [card],
+        sameAs,
       },
       true,
     );
@@ -1439,6 +1452,7 @@ export class DuetService {
             source: "proactive",
             content: text,
             cards: [{ ...card, id: uid("card") }],
+            sameAs,
           },
           true,
         );
@@ -1454,6 +1468,7 @@ export class DuetService {
           source: "proactive",
           content: text,
           cards: [{ ...card, id: uid("card") }],
+          sameAs,
         },
         true,
       );
@@ -2709,6 +2724,8 @@ export class DuetService {
         streaming: false,
         activities: [{ id: uid("act"), label: "Coordinator turn failed", status: "error", detail: errMsg }],
       });
+      // It counts as unread, so the phone hears of it. Not while the reply may still come: that one is told.
+      this.alertReply(channelId, updated, "Not sent");
       this.emitSnapshot(true);
       return updated ?? assistantMsg;
     } finally {
@@ -2917,10 +2934,11 @@ export class DuetService {
       if (now?.late) this.store.unsee(channelId, id);
       const settled = now ? this.store.updateMessage(channelId, id, done)
         : this.store.addMessage({ ...done, id, channelId, role: "assistant", source: "chat" });
-      this.alertReply(channelId, settled);
       // A call looks for its answer at the end of the chat, so a spoken turn stays in its place.
       const at = part.texts.at(-1)?.createdAt;
       if (at && turn.source !== "voice" && (!now || at > now.createdAt)) this.store.placeMessage(channelId, id, at);
+      // Only now: where it stands decides whether it has been seen.
+      this.alertReply(channelId, settled);
     }
     this.contextManager.markOwnReply(threadId, id);
     const waiter = this.lateWaiters.get(id);
@@ -3596,6 +3614,7 @@ export class DuetService {
     const existingCards = msg.cards ?? [];
     this.store.updateMessage("everything", msg.id, {
       cards: [briefCard, ...existingCards],
+      sameAs: msg.id,
     });
     this.store.updateSettings({ lastMorningBriefDate: formatLocalDate(new Date()) });
 
@@ -3609,6 +3628,7 @@ export class DuetService {
           content: msg.content,
           // A reminder's buttons live on one card only. This copy shows it.
           cards: [briefCard, ...existingCards.map((c) => (c.kind === "reminder" ? { ...c, id: uid("card"), status: "info" as const } : c))],
+          sameAs: msg.id,
         },
         true,
       );
@@ -3660,6 +3680,7 @@ export class DuetService {
     const existingCards = msg.cards ?? [];
     this.store.updateMessage("everything", msg.id, {
       cards: [wrapCard, ...existingCards],
+      sameAs: msg.id,
     });
     this.store.updateSettings({ lastEodWrapDate: formatLocalDate(new Date()) });
 
@@ -3671,6 +3692,7 @@ export class DuetService {
           source: "morning_brief",
           content: msg.content,
           cards: [wrapCard, ...existingCards],
+          sameAs: msg.id,
         },
         true,
       );

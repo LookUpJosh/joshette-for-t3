@@ -330,6 +330,8 @@ export interface DuetMessage {
   /** Short replies the user can send with one tap. */
   suggestions?: string[];
   source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
+  /** One event posted to several chats: its copies share this. Seen in one chat, it is seen in all. */
+  sameAs?: string;
   activities?: DuetToolActivity[];
   cards?: DuetCard[];
   createdAt: string;

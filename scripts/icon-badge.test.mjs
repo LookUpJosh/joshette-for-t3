@@ -33,6 +33,7 @@ function setup(t, dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-badge-"))) {
 }
 
 /** A phone's store for small things, as the worker and the page use it. */
+const turnOver = () => new Promise((r) => setImmediate(r));
 function fakeCaches() {
   const boxes = new Map();
   return {
@@ -40,17 +41,25 @@ function fakeCaches() {
     has: async (name) => boxes.has(name),
     open: async (name) => {
       const box = boxes.get(name) ?? boxes.set(name, new Map()).get(name);
-      return { match: async (k) => box.get(k)?.clone(), put: async (k, v) => { box.set(k, v); }, delete: async (k) => box.delete(k), keys: async () => [...box.keys()] };
+      // Reading and writing take a moment, as on a phone, so two things under way at once can cross.
+      return { match: async (k) => { await turnOver(); return box.get(k)?.clone(); }, put: async (k, v) => { await turnOver(); box.set(k, v); }, delete: async (k) => box.delete(k), keys: async () => [...box.keys()] };
     },
   };
 }
 
 /** The real alert worker, on a phone that has icon numbers or has none. */
-function worker({ badges = true, caches = fakeCaches() } = {}) {
+/** Locks as a browser gives them, shared by a page and its worker. */
+function fakeLocks() {
+  let last = Promise.resolve();
+  return { request: (_name, work) => (last = last.then(work, work)) };
+}
+
+function worker({ badges = true, caches = fakeCaches(), locks } = {}) {
   const handlers = {}, shown = [], icon = { now: null, calls: [] }, opened = [], told = [], pages = [];
   const navigator = badges ? {
     setAppBadge: async (n) => { icon.calls.push(n); icon.now = n; },
     clearAppBadge: async () => { icon.calls.push(0); icon.now = null; },
+    ...(locks ? { locks } : {}),
   } : {};
   const self = {
     navigator, location: { origin: "https://zeus.test" },
@@ -63,10 +72,10 @@ function worker({ badges = true, caches = fakeCaches() } = {}) {
   const context = vm.createContext({ self, caches, Response, URL, Date, JSON, Promise, Number, String, encodeURIComponent,
     fetch: async () => ({ ok: true }) });
   vm.runInContext(fs.readFileSync(path.join(process.cwd(), "web/public/push-worker.js"), "utf8"), context);
-  const push = async (payload) => {
+  const push = (payload) => {
     let work;
     handlers.push({ data: { json: () => payload }, waitUntil: (p) => { work = p; } });
-    await work;
+    return work;
   };
   /** A tap on the alert that push showed last. */
   const tap = async () => {
@@ -280,13 +289,20 @@ test("\"Alert me when Zeus replies\" is on unless turned off, only for devices w
   assert.deepEqual(await told(reply({ source: "voice" })), [], "nor for one spoken in a call");
   assert.deepEqual(await told(store.addMessage({ channelId: "everything", role: "user", content: "Mine." })), []);
 
-  // A device has this chat open and visible.
+  // A device has this chat open and visible, and reads the reply as it arrives.
   service.setViewing("phone-page-1", "everything");
-  assert.deepEqual(await told(reply()), [], "read as it arrives");
+  const read = reply();
+  assert.deepEqual(await told(read), [], "not while it is on screen");
+  store.setLastRead("everything", read.id);
   service.setViewing("phone-page-1", null);
-  assert.equal((await told(reply())).length, 1, "the page was hidden");
+  await sleep(30);
+  await service.push.drain();
+  assert.deepEqual(sent, [], "and never once it was read");
+  assert.equal(store.getState().push.queue.length, 0);
+  assert.equal((await told(reply())).length, 1, "the page is hidden");
   service.setViewing("desk-page-1", "ch_other");
   assert.equal((await told(reply())).length, 1, "another chat is open, not this one");
+  service.setViewing("desk-page-1", null);
 
   // Read on some device before the alert went out: it is dropped.
   const quick = reply();
@@ -462,4 +478,153 @@ test("the real app: started from a reply's alert it opens that chat, an open app
   assert.ok(await p.until(shows("Roses are fine.")));
   await p.go(null, "/?channel=ch_gone");
   assert.ok(await p.until(shows("Main chat here.")), "and from a closed one");
+});
+
+test("two things handled at once cannot bring an old number back: looking up, comparing and setting are one step", async () => {
+  // A phone wakes and gets two alerts together, the newer one first. No locks in this browser: the worker's own take turns.
+  const w = worker();
+  await w.push({ id: "0", title: "Done", body: "", badge: 1, badgeRev: 10 });
+  await Promise.all([w.push({ id: "b", title: "Done", body: "", badge: 3, badgeRev: 12 }), w.push({ id: "a", title: "Done", body: "", badge: 2, badgeRev: 11 })]);
+  assert.equal(w.icon.now, 3, "the newer number stays");
+  assert.equal(w.shown.length, 3, "all three alerts are shown");
+  const inOrder = worker();
+  await Promise.all([inOrder.push({ id: "a", title: "Done", body: "", badge: 2, badgeRev: 11 }), inOrder.push({ id: "b", title: "Done", body: "", badge: 3, badgeRev: 12 })]);
+  assert.equal(inOrder.icon.now, 3);
+
+  // The open app reads everything while a late alert is being handled, in either order. They share the browser's lock.
+  for (const pageFirst of [true, false]) {
+    const both = worker({ locks: fakeLocks() });
+    const page = () => showBadge({ count: 0, rev: 20 }, both.navigator, both.caches);
+    const late = () => both.push({ id: "c", title: "Done", body: "", badge: 4, badgeRev: 15 });
+    await Promise.all(pageFirst ? [page(), late()] : [late(), page()]);
+    assert.equal(both.icon.now, null, "what the page read last stands, page first: " + pageFirst);
+    assert.equal(both.shown.length, 1);
+  }
+
+  // The page alone, without locks: two snapshots at once.
+  const calls = [], nav = { setAppBadge: async (n) => { calls.push(n); }, clearAppBadge: async () => { calls.push(0); } }, store = fakeCaches();
+  await Promise.all([showBadge({ count: 3, rev: 12 }, nav, store), showBadge({ count: 2, rev: 11 }, nav, store)]);
+  assert.deepEqual(calls, [3]);
+  // A step that fails does not block the ones after it.
+  const stuck = worker();
+  stuck.navigator.setAppBadge = async () => { throw new Error("no"); };
+  await stuck.push({ id: "x", title: "Done", body: "", badge: 2, badgeRev: 5 });
+  stuck.navigator.setAppBadge = async (n) => { stuck.icon.now = n; };
+  await stuck.push({ id: "y", title: "Done", body: "", badge: 3, badgeRev: 6 });
+  assert.equal(stuck.icon.now, 3);
+});
+
+test("one event posted to the main chat and to its own chats counts once, and seeing any copy is seeing it", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-badge-"));
+  const store = new DuetStore(dir), service = new DuetService(store);
+  t.after(async () => { service.stop(); await sleep(50); store.flush(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  store.badge();
+  await sleep(3);
+  const project = store.createChannel({ name: "garden", linkedProjectId: "p1" }).id;
+  assert.ok(store.getState().channels.some((c) => c.id === "ch_pr_watch"), "the chat for pull requests is there");
+  const card = { id: "card_1", kind: "session_event", status: "info", title: "PR", createdAt: new Date().toISOString() };
+  const look = () => { const s = service.getSnapshot(); return { icon: s.badge.count, dots: Object.fromEntries(s.channels.filter((c) => c.unreadCount).map((c) => [c.id, c.unreadCount])) }; };
+  const agree = (where) => { const { icon, dots } = look(); assert.equal(icon > 0, Object.keys(dots).length > 0, "a number exactly when there is a dot: " + where); };
+
+  // In the main chat, the project's chat and the one for pull requests.
+  service.postSessionEvent({ threadId: "t1", title: "Build", projectId: "p1" }, "**PR #1** was merged.", card, true);
+  assert.deepEqual(look(), { icon: 1, dots: { everything: 1, [project]: 1, ch_pr_watch: 1 } }, "one on the icon, a dot on each chat that shows it");
+  agree("posted");
+  // Something else, only in the project's chat.
+  const own = store.addMessage({ channelId: project, role: "assistant", source: "chat", content: "Roses are fine." });
+  assert.equal(look().icon, 2);
+
+  // Seen in the main chat: it is seen everywhere.
+  store.setLastRead("everything", store.getState().messagesByChannel.everything.at(-1).id);
+  assert.deepEqual(look(), { icon: 1, dots: { [project]: 1 } }, "its copies no longer count, the other message does");
+  agree("one copy seen");
+  store.setLastRead(project, own.id);
+  assert.deepEqual(look(), { icon: 0, dots: {} });
+  agree("all seen");
+
+  // The other way round: seen in its own chat first.
+  service.postSessionEvent({ threadId: "t1", title: "Build", projectId: "p1" }, "**PR #2** checks are green.", { ...card, id: "card_2" }, true);
+  assert.equal(look().icon, 1);
+  store.setLastRead("ch_pr_watch", store.getState().messagesByChannel.ch_pr_watch.at(-1).id);
+  assert.deepEqual(look(), { icon: 0, dots: {} });
+  // Two events are two.
+  service.postSessionEvent({ threadId: "t1", title: "Build", projectId: "p1" }, "**PR #3** was merged.", { ...card, id: "card_3" }, true);
+  service.postSessionEvent({ threadId: "t2", title: "Other", projectId: null }, "**Other** finished.", { ...card, id: "card_4" });
+  assert.equal(look().icon, 2);
+  assert.equal(look().dots.everything, 2);
+  agree("two events");
+});
+
+test("a phone put away without saying so: the alert waits for it, then goes out once; read meanwhile it is dropped; a restart keeps it", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-badge-"));
+  const sent = [];
+  const start = () => {
+    const store = new DuetStore(dir), service = new DuetService(store);
+    store.updateSettings({ browserNotifications: true });
+    service.push.send = async (_sub, payload) => { sent.push(JSON.parse(payload).id); };
+    service.viewingMs = 400;
+    service.push.graceMs = 400;
+    return { store, service };
+  };
+  let { store, service } = start();
+  t.after(async () => { service.stop(); await sleep(50); store.flush(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  service.push.subscribe(device("phone"));
+  store.badge();
+  await sleep(3);
+  const reply = () => store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Checked. All fine." });
+  const held = () => store.getState().push.queue.filter((j) => j.held).map((j) => j.notice.id);
+
+  // The phone showed the chat, then went dark without a word. The reply comes soon after.
+  service.setViewing("phone-page", "everything");
+  const first = reply();
+  service.alertReply("everything", first);
+  await sleep(150);
+  assert.deepEqual(sent, [], "it may still be looking");
+  assert.deepEqual(held(), [first.id], "the alert waits");
+  await sleep(500);
+  assert.deepEqual(sent, [first.id], "nobody shows the chat any more: it goes out, by itself");
+  await sleep(300);
+  await service.push.drain();
+  assert.deepEqual(sent, [first.id], "once");
+  assert.equal(store.getState().push.queue.length, 0);
+
+  // It really was looking, and the reply was read: nothing is sent.
+  sent.length = 0;
+  service.setViewing("phone-page", "everything");
+  const second = reply();
+  service.alertReply("everything", second);
+  await sleep(100);
+  store.setLastRead("everything", second.id);
+  await sleep(600);
+  assert.deepEqual(sent, []);
+  assert.equal(store.getState().push.queue.length, 0, "dropped, not kept");
+
+  // Another device does watch the chat and keeps saying so, without having the reply on screen.
+  const third = reply();
+  service.setViewing("desk-page", "everything");
+  service.alertReply("everything", third);
+  for (let i = 0; i < 5; i++) { await sleep(200); service.setViewing("desk-page", "everything"); }
+  assert.deepEqual(sent, [], "nothing while a device really shows the chat");
+  assert.deepEqual(held(), [third.id]);
+
+  // Zeus stops and starts again with the alert still waiting.
+  store.flush();
+  service.stop();
+  ({ store, service } = start());
+  assert.deepEqual(held(), [third.id], "kept across the restart");
+  await service.push.drain();
+  assert.deepEqual(sent, [], "whoever was watching gets a moment to say so again");
+  await sleep(700);
+  assert.deepEqual(sent, [third.id], "nobody did: it goes out");
+  await sleep(500);
+  await service.push.drain();
+  assert.deepEqual(sent, [third.id], "once");
+  // Told that the page is hidden, there is nothing to wait for.
+  service.setViewing("phone-page", "everything");
+  const fourth = reply();
+  service.alertReply("everything", fourth);
+  await sleep(50);
+  service.setViewing("phone-page", null);
+  await sleep(100);
+  assert.deepEqual(sent, [third.id, fourth.id]);
 });

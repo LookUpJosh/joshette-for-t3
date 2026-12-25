@@ -501,6 +501,25 @@ export class DuetStore {
     this.scheduleSave();
   }
 
+  /**
+   * Every message from Zeus that has not been on screen, chat by chat. An event that was posted to several chats
+   * is one event: once the user saw any copy, none of its copies is left.
+   */
+  private unseen(): Map<string, DuetMessage[]> {
+    const since = (this.state.badge ?? this.badgeStart()).since;
+    const all = new Map(this.state.channels.map((ch) => [ch.id, this.unseenIn(ch, since)]));
+    const copies = new Set([...all.values()].flat().flatMap((m) => m.sameAs ?? []));
+    if (!copies.size) return all;
+    const seen = new Set<string>();
+    for (const [id, left] of all) {
+      for (const m of this.state.messagesByChannel[id] ?? []) {
+        if (m.sameAs && copies.has(m.sameAs) && countsForBadge(m) && !left.includes(m)) seen.add(m.sameAs);
+      }
+    }
+    for (const [id, left] of all) all.set(id, left.filter((m) => !m.sameAs || !seen.has(m.sameAs)));
+    return all;
+  }
+
   /** The messages from Zeus in one chat that came after the last one the user had on screen. */
   private unseenIn(ch: DuetChannel, since: string): DuetMessage[] {
     const list = this.state.messagesByChannel[ch.id] ?? [];
@@ -512,11 +531,13 @@ export class DuetStore {
 
   /**
    * The number for the app's icon: every message from Zeus the user has not seen, in all chats. This is the only
-   * place it is worked out. A message with a card is one message. The user's own never count.
+   * place it is worked out. A message with a card is one message, and so is one event posted to several chats.
+   * The user's own never count.
    */
   badge(): IconBadge {
     const kept = this.state.badge ?? this.badgeStart();
-    const count = Object.values(this.unseenByChat()).reduce((n, c) => n + c, 0);
+    const left = [...this.unseen().values()].flat();
+    const count = left.filter((m) => !m.sameAs).length + new Set(left.flatMap((m) => m.sameAs ?? [])).size;
     if (count !== kept.count) {
       kept.count = count;
       // Also larger than any from before a restart, or from a clock that was set back.
@@ -526,10 +547,12 @@ export class DuetStore {
     return { count, rev: kept.rev };
   }
 
-  /** The same count, chat by chat, for the dots in the menu. Together they are the icon's number. */
+  /**
+   * The same, chat by chat, for the dots in the menu. A chat has a dot exactly when something in it is part of the
+   * icon's number. An event shown in two chats is in both of these and once in the number.
+   */
   unseenByChat(): Record<string, number> {
-    const since = (this.state.badge ?? this.badgeStart()).since;
-    return Object.fromEntries(this.state.channels.map((ch) => [ch.id, this.unseenIn(ch, since).length]));
+    return Object.fromEntries([...this.unseen()].map(([id, left]) => [id, left.length]));
   }
 
   private badgeStart() {
@@ -539,9 +562,7 @@ export class DuetStore {
 
   /** Whether this message is one of those the icon's number counts. */
   isUnseen(channelId: string, messageId: string): boolean {
-    const ch = this.state.channels.find((c) => c.id === channelId);
-    this.badge();
-    return Boolean(ch && this.unseenIn(ch, this.state.badge!.since).some((m) => m.id === messageId));
+    return Boolean(this.unseen().get(channelId)?.some((m) => m.id === messageId));
   }
 
   // Messages & Cards

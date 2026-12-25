@@ -7,7 +7,7 @@ import type { DuetStore } from "../store/db.js";
 // Use a stable HTTPS project contact without exposing the private tailnet host.
 const PUSH_CONTACT = process.env.ZEUS_PUSH_CONTACT?.trim() || "https://github.com/LookUpJosh/joshette-for-t3";
 
-type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "reply" | "test";
+type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "reply" | "notice" | "test";
 /** What became of one alert on one device. Never holds its text, or anything that identifies the device. */
 export interface AlertRecord {
   id: string;
@@ -36,7 +36,10 @@ type Device = PushSubscription & {
 };
 type Notice = {
   questionId?: string; id: string; title: string; body: string; threadId: string; failed: boolean; kind?: AlertKind;
-  /** For a "reply" alert: the message it is about. Stays on this computer. */
+  /**
+   * The message in a chat this alert is about, for "reply" and "notice". It is not sent once that message was read,
+   * and it waits while a device shows that chat. Only the chat's id goes to the phone.
+   */
   reply?: { channelId: string; messageId: string };
 };
 const HISTORY = 20;
@@ -46,12 +49,25 @@ export interface PushState {
   devices: Device[];
   /** Icons whose alerts moved to another icon on the same phone. `id` is a hash of the endpoint. */
   moved?: Array<{ id: string; phone: string }>;
-  queue: Array<{ notice: Notice; endpoint: string; expires: number; attempts: number }>;
+  /** `held`: it has waited at least once for a device that showed the chat. */
+  queue: Array<{ notice: Notice; endpoint: string; expires: number; attempts: number; held?: boolean }>;
 }
 
 export class SessionPush {
   private sending = false;
+  private wake: ReturnType<typeof setTimeout> | undefined;
+  private born = Date.now();
+  /**
+   * Until when a device has this chat on screen, or 0. A phone that is put away without saying so counts as showing
+   * it for a while yet, so an alert about that chat waits: read in the meantime, it is dropped, and otherwise it
+   * goes out when nobody shows the chat any more.
+   */
+  watchedUntil: (channelId: string) => number = () => 0;
+  /** After a restart nobody has said yet what they show. An alert that was waiting gives them this long to say so. */
+  graceMs = 25_000;
   constructor(private store: DuetStore, private send = webpush.sendNotification) {}
+
+  stop() { clearTimeout(this.wake); }
 
   private get data(): PushState {
     const state = this.store.getState();
@@ -268,6 +284,8 @@ export class SessionPush {
     const data = state.push && this.upgrade(state.push);
     if (!data?.queue.length || this.sending) return;
     this.sending = true;
+    clearTimeout(this.wake);
+    let next = Infinity;
     try {
       this.store.flush();
       for (const job of [...data.queue]) {
@@ -276,11 +294,20 @@ export class SessionPush {
         const settings = state.settings;
         // Read in the meantime, on any device: nothing is left to tell.
         const seen = notice.reply && !this.store.isUnseen(notice.reply.channelId, notice.reply.messageId);
-        if (device && expires > Date.now() && settings.browserNotifications &&
+        if (device && expires > Date.now() && settings.browserNotifications && !seen &&
             (notice.questionId
               ? settings.notifyOnNeedsInput && this.store.findCard(notice.questionId)?.card.status === "pending"
-              : notice.reply ? settings.notifyOnReply !== false && !seen
+              : notice.kind === "notice" ? true
+              : notice.reply ? settings.notifyOnReply !== false
               : notice.failed ? settings.notifyOnSessionError : settings.notifyOnSessionComplete)) {
+          if (notice.reply) {
+            const until = Math.min(expires, Math.max(this.watchedUntil(notice.reply.channelId), job.held ? this.born + this.graceMs : 0));
+            if (until > Date.now()) {
+              if (!job.held) { job.held = true; this.store.scheduleSave(); }
+              next = Math.min(next, until);
+              continue;
+            }
+          }
           try {
             await this.deliver(device, notice, Math.max(1, Math.ceil((expires - Date.now()) / 1000)));
             console.info("[Zeus] Push provider accepted", notice.id);
@@ -291,7 +318,7 @@ export class SessionPush {
             else if ((!code || code >= 500 || code === 429) && ++job.attempts < 5) continue;
           }
         } else {
-          this.skip(job, expires <= Date.now() ? "expired" : seen && settings.notifyOnReply !== false ? "seen"
+          this.skip(job, expires <= Date.now() ? "expired" : seen ? "seen"
             : notice.questionId && this.store.findCard(notice.questionId)?.card.status !== "pending" ? "answered" : "turned off");
         }
         data.queue = data.queue.filter(q => q !== job);
@@ -299,6 +326,10 @@ export class SessionPush {
       }
     } finally {
       this.sending = false;
+      if (next < Infinity) {
+        this.wake = setTimeout(() => void this.drain().catch(() => {}), Math.max(20, next - Date.now() + 20));
+        this.wake.unref?.();
+      }
     }
   }
 }

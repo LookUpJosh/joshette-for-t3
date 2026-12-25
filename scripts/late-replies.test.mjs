@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
-import { T3McpClient } from "../server/src/t3/mcpClient.ts";
+import { randomBytes } from "node:crypto";
+import { T3McpClient, T3McpError } from "../server/src/t3/mcpClient.ts";
 
 const CHIEF = "chief-1", VOICE = "voice-1";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -51,16 +52,23 @@ function fakeT3() {
   return t3;
 }
 
-async function zeus(t, { dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-late-")), t3 = fakeT3() } = {}) {
+async function zeus(t, { dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-late-")), t3 = fakeT3(), phone = false } = {}) {
   const store = new DuetStore(dir), service = new DuetService(store), client = new T3McpClient("http://127.0.0.1:1", "test");
   store.updateSettings({ coordinatorThreadId: CHIEF, voiceCoordinatorThreadId: VOICE });
   client.callTool = t3.callTool;
-  const alerts = [];
-  service.push && Object.defineProperty(service.push, "enqueue", { value: (...a) => { alerts.push(a); } });
+  const alerts = [], sent = [];
+  // `phone`: a pretend phone with alerts on, which gets what is really sent. Otherwise alerts are only noted as they are written.
+  if (phone) {
+    store.updateSettings({ browserNotifications: true });
+    service.push.send = async (_sub, payload) => { sent.push(JSON.parse(payload)); };
+    service.push.subscribe({ endpoint: "https://web.push.apple.com/made-up", keys: { p256dh: randomBytes(65).toString("base64url"), auth: randomBytes(16).toString("base64url") } });
+    store.badge();
+    await sleep(3);
+  } else Object.defineProperty(service.push, "enqueue", { value: (...a) => { alerts.push(a); } });
   Object.assign(service, { client, ensureCoordinatorThread: async () => CHIEF, ensureVoiceCoordinatorThread: async () => VOICE, syncFromT3: async () => {} });
   t.after(async () => { service.stop(); t3.down = false; for (const x of [CHIEF, VOICE]) for (const r of t3.thread(x).runs) if (r.status === "running") t3.end(r); await sleep(1300); fs.rmSync(dir, { recursive: true, force: true }); });
   const list = (id = "everything") => (store.getState().messagesByChannel[id] ?? []).filter(m => !/^Welcome to/.test(m.content));
-  const z = { dir, t3, store, service, alerts, list, tick: () => service.collectReplies(),
+  const z = { dir, t3, store, service, alerts, sent, list, tick: () => service.collectReplies(),
     texts: id => list(id).map(m => m.streaming ? "..." : m.content),
     post: (content, channelId = "everything", more = {}) => { service.postChatMessage({ channelId, content, ...more }).catch(() => {}); },
     idle: () => until(() => !service.getSnapshot().coordinator.busy),
@@ -126,12 +134,47 @@ test("with \"Alert me when Zeus replies\" on, each finished reply sends one aler
   z.t3.end(run);
   await z.tick();
   assert.equal(z.alerts.length, 2);
-  // Work that ended in the background, with the chat open and visible on a device.
-  z.service.setViewing("page-12345", "everything");
-  z.t3.end(z.t3.wake(CHIEF, "The check is done."));
+});
+
+test("a slow reply is announced even when the user has read something newer than its note", async t => {
+  const z = await zeus(t, { phone: true });
+  const run = await slow(z);
+  // Meanwhile a second exchange is answered and read.
+  z.post("And this?");
+  await until(() => z.t3.thread(CHIEF).runs.length === 2);
+  z.t3.say(CHIEF, lastRun(z), "About this.");
+  z.t3.end(lastRun(z));
+  await z.idle();
   await z.tick();
-  assert.equal(z.texts().at(-1), "The check is done.");
-  assert.equal(z.alerts.length, 2, "read as it arrived");
+  await sleep(100);
+  assert.equal(z.store.setLastRead("everything", z.list().find(m => m.content === "About this.").id), true);
+  assert.equal(z.store.badge().count, 0, "all read");
+  z.sent.length = 0;
+  await sleep(20);
+  z.t3.say(CHIEF, run, "The long job is done.");
+  z.t3.end(run);
+  await z.tick();
+  await z.tick();
+  await sleep(150);
+  assert.equal(z.texts().at(-1), "The long job is done.", "it stands where it was finished, after what was read");
+  assert.equal(z.store.badge().count, 1, "unseen");
+  assert.deepEqual(z.sent.map(p => [p.title, p.badge]), [["New reply", 1]], "and announced, once");
+});
+
+test("a message that could not be sent is announced once, without its words", async t => {
+  const z = await zeus(t, { phone: true });
+  const real = z.service.client.callTool;
+  z.service.client.callTool = async (name, args) => {
+    if (/^t3_thread_send/.test(name)) throw Object.assign(new T3McpError("Provider said no to the secret plan"), { refused: true });
+    return real(name, args);
+  };
+  z.post("Hello");
+  await until(() => /This was not sent/.test(z.texts().at(-1) ?? ""));
+  await z.idle();
+  await sleep(150);
+  assert.equal(z.store.badge().count, 1, "it counts as unread");
+  assert.deepEqual(z.sent.map(p => [p.title, p.body, p.badge]), [["Not sent", "Open Zeus to read it.", 1]]);
+  assert.doesNotMatch(JSON.stringify(z.sent), /secret plan|Provider/);
 });
 
 test("it goes to the channel the work was started from, above what is said next", async t => {

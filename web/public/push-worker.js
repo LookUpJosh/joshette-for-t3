@@ -17,13 +17,21 @@ async function report(receipt) {
 // The number on the app's icon. Zeus works it out and sends it with each alert; nothing is added up here. `rev` grows
 // with every change, and the newest one seen is kept (the open app keeps it too, in badge.ts), so an alert that
 // arrives late cannot bring an old number back. Without the feature, or without the number, nothing happens.
-async function setBadge(count, rev) {
-  if (!Number.isInteger(count) || count < 0 || typeof rev !== "number" || !self.navigator?.setAppBadge) return;
-  const kept = await caches.open("zeus-badge").catch(() => null);
-  const last = Number(await kept?.match("/badge-rev").then(r => r?.text()).catch(() => 0)) || 0;
-  if (rev < last) return;
-  await kept?.put("/badge-rev", new Response(String(rev))).catch(() => {});
-  await (count ? self.navigator.setAppBadge(count) : self.navigator.clearAppBadge());
+// Looking up the newest `rev`, comparing, keeping the new one and setting the icon are one step: two alerts handled
+// at once, or an alert and the open app, take turns. The lock is shared with the page. Where a browser has no
+// locks, the worker's own alerts still take turns among themselves.
+let badgeTurn = Promise.resolve();
+function setBadge(count, rev) {
+  if (!Number.isInteger(count) || count < 0 || typeof rev !== "number" || !self.navigator?.setAppBadge) return Promise.resolve();
+  const step = async () => {
+    const kept = await caches.open("zeus-badge").catch(() => null);
+    const last = Number(await kept?.match("/badge-rev").then(r => r?.text()).catch(() => 0)) || 0;
+    if (rev < last) return;
+    await kept?.put("/badge-rev", new Response(String(rev))).catch(() => {});
+    await (count ? self.navigator.setAppBadge(count) : self.navigator.clearAppBadge());
+  };
+  if (self.navigator.locks?.request) return self.navigator.locks.request("zeus-badge", step);
+  return badgeTurn = badgeTurn.then(step, step);
 }
 
 self.addEventListener("push", event => {

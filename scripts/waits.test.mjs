@@ -320,33 +320,77 @@ test("real questions are told apart from rhetoric, offers and advice", () => {
   assert.equal(askedInReply("Done.\n\nShould I revoke the token?")?.secret, false);
 });
 
-test("a report's own questions are not questions for the user, and a labelled one that is still counts", () => {
-  const filler = "The birds came back earlier than last spring, and the counts at the lake were higher at dawn than at dusk. ".repeat(4);
-  const section = (n, ...qs) => `## Study ${n}\n\n${filler}\n\n${qs.map((q) => `- **Question:** ${q}\n- **Method:** weekly counts from the shore`).join("\n")}\n\n${filler}`;
-  const own = ["can one route predict the number of nests?", "which feeder draws the most finches?", "does rain delay the first song?", "should the counts be combined?", "how do you tell the finches apart?"];
-  const quiet = [
-    ["# Bird report", ...own.map((q, i) => section(i + 1, q)), "The full text is in the notes folder."],
-    // Also when the report ends on one, or keeps them together.
-    ["# Bird report", section(1, own[0]), section(2, own[1])  + "\n\n- **Question:** which lake is warmer?"],
-    ["# Bird report", section(1, ...own), "Saved."],
-    ["Report done.", filler, "- **Open question:** does the lake freeze first?", filler, filler, "Saved."],
-    ["Report done.", filler, "Question: can one route predict the number of nests?", filler, filler, "Saved."],
-  ];
-  for (const parts of quiet) assert.equal(askedInReply(parts.join("\n\n")), null, parts.join("\n\n").replaceAll(filler, "~"));
-  const report = own.map((q, i) => section(i + 1, q)).join("\n\n");
-  const asks = [
-    ["Question for you: which lake first?", report, /^which lake first\?$/],
-    [report, "Decision needed: north lake or south lake?", /^north lake or south lake\?$/],
-    [report, "Question: which lake should I start with?", /^which lake should I start with\?$/],
-    [filler, filler, "**Question:** which lake comes first?", /^which lake comes first\?$/],
-    ["Question: should I delete the old counts?", filler, filler, filler, /delete the old counts/],
-    // In the middle, but plainly to the user.
-    [filler, filler, "Question: do you want the old counts kept?", filler, filler, "Saved.", /old counts kept/],
-    [filler, filler, "Decision needed: red or blue tags?", filler, filler, "Saved.", /red or blue/],
-    ["All set.", "Question: red or blue tags?", "The rest is done.", "Tests pass.", /red or blue/],
-    [filler, filler, "Question 1: which lake first?\nQuestion 2: which month?", /lake first\? which month\?/],
-  ];
-  for (const parts of asks) { const want = parts.pop(); assert.match(askedInReply(parts.join("\n\n"))?.text ?? "", want, String(want)); }
+const PADDING = "The birds came back earlier than last spring, and the counts at the lake were higher at dawn than at dusk. ".repeat(4);
+const middle = (q) => [PADDING, PADDING, PADDING, q, PADDING, PADDING, "Saved."].join("\n\n"), end = (q) => [PADDING, PADDING, PADDING, PADDING, q].join("\n\n");
+const OWN = ["can one route predict the number of nests?", "which feeder draws the most finches?", "does rain delay the first song?", "is the count at dusk too low?", "how do we tell a nest from a roost?"];
+const study = (q, i) => `## Study ${i + 1}\n\n${PADDING}\n\n- **Question:** ${q}\n- **Method:** weekly counts from the shore\n\n${PADDING}`;
+const REPORT = ["# Bird report", ...OWN.map(study)].join("\n\n");
+const HOSTS = ["which host runs it?", "what budget is allowed?", "when does it launch?"];
+/** The same label in a section of its own each time. */
+const apart = (label, questions, below = "") => questions.map((q, i) => `## Part ${i + 1}\n\n${PADDING}${PADDING}\n\n${label.endsWith("**") ? label : label + ":"} ${q}\n${below}`).join("\n\n") + `\n\n${PADDING}\n\nSaved.`;
+/** The shape that once gave a false card: a bold title, the question, the result, and blocks that say what is blocked. */
+const BOLD = ["### Lakes", ...OWN.map((q, i) => `**Study ${i + 1}: the ${i % 2 ? "north" : "south"} lake**\n- **Question:** ${q}\n- ${i === 3 ? "**Status:** the plates are not printed yet" : "**Strongest result:** " + PADDING}\n- **Blocked:** two helpers' counts and four questions for the warden.\n- **Next step:** count again.`), "## Not read", "- **Not confirmed:** whether the count was sent."].join("\n\n");
+/** Each with words the card has to show. */
+const LABELLED = {
+  "The page is ready, two things are left.\n\n**Question 1:** Red or blue for the header?\nBlue is easier to read.\n\n**Question 2:** Ship it today or on Monday?\nMonday is safer.": /Red or blue.*today or on Monday/,
+  "I stopped here.\n\nQuestion 1: Which account do you use for the shop?\nI found two.\n\nQuestion 2: Is your domain already registered?\nThe setup needs it.": /Which account.*domain already/,
+  "Decision 1: keep the old name or change it?\nChanging it breaks old links.\n\nDecision 2: publish now or later?\nNothing depends on it.": /old name.*now or later/,
+  "Need: which port?\n\nIt is not in the settings.\n\nNeed: which host?": /which port.*which host/,
+  [middle("Question: is it fine to delete the old branch?")]: /old branch/,
+  [middle("Question: deploy now or wait until Friday?")]: /until Friday/,
+  [middle("**Question:** which account should pay for this?")]: /which account/,
+  [middle("Open question: keep the old export or drop it?")]: /old export/,
+  [middle("Need from you: which port?")]: /which port/,
+  [middle("Question: OK to restart the server?")]: /restart the server/,
+  [end("Decision: red or blue?")]: /red or blue/,
+  [end("Needs a decision: rename the table or keep it?")]: /rename the table/,
+  // Twice is not a report yet, nor are numbered ones however many there are.
+  [[PADDING, "Question: which lake first?", PADDING, PADDING, "Question: what month?", PADDING].join("\n\n")]: /which lake.*what month/,
+  [[1, 2, 3, 4].map((n) => `${PADDING}\n\nQuestion ${n}: which colour for tag ${n}?`).join("\n\n")]: /tag 1.*tag 4/,
+  // In a report, but plainly for the user.
+  [REPORT + "\n\nQuestion: should I start with the north lake?"]: /^should I start with the north lake\?$/,
+  [REPORT + "\n\nQuestion: north lake or south lake first?"]: /^north lake or south lake first\?$/,
+  ["Question for you: which lake first?\n\n" + REPORT]: /^which lake first\?$/,
+  [REPORT + "\n\nDecision needed: north or south?"]: /^north or south\?$/,
+  // The same label again and again, and work that waits for the answers.
+  [end("I'm blocked until these are answered.\n\nQuestion: which host runs it?\n\nQuestion: what budget is allowed?\n\nQuestion: when does it launch?")]: /which host.*what budget.*when does/,
+  [apart("Question", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("- **Question:**", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Open question", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Need", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Decision", ["Keep the old export?", "Rename the table?", "Drop the second index?"])]: /old export.*the table.*second index/,
+  [apart("Decision", HOSTS, "- **Method:** by hand")]: /which host.*what budget.*when does/,
+  [apart("Need", HOSTS, "- **Finding:** not in the settings")]: /which host.*what budget.*when does/,
+  // With something under each question that helps to answer it, or that says nothing.
+  [apart("**Question:**", HOSTS, "**Recommendation:** the small one")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", HOSTS, "**Finding:** two would do\n**Options:** the small one, the big one")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", HOSTS, "**Context:** the settings name two")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", ["Keep the old export?", "should the table be renamed?", "Drop the second index?"], "**Finding:** nobody reads it")]: /old export.*be renamed.*second index/,
+  // What was found, then what to do about it.
+  [["which host?", "what budget?", "when?"].map((q, i) => `## Part ${i}\n\n${PADDING}${PADDING}\n\n- **Finding:** two would do\n- **Question:** ${q}`).join("\n\n")]: /which host.*what budget.*when/,
+  // Built like a report, but the work stands still.
+  ...Object.fromEntries(["I'm blocked until these are answered.", "Everything is on hold.", "Waiting on you for all five.", "I can\u2019t go on without answers.", "Status: I am waiting for your answers.", "Work is paused until you decide.", "Once these are answered I'll start."]
+    .flatMap((held) => [[`${REPORT}\n\n${held}`, /finches.*roost/], [`${held}\n\n${REPORT}`, /finches.*roost/]])),
+  // A real report, with bare questions of the same name after it.
+  [REPORT + "\n\n" + HOSTS.map((q) => `Question: ${q}`).join("\n\n")]: /which host.*what budget.*when does/,
+};
+const REPORTS = [REPORT, REPORT + "\n\nThe full text is in the notes folder.", REPORT.replaceAll("**Question:**", "**Open question:**"), REPORT.replaceAll("- **Question:** ", "Question: "), BOLD, BOLD.replaceAll("\n", "\r\n")];
+
+test("a report's own questions are not questions for the user; every other labelled one is", () => {
+  for (const text of REPORTS) assert.equal(askedInReply(text), null, text.replaceAll(PADDING, "~"));
+  for (const [text, want] of Object.entries(LABELLED)) assert.match(askedInReply(text)?.text ?? "", want, text.replaceAll(PADDING, "~"));
+});
+
+test("labelled questions reach the user as a card, and a report does not", async t => {
+  for (const [text, want] of [...Object.entries(LABELLED), ...REPORTS.map((r) => [r, null])]) {
+    const f = fixture(t);
+    await f.service.syncFromT3();
+    f.world.finish(text);
+    await f.service.syncFromT3();
+    const cards = f.pending(), name = text.replaceAll(PADDING, "~");
+    assert.equal(cards.length, want ? 1 : 0, name);
+    if (want) { assert.equal(cards[0].title, "Finished, with a question for you"); assert.match(cards[0].questions[0].question, want, name); }
+  }
 });
 
 test("a card's preview starts with what was found, not with a title, a file path or a note", () => {

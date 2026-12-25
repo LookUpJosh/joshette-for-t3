@@ -6,11 +6,12 @@
 //       or {"ask":"Bash: npm test"}: a request that waits for the user, as in T3's ask-first mode. Steps come out in the shapes the real T3 gives.
 //   {"approve":{"threadId":"..."}} / {"deny":{"threadId":"..."}}   answers what a session is waiting for
 //   {"helper":{"parentThreadId":"...","title":"...","steps":[...]}}   a helper session under another one: no run, "idle" for good, as on the real T3
-//       with "status":"running|completed" it is a delegated task instead, which has a run
+//       with "status":"running|completed" it is a delegated task instead, which has a run; with "fork":true it is a copy somebody made, labelled "fork"
+//   {"userSays":{"threadId":"...","text":"...","steps":[...],"open":true}}   the user types in a session in T3's app, which starts a run ("open" leaves it running)
 //   {"delayMs":800}      how long replies without their own delay take
 //   {"down":true}        T3 stops answering; {"down":false} brings it back
 //   {"refuseSend":"why"} T3 turns messages down; null accepts them again
-//   {"wake":{"threadId":"...","text":"..."}}   a run T3 starts by itself, as when a background command ends
+//   {"wake":{"threadId":"...","text":"..."}}   a run T3 starts by itself, as when a background command ends; "bare":true leaves out T3's notice, "open":true leaves it running
 //   {"session":{"title":"...","status":"running|completed|failed","texts":["..."]}}   makes or changes a project session
 //       also "branch", "pullRequests":[{"number":7,"checksState":"failing"}], "steps":["npm test"], "agoMs" (how long ago it last changed)
 // Like the real T3 it keeps a session's runtime mode, refuses a call that carries a T3-Mode-Limit header narrower than the
@@ -80,7 +81,7 @@ const settle = (t, status) => { if (t.pending) { t.pending.status = status; t.pe
 const info = (t) => ({ threadId: t.threadId, projectId: t.projectId, title: t.title, status: t.pending && t.runs.at(-1)?.status === "running" ? "waiting" : t.runs.at(-1)?.status ?? "idle",
   latestRunId: t.runs.at(-1)?.runId ?? null, modelSelection: t.modelSelection,
   itemCount: t.items.length, createdAt: t.createdAt, updatedAt: t.updatedAt, link: `t3://thread/${t.threadId}`, runtimeMode: t.runtimeMode ?? "full-access", interactionMode: t.interactionMode ?? "default",
-  parentThreadId: t.parentThreadId ?? null, pendingRequestCount: t.pending ? 1 : 0,
+  parentThreadId: t.parentThreadId ?? null, relationshipToParent: t.parentThreadId ? t.relationship ?? "subagent" : null, pendingRequestCount: t.pending ? 1 : 0,
   ...(t.branch ? { branch: t.branch } : {}), ...(t.worktreePath ? { worktreePath: t.worktreePath } : {}), ...(t.pullRequests ? { pullRequests: t.pullRequests } : {}) });
 const refuse = (m) => { throw Object.assign(new Error(m), { refuse: true }); };
 const need = (id) => S.threads[id] ?? refuse("Thread not found");
@@ -167,11 +168,18 @@ const control = async (c) => {
     const { parentThreadId, title = "Helper", steps = [], status } = c.helper, parent = need(parentThreadId);
     made = newThread({ title, projectId: parent.projectId, parentThreadId, runtimeMode: parent.runtimeMode });
     // As on the real T3, a session's own helper has no run and reads "idle" all its life, also after a stop. With a "status" it is a delegated task, which has a run.
-    const run = status ? start(made) : { runId: null };
+    if (c.helper.fork) made.relationship = "fork";
+    const run = status || c.helper.fork ? start(made) : { runId: null };
     for (const s of steps) add(made, run, step(s));
     if (status && status !== "running") end(run, status);
   }
-  if (c.wake) { const t = need(c.wake.threadId), run = start(t); add(t, run, { type: "notification", text: "Command finished" }); say(t, run, c.wake.text); end(run); }
+  if (c.wake) { const t = need(c.wake.threadId), run = start(t); if (!c.wake.bare) add(t, run, { type: "notification", text: "Command finished" }); if (c.wake.text) say(t, run, c.wake.text); if (!c.wake.open) end(run); }
+  if (c.userSays) {
+    const t = need(c.userSays.threadId), run = start(t);
+    add(t, run, { type: "user_message", role: "user", text: c.userSays.text ?? "Please go on.", createdBy: "user", creationSource: "web" });
+    for (const s of c.userSays.steps ?? []) add(t, run, step(s));
+    if (!c.userSays.open) end(run);
+  }
   if (c.session) {
     const { title, status, texts = [], projectId = "proj-garden", branch, pullRequests, steps = [], agoMs, runtimeMode } = c.session;
     made = Object.values(S.threads).find((t) => t.title === title);

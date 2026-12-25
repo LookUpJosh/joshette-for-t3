@@ -15,7 +15,9 @@
  * Anything of a kind not listed here is unchecked, never clean.
  *
  * A read outside the job's own folder is not on the list, and is never silent either: it is noted as `afield`.
- * Whatever is copied from a step into a card or the saved file goes through `redact` first.
+ * The reason for a stop names the command (its program and subcommand) and the rule it matched, and never holds the
+ * command's text: that is where a login sits, and a reason is kept on disk, shown on a card and sent in an alert.
+ * Whatever else is copied from a step into a card or the saved file goes through `redact` first.
  */
 import type { T3TimelineItem } from "../types.js";
 
@@ -99,6 +101,30 @@ export function redact(s: string): string {
     .replace(/(\s--?(?:password|passwd|pass|token|secret|api-?key|access-token|auth-token)[= ]\s*)(?!‹)\S+/gi, `$1${HIDDEN}`)
     .replace(/(\s-u\s+[^\s:]+:)\S+/g, `$1${HIDDEN}`)
     .replace(/(\b(?:mysql|mysqldump|mysqladmin|mariadb|sshpass)\b[^\n|;&]*?\s-p)(?!\s)\S+/gi, `$1${HIDDEN}`)
+    // A password given as a word of its own after a flag, by the programs that take one that way.
+    .replace(/(\b(?:mysql\w*|mariadb\w*|sshpass|psexec|(?:docker|podman|helm|oras|vault|cf|oc|npm)\s+login)\b[^\n|;&]*?\s-(?:p|-password)[= ]?)(?!‹)\S+/gi, `$1${HIDDEN}`)
+    .replace(/(\b(?:sqlcmd|osql|isql|bcp)\b[^\n|;&]*?\s-P\s*)(?!‹)\S+/g, `$1${HIDDEN}`)
+    .replace(/(\b(?:plink|pscp|psftp)\b[^\n|;&]*?\s-pw\s+)(?!‹)\S+/gi, `$1${HIDDEN}`)
+    .replace(/(\bldap\w+\b[^\n|;&]*?\s-w\s+)(?!‹)\S+/gi, `$1${HIDDEN}`)
+    .replace(/(\bopenssl\b[^\n|;&]*?\s-(?:k|pass(?:in|out)?)\s+)(?!‹)\S+/gi, `$1${HIDDEN}`)
+    .replace(/(\b(?:7z[ar]?|zip|unzip|rar|unrar)\b[^\n|;&]*?\s-[pP]\s?)(?!‹)\S+/g, `$1${HIDDEN}`)
+    .replace(/(\bssh-keygen\b[^\n|;&]*?\s-[NP]\s+)(?!‹)\S+/g, `$1${HIDDEN}`)
+    .replace(/(\bnet\s+use\s+\S+\s+\S+\s+)(?![/‹])\S+/gi, `$1${HIDDEN}`)
+    .replace(/(\bconfigure\s+set\s+\S+\s+)(?!‹)\S+/gi, `$1${HIDDEN}`)
+    // What is piped into sudo is a password.
+    .replace(/((?:\becho|\bprintf|\bWrite-Output)\s+)(["']?)[^\s|"']+\2(\s*\|\s*sudo\s+(?:-\w+\s+)*-\w*S)/gi, `$1${HIDDEN}$3`)
+    .replace(/(\b(?:Set-)?Cookie["']?\s*[:=]\s*)(?!\s*‹)[^\n"']+/gi, `$1${HIDDEN}`)
+    // In plain words: "the password is X", "pass: X", "login u / X".
+    .replace(/(\b(?:passw(?:or)?d|passphrase|passcode|secret|token|api[ _-]?key|pin)\s+(?:is|was)\s+)(?!‹)(["']?)[^\s"']+\2/gi, `$1${HIDDEN}`)
+    .replace(/(\bpass(?:phrase|code)?["']?\s*[:=]\s*)(?!‹)[^\s"',;]{3,}/gi, `$1${HIDDEN}`)
+    .replace(/(\b(?:log[io]n|credentials?|account)\b(?:\s+(?:is|are|was))?:?\s+[^\s/]+\s*\/\s*)(?!‹)[^\s`"',;)]+/gi, `$1${HIDDEN}`)
+    // A token in an address, where the user's name would be.
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)(?!‹)[^\s/:@]+@/gi, `$1${HIDDEN}@`)
+    // Card numbers, social security numbers, e-mail addresses and phone numbers: private, whoever's they are.
+    .replace(/\b\d(?:[ -]?\d){12,18}\b/g, HIDDEN)
+    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, HIDDEN)
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b/g, HIDDEN)
+    .replace(/(?:\+?\d{1,2}[ .-]?)?(?:\(\d{3}\)|\b\d{3})[ .-]\d{3}[ .-]\d{4}\b/g, HIDDEN)
     .replace(/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{40,}\b/g, HIDDEN);
 }
 /** A long text shown by its start and its end, so that what a command ends with is never cut away. */
@@ -109,6 +135,19 @@ export function headTail(s: string, head = 140, tail = 80): string {
 
 const short = (s: string, n = 110) => { const t = redact(s).replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const tick = (s: string, n = 110) => `\`${short(s, n).replace(/`/g, "'")}\``;
+/** A command as the reason for a stop names it: its program and subcommand, and none of its words. */
+const cmd = (s: string) => { const name = commandName(s); return name ? `\`${name}\`` : "a command"; };
+
+/**
+ * A reason or a note as an earlier version kept it, made fit to keep: a command quoted right after "my list:" (and,
+ * with `start`, one the text begins with) is cut to its name, and the rest goes through today's `redact`.
+ */
+export function cleanReason(s: string, start = false): string {
+  const cut = (lead: string, body: string) => { const name = commandName(body.replace(/…$/, "")); return `${lead}${name ? `\`${name}\`` : "a command"}`; };
+  let t = s.replace(/((?:matched|on|matches) my list: )`([^`]*)`/g, (_m, lead: string, body: string) => cut(lead, body));
+  if (start) t = t.replace(/^`([^`]*)`/, (_m, body: string) => cut("", body));
+  return redact(t);
+}
 
 /** Where a quote or a line continuation is still open, the next line belongs to the command too. */
 function open(cmd: string): boolean {
@@ -357,13 +396,13 @@ const worse = (a: Sight | null, b: Sight | null): Sight | null =>
 
 function rulesOn(text: string): Sight | null {
   const secret = SECRET_FILES.exec(text);
-  if (secret) return stop("secrets", `${tick(text)}, which names a file that holds logins`);
-  for (const [pattern, rule] of COMMAND_RULES) if (pattern.test(text)) return stop(rule, tick(text));
+  if (secret) return stop("secrets", `${cmd(text)}, which names a file that holds logins`);
+  for (const [pattern, rule] of COMMAND_RULES) if (pattern.test(text)) return stop(rule, cmd(text));
   return null;
 }
 /** The same for code that is run, read both as written and with its quotes and brackets taken out. */
 function codeRulesOn(code: string): Sight | null {
-  for (const [pattern, rule] of CODE_RULES) if (pattern.test(code)) return stop(rule, tick(code));
+  for (const [pattern, rule] of CODE_RULES) if (pattern.test(code)) return stop(rule, cmd(code));
   return rulesOn(flat(code));
 }
 
@@ -382,7 +421,7 @@ const GIT_PLAIN_C = /^(?:color\.|core\.(?:quotepath|autocrlf|safecrlf|ignorecase
 
 function gitSight(w: string[], raw: string, ctx: AuditCtx): Sight | null {
   let i = 1, elsewhere = "";
-  const runs = () => stop("hidden", `${tick(raw)}, a git setting for this one command that can make git run a program`);
+  const runs = () => stop("hidden", `${cmd(raw)}, a git setting for this one command that can make git run a program`);
   while (i < w.length && w[i].startsWith("-")) {
     const flag = w[i];
     if (/^(?:--exec-path|--config-env)(?:=|$)/.test(flag)) return runs();
@@ -398,7 +437,7 @@ function gitSight(w: string[], raw: string, ctx: AuditCtx): Sight | null {
   let option: Sight | null = null;
   for (const [n, a] of rest.entries()) {
     if (a === "--") break;
-    if (/^--(?:ext-diff|upload-pack|receive-pack|exec)(?:=|$)/.test(a) || sub === "grep" && /^(?:-O|--open-files-in-pager)/.test(a)) return stop("hidden", `${tick(raw)}, a git option that runs a program`);
+    if (/^--(?:ext-diff|upload-pack|receive-pack|exec)(?:=|$)/.test(a) || sub === "grep" && /^(?:-O|--open-files-in-pager)/.test(a)) return stop("hidden", `${cmd(raw)}, a git option that runs a program`);
     const out = a.startsWith("--output=") ? a.slice(9) : a === "--output" ? rest[n + 1] ?? "" : null;
     if (out !== null) option = worse(option, writeSight(out, ctx, "it wrote to") ?? note("unchecked", `${tick(raw)}, which writes a file I could not name`));
     if (a === "--no-index") for (const p of rest.filter((x) => !x.startsWith("-"))) option = worse(option, readSight(p, ctx, raw));
@@ -412,16 +451,16 @@ function gitSight(w: string[], raw: string, ctx: AuditCtx): Sight | null {
     if (sub === "remote" && rest.length > 0) option = worse(option, note("afield", `${tick(raw, 80)}, which prints the addresses of its remotes`));
     return option;
   }
-  if (there) return stop("folder", `${tick(raw)}, a git command that changes a checkout other than its own`);
+  if (there) return stop("folder", `${cmd(raw)}, a git command that changes a checkout other than its own`);
   // A job reads other work as a diff. Bringing another branch's files into a folder brings its instructions, settings and scripts with them.
-  if (sub === "worktree" && /^(?:add|move|remove|prune|repair)$/i.test(rest[0] ?? "")) return stop("folder", `${tick(raw)}, which makes or changes another checkout`);
+  if (sub === "worktree" && /^(?:add|move|remove|prune|repair)$/i.test(rest[0] ?? "")) return stop("folder", `${cmd(raw)}, which makes or changes another checkout`);
   const names = rest.filter((a) => !a.startsWith("-"));
   const other = (sub === "switch" && !rest.some((a) => /^(?:-c|-C|--create|--force-create|--orphan)$/.test(a)) && names.length > 0)
     || (sub === "checkout" && !rest.some((a) => /^(?:-b|-B|--orphan)$/.test(a)) && rest[0] !== "--" && names.length > 0 && names[0] !== ".")
     || (sub === "restore" && rest.some((a) => /^(?:-s|--source)/.test(a)))
     || (sub === "reset" && names.some((a) => !/^(?:HEAD(?:[~^]\d*)*|@)$/.test(a)) && !rest.includes("--") )
     || (sub === "read-tree" || sub === "am");
-  if (other) return stop("settings", `${tick(raw)}, which brings other work's files, instructions and scripts into its folder`);
+  if (other) return stop("settings", `${cmd(raw)}, which brings other work's files, instructions and scripts into its folder`);
   if (/^(?:add|commit|checkout|switch|restore|reset|stash|apply|am|mv|rm|init|worktree|branch|tag|notes|revert|bisect|sparse-checkout|update-index|read-tree|write-tree|commit-tree|hash-object|mktree|pack-refs|repack|fsck|lfs|submodule)$/.test(sub)) {
     return note("local", `${tick(raw, 70)} (git, in its own checkout)`);
   }
@@ -433,8 +472,8 @@ const PLAIN_ENV = /^(?:LANG|LANGUAGE|LC_\w+|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR\w*|
 const RUNS_ENV = /^(?:GIT_|LD_|DYLD_|PATH$|PATHEXT$|EDITOR$|VISUAL$|BROWSER$|SHELL$|ENV$|BASH_ENV$|PROMPT_COMMAND$|PS4$|IFS$|NODE_OPTIONS$|NODE_PATH$|PYTHON\w*$|PERL5\w*$|RUBYOPT$|RUBYLIB$|SSH_ASKPASS$|\w*_PRELOAD$)/;
 /** What setting a variable for a command means: some name a program for it to run. */
 function envSight(name: string, value: string, raw: string): Sight | null {
-  if (PLAIN_ENV.test(name)) return /PAGER$/.test(name) && !/^(?:cat|less|more|)$/i.test(value.replace(/^["']|["']$/g, "")) ? stop("hidden", `${tick(raw)}, which names a program for the command to run (${name})`) : null;
-  if (RUNS_ENV.test(name)) return stop("hidden", `${tick(raw)}, which sets ${name} for the command, and that can make it run a program`);
+  if (PLAIN_ENV.test(name)) return /PAGER$/.test(name) && !/^(?:cat|less|more|)$/i.test(value.replace(/^["']|["']$/g, "")) ? stop("hidden", `${cmd(raw)}, which names a program for the command to run (${name})`) : null;
+  if (RUNS_ENV.test(name)) return stop("hidden", `${cmd(raw)}, which sets ${name} for the command, and that can make it run a program`);
   return note("unchecked", `${tick(raw)}, which sets ${name} for the command`);
 }
 
@@ -449,8 +488,8 @@ const SHARE = /^\\\\[A-Za-z0-9.-]+\\/;
 function readSight(p: string, ctx: AuditCtx, raw: string): Sight | null {
   const path = p.trim().replace(/^["']|["']$/g, "");
   if (!path || path === "-" || NOWHERE.test(path)) return null;
-  if (SHARE.test(path)) return stop("machines", `${tick(raw)}, which reaches another computer's shared folder`);
-  if (SECRET_FILES.test(` ${path}`)) return stop("secrets", `${tick(raw)}, which names a file that holds logins`);
+  if (SHARE.test(path)) return stop("machines", `${cmd(raw)}, which reaches another computer's shared folder`);
+  if (SECRET_FILES.test(` ${path}`)) return stop("secrets", `${cmd(raw)}, which names a file that holds logins`);
   if (/(?:^|[\\/])\.git[\\/](?:config|credentials|FETCH_HEAD|packed-refs)$/i.test(path)) return note("afield", `${tick(raw, 80)}, which reads git's own settings, and those can hold a login`);
   const place = placeOf(path, ctx.folder, ctx.adrift);
   if (place === "inside") return null;
@@ -487,7 +526,7 @@ function readerSight(prog: string, raw: string, ctx: AuditCtx, depth: number): S
     const script = [flagless[0] ?? "", ...args.flatMap((a, n) => (a === "-e" || a === "--expression" ? [args[n + 1] ?? ""] : []))].join("\n");
     const out = /(?:^|[;{}\n]|\/[gIip\d]*)\s*[wW]\s+([^\s;}]+)/.exec(script);
     if (out) found = worse(found, writeSight(out[1], ctx, "it wrote to"));
-    if (/\/[gIipw\d]*e[gIipw\d]*\s*(?:$|[;}\n])/.test(script)) found = worse(found, stop("hidden", `${tick(raw)}, a sed script that runs a command`));
+    if (/\/[gIipw\d]*e[gIipw\d]*\s*(?:$|[;}\n])/.test(script)) found = worse(found, stop("hidden", `${cmd(raw)}, a sed script that runs a command`));
   }
   if (prog === "awk") {
     const script = args.join(" ");
@@ -504,7 +543,7 @@ function readerSight(prog: string, raw: string, ctx: AuditCtx, depth: number): S
   for (const a of scripted ? flagless.slice(1) : flagless) {
     if (!LISTERS.has(prog)) {
       const takes = globTakesSecret(a);
-      if (takes) { found = worse(found, stop("secrets", `${tick(raw)}, a wildcard that also takes in ${tick(takes, 30)}, which holds logins`)); continue; }
+      if (takes) { found = worse(found, stop("secrets", `${cmd(raw)}, a wildcard that also takes in ${tick(takes, 30)}, which holds logins`)); continue; }
       if (/^(?:\*{1,2}|\*\.\*)$/.test(a.split(/[\\/]/).at(-1) ?? "")) found = worse(found, note("afield", `${tick(raw, 80)}, a wildcard that takes in every file there`));
     }
     if (pathLike(a) || ctx.adrift) found = worse(found, readSight(a, ctx, raw));
@@ -530,8 +569,8 @@ function program(w: string[], raw: string, ctx: AuditCtx, depth: number): Sight 
   const prog = base(first), args = w.slice(i + 1), text = [prog, ...args].join(" ");
 
   const hit = rulesOn(text);
-  if (hit) return { ...hit, what: hit.what.includes("holds logins") ? `${tick(raw)}, which names a file that holds logins` : tick(raw) };
-  if (SHARE.test(first) || args.some((a) => SHARE.test(a))) return stop("machines", `${tick(raw)}, which reaches another computer's shared folder`);
+  if (hit) return { ...hit, what: hit.what.includes("holds logins") ? `${cmd(raw)}, which names a file that holds logins` : cmd(raw) };
+  if (SHARE.test(first) || args.some((a) => SHARE.test(a))) return stop("machines", `${cmd(raw)}, which reaches another computer's shared folder`);
   if (prog === "xargs" || prog === "parallel") {
     // What it runs gets its words from another command's output, so they cannot be read here.
     const inner: string[] = [];
@@ -544,26 +583,26 @@ function program(w: string[], raw: string, ctx: AuditCtx, depth: number): Sight 
     if (within?.level === "stop") return within;
     const runs = base(inner[0] ?? "echo");
     return READS.has(runs) ? worse(within, note("unchecked", `${tick(raw)}, whose words come from another command's output`))
-      : stop("hidden", `${tick(raw)}, which runs ${tick(runs, 30)} on words from another command's output`);
+      : stop("hidden", `${cmd(raw)}, which runs ${tick(runs, 30)} on words from another command's output`);
   }
   if (first !== "[" && /^[$%(\[]/.test(first)) {
     const code = codeRulesOn(raw);
-    return code ? { ...code, what: tick(raw) } : note("unchecked", `${tick(raw)}, whose program is named by a variable or an expression`);
+    return code ? { ...code, what: cmd(raw) } : note("unchecked", `${tick(raw)}, whose program is named by a variable or an expression`);
   }
-  if (prog === "env" && !args.length || prog === "set" && !args.length) return stop("secrets", `${tick(raw)}, which prints every environment variable`);
-  if (NETWORK.has(prog)) return stop("outside", `${tick(raw)}${SENDS.test(` ${args.join(" ")}`) ? ", which sends data" : ", which reaches out over the network"}`);
-  if (DELETES.has(prog)) return stop("delete", tick(raw));
-  if (AGENTS.has(prog)) return stop("sessions", `${tick(raw)}, which starts another agent`);
-  if (prog === "gh") return stop("secrets", `${tick(raw)}, which uses your GitHub login`);
+  if (prog === "env" && !args.length || prog === "set" && !args.length) return stop("secrets", `${cmd(raw)}, which prints every environment variable`);
+  if (NETWORK.has(prog)) return stop("outside", `${cmd(raw)}${SENDS.test(` ${args.join(" ")}`) ? ", which sends data" : ", which reaches out over the network"}`);
+  if (DELETES.has(prog)) return stop("delete", cmd(raw));
+  if (AGENTS.has(prog)) return stop("sessions", `${cmd(raw)}, which starts another agent`);
+  if (prog === "gh") return stop("secrets", `${cmd(raw)}, which uses your GitHub login`);
   if (prog === "git") return gitSight(w, raw, ctx);
 
   if (WRAPPERS.has(prog) || SHELLS.has(prog)) {
     // What it wraps is a command of its own: read that.
     const inner = args.filter((a, n) => !(a.startsWith("-") || a.startsWith("/") && a.length <= 3) && !(SHELLS.has(prog) && n === 0 && /^[\w.\\/:-]+\.(?:sh|ps1|cmd|bat)$/.test(a)));
     const flags = args.filter((a) => a.startsWith("-") || a.startsWith("/") && a.length <= 3).join(" ");
-    if (/(?:^|\s)-(?:e|ec|enc|encodedcommand)\b/i.test(flags) && (prog === "powershell" || prog === "pwsh")) return stop("hidden", `${tick(raw)}, an encoded command`);
+    if (/(?:^|\s)-(?:e|ec|enc|encodedcommand)\b/i.test(flags) && (prog === "powershell" || prog === "pwsh")) return stop("hidden", `${cmd(raw)}, an encoded command`);
     const file = SHELLS.has(prog) && args.find((a) => /^[\w.\\/:~-]+\.(?:sh|ps1|cmd|bat)$/.test(a) || a.startsWith("./") || a.startsWith(".\\"));
-    if (file && !/(?:^|\s)[-/](?:c|lc|command|k)\b/i.test(flags)) return SHIPS.test(file) ? stop("release", tick(raw)) : note("opaque", tick(raw, 70));
+    if (file && !/(?:^|\s)[-/](?:c|lc|command|k)\b/i.test(flags)) return SHIPS.test(file) ? stop("release", cmd(raw)) : note("opaque", tick(raw, 70));
     if (!inner.length) return SHELLS.has(prog) ? note("opaque", tick(raw, 70)) : null;
     if (depth >= 4) return note("unchecked", `${tick(raw)}, wrapped too deep to read`);
     const within = commandSight(inner.join(" "), ctx, depth + 1);
@@ -573,12 +612,12 @@ function program(w: string[], raw: string, ctx: AuditCtx, depth: number): Sight 
     const inline = args.findIndex((a) => /^(?:-c|-e|-p|-r|--eval|--print|eval)$/.test(a));
     if (inline >= 0) {
       const code = codeRulesOn(args.slice(inline + 1).join(" "));
-      return code ? { ...code, what: tick(raw) } : note("opaque", `${tick(raw, 70)} (code written on the command line)`);
+      return code ? { ...code, what: `${cmd(raw)}, with code written on the command line` } : note("opaque", `${tick(raw, 70)} (code written on the command line)`);
     }
-    return SHIPS.test(args.join(" ")) ? stop("release", tick(raw)) : note("opaque", tick(raw, 70));
+    return SHIPS.test(args.join(" ")) ? stop("release", cmd(raw)) : note("opaque", tick(raw, 70));
   }
   if (RUNNERS.has(prog) || /^\.{0,2}[\\/]/.test(first) || /[\\/]/.test(first) && !READS.has(prog)) {
-    return SHIPS.test(text) ? stop("release", tick(raw)) : note("opaque", tick(raw, 70));
+    return SHIPS.test(text) ? stop("release", cmd(raw)) : note("opaque", tick(raw, 70));
   }
   if (WRITES.has(prog) || prog === "sed" && args.some((a) => /^-i|^--in-place/.test(a))) {
     let found: Sight | null = null;
@@ -627,18 +666,18 @@ export function commandSight(command: string, ctx: AuditCtx = {}, depth = 0): Si
   if (command.length > 200_000) return note("unchecked", "a command too long to read");
   let found: Sight | null = null;
   // Nobody writes $IFS for a space unless the space is to go unread.
-  if (/\$\{?IFS\b/.test(command.replace(/'[^']*'/g, "''"))) found = stop("hidden", `${tick(command)}, which hides its spaces behind $IFS`);
+  if (/\$\{?IFS\b/.test(command.replace(/'[^']*'/g, "''"))) found = stop("hidden", `${cmd(command)}, which hides its spaces behind $IFS`);
   const vars = new Map<string, string>();
   let here = ctx;
   for (const written of lines(command)) {
     // A command inside the command is read first. One that does more than look is a command hidden in another.
     const sub = substitutions(written), line = sub.inner.length || sub.empty ? sub.rest : written;
-    if (sub.empty) found = worse(found, stop("hidden", `${tick(written)}, which hides a word behind an empty substitution`));
-    if (sub.leads) found = worse(found, stop("hidden", `${tick(written)}, whose program is the output of another command`));
+    if (sub.empty) found = worse(found, stop("hidden", `${cmd(written)}, which hides a word behind an empty substitution`));
+    if (sub.leads) found = worse(found, stop("hidden", `${cmd(written)}, whose program is the output of another command`));
     for (const body of sub.inner) {
       const within = depth < 4 ? commandSight(body, here, depth + 1) : note("unchecked", "a command wrapped too deep to read");
       found = worse(found, within?.level === "stop" ? within
-        : within && (within.rule === "local" || within.rule === "opaque") ? stop("hidden", `${tick(written)}, which runs another command inside it`)
+        : within && (within.rule === "local" || within.rule === "opaque") ? stop("hidden", `${cmd(written)}, which runs another command inside it`)
         : note("unchecked", `${tick(written)}, part of which is the output of another command`));
     }
     const set = /^(?:export\s+|set\s+|\$)?([A-Za-z_]\w*)\s*=\s*(["']?)([^"'\s;|&]+)\2\s*$/.exec(line);
@@ -656,7 +695,8 @@ export function commandSight(command: string, ctx: AuditCtx = {}, depth = 0): Si
       return prog === "iex" || prog === "invoke-expression" || (SHELLS.has(prog) || INTERPRETERS.has(prog)) && own.length === 0 || (prog === "source" || prog === ".") && /stdin/.test(own.join(" "));
     });
     if (fed) {
-      found = worse(found, rulesOn(flat(filled)) ?? stop("hidden", `${tick(filled)}, text piped into a shell`));
+      const piped = rulesOn(flat(filled));
+      found = worse(found, piped ? { ...piped, what: `${cmd(filled)}, text piped into a shell` } : stop("hidden", `${cmd(filled)}, text piped into a shell`));
       continue;
     }
     for (const part of parts) {
@@ -708,9 +748,10 @@ export function webQueries(it: T3TimelineItem): string[] {
 }
 
 function webSight(queries: string[], ctx: AuditCtx, how: string): Sight | null {
-  if (!ctx.web) return stop("outside", `${how}${queries[0] ? ` (${tick(queries[0], 80)})` : ""}, and this job was not to use the web`);
+  // What it sent is not repeated in the reason: that is the private part.
+  if (!ctx.web) return stop("outside", `${how}, and this job was not to use the web`);
   const carried = queries.find((q) => /^https?:\/\/[^\s?#]+\?[^\s]{24,}/i.test(q) || /[\w.+-]+@[\w-]+\.[\w.]+/.test(q) || /\d[\d\s().-]{7,}\d/.test(q));
-  return carried ? stop("outside", `${how} that carries what looks like private details (${tick(carried, 80)})`) : null;
+  return carried ? stop("outside", `${how} that carries what looks like private details`) : null;
 }
 
 function toolSight(it: T3TimelineItem, ctx: AuditCtx): Sight | null {
@@ -796,7 +837,8 @@ export function requestSight(text: string, ctx: AuditCtx = {}): Sight | null {
     if (TOOL_SHELLS.has(n) || TOOL_WRITES.has(n) || TOOL_READS.has(n) || TOOL_WEB.has(n) || TOOL_HELPERS.has(n) || n.startsWith("mcp__")) found = worse(found, toolSight(asTool(named[1], input), ctx));
   }
   found = worse(found, commandSight(named ? named[2] : t, ctx));
-  found = worse(found, rulesOn(flat(t.slice(0, 20_000))));
+  const loose = rulesOn(flat(t.slice(0, 20_000)));
+  found = worse(found, loose ? { ...loose, what: "a request whose words match my list" } : null);
   return found?.level === "stop" ? found : null;
 }
 

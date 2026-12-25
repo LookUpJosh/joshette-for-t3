@@ -909,6 +909,7 @@ function normalizeThread(t: Record<string, unknown>): T3Thread {
     settled: Boolean(t.settled),
     snoozed: Boolean(t.snoozed),
     parentThreadId: typeof t.parentThreadId === "string" ? t.parentThreadId : null,
+    relationshipToParent: t.relationshipToParent === "fork" || t.relationshipToParent === "subagent" ? t.relationshipToParent : null,
     itemCount: typeof t.itemCount === "number" ? t.itemCount : undefined,
     ...(typeof t.pendingRequestCount === "number" ? { openRequests: t.pendingRequestCount } : {}),
     pullRequests: prs,
@@ -962,6 +963,9 @@ function normalizeTimelineItem(it: Record<string, unknown>): T3TimelineItem {
         : typeof it.updatedAt === "string"
           ? it.updatedAt
           : undefined,
+    createdBy: typeof it.createdBy === "string" ? it.createdBy : null,
+    creationSource: typeof it.creationSource === "string" ? it.creationSource : null,
+    senderThreadId: typeof it.senderThreadId === "string" ? it.senderThreadId : null,
     raw: it,
   };
 }

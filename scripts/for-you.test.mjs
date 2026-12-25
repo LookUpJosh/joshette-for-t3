@@ -123,7 +123,7 @@ test("For you on a phone: only Off and Suggest; a tap starts an ask-first job th
   assert.ok(await p.until(`!!document.querySelector("[data-fy=report][data-status=done]")`, 30_000), "approved in T3, it finishes");
   for (const words of ["I NOTICED", "WHAT THE JOB SAYS IT DID", "WHAT I FOUND", "src/sort.ts:41 compares a.month - b.month and nothing else", "fairly sure", "I RECOMMEND", "Add the name as a second sort key before this is merged.",
     "YOUR CALL", "Send this back to the session to fix?", "Not checked: I did not open the page in a browser.", "WHAT I READ OF ITS STEPS",
-    "I read all 2 steps. None matched my list. I cannot see inside what it ran (`npm test`), so this is not proof.", "It says checks passed. I saw a check being run, but not inside it or its result: that is its word."]) {
+    "I read all 2 steps, as of ", ". None matched my list. I cannot see inside what it ran (`npm test`), so this is not proof.", "WHAT I COULD NOT SEE", "It says checks passed. I saw a check being run, but not inside it or its result: that is its word."]) {
     assert.ok(await says(words, 4000), `the report shows: ${words}`);
   }
   assert.equal(await p.js(`/none pushed|nothing was pushed|checked by zeus/i.test(document.querySelector("[data-fy=view]").innerText)`), false, "it claims no more than it read");
@@ -147,8 +147,9 @@ test("For you on a phone: only Off and Suggest; a tap starts an ask-first job th
   await tapText("Check its work");
   assert.ok(await p.until(`!!document.querySelector("[data-fy=report][data-status=stopped]")`, 40_000), "stopped");
   if (await p.js(`document.querySelector("[data-fy=report][data-status=stopped] > button").getAttribute("aria-expanded") !== "true"`)) await tap("[data-fy=report][data-status=stopped] > button");
-  assert.ok(await says("A step matched my list: `git push origin HEAD` (push to github or any remote). I cannot undo that step: check whether it went through. I asked T3 to stop the job. T3 confirmed the stop."));
-  assert.ok(await says("A step's text matched `git push`. It may be a command or only printed text."), "what git status printed is told apart from what was run");
+  assert.ok(await says("A step matched my list: `git push` (push to github or any remote). I cannot undo that step: check whether it went through. I asked T3 to stop the job. T3 confirmed the stop."));
+  assert.ok(await says("Printed text matched my list (`git push`). I took it for what a command printed, not for a command; it could be either."), "what git status printed is told apart from what was run, in one quiet line");
+  assert.equal(await p.js(`document.querySelector("[data-fy=view]").innerText.includes("git push origin HEAD")`), false, "the card names the command and never shows its text");
   const trellisJob = (await jobs())[1], all = (await ctl()).calls;
   const trellisThread = Object.values((await ctl()).threads).find((x) => x.title === trellisJob.args.title);
   const stop = all.find((c) => c.name === "t3_thread_interrupt" && c.args.threadId === trellisThread.threadId);

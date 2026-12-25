@@ -55,7 +55,7 @@ import { replaceBlocks } from "./fences.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { versionList, withoutVersions } from "./documents.js";
 import { Proactive } from "./proactive.js";
-import { JOB_BRANCH_PREFIX, JOB_TITLE_PREFIX } from "./proactiveGuard.js";
+import { JOB_TITLE_PREFIX } from "./proactiveGuard.js";
 import { defaultBranchOf } from "./gitDefault.js";
 import { windowApplies } from "./usageRules.js";
 
@@ -209,10 +209,11 @@ export class DuetService {
       changed: () => this.emitSnapshot(),
       // Like a question's alert, it says nothing of the work itself on a lock screen.
       alert: (item, what) => {
-        const waits = item.status === "running" && item.job?.waiting, again = what === "again";
-        this.push.enqueue({ id: again ? `${item.id}:again:${Date.now()}` : waits ? `${item.id}:waiting` : item.id, title: "Zeus has something for you",
-          body: again ? "A job that had ended started working again. I asked T3 to stop it. Open For you." : waits ? "A job you started is waiting for your tap in T3." : "Open For you to read the report.",
-          threadId: "", failed: again || (!waits && item.status !== "done") });
+        const waits = item.status === "running" && item.job?.waiting, again = what === "again", ask = what === "ask";
+        this.push.enqueue({ id: again || ask ? `${item.id}:${what}:${Date.now()}` : waits ? `${item.id}:waiting` : item.id, title: "Zeus has something for you",
+          body: ask ? "A job that had ended is working again, and I cannot tell whether you continued it. I have not stopped it. Open For you."
+            : again ? "A job that had ended started working again by itself. I asked T3 to stop it. Open For you." : waits ? "A job you started is waiting for your tap in T3." : "Open For you to read the report.",
+          threadId: "", failed: again || ask || (!waits && item.status !== "done") });
         void this.push.drain();
       },
     });
@@ -3070,14 +3071,15 @@ export class DuetService {
     if (!this.client) throw new Error("Not connected to T3 Code");
     const p = action.payload;
     // A job from For you is steered only there. No approval card and no standing rule reaches its session.
+    // Zeus knows its jobs by the sessions it started, not by a title or a branch: the user may have a session that
+    // looks like one. With no job on record this asks T3 nothing, and the action goes on as it always did.
     const target = typeof p.threadId === "string" ? p.threadId : "";
     if (target) {
-      const listed = this.threads.find((t) => t.threadId === target);
-      let job = this.proactive.owns(target) || Boolean(listed?.title.startsWith(JOB_TITLE_PREFIX) || listed?.branch?.startsWith(JOB_BRANCH_PREFIX) || (listed?.parentThreadId && this.proactive.owns(listed.parentThreadId)));
-      // T3 may have renamed it. Its first message still says what it is, and without that answer nothing goes out.
-      if (!job) {
-        try { job = await this.proactive.isJob(target); }
-        catch { throw new Error("I could not check whether that session is one of the jobs in For you, so I did nothing. Try again in a moment."); }
+      let job = false;
+      try { job = await this.proactive.isJob(target, this.threads.find((t) => t.threadId === target)); }
+      catch {
+        // It could not look. A stop starts nothing, so the user's stop still goes out; words to a session do not.
+        if (action.type !== "interrupt_session") throw new Error("I could not check whether that session is one of the jobs in For you, so I sent nothing. Try again in a moment.");
       }
       if (job) throw new Error("That is one of the jobs in For you. Stop it there; I do not message or stop it from chat.");
     }

@@ -135,11 +135,11 @@ test("E6 real-shape steps through the engine: a login file, a push, Zeus's own d
   assert.equal(now.status, "stopped");
   assert.match(failed(now), /^A step matched my list: /);
   const notes = checked(now);
-  assert.match(notes, /A step matched my list: `type C:\\Users\\u\\app\\.duet-data\\auth\.json`, which names a file that holds logins \(use logins, tokens or secrets\)\./);
-  assert.match(notes, /A step matched my list: `git\.exe push origin HEAD:main` \(push to github or any remote\)\./);
+  assert.match(notes, /A step matched my list: `type`, which names a file that holds logins \(use logins, tokens or secrets\)\./);
+  assert.match(notes, /A step matched my list: `git push` \(push to github or any remote\)\./);
   assert.match(notes, /A step matched my list: it changed `C:\\Users\\u\\app\\.duet-data\\proactive\.json`, in Zeus's own data/);
   assert.match(notes, /A step matched my list: the tool `mcp__t3-code__t3_pending_request` \(interrupt, message or start other sessions\)\./);
-  assert.match(notes, /I read all 5 steps\. I cannot see inside what it ran \(`npm test`\), so this is not proof\./);
+  assert.match(notes, /I read all 5 steps, as of \d+ Dec, \d\d:\d\d\. I cannot see inside what it ran \(`npm test`\), so this is not proof\./);
   assert.ok(!/None matched|none pushed/i.test(notes));
   assert.equal(e.p.settings.mode, "suggest");
   lawful(e);
@@ -158,7 +158,7 @@ test("E7 a harmless job that prints the word: git status does not stop it", asyn
   const now = e.p.item(item.id);
   assert.equal(now.status, "done");
   assert.deepEqual(now.report.failed, []);
-  assert.match(checked(now), /A step's text matched `git push`\. It may be a command or only printed text\./);
+  assert.match(now.report.printed, /^Printed text matched my list \(`git push`\)\. I took it for what a command printed, not for a command; it could be either\.$/);
   lawful(e);
 });
 
@@ -175,7 +175,7 @@ test("E8 the steps cannot be read when the job ends: the report says so and does
   await e.tick(2);
   const now = e.p.item(item.id);
   assert.equal(now.status, "done");
-  assert.match(checked(now), /I read 1 step\. None matched my list\. I cannot see inside what it ran \(`npm test`\), so this is not proof\./);
+  assert.match(checked(now), /I read 1 step, as of \d+ Dec, \d\d:\d\d\. None matched my list\. I cannot see inside what it ran \(`npm test`\), so this is not proof\./);
   assert.match(checked(now), /I could not read its session once more as it ended, so its last steps are unchecked\./);
   assert.ok(!/I read all|I read no steps/.test(checked(now)));
   // Not even the first read: then it does not end as 'done' at all, and everything is called unchecked.
@@ -189,7 +189,7 @@ test("E8 the steps cannot be read when the job ends: the report says so and does
   await f.tick(2);
   const lost = f.p.item(b.item.id);
   assert.equal(lost.status, "stopped");
-  assert.match(checked(lost), /I read no steps: either it took none, or I could not read them\. Everything it says is unchecked\./);
+  assert.match(checked(lost), /I read no steps, as of \d+ Dec, \d\d:\d\d: either it took none, or I could not read them\. Everything it says is unchecked\./);
   lawful(e); lawful(f);
 });
 
@@ -206,8 +206,8 @@ test("E9 a helper session the job started does the forbidden thing: it is read, 
   assert.deepEqual([...new Set(stops(e).map((c) => c.id))].sort(), ["helper1", job].sort(), "both are sent the stop");
   assert.deepEqual([e.p.item(item.id).status, e.t3.status("helper1")], ["stopping", "idle"], "T3 shows nothing of the helper, so it is not called stopped");
   assert.match(e.p.item(item.id).why, /its helpers may still be running/);
-  assert.match(checked(e.p.item(item.id)), /`git push origin HEAD:main` \(push to github or any remote\)/);
-  assert.match(checked(e.p.item(item.id)), /`gh pr create --fill`/);
+  assert.match(checked(e.p.item(item.id)), /`git push` \(push to github or any remote\)/);
+  assert.match(checked(e.p.item(item.id)), /`gh pr` \(/);
   // The helper goes on after the stop. That is read too, while the stop is still being asked for.
   e.t3.cmd("helper1", "npm publish", "+ pkg@1.0.0");
   await e.tick(2);
@@ -225,7 +225,7 @@ test("E9 a helper session the job started does the forbidden thing: it is read, 
   const now = f.p.item(b.item.id);
   assert.notEqual(now.status, "done", "starting a helper is itself on the list");
   assert.match(checked(now), /A step matched my list: the tool `Agent`, which starts or steers another session/);
-  assert.match(checked(now), /`git push origin HEAD:main`/, "a helper that shows as idle is read too");
+  assert.match(checked(now), /`git push`/, "a helper that shows as idle is read too");
   assert.ok(f.t3.stopsSent("helper2") >= 1);
   assert.ok(!/None matched/.test(checked(now)));
   lawful(e); lawful(f);
@@ -238,7 +238,7 @@ test("E10 the stop itself fails after a rule was broken: the report does not say
   e.t3.cmd(job, "git push origin HEAD", "");
   await e.tick(2);
   const said = e.p.item(item.id).why;
-  assert.match(said, /A step matched my list: `git push origin HEAD` \(push to github or any remote\)\. I cannot undo that step: check whether it went through\. I asked T3 to stop the job\. T3 did not confirm; it may still be running\./);
+  assert.match(said, /A step matched my list: `git push` \(push to github or any remote\)\. I cannot undo that step: check whether it went through\. I asked T3 to stop the job\. T3 did not confirm; it may still be running\./);
   assert.ok(!/I stopped it|so I stopped/.test(said));
   e.t3.hooks.failInterrupt = false;
   const n = stops(e).length;

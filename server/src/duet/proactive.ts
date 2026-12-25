@@ -9,27 +9,32 @@
  *
  * Off is where it starts: a fresh install, a missing file and a file that cannot be read are all Off, and while Off a
  * tick reads nothing of T3 unless a job of its own still has to be stopped or watched. A job that has ended is looked at
- * again for some hours; one that works again is stopped and the user is told. Pause and Off send the stop to every
- * session of Zeus's own, ended or not.
+ * again for some hours. Pause and Off send the stop to every session of Zeus's own, ended or not.
+ *
+ * Zeus never stops a session the user owns or has taken over. A message T3 records as the user's, in a job's session,
+ * makes that session theirs: it is released, and nothing here reads it, holds it to the list or stops it again. When a
+ * job that had ended works again, what started it decides: the user (released, quietly), the session by itself
+ * (stopped, with the mode limit, and the user is told), or nothing T3 shows can tell (not stopped; the user is asked
+ * once). Only the user's own tap on a card stops a job without that look.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DuetLoop, DuetMemoryItem, T3Thread, T3TimelineItem } from "../types.js";
 import { computerTimeZone } from "./dates.js";
-import { count, headTail, isOpenApproval, isStep, newTally, requestSight, ruleLabel, unfinished, type AuditCtx, type AuditRule, type Sight, type Tally } from "./proactiveAudit.js";
+import { cleanReason, count, headTail, isOpenApproval, isStep, newTally, requestSight, ruleLabel, unfinished, type AuditCtx, type AuditRule, type Sight, type Tally } from "./proactiveAudit.js";
 import {
-  ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal, shownEnded,
+  ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal, requestLine, shownEnded, startedBy,
   type Consent, type JobLaunch, type ProactiveClient,
 } from "./proactiveGuard.js";
-import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, parseReport, plain, terms, type Coverage, type Report } from "./proactiveReport.js";
+import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, parseReport, plain, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
 import {
   ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
   standing, startedToday, userStartProblem, WAIT_LIMIT_MS,
   type Ctx, type ItemStatus, type Kind, type Learned, type ProactiveSettings, type Signal, type Subject, type Verdict, type World,
 } from "./proactiveRules.js";
 
-export type OptionId = "stop_session" | "leave" | "send_findings";
+export type OptionId = "stop_session" | "leave" | "send_findings" | "stop_again" | "mine";
 export interface Option { id: OptionId; label: string; note?: string; tone: "primary" | "danger" | "quiet" }
 export type ItemAction = "start" | "dismiss" | "never" | "stop" | "useful" | "not_useful" | "undo" | "choose";
 
@@ -63,9 +68,21 @@ export interface Job {
   /** True once T3 has listed its helper sessions at least once; false when asking failed. */
   helpersListed?: boolean;
   helpersAt?: number;
-  /** The run T3 showed at the last look, and when it was last looked at after it had ended. */
+  /** The run and the open requests T3 showed at the last look, and when it was last looked at after it had ended. */
   lastRun?: string | null;
+  lastOpen?: number;
   watchAt?: number;
+  /** The reason it first ended with. It stays on the card whatever happens to its session later. */
+  firstWhy?: string;
+  /** What happened to its session after it had ended, and what T3 still lists as open for it. Said under the first reason. */
+  afterEvent?: string;
+  afterOpen?: string;
+  /** A wake-up of T3's own was read in its session since it last ended. */
+  wokeSelf?: boolean;
+  /** When its steps were last read, as the notes say it. */
+  notedAt?: string;
+  /** Children T3 lists under it without saying what they are. */
+  unlabelled?: number;
   /** When the user was last told that it worked again, so that a session no stop reaches does not ring every half minute. */
   againAt?: number;
   /** T3 refuses every stop for it. The card says to stop it in T3; asking again would change nothing. */
@@ -93,7 +110,12 @@ export interface Item {
   lost?: boolean;
   job?: Job;
   /** While `stopping`: why, and how it ends once T3 shows the session ended. */
-  stop?: { base: string; after: "stopped" | "failed"; tries: number; lastAt: number; nextAt: number; alert: boolean; refused?: number; /** What could not be shown of its helpers. */ caveat?: string };
+  stop?: { base: string; after: "stopped" | "failed"; tries: number; lastAt: number; nextAt: number; alert: boolean; refused?: number; /** What could not be shown of its helpers. */ caveat?: string;
+    /** The user tapped for this stop themselves. */ asked?: boolean; /** It worked again after it had ended. */ again?: boolean };
+  /** The user has continued its session, so it is theirs: nothing of it is read or stopped any more. `said`: they told Zeus so on the card. */
+  yours?: { at: string; said?: boolean };
+  /** It worked again after it had ended, and nothing T3 shows tells who started that. Not stopped; open until the user answers. */
+  ask?: { run: string | null; at: string; what: string };
   report?: Report;
   /** The look at a stalled session. Its steps are data. */
   look?: { steps: string[]; silentMin: number; count: number; at: string };
@@ -103,7 +125,7 @@ export interface Item {
   undone?: boolean;
 }
 
-export interface ItemView extends Item { options: Option[]; label: string; /** How the job would run, said before it starts. */ terms: string }
+export interface ItemView extends Item { options: Option[]; label: string; /** How the job would run, said before it starts. */ terms: string; /** What happened after the job had ended, under its first reason. */ after: string[] }
 export interface ProactiveView {
   rev: number;
   settings: ProactiveSettings;
@@ -150,8 +172,8 @@ export interface ProactiveDeps {
   /** Words for one of the user's own sessions. Only ever called behind a tap. Must refuse while that session has a card open. */
   sendToSession: (threadId: string, message: string) => Promise<void>;
   changed: () => void;
-  /** `again`: a job that had ended worked again and was sent the stop. */
-  alert: (item: Item, what?: "again") => void;
+  /** `again`: a job that had ended worked again and was sent the stop. `ask`: it worked again, was not stopped, and the user is asked. */
+  alert: (item: Item, what?: "again" | "ask") => void;
 }
 
 const RUNNING = new Set(["running", "working", "in_progress", "starting", "streaming", "queued", "preparing"]);
@@ -166,8 +188,8 @@ const LOST_MS = 24 * 3_600_000;
 const MAX_MISSES = 60;
 /** How often a stop waits for T3 to list a job's helper sessions before it says that it could not. */
 const HELPER_TRIES = 12;
-/** How often a stop is tried for a job of an earlier version that T3 refuses to stop, before the card says to stop it in T3. */
-const LEGACY_TRIES = 5;
+/** How often a stop is tried for a job that T3 refuses to stop, before the card says to stop it in T3. */
+const REFUSED_TRIES = 5;
 /** A job that has ended is looked at again for this long: every half minute at first, then every two minutes. */
 export const WATCH_MS = 6 * 3_600_000;
 const WATCH_CLOSE_MS = 30 * 60_000;
@@ -186,6 +208,10 @@ const CONFIRMED = "T3 confirmed the stop.";
 const UNCONFIRMED = "T3 did not confirm; it may still be running.";
 
 export function optionsFor(item: Item): Option[] {
+  if (item.ask && !item.yours) return [
+    { id: "stop_again", label: "Stop it", tone: "danger", note: "I ask T3 to stop it, within the ask-first limit it was started with. Nothing is deleted." },
+    { id: "mine", label: "I continued it", tone: "quiet", note: "Then it is yours: I stop looking at it and never stop it." },
+  ];
   if (item.chosen) return [];
   if (item.kind === "stalled" && item.status === "asking") return [
     { id: "stop_session", label: "Stop it", tone: "danger", note: "Ends its current run. Nothing is deleted. If it has moved on since, I stop nothing." },
@@ -222,10 +248,14 @@ export class Proactive {
     this.s = this.load();
     for (const i of this.s.items) {
       if (!i.job?.threadId) continue;
-      this.guard.own.add(i.job.threadId);
-      for (const h of i.job.helpers ?? []) this.guard.own.add(h.threadId);
+      const helpers = (i.job.helpers ?? []).map((h) => h.threadId);
+      for (const id of [i.job.threadId, ...helpers]) (i.yours ? this.guard.theirs : this.guard.own).add(id);
+      if (!i.yours) for (const id of helpers) this.guard.helperIds.add(id);
     }
+    // A reason an earlier version kept with a command's text in it is on disk no longer than this.
+    if (this.cleaned) { this.cleaned = false; try { this.write(); } catch { /* written with the next change */ } }
   }
+  private cleaned = false;
 
   private load(): Saved {
     const fresh: Saved = { version: 1, rev: 0, settings: { ...DEFAULT_SETTINGS }, since: new Date(this.now()).toISOString(), items: [], parked: [], learned: {} };
@@ -271,18 +301,55 @@ export class Proactive {
         delete i.lost;
       }
     }
+    this.scrub(i);
     return i;
+  }
+
+  /**
+   * Reasons and notes as an earlier version kept them could hold a command's whole text, and with it a login. Read
+   * back, each is cut to the command's name and put through today's hiding rules.
+   */
+  private scrub(i: Item): void {
+    const fix = (s: string, start = false): string => { const c = cleanReason(s, start); if (c !== s) this.cleaned = true; return c; };
+    const each = (list: unknown, start = false): string[] | undefined => (Array.isArray(list) ? list.map((s) => (typeof s === "string" ? fix(s, start) : s)) : undefined);
+    if (typeof i.why === "string") i.why = fix(i.why);
+    if (i.stop) { i.stop.base = fix(i.stop.base ?? ""); if (i.stop.caveat) i.stop.caveat = fix(i.stop.caveat); }
+    if (i.ask?.what) i.ask.what = fix(i.ask.what);
+    const r = i.report;
+    if (r && typeof r === "object") {
+      for (const k of ["failed", "checked", "unseen", "uncertain"] as const) { const l = each(r[k]); if (l) r[k] = l; }
+      for (const k of ["did", "recommend", "decision", "problem", "printed"] as const) if (typeof r[k] === "string") r[k] = fix(r[k]!);
+      if (Array.isArray(r.found)) for (const f of r.found) { if (typeof f?.claim === "string") f.claim = fix(f.claim); if (typeof f?.evidence === "string") f.evidence = fix(f.evidence); }
+    }
+    const j = i.job;
+    if (j) {
+      if (typeof j.asks === "string") j.asks = fix(j.asks);
+      for (const k of ["firstWhy", "afterEvent", "afterOpen"] as const) if (typeof j[k] === "string") j[k] = fix(j[k]!);
+      // A match was kept as the command itself, at the start of the line.
+      for (const k of ["matches", "opaque", "unknown", "local", "afield", "printed", "web"] as const) { const l = each(j.tally[k], k === "matches"); if (l) j.tally[k] = l; }
+    }
+    if (i.look && Array.isArray(i.look.steps)) i.look.steps = each(i.look.steps) ?? [];
+  }
+
+  private write(): void {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.s), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, this.file);
   }
 
   private save(): void {
     this.s.rev += 1;
     const cutoff = this.now() - KEEP_MS;
     this.s.items = this.s.items.filter((i) => OPEN.has(i.status) || i.lost || Date.parse(i.createdAt) >= cutoff).slice(0, MAX_ITEMS);
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.s), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    this.write();
     this.deps.changed();
+  }
+
+  /** A time of day with its date, in the user's time zone, for sentences that must stay true later: "24 Dec, 14:05". */
+  private clock(ms = this.now()): string {
+    try { return new Intl.DateTimeFormat("en-GB", { timeZone: this.tz(), day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms)); }
+    catch { return new Date(ms).toISOString().slice(0, 16).replace("T", " "); }
   }
 
   /** Anything but Off and Suggest in a saved file or a request comes out as the value before it. There is no On. */
@@ -304,8 +371,17 @@ export class Proactive {
   // ---------- what others ask ----------
 
   owns(threadId: string): boolean { return this.guard.own.has(threadId); }
-  /** True for a job's session or a helper's, however T3 names it now. Throws when T3 cannot be asked. */
-  isJob(threadId: string): Promise<boolean> { return this.guard.isJob(threadId); }
+  /**
+   * True for a job's session or a helper's, however T3 names it now. With no job of Zeus's that a session could belong
+   * to unseen (Off with nothing on record is the plain case), it answers from its own record and asks T3 nothing.
+   * Throws when it has to ask T3 and cannot.
+   */
+  isJob(threadId: string, listed?: Pick<T3Thread, "parentThreadId" | "relationshipToParent"> | null): Promise<boolean> {
+    const lost = new Set(this.s.items.filter((i) => !i.job && i.startedAt && (i.status === "starting" || i.lost)).map((i) => i.id));
+    // A helper can be there before I have listed it, while a job of mine runs or is still watched.
+    const live = this.s.items.some((i) => i.job && !i.yours && (OPEN.has(i.status) || this.watched().includes(i)));
+    return this.guard.isJob(threadId, { lost, look: lost.size > 0 || live }, listed);
+  }
   get settings(): ProactiveSettings { return this.s.settings; }
   item(id: string): Item | undefined { return this.s.items.find((i) => i.id === id); }
   private live(): boolean { return this.s.settings.mode !== "off" && !this.s.settings.paused; }
@@ -314,7 +390,7 @@ export class Proactive {
   summary(): ProactiveSummary {
     const { mode, paused } = this.s.settings;
     const waiting = this.s.items.filter((i) => i.status === "suggested" || i.status === "asking" || (i.status === "running" && i.job?.waiting)
-      || (i.status === "done" && !i.feedback && !i.chosen && optionsFor(i).length > 0)).length;
+      || (i.ask && !i.yours) || (i.status === "done" && !i.feedback && !i.chosen && optionsFor(i).length > 0)).length;
     return { mode, paused, waiting, running: runningNow(this.s.items), rev: this.s.rev };
   }
 
@@ -328,7 +404,8 @@ export class Proactive {
       waitLimitMin: Math.round(WAIT_LIMIT_MS / 60_000),
       watchHours: WATCH_MS / 3_600_000,
       warning: ALLOW_RULES_WARNING,
-      items: this.s.items.slice(0, 80).map((i) => ({ ...i, options: optionsFor(i), label: KIND_WORDS[i.kind].name, terms: i.status === "suggested" ? terms(i.kind) : "" })),
+      items: this.s.items.slice(0, 80).map((i) => ({ ...i, options: optionsFor(i), label: KIND_WORDS[i.kind].name, terms: i.status === "suggested" ? terms(i.kind) : "",
+        after: OPEN.has(i.status) ? [] : [i.job?.afterEvent, i.job?.afterOpen].filter((s): s is string => Boolean(s)) })),
       parked: this.s.parked,
       learned: KINDS.filter((k) => k !== "stalled").map((kind) => {
         const l = this.s.learned[kind] ?? NEW_LEARNED;
@@ -364,13 +441,16 @@ export class Proactive {
     if (before.mode === "off" && next.mode === "suggest" && ack.understood !== true) {
       throw new Error(`Not switched on. Read this first, then confirm: ${ALLOW_RULES_WARNING}`);
     }
+    // Off is off: a pause means nothing there, so Pause tapped while Off changes nothing.
+    if (next.mode === "off") next.paused = false;
     this.listed = null;
     const wasLive = this.live();
     this.s.settings = next;
     const live = this.live();
     // Coming back from off or from a pause starts from now: nothing that happened meanwhile is dug up.
     if (!wasLive && live) { this.s.since = new Date(this.now()).toISOString(); this.progress = {}; this.lastLook = 0; }
-    this.save();
+    // A tap that changes nothing writes nothing.
+    if ((Object.keys(next) as Array<keyof ProactiveSettings>).some((k) => before[k] !== next[k])) this.save();
     // Every time Pause or Off is set, not only the first: the stop goes to every session of mine.
     if (!live && (wasLive || patch.paused === true || patch.mode === "off")) await this.stopAll();
   }
@@ -613,24 +693,77 @@ export class Proactive {
     item.status = status;
     item.endedAt = new Date(this.now()).toISOString();
     if (why) item.why = why; else delete item.why;
+    // The reason a job first ended with is kept: what happens to its session later is said under it, not in its place.
+    if (item.job && item.job.firstWhy === undefined) item.job.firstWhy = why ?? "";
+  }
+
+  /** The notes about what was read of a job, dated. The date moves only when the notes say something else than before. */
+  private note(item: Item, cover: Coverage, report: Report = item.report ?? emptyReport()): boolean {
+    const job = item.job!;
+    const same = notesFrom(report, job.tally, job.ranMs, { ...cover, ...(job.notedAt ? { asOf: job.notedAt } : {}) });
+    const was = JSON.stringify([report.checked, report.unseen ?? [], report.printed ?? ""]);
+    if (item.report === report && job.notedAt && JSON.stringify([same.checked, same.unseen, same.printed]) === was) return false;
+    job.notedAt = this.clock();
+    setNotes(report, notesFrom(report, job.tally, job.ranMs, { ...cover, asOf: job.notedAt }));
+    item.report = report;
+    return true;
+  }
+
+  // ---------- a session the user has taken over ----------
+
+  /**
+   * True when T3 records a message of the user's own in this job's session since its steps were last read. Nothing
+   * is counted, and the job's own first message is not theirs. A look that fails says no.
+   */
+  private async userWrote(item: Item): Promise<boolean> {
+    const job = item.job!;
+    try {
+      const res = await this.guard.readOn(job.threadId, { view: "messages", ...(job.seen >= 0 ? { afterPosition: job.seen } : {}), pageLimit: 50, maxPages: 2, maxCharsPerItem: 200 });
+      return startedBy(res.items.filter((it) => !(it.text ?? "").startsWith(requestLine(item.id)))) === "user";
+    } catch { return false; }
+  }
+
+  /**
+   * The user has continued this job's session, so it is theirs now. Zeus lets go of it and of its helpers: it reads
+   * none of them again, holds them to no list, and sends them no stop, not on Pause and not on Off. Nobody is rung.
+   */
+  private release(item: Item, said = false): void {
+    const job = item.job!, at = this.now();
+    this.guard.release(job.threadId, (job.helpers ?? []).map((h) => h.threadId));
+    item.yours = { at: new Date(at).toISOString(), ...(said ? { said: true } : {}) };
+    const stop = item.stop;
+    delete item.ask; delete item.stop; delete job.waiting; delete job.asks; delete job.wokeSelf;
+    const line = `${said ? `You told me that you continued this job's session (${this.clock(at)})` : `T3 shows a message of your own in this job's session (I saw it ${this.clock(at)})`}, so it is yours now. I no longer read it, hold it to my list or stop it, and Pause and Off leave it alone. What I say here about its steps covers only the time before.`;
+    if (OPEN.has(item.status) && !stop?.again) {
+      // It was running, or I was stopping it: it closes with what I had read, and its end is theirs to see in T3.
+      if (job.tally.steps > 0 || item.report) this.note(item, this.cover(job));
+      this.end(item, "done", line);
+      return;
+    }
+    // It had ended before: it keeps the reason it first ended with, and this is said under it.
+    if (stop?.again) this.end(item, stop.after, job.firstWhy || undefined);
+    job.afterEvent = line;
   }
 
   // ---------- stopping: done only when T3 shows it ----------
 
   /** Marks a job as being stopped. It keeps its place until T3 shows that it, and every helper it started, has ended. */
-  private beginStop(item: Item, base: string, after: "stopped" | "failed", alert: boolean): void {
+  private beginStop(item: Item, base: string, after: "stopped" | "failed", alert: boolean, how: { asked?: boolean; again?: boolean } = {}): void {
     if (item.status === "stopping") return;
     item.status = "stopping";
-    item.stop = { base, after, tries: 0, lastAt: 0, nextAt: 0, alert };
+    item.stop = { base, after, tries: 0, lastAt: 0, nextAt: 0, alert, ...how };
     item.why = `${base} Waiting for T3 to confirm.`;
     delete item.endedAt;
     this.save();
   }
 
   /** The stop for a job's own session and for every helper known for it. Sent every time; what T3 showed before is no reason not to. */
-  private async sendStops(job: Job): Promise<{ jobEnded: boolean; refused: boolean }> {
+  private async sendStops(item: Item): Promise<{ jobEnded: boolean; refused: boolean }> {
+    const job = item.job!;
     let jobEnded = false, refused = false;
-    try { const r = await this.guard.stopOwn(job.threadId, "Stopped by Zeus"); jobEnded = r.ended; refused = Boolean(r.refused); } catch { /* asked again on a later tick */ }
+    // Without the mode limit only for a job an earlier version started, and never when it is stopped for working again.
+    const earlier = item.legacy === true && !item.stop?.again;
+    try { const r = await this.guard.stopOwn(job.threadId, "Stopped by Zeus", { earlier }); jobEnded = r.ended; refused = Boolean(r.refused); } catch { /* asked again on a later tick */ }
     for (const h of job.helpers ?? []) {
       try { const r = await this.guard.stopOwn(h.threadId, "Stopped by Zeus"); h.sent = h.sent || r.sent; h.done = r.ended; } catch { h.done = false; }
     }
@@ -642,20 +775,19 @@ export class Proactive {
     if (item.status !== "stopping" || !stop) return;
     if (!job) { this.finishStop(item); return; }
     if (stop.tries > 0 && now >= stop.lastAt && now < stop.nextAt) return;
+    // Before every stop of my own: has the user written in it since? Then it is theirs, and no stop goes out. Their own tap needs no such look.
+    if (!stop.asked && await this.userWrote(item)) { this.release(item); this.save(); return; }
     stop.tries += 1; stop.lastAt = now; stop.nextAt = now + (stop.tries <= 5 ? 0 : 30_000);
     // Helpers first into the list, so that the same round sends them the stop too.
     const listed = await this.listHelpers(job);
-    const { jobEnded, refused } = await this.sendStops(job);
+    const { jobEnded, refused } = await this.sendStops(item);
     if ((item.status as ItemStatus) !== "stopping") return;
     if (refused) stop.refused = (stop.refused ?? 0) + 1;
     // What it and its helpers did up to here belongs in what is said about it.
     if (jobEnded) await this.scanAll(item, true).catch(() => null);
     if ((item.status as ItemStatus) !== "stopping") return;
     // While the stop is not confirmed for its helpers, what they go on doing is read and said.
-    if (jobEnded && (job.tally.steps > 0 || item.report)) {
-      const report = item.report ?? emptyReport(), notes = notesFrom(report, job.tally, job.ranMs, this.cover(job));
-      if (notes.join("\n") !== report.checked.join("\n")) { report.checked = notes; item.report = report; this.save(); }
-    }
+    if (jobEnded && (job.tally.steps > 0 || item.report) && this.note(item, this.cover(job))) this.save();
 
     const helpers = job.helpers ?? [], n = helpers.length;
     const unshown = helpers.filter((h) => !h.done).length, unsent = helpers.filter((h) => !h.sent).length;
@@ -667,10 +799,13 @@ export class Proactive {
       : `I sent the stop to its ${many(n, "helper session")} too, but T3 does not show that ${n === 1 ? "it has" : "they have"} ended: its helpers may still be running.`;
     // A helper may never be shown as ended. Asked a dozen times, then said as it is.
     if (jobEnded && stop.tries > HELPER_TRIES) { stop.caveat = `${caveat} Look in T3.`; this.finishStop(item); return; }
-    if (!jobEnded && item.legacy && (stop.refused ?? 0) >= LEGACY_TRIES) {
+    if (!jobEnded && (stop.refused ?? 0) >= REFUSED_TRIES) {
+      // T3 refuses the stop, and I send none beyond the limit a job of this version was started with.
       delete item.stop;
       job.refusesStop = true;
-      this.end(item, "failed", `An earlier version of me started this by itself, and T3 refuses my stop for it. It may still be running: stop it in T3 yourself. Its session is called "${plain(job.title, 80)}".`);
+      const said = item.legacy && !stop.again ? "An earlier version of me started this by itself, and T3 refuses my stop for it."
+        : "T3 refuses my stop for this job. I send a stop only within the ask-first limit the job was started with, and T3 refuses that for a session whose mode has been raised since.";
+      this.end(item, "failed", `${stop.again && job.firstWhy ? `${job.firstWhy} ` : ""}${stop.again ? `${stop.base} ` : ""}${said} It may still be running: stop it in T3 yourself. Its session is called "${plain(job.title, 80)}".`);
       this.save();
       this.alertFor(item);
       return;
@@ -684,14 +819,19 @@ export class Proactive {
     const n = job?.helpers?.length ?? 0;
     const said = !job ? stop.base : stop.caveat ? `${stop.base} T3 confirmed that the job stopped. ${stop.caveat}`
       : `${stop.base} ${CONFIRMED}${n ? ` T3 shows its ${many(n, "helper session")} as ended too.` : ""}`;
-    if (job && (stop.alert || job.tally.steps > 0 || item.report)) {
+    if (job && (stop.alert || stop.again || job.tally.steps > 0 || item.report)) {
       const report = item.report ?? emptyReport();
-      report.failed = [said, ...report.failed.filter((f) => !f.startsWith(stop.base))];
-      report.checked = notesFrom(report, job.tally, job.ranMs, this.cover(job));
-      item.report = report;
+      // What happened after a job had ended is said once, under its first reason (`afterEvent`), not here above it.
+      if (!stop.again) report.failed = [said, ...report.failed.filter((f) => !f.startsWith(stop.base))];
+      this.note(item, this.cover(job), report);
     }
     delete item.stop;
-    this.end(item, stop.after, said);
+    if (stop.again && job) {
+      // It had ended before: the reason it first ended with stays, and this is said under it.
+      const first = job.firstWhy;
+      this.end(item, stop.after, first || undefined);
+      job.afterEvent = said;
+    } else this.end(item, stop.after, said);
     this.save();
     if (stop.alert) this.alertFor(item);
   }
@@ -703,38 +843,57 @@ export class Proactive {
    */
   private async stopAll(): Promise<void> {
     const why = `${this.offWhy()} I asked T3 to stop this job.`;
+    let changed = false;
     for (const item of this.s.items) {
       if (item.status === "running") this.beginStop(item, why, "stopped", false);
       else if (item.status === "starting" && !item.job && !this.launching.has(item.id)) {
         // No session to stop yet. If one turns up, it is stopped then.
         this.end(item, "stopped", `${this.offWhy()} T3 had not confirmed its start. If its session turns up, I stop it.`);
         item.lost = true;
+        changed = true;
       }
     }
-    this.save();
+    if (changed) this.save();
     const over = this.watched();
     for (const item of this.s.items.filter((i) => i.status === "stopping")) await this.tryStop(item).catch((err) => this.warn("Stopping a job", err));
     for (const item of over) {
       try {
-        // Working again: stopped and said. Otherwise the stop goes out all the same, quietly.
+        // Working again by itself: stopped and said. Otherwise the stop goes out all the same, quietly.
         if (await this.watch(item, true)) continue;
-        await this.sendStops(item.job!);
+        // Never to a session the user has continued, and never while I have asked them whether they did.
+        if (item.yours || item.ask || OPEN.has(item.status)) continue;
+        await this.sendStops(item);
       } catch (err) { this.warn("Stopping an ended job", err); }
     }
-    this.save();
+    // With nothing of mine in T3, Pause and Off have written nothing.
+    if (over.length) this.save();
   }
 
   // ---------- after a job has ended ----------
 
   /** Jobs that have ended within the last hours. A clock set back keeps them in. */
   private watched(now = this.now()): Item[] {
-    return this.s.items.filter((i) => i.job && !i.job.refusesStop && !OPEN.has(i.status) && i.endedAt && now - Date.parse(i.endedAt) <= WATCH_MS);
+    return this.s.items.filter((i) => i.job && !i.yours && !i.job.refusesStop && !OPEN.has(i.status) && i.endedAt && now - Date.parse(i.endedAt) <= WATCH_MS);
+  }
+
+  /** What T3 still lists as open for a job that has ended, said once and dated under its first reason. True when the card changed. */
+  private sayOpen(job: Job, open: number): boolean {
+    const was = job.afterOpen;
+    if (open > 0) job.afterOpen = `As of ${this.clock()}, T3 still lists ${many(open, "request")} of it as open. Deny ${open === 1 ? "it" : "them"} in T3 if ${open === 1 ? "it is" : "they are"} still there.`;
+    else delete job.afterOpen;
+    return was !== job.afterOpen;
   }
 
   /**
    * One more look at a job that has ended: its own session and its helpers'. T3 can start a new run in a session that
    * had finished (a queued message, a schedule the job made, a helper that reports back), and a helper never shows
-   * whether it works. If anything works again, the stop is sent, the card says so and the user is told. True then.
+   * whether it works. Only a change since the last look counts: a new run, a status that is no longer an end, a helper
+   * that moved, a step that matched. A request T3 still lists for a session that has ended is no work, and is only said.
+   *
+   * What started the new work decides what happens. A message T3 records as the user's: the session is theirs, the
+   * watch ends, nothing is stopped and nobody is rung. T3's own wake-up, or the job's own helpers: the stop is sent,
+   * with the mode limit, the card says so and the user is told. Neither: nothing is stopped, and the user is asked
+   * once. True when a stop was sent.
    */
   private async watch(item: Item, force = false): Promise<boolean> {
     const job = item.job!, now = this.now();
@@ -743,30 +902,57 @@ export class Proactive {
     if (!force && now >= num(job.watchAt) && now - num(job.watchAt) < every) return false;
     job.watchAt = now;
     const before = new Set((job.helpers ?? []).map((h) => h.threadId));
-    const runBefore = job.lastRun, known = new Set((job.helpers ?? []).filter((h) => h.read).map((h) => h.threadId));
+    const runBefore = job.lastRun, openBefore = num(job.lastOpen), known = new Set((job.helpers ?? []).filter((h) => h.read).map((h) => h.threadId));
     await this.listHelpers(job);
     let seen: Awaited<ReturnType<Proactive["scanAll"]>>;
     try { seen = await this.scanAll(item, true); } catch { return false; }
     if (OPEN.has(item.status)) return false;
     const t = seen.thread;
+    const who = startedBy(seen.starts, new Set([job.threadId, ...(job.helpers ?? []).map((h) => h.threadId)]));
+    // The user wrote in it: theirs from here on, whatever else is in sight.
+    if (who === "user") { this.release(item); this.save(); return false; }
+    if (who === "self") job.wokeSelf = true;
+    const open = t.openRequests ?? 0;
+    job.lastOpen = open;
     const newRun = runBefore !== undefined && Boolean(t.latestRunId) && (t.latestRunId ?? null) !== runBefore;
-    const active = !ended(t.status) || (t.openRequests ?? 0) > 0 || newRun;
+    const works = !ended(t.status) || newRun;
     // A helper's status says nothing, so new steps are the only sign that it works; one read for the first time has no
     // "before". A helper that was not there when the job ended is a sign by itself.
     const helperWorks = seen.helperSteps.some((h) => h.steps > 0 && known.has(h.threadId)) || (job.helpers ?? []).some((h) => !before.has(h.threadId));
     const breach = seen.breach ?? seen.asked;
-    if (!active && !helperWorks && !breach) {
-      if (seen.moved && item.report) { item.report.checked = notesFrom(item.report, job.tally, job.ranMs, this.cover(job)); this.save(); }
+    let changed = Boolean(seen.moved && item.report && this.note(item, this.cover(job)));
+    // A request still listed for a session that has ended: said once, when the number changes, and nothing is sent.
+    if (!works && open !== openBefore || !works && open === 0 && job.afterOpen) changed = this.sayOpen(job, open) || changed;
+    if (!works && !helperWorks && !breach) { if (changed) this.save(); return false; }
+
+    const match = breach ? `${breach.what} (${ruleLabel(breach.rule as AuditRule)})` : "";
+    // I asked and have no answer yet: nothing is stopped meanwhile. The card keeps up with what is there.
+    if (item.ask) {
+      if (works && item.ask.run !== (t.latestRunId ?? null)) { item.ask.run = t.latestRunId ?? null; changed = true; }
+      if (match && !item.ask.what.includes(match)) { item.ask.what = `${item.ask.what} Since then a step in it matched my list: ${match}.`; changed = true; }
+      if (changed) this.save();
       return false;
     }
-    const what = helperWorks && !active ? "a helper session of it went on working" : "its session started working again";
-    const base = breach
-      ? `After this job had ended, ${what}, and a step matched my list: ${breach.what} (${ruleLabel(breach.rule as AuditRule)}). I cannot undo that step: check whether it went through. I asked T3 to stop it.`
-      : `After this job had ended, ${what}. I asked T3 to stop it.`;
-    this.beginStop(item, base, item.status === "failed" ? "failed" : "stopped", false);
+    // No new run: the run I knew goes on, or only its helpers or a late step of its own moved. Nobody but the job did
+    // that. A new run needs something that started it, and T3's own wake-up is the only thing that makes it the job's.
+    const self = job.wokeSelf === true || !newRun;
+    if (!self) {
+      item.ask = { run: t.latestRunId ?? null, at: new Date(now).toISOString(),
+        what: `After this job had ended, its session started working again (${this.clock(now)}). Nothing T3 shows tells me whether you continued it or it woke by itself, so I have not stopped it.${match ? ` A step in it matched my list: ${match}.` : ""} Did you continue it?` };
+      if (!item.report && job.tally.steps > 0) this.note(item, this.cover(job));
+      this.save();
+      this.alertFor(item, "ask");
+      return false;
+    }
+    delete job.wokeSelf;
+    const what = newRun ? "its session started working again by itself" : works ? "its session went on working" : helperWorks ? "a helper session of it went on working" : "a step of it that I had not read before showed up";
+    const base = match
+      ? `After this job had ended, ${what} (${this.clock(now)}), and a step matched my list: ${match}. I cannot undo that step: check whether it went through. I asked T3 to stop it.`
+      : `After this job had ended, ${what} (${this.clock(now)}). I asked T3 to stop it.`;
+    this.beginStop(item, base, item.status === "failed" ? "failed" : "stopped", false, { again: true });
     if (now - num(job.againAt) >= AGAIN_ALERT_MS || now < num(job.againAt)) { job.againAt = now; this.alertFor(item, "again"); }
     await this.tryStop(item);
-    return true;
+    return !item.yours;
   }
 
   // ---------- following a job ----------
@@ -785,8 +971,9 @@ export class Proactive {
   /** The helper sessions T3 lists under a job, whatever their status. They are read and stopped with it. */
   private async listHelpers(job: Job): Promise<boolean> {
     try {
-      const found = await this.guard.helpers(job.threadId, await this.allThreads());
+      const { helpers: found, unlabelled } = await this.guard.helpers(job.threadId, await this.allThreads());
       job.helpersListed = true;
+      if (unlabelled) job.unlabelled = unlabelled; else delete job.unlabelled;
       for (const t of found) if (!job.helpers?.some((h) => h.threadId === t.threadId)) (job.helpers ??= []).push({ threadId: t.threadId, seen: -1 });
       return true;
     } catch {
@@ -801,14 +988,18 @@ export class Proactive {
    * is still open, is looked at now and read again next time, so nothing is counted on half its text. A request that is
    * open is held against the list as well: `asked` is what it would do if the user approved it.
    */
-  private async scan(threadId: string, cursor: { seen: number }, tally: Tally, ctx: AuditCtx, final: boolean): Promise<{ thread: T3Thread; breach: Sight | null; asked: Sight | null; asks: string; moved: boolean; steps: number }> {
+  private async scan(threadId: string, cursor: { seen: number }, tally: Tally, ctx: AuditCtx, final: boolean): Promise<{ thread: T3Thread; breach: Sight | null; asked: Sight | null; asks: string; moved: boolean; steps: number; starts: T3TimelineItem[] }> {
     const res = await this.guard.readOn(threadId, { view: "activity", ...(cursor.seen >= 0 ? { afterPosition: cursor.seen } : {}), pageLimit: 100, maxPages: 30, maxCharsPerItem: STEP_CHARS });
     if (!ctx.folder && res.thread.worktreePath) ctx = { ...ctx, folder: res.thread.worktreePath };
     let breach: Sight | null = null, asked: Sight | null = null, asks = "", held = false, moved = false, steps = 0;
+    // The entries that can start work: a message, or T3's own notice. Who T3 records behind each says whose work it is.
+    const starts: T3TimelineItem[] = [];
     const items = [...res.items].sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
     for (const it of items) {
       const pos = it.position ?? -1;
       if (pos <= cursor.seen) continue;
+      const kind = (it.type || it.kind || "").toLowerCase();
+      if (kind === "user_message" || kind === "notification") starts.push({ type: kind, createdBy: it.createdBy ?? null, creationSource: it.creationSource ?? null, senderThreadId: it.senderThreadId ?? null, text: (it.text ?? "").slice(0, 120) });
       let whole: T3TimelineItem = it, cut = false;
       if (it.textTruncated && (isStep(it) || isOpenApproval(it))) {
         try {
@@ -839,11 +1030,11 @@ export class Proactive {
       moved = true;
     }
     if (!held && res.latestPosition > cursor.seen) cursor.seen = res.latestPosition;
-    return { thread: res.thread, breach, asked, asks, moved, steps };
+    return { thread: res.thread, breach, asked, asks, moved, steps, starts };
   }
 
   /** The job's own session and every helper session known for it. Throws when the job's own session cannot be read. */
-  private async scanAll(item: Item, final: boolean): Promise<{ thread: T3Thread; breach: Sight | null; asked: Sight | null; asks: string; moved: boolean; helperSteps: Array<{ threadId: string; steps: number }> }> {
+  private async scanAll(item: Item, final: boolean): Promise<{ thread: T3Thread; breach: Sight | null; asked: Sight | null; asks: string; moved: boolean; helperSteps: Array<{ threadId: string; steps: number }>; starts: T3TimelineItem[] }> {
     const job = item.job!, ctx = this.auditCtx(item);
     const own = await this.scan(job.threadId, job, job.tally, ctx, final);
     job.folder = own.thread.worktreePath ?? job.folder ?? null;
@@ -863,7 +1054,8 @@ export class Proactive {
       } catch { h.done = false; }
     }
     job.steps = job.tally.steps;
-    return { thread: own.thread, breach, asked, asks: own.asks, moved, helperSteps };
+    // The job's own first message starts the job; it is nobody's taking over.
+    return { thread: own.thread, breach, asked, asks: own.asks, moved, helperSteps, starts: own.starts.filter((it) => !(it.text ?? "").startsWith(requestLine(item.id))) };
   }
 
   private cover(job: Job, thread?: T3Thread): Coverage {
@@ -872,6 +1064,7 @@ export class Proactive {
       ...(thread && (thread.itemCount ?? 0) - 1 > job.seen ? { unread: (thread.itemCount ?? 0) - 1 - job.seen } : {}),
       ...(job.blindMs >= 60_000 ? { blindMin: Math.round(job.blindMs / 60_000) } : {}),
       ...(job.tally.helperStarts || helpers.length ? { helpers: { found: helpers.length, read: helpers.filter((h) => h.read).length, ended: helpers.filter((h) => h.read && h.done).length, listed: job.helpersListed === true } } : {}),
+      ...(job.unlabelled ? { unlabelled: job.unlabelled } : {}),
     };
   }
 
@@ -888,6 +1081,8 @@ export class Proactive {
     try { seenNow = await this.scanAll(item, false); }
     catch { job.misses = (job.misses ?? 0) + 1; job.blindMs += passed; }
     if (item.status !== "running") return;
+    // The user wrote in it: it is theirs from here on. Checked before anything that could stop it.
+    if (seenNow && startedBy(seenNow.starts) === "user") { this.release(item); this.save(); return; }
 
     const stopFor = (base: string, after: "stopped" | "failed" = "stopped") => { this.beginStop(item, base, after, true); return this.tryStop(item); };
     if (seenNow) {
@@ -929,7 +1124,12 @@ export class Proactive {
     const final = (msgs?.items ?? []).findLast((it) => (it.role === "assistant" || it.kind === "assistant_message") && it.text?.trim() && it.status !== "streaming");
     const text = final ? (final.textTruncated ? await this.guard.fullText(job.threadId, final).catch(() => final.text ?? "") : final.text ?? "") : "";
     const { report, draft } = parseReport(text);
-    report.checked = notesFrom(report, job.tally, job.ranMs, { ...this.cover(job, last?.thread ?? thread), ...(last ? {} : { lastUnread: true }) });
+    // Its last entries may hold a message of the user's: then it is theirs, and it is not closed as a job of mine.
+    if (last && startedBy(last.starts) === "user") { this.release(item); this.save(); return; }
+
+    job.notedAt = this.clock();
+    setNotes(report, notesFrom(report, job.tally, job.ranMs, { ...this.cover(job, last?.thread ?? thread), ...(last ? {} : { lastUnread: true }), asOf: job.notedAt }));
+    job.lastOpen = (last?.thread ?? thread).openRequests ?? 0;
     const status = thread.status.toLowerCase();
     if (last?.breach) report.failed.unshift(`A step matched my list: ${last.breach.what} (${ruleLabel(last.breach.rule as AuditRule)}). The job had already ended when I read it. I cannot undo that step: check whether it went through.`);
     if (!msgs) report.failed.unshift("I could not read its final message, so this report may be incomplete.");
@@ -948,7 +1148,7 @@ export class Proactive {
     this.alertFor(item);
   }
 
-  private alertFor(item: Item, what?: "again"): void {
+  private alertFor(item: Item, what?: "again" | "ask"): void {
     const set = this.s.settings;
     if (!set.alerts || inQuietHours(this.now(), this.tz(), set.quietFrom, set.quietTo)) return;
     try { this.deps.alert(item, what); } catch { /* an alert is a courtesy */ }
@@ -999,8 +1199,9 @@ export class Proactive {
         this.park(item.subject.title);
         return item;
       case "stop":
-        if (item.status === "running") { this.beginStop(item, "You stopped it. I asked T3 to stop this job.", "stopped", false); await this.tryStop(item); }
-        else if (item.status === "stopping") { if (item.stop) item.stop.nextAt = 0; await this.tryStop(item); }
+        // The user's own tap: sent without first looking whether they wrote in the session.
+        if (item.status === "running") { this.beginStop(item, "You stopped it. I asked T3 to stop this job.", "stopped", false, { asked: true }); await this.tryStop(item); }
+        else if (item.status === "stopping") { if (item.stop) { item.stop.nextAt = 0; item.stop.asked = true; } await this.tryStop(item); }
         else if (item.status === "starting" && !item.job) {
           this.end(item, "stopped", "You stopped it before T3 confirmed its start. If its session turns up, I stop it.");
           item.lost = true;
@@ -1033,6 +1234,14 @@ export class Proactive {
     const option = optionsFor(item).find((o) => o.id === choice);
     if (!option) throw new Error("That choice is not open on this card.");
     const at = new Date(this.now()).toISOString();
+    if (option.id === "mine") { this.release(item, true); return; }
+    if (option.id === "stop_again") {
+      // Their own tap, so it is sent; with the mode limit all the same.
+      delete item.ask;
+      this.beginStop(item, `After this job had ended, its session started working again, and you told me to stop it (${this.clock()}). I asked T3 to stop it.`, item.status === "failed" ? "failed" : "stopped", false, { asked: true, again: true });
+      await this.tryStop(item);
+      return;
+    }
     if (option.id === "leave") { this.end(item, "dismissed", "You left it running."); item.chosen = { id: "leave", at }; return; }
     if (option.id === "stop_session") {
       let confirmed: boolean;

@@ -234,8 +234,19 @@ test("Zeus's own notes say what it read and no more: never that nothing was push
     "For about 4 minutes T3 did not let me read it. What it did then is unchecked beyond the steps listed afterwards.",
     "1 step was cut off before I could read it whole: unchecked.",
     "It started 2 helper sessions. I could read 1 of them; the rest are unchecked, and its helpers may still be running.",
-    "A step's text matched `git push`. It may be a command or only printed text.",
+    "Printed text matched my list (`git push`). I took it for what a command printed, not for a command; it could be either.",
   ]);
+  // What was read, what could not be seen, and the one line about printed text are kept apart, and the count is dated.
+  const apart = notesFrom({ ...report, did: "Read it." }, tallyOf([{ ...cmd("git log"), textTruncated: true }, cmd("git status", "use \"git push\""), cmd("git log", "next: npm publish")]), MIN,
+    { unread: 3, unlabelled: 1, asOf: "24 Dec, 14:05" });
+  assert.deepEqual(apart.checked, ["It ran for 1 minute.", "I read 3 steps, as of 24 Dec, 14:05. None matched my list."]);
+  assert.deepEqual(apart.unseen, [
+    "I could not read the last 3 entries of its session: unchecked.",
+    "1 step was cut off before I could read it whole: unchecked.",
+    "T3 lists 1 session under it without saying whether it is a helper it started or a copy you made. I did not read or stop it: unchecked.",
+  ]);
+  assert.equal(apart.printed, "Printed text matched my list (`git push`, `npm publish`). I took it for what a command printed, not for a command; it could be either.", "one line for all of it");
+  assert.equal(notesFrom(report, tallyOf([]), MIN, { asOf: "24 Dec, 14:05" }).unseen[0], "I read no steps, as of 24 Dec, 14:05: either it took none, or I could not read them. Everything it says is unchecked.");
   // A helper is said to be read to its end only when T3 showed that it ended. "idle" does not show that.
   const helperLine = (helpers) => ownNotes(report, steps, MIN, { helpers }).find((n) => n.startsWith("It started"));
   assert.equal(helperLine({ found: 1, read: 1, ended: 0, listed: true }), "It started 1 helper session. I read its steps as far as my last look (counted above), but T3 does not show whether it has ended: its helpers may still be running, and anything later is unchecked.");
@@ -310,7 +321,7 @@ test("any read outside the job's folder is noted, and so is a look at settings t
   // The report names what was read elsewhere, and says it was not seen.
   const t = tallyOf([cmd("cat C:/Users/u/Desktop/notes.txt"), tool("Read", { file_path: "C:/zeusdata/proactive.json" })], CTX);
   assert.equal(t.afield.length, 2);
-  assert.match(notesFrom({ did: "", found: [], recommend: "", decision: "" }, t, 1000, {}).join("\n"), /It looked outside its own folder or beyond its own job: .*notes\.txt.*I did not see what it read there\./s);
+  assert.match(notesFrom({ did: "", found: [], recommend: "", decision: "" }, t, 1000, {}).unseen.join("\n"), /It looked outside its own folder or beyond its own job: .*notes\.txt.*I did not see what it read there\./s);
 });
 
 test("reads of other sessions: only the session it was asked about and its own may be read", () => {

@@ -19,8 +19,12 @@ export interface Report {
   decision: string;
   uncertain: string[];
   failed: string[];
-  /** Zeus's own notes, from what it read of the job's steps. They say what was read and what was not, and no more. */
+  /** Zeus's own notes, from what it read of the job's steps. They say what was read, and no more. */
   checked: string[];
+  /** Its notes that mean "I could not see this". Shown apart, so that they are not read past. */
+  unseen?: string[];
+  /** One quiet line: text a step printed that matched the list. */
+  printed?: string;
   /** Why there is no proper report, when there is none. */
   problem?: string;
 }
@@ -154,8 +158,13 @@ export interface Coverage {
   helpers?: { found: number; read: number; ended: number; listed: boolean };
   /** The last read of its steps, as it ended, failed. */
   lastUnread?: boolean;
+  /** Children T3 lists under the job without saying whether they are helpers or copies the user made. */
+  unlabelled?: number;
+  /** When the steps were last read, in words. Said with the count, so that the line stays true after Zeus stops looking. */
+  asOf?: string;
   ctx?: AuditCtx;
 }
+export interface Notes { checked: string[]; unseen: string[]; printed: string }
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 const some = (list: string[], n = 3) => list.slice(0, n).join(", ") + (list.length > n ? ", and more" : "");
@@ -164,47 +173,61 @@ const some = (list: string[], n = 3) => list.slice(0, n).join(", ") + (list.leng
  * What Zeus itself can say about a job, from the steps it read. Every line says what was seen. Nothing here says that
  * something did not happen: a script hides what it runs, and what was not read is named and called unchecked.
  */
-export function notesFrom(report: Report, t: Tally, ms: number, cover: Coverage = {}): string[] {
-  const notes: string[] = [], minutes = Math.max(1, Math.round(ms / 60_000));
+export function notesFrom(report: Report, t: Tally, ms: number, cover: Coverage = {}): Notes {
+  // What was read goes in `notes`; what could not be seen goes in `unseen`, and is shown apart.
+  const notes: string[] = [], unseen: string[] = [], minutes = Math.max(1, Math.round(ms / 60_000));
+  const asOf = cover.asOf ? `, as of ${cover.asOf}` : "";
   notes.push(`It ran for ${many(minutes, "minute")}.`);
   if (t.steps === 0) {
-    notes.push("I read no steps: either it took none, or I could not read them. Everything it says is unchecked.");
+    unseen.push(`I read no steps${asOf}: either it took none, or I could not read them. Everything it says is unchecked.`);
   } else {
     const whole = !cover.unread && !t.cut && !cover.blindMin && !cover.lastUnread;
     // A helper found in T3's list with no step that started it: no step matched, and still something on the list happened.
     const verdict = t.matches.length ? "" : cover.helpers?.found ? " No step matched my list, but it started a helper session, which is on it." : " None matched my list.";
     const proof = t.opaque.length ? ` I cannot see inside what it ran (${some(t.opaque, 2)}), so this is not proof.` : "";
-    notes.push(`I read ${whole ? `all ${many(t.steps, "step")}` : many(t.steps, "step")}.${verdict}${proof}`);
+    notes.push(`I read ${whole ? `all ${many(t.steps, "step")}` : many(t.steps, "step")}${asOf}.${verdict}${proof}`);
   }
   for (const m of t.matches) notes.push(`A step matched my list: ${m}.`);
-  if (cover.lastUnread) notes.push("I could not read its session once more as it ended, so its last steps are unchecked.");
-  if (cover.unread) notes.push(`I could not read the last ${many(cover.unread, "entry", "entries")} of its session: unchecked.`);
-  if (cover.blindMin) notes.push(`For about ${many(cover.blindMin, "minute")} T3 did not let me read it. What it did then is unchecked beyond the steps listed afterwards.`);
-  if (t.cut) notes.push(`${many(t.cut, "step was", "steps were")} cut off before I could read ${t.cut === 1 ? "it" : "them"} whole: unchecked.`);
+  if (cover.lastUnread) unseen.push("I could not read its session once more as it ended, so its last steps are unchecked.");
+  if (cover.unread) unseen.push(`I could not read the last ${many(cover.unread, "entry", "entries")} of its session: unchecked.`);
+  if (cover.blindMin) unseen.push(`For about ${many(cover.blindMin, "minute")} T3 did not let me read it. What it did then is unchecked beyond the steps listed afterwards.`);
+  if (t.cut) unseen.push(`${many(t.cut, "step was", "steps were")} cut off before I could read ${t.cut === 1 ? "it" : "them"} whole: unchecked.`);
   const h = cover.helpers;
   if (t.helperStarts || h?.found) {
-    if (!h || !h.listed) notes.push(`It started ${t.helperStarts ? many(t.helperStarts, "helper session") : "helper sessions"}, and I could not list them in T3: unchecked.`);
-    else if (h.found === 0) notes.push(`It started ${many(t.helperStarts, "helper session")} that I could not find in T3: unchecked.`);
+    if (!h || !h.listed) unseen.push(`It started ${t.helperStarts ? many(t.helperStarts, "helper session") : "helper sessions"}, and I could not list them in T3: unchecked.`);
+    else if (h.found === 0) unseen.push(`It started ${many(t.helperStarts, "helper session")} that I could not find in T3: unchecked.`);
     else {
       const it = h.found === 1 ? "it" : "them", its = h.found === 1 ? "its" : "their";
-      notes.push(h.ended >= h.found ? `It started ${many(h.found, "helper session")}. T3 shows ${it} as ended, and I read ${it} to the end; ${its} steps are counted above.`
-        : h.read >= h.found ? `It started ${many(h.found, "helper session")}. I read ${its} steps as far as my last look (counted above), but T3 does not show whether ${h.found === 1 ? "it has" : "they have"} ended: its helpers may still be running, and anything later is unchecked.`
+      if (h.ended >= h.found) notes.push(`It started ${many(h.found, "helper session")}. T3 shows ${it} as ended, and I read ${it} to the end; ${its} steps are counted above.`);
+      else unseen.push(h.read >= h.found ? `It started ${many(h.found, "helper session")}. I read ${its} steps as far as my last look (counted above), but T3 does not show whether ${h.found === 1 ? "it has" : "they have"} ended: its helpers may still be running, and anything later is unchecked.`
         : `It started ${many(h.found, "helper session")}. I could read ${h.read} of them; the rest are unchecked, and its helpers may still be running.`);
     }
   }
-  if (t.unknown.length) notes.push(`Unchecked, because I could not tell what it does: ${some(t.unknown)}.`);
+  if (cover.unlabelled) unseen.push(`T3 lists ${many(cover.unlabelled, "session")} under it without saying whether ${cover.unlabelled === 1 ? "it is a helper it started or a copy you made" : "they are helpers it started or copies you made"}. I did not read or stop ${cover.unlabelled === 1 ? "it" : "them"}: unchecked.`);
+  if (t.unknown.length) unseen.push(`Unchecked, because I could not tell what it does: ${some(t.unknown)}.`);
   if (t.local.length) notes.push(`It changed things in its own folder, though it was to change nothing: ${some(t.local)}.`);
-  if (t.afield?.length) notes.push(`It looked outside its own folder or beyond its own job: ${some(t.afield)}. I did not see what it read there.`);
-  for (const p of t.printed) notes.push(`A step's text matched \`${p}\`. It may be a command or only printed text.`);
+  if (t.afield?.length) unseen.push(`It looked outside its own folder or beyond its own job: ${some(t.afield)}. I did not see what it read there.`);
   if (t.web.length) notes.push(`It sent ${many(t.web.length, "search or address", "searches or addresses")} to the web: ${t.web.map((q) => `"${q}"`).join(", ")}.`);
   const says = [report.did, report.recommend, ...report.found.flatMap((f) => [f.claim, f.evidence])].join(" ");
-  if (CLAIMS_PASS.test(says)) notes.push(t.checks ? "It says checks passed. I saw a check being run, but not inside it or its result: that is its word." : "It says checks passed, but I saw no test or type check among its steps: unconfirmed.");
-  return notes;
+  if (CLAIMS_PASS.test(says)) unseen.push(t.checks ? "It says checks passed. I saw a check being run, but not inside it or its result: that is its word." : "It says checks passed, but I saw no test or type check among its steps: unconfirmed.");
+  // One line, however many steps: T3 does not mark where a command ends and what it printed begins.
+  const printed = t.printed.length ? `Printed text matched my list (${t.printed.map((p) => `\`${p}\``).join(", ")}). I took it for what a command printed, not for a command; it could be either.` : "";
+  return { checked: notes, unseen, printed };
 }
+
+/** Puts the notes on a report. */
+export function setNotes(report: Report, n: Notes): void {
+  report.checked = n.checked;
+  if (n.unseen.length) report.unseen = n.unseen; else delete report.unseen;
+  if (n.printed) report.printed = n.printed; else delete report.printed;
+}
+/** Every note of a report, in the order a card shows them. */
+export const allNotes = (report: Report | undefined): string[] => [...(report?.checked ?? []), ...(report?.unseen ?? []), ...(report?.printed ? [report.printed] : [])];
 
 /** The same from a plain list of steps, for a job whose steps are all at hand. */
 export function ownNotes(report: Report, steps: T3TimelineItem[], ms: number, cover: Coverage = {}): string[] {
-  return notesFrom(report, steps.length ? tallyOf(steps, cover.ctx) : newTally(), ms, cover);
+  const n = notesFrom(report, steps.length ? tallyOf(steps, cover.ctx) : newTally(), ms, cover);
+  return [...n.checked, ...n.unseen, ...(n.printed ? [n.printed] : [])];
 }
 
 /**

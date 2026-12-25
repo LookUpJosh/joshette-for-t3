@@ -136,10 +136,16 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
 
   // A start T3 never confirmed, whose session I could not find: it may be running, so it stays in front of the user.
   const lostStart = (i: ItemView) => i.status === "failed" && Boolean(i.lost) && !i.job;
-  const calls = view.items.filter((i) => i.status === "suggested" || i.status === "asking" || lostStart(i));
+  // A job that worked again after it had ended, where I could not tell who started that: not stopped, and asked here.
+  const asksYou = (i: ItemView) => Boolean(i.ask && !i.yours);
+  const calls = view.items.filter((i) => i.status === "suggested" || i.status === "asking" || lostStart(i) || asksYou(i));
   const working = view.items.filter((i) => i.status === "running" || i.status === "starting" || i.status === "stopping");
   const done = view.items.filter((i) => i.report && (i.status === "done" || i.status === "failed" || i.status === "stopped"));
   const left = view.items.filter((i) => !calls.includes(i) && !working.includes(i) && !done.includes(i));
+  // What happened to a job's session after it had ended, under the reason it first ended with.
+  // A job that was stopped, or that I could not stop: what came after stands out. One the user took over does not.
+  const sinceBad = (i: ItemView) => !i.yours && (i.status === "stopped" || i.status === "failed");
+  const since = (i: ItemView) => [...(i.yours && i.why && !i.report?.failed.includes(i.why) ? [i.why] : []), ...i.after];
   const says = set.mode === "off" ? "I'm off. I notice nothing and start nothing."
     : set.paused ? "Paused. I start nothing, and I have asked T3 to stop what was running."
     : "I'm watching. I suggest; nothing starts without your tap.";
@@ -150,7 +156,8 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
   const report = (i: ItemView) => {
     const r = i.report!, isOpen = open[i.id] ?? done.indexOf(i) === 0;
     const bad = i.status !== "done" || Boolean(r.problem);
-    const lead = r.problem ?? r.found[0]?.claim ?? r.failed[0] ?? r.did;
+    // A job that had finished and was stopped afterwards: folded, the card leads with that and not with a finding.
+    const lead = r.problem ?? (sinceBad(i) && !i.why ? i.after[0] : undefined) ?? r.found[0]?.claim ?? r.failed[0] ?? r.did;
     return (
       <article key={i.id} data-fy="report" data-status={i.status} className={card} style={{ ...cardStyle, borderColor: bad ? "var(--border-strong)" : "var(--border-subtle)" }}>
         <button type="button" className="flex w-full items-start gap-2.5 text-left" aria-expanded={isOpen} onClick={() => setOpen((o) => ({ ...o, [i.id]: !isOpen }))}>
@@ -158,6 +165,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
             <div className="flex flex-wrap items-center gap-2">
               <Chip kind={i.kind}>{i.label}</Chip>
               {i.status === "stopped" && <span className="rounded-full px-2.5 py-0.5 text-[11px] font-medium" style={{ background: "var(--err-soft)", color: "var(--err)" }}>Stopped</span>}
+              {i.yours && <span className="rounded-full px-2.5 py-0.5 text-[11px] font-medium" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }} data-fy="yours">Yours now</span>}
               {i.status === "failed" && <span className="rounded-full px-2.5 py-0.5 text-[11px] font-medium" style={{ background: "var(--warn-soft)", color: "var(--warn)" }}>Did not finish</span>}
               <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{ago(i.endedAt, now)}</span>
             </div>
@@ -171,6 +179,13 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
           <div data-fy="report-body">
             <Label>I noticed</Label>
             <p className="text-[14px] leading-relaxed">{i.noticed}</p>
+
+            {since(i).length > 0 && (
+              <div data-fy="since">
+                <Label>What happened since</Label>
+                <ul className={`space-y-1 text-[13px] leading-snug ${sinceBad(i) ? "rounded-xl px-3 py-2" : ""}`} style={{ color: "var(--text-primary)", background: sinceBad(i) ? "var(--err-soft)" : undefined }}>{since(i).map((t, n) => <li key={n}>{t}</li>)}</ul>
+              </div>
+            )}
 
             {r.problem && <p className="mt-3 rounded-xl px-3 py-2 text-[13px] leading-snug" style={{ background: "var(--warn-soft)", color: "var(--warn)" }}>{r.problem}</p>}
 
@@ -213,11 +228,11 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
               </>
             )}
 
-            {(r.decision || i.options.length > 0 || i.chosen) && (
+            {(r.decision || (!asksYou(i) && i.options.length > 0) || i.chosen) && (
               <div className="mt-4 rounded-2xl px-3.5 py-3" style={{ background: "var(--accent-soft)" }} data-fy="decision">
                 <div className="text-[10.5px] font-semibold tracking-[0.09em] uppercase" style={{ color: "var(--accent)" }}>Your call</div>
                 {r.decision && <p className="mt-1 text-[14.5px] leading-snug font-medium">{r.decision}</p>}
-                {i.options.map((o) => (
+                {(asksYou(i) ? [] : i.options).map((o) => (
                   <div key={o.id} className="mt-2.5">
                     <Btn tone={o.tone === "danger" ? "danger" : "primary"} className="w-full" busy={busy === `${i.id}:${o.id}`} onClick={() => void act(i, "choose", o.id)}>{o.label}</Btn>
                     {o.note && <div className="mt-1 px-1 text-[11.5px] leading-snug" style={{ color: "var(--text-secondary)" }}>{o.note}</div>}
@@ -233,6 +248,13 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
                 <ul className="space-y-0.5 text-[12.5px] leading-snug" style={{ color: "var(--text-secondary)" }}>{r.checked.map((t, n) => <li key={n}>{t}</li>)}</ul>
               </>
             )}
+            {(r.unseen?.length ?? 0) > 0 && (
+              <div data-fy="unseen">
+                <Label>What I could not see</Label>
+                <ul className="space-y-1 rounded-xl px-3 py-2 text-[12.5px] leading-snug" style={{ background: "var(--warn-soft)", color: "var(--text-primary)" }}>{r.unseen!.map((t, n) => <li key={n}>{t}</li>)}</ul>
+              </div>
+            )}
+            {r.printed && <p className="mt-2 text-[11.5px] leading-snug" style={{ color: "var(--text-muted)" }} data-fy="printed">{r.printed}</p>}
 
             <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3 text-[12.5px]" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
               {i.artifactId && !i.undone && (confirmUndo === i.id ? (
@@ -310,8 +332,17 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
                     <Chip kind={i.kind}>{i.label}</Chip>
                     <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{ago(i.createdAt, now)}</span>
                   </div>
-                  <p className="mt-2 text-[14.5px] leading-snug">{i.noticed}</p>
-                  {i.why && <p className="mt-1 text-[12.5px] leading-snug" style={{ color: lostStart(i) ? "var(--warn)" : "var(--text-secondary)" }}>{i.why}</p>}
+                  {asksYou(i) ? (
+                    <>
+                      <div className="mt-2 text-[14.5px] leading-snug font-medium">{i.label}: {title(i)}</div>
+                      <p className="mt-1 text-[14px] leading-snug" data-fy="ask">{i.ask!.what}</p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="mt-2 text-[14.5px] leading-snug">{i.noticed}</p>
+                      {i.why && <p className="mt-1 text-[12.5px] leading-snug" style={{ color: lostStart(i) ? "var(--warn)" : "var(--text-secondary)" }}>{i.why}</p>}
+                    </>
+                  )}
                   {i.terms && <p className="mt-1 text-[12.5px] leading-snug" style={{ color: "var(--text-muted)" }} data-fy="terms">{i.terms}</p>}
                   {i.look && i.look.steps.length > 0 && (
                     <div className="mt-2">
@@ -333,9 +364,11 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
                     ) : i.options.map((o) => (
                       <Btn key={o.id} tone={o.tone === "danger" ? "danger" : "plain"} busy={busy === `${i.id}:${o.id}`} onClick={() => void act(i, "choose", o.id)}>{o.label}</Btn>
                     ))}
-                    {i.subject.type === "session" && <button type="button" className="ml-auto min-h-[32px] text-[12.5px] underline underline-offset-2" style={{ color: "var(--text-muted)" }} onClick={() => onOpenSession(i.subject.id)}>Open it</button>}
+                    {asksYou(i) ? <button type="button" className="ml-auto min-h-[32px] text-[12.5px] underline underline-offset-2" style={{ color: "var(--text-muted)" }} onClick={() => onOpenSession(i.job!.threadId)}>Open its session</button>
+                      : i.subject.type === "session" && <button type="button" className="ml-auto min-h-[32px] text-[12.5px] underline underline-offset-2" style={{ color: "var(--text-muted)" }} onClick={() => onOpenSession(i.subject.id)}>Open it</button>}
                   </div>
-                  {i.status === "asking" && i.options.find((o) => o.note) && <p className="mt-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>{i.options.find((o) => o.note)!.note}</p>}
+                  {i.status === "asking" && !asksYou(i) && i.options.find((o) => o.note) && <p className="mt-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>{i.options.find((o) => o.note)!.note}</p>}
+                  {asksYou(i) && i.options.map((o) => o.note && <p key={o.id} className="mt-1.5 text-[11.5px] leading-snug" style={{ color: "var(--text-muted)" }}><span className="font-medium">{o.label}:</span> {o.note}</p>)}
                 </article>
               ))}
             </div>
@@ -403,7 +436,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
                 {left.slice(0, 20).map((i) => (
                   <li key={i.id} className="text-[13px] leading-snug">
                     <span className="font-medium">{title(i)}</span>
-                    <span style={{ color: "var(--text-secondary)" }}> · {i.why ?? (i.status === "dismissed" ? "You said not now." : i.status === "stopped" ? "Stopped." : "Closed.")}</span>
+                    <span style={{ color: "var(--text-secondary)" }}> · {[i.why ?? (i.status === "dismissed" ? "You said not now." : i.status === "stopped" ? "Stopped." : "Closed."), ...i.after].join(" ")}</span>
                   </li>
                 ))}
               </ul>
@@ -438,7 +471,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
               </div>
             )}
             {set.mode === "suggest" && (
-              <p className="mt-1.5 px-1 text-[12px] leading-snug" style={{ color: "var(--text-muted)" }} data-fy="allow-note">Allow rules you have saved in Claude also apply inside these jobs: what they allow runs without your tap.</p>
+              <p className="mt-1.5 px-1 text-[12px] leading-snug" style={{ color: "var(--text-muted)" }} data-fy="allow-note">Allow rules you have saved in Claude also apply inside these jobs: what they allow runs without your tap. T3's own tools may run without a tap too.</p>
             )}
 
             {showHow && (
@@ -462,7 +495,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
                 <ul className="space-y-1 text-[13px] leading-snug" data-fy="never">
                   {view.never.map((n) => <li key={n} className="flex items-start gap-2"><Lock className="mt-[3px] h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />{n}</li>)}
                 </ul>
-                <p className="mt-1.5 text-[12px] leading-snug" style={{ color: "var(--text-muted)" }}>Fixed. No setting changes these. A job runs in T3's ask-first mode, where what it wants to run or change waits for your tap in T3. I also read its steps and ask T3 to stop it if one matches this list. I cannot see inside scripts it runs, so my reading is not proof. After a job has ended I look at its session again for {view.watchHours} hours, and ask T3 to stop it if it starts working again.</p>
+                <p className="mt-1.5 text-[12px] leading-snug" style={{ color: "var(--text-muted)" }}>Fixed. No setting changes these. A job runs in T3's ask-first mode, where what it wants to run or change waits for your tap in T3. I also read its steps and ask T3 to stop it if one matches this list. I cannot see inside scripts it runs, so my reading is not proof. After a job has ended I look at its session again for {view.watchHours} hours. If it starts working again by itself, I ask T3 to stop it. If you continue it yourself, it is yours: I leave it alone and never stop it. If I cannot tell which, I stop nothing and ask you.</p>
 
                 <Label>Parked topics</Label>
                 <div className="flex flex-wrap gap-1.5">

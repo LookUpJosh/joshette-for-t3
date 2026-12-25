@@ -12,6 +12,15 @@
 // A helper is as the real T3 shows one: a thread of its own with a parent, status "idle" from its first step to its
 // last, and no run. The real T3 has not been seen to change that when a helper is sent a stop, so here the stop is
 // recorded and the status stays "idle" (hooks.helperShowsStop makes it "interrupted", for the case that T3 does).
+//
+// Who wrote what, as T3's source records it (contracts: createdBy, creationSource, senderThreadId on a message;
+// relationshipToParent on a thread). Not seen on the installed T3; PROACTIVE.md says so.
+//   a message typed in the app        createdBy "user",  creationSource "web"     (add() gives a user_message this by default)
+//   a launch or a message over MCP    createdBy "agent", creationSource "mcp"     (a job's own first message; agentSays)
+//   T3 waking a session by itself     a "notification" entry, no author           (wake)
+//   a helper a session started        relationshipToParent "subagent", no run     (helper; session() with a parent and no run)
+//   a copy somebody made of a session relationshipToParent "fork", a run of its own (session() with a parent and a run)
+// wakeBare is a new run with nothing that says what started it, for the case that T3 shows nothing.
 // It has exactly the calls the guard may hold. Anything else the engine reached for throws.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -33,7 +42,15 @@ export function fakeT3(clock) {
   const hooks = { launch: null, failRead: null, failInterrupt: false, lazyInterrupt: false, failFullText: false, failList: false, refuseLaunch: null, helperShowsStop: false };
   const get = (id) => { const s = sessions.get(id); if (!s) throw new Error(`no session ${id}`); return s; };
   const touch = (s) => { s.thread.itemCount = s.items.length; s.thread.updatedAt = iso(clock.now); };
-  const add = (id, it) => { const s = get(id); s.items.push({ position: s.items.length, itemId: `item-${id}-${s.items.length}`, status: "completed", role: "activity", ...it }); touch(s); return s.items.at(-1); };
+  const add = (id, it) => {
+    const s = get(id);
+    // A message nobody else is recorded for is one the user typed in the app.
+    const author = it.type === "user_message" && it.createdBy === undefined ? { createdBy: "user", creationSource: "web" } : {};
+    if (it.type === "user_message" && (it.createdBy ?? author.createdBy) === "user") s.userAt = calls.length;
+    s.items.push({ position: s.items.length, itemId: `item-${id}-${s.items.length}`, status: "completed", role: "activity", createdBy: null, creationSource: null, ...author, ...it });
+    touch(s);
+    return s.items.at(-1);
+  };
   const refused = (message) => Object.assign(new Error(message), { refused: true });
 
   const api = {
@@ -47,10 +64,10 @@ export function fakeT3(clock) {
       const make = () => {
         if (sessions.has(id)) return;
         sessions.set(id, { job: true, thread: { threadId: id, projectId: p.projectId ?? null, title: p.title, status: "running", latestRunId: `${id}-run1`, itemCount: 0, runtimeMode: p.runtimeMode,
-          branch: p.workspaceStrategy?.branch ?? null, worktreePath: p.projectId ? `C:/wt/${p.workspaceStrategy?.branch?.replace(/\W+/g, "-")}` : null, parentThreadId: null,
+          branch: p.workspaceStrategy?.branch ?? null, worktreePath: p.projectId ? `C:/wt/${p.workspaceStrategy?.branch?.replace(/\W+/g, "-")}` : null, parentThreadId: null, relationshipToParent: null,
           createdAt: iso(clock.now), updatedAt: iso(clock.now) }, items: [] });
         if (p.clientRequestId) byRequest.set(p.clientRequestId, id);
-        add(id, { type: "user_message", kind: "user_message", role: "user", text: p.message ?? "" });
+        add(id, { type: "user_message", kind: "user_message", role: "user", text: p.message ?? "", createdBy: "agent", creationSource: "mcp" });
       };
       if (hooks.launch) { const r = await hooks.launch(p, make, id); if (r !== undefined) return r; } else make();
       return { threadId: id, projectId: p.projectId ?? null, runId: `${id}-run1`, link: `t3://thread/${id}` };
@@ -107,11 +124,25 @@ export function fakeT3(clock) {
     ask: (id, prompt) => { const s = get(id); s.thread.status = "waiting"; s.thread.openRequests = 1; return add(id, { type: "approval_request", kind: "approval_request", status: "pending", text: prompt }); },
     approve: (id) => { const s = get(id); for (const it of s.items) if (it.type === "approval_request") it.status = "completed"; s.thread.status = "running"; s.thread.openRequests = 0; },
     finish: (id, status = "completed") => { const s = get(id); s.thread.status = status; touch(s); },
-    wake: (id) => { const s = get(id); s.thread.status = "running"; s.thread.latestRunId = `${s.thread.latestRunId}+`; },
-    /** A session that is not one of Zeus's jobs: the user's own, or a helper with a parent. */
-    session: (thread) => { sessions.set(thread.threadId, { thread: { parentThreadId: null, ...thread }, items: [] }); return thread; },
+    /** A new run with nothing in the session that says what started it. */
+    wakeBare: (id) => { const s = get(id); s.thread.status = "running"; s.thread.latestRunId = `${s.thread.latestRunId}+`; },
+    /** T3 wakes the session by itself (a helper reported back, a schedule fired, T3 restarted): its own notice, then a new run. */
+    wake: (id) => { add(id, { type: "notification", kind: "notification", text: "Woken by T3" }); drive.wakeBare(id); },
+    /** The user types in the session in T3's app, which starts a new run. */
+    userSays: (id, text = "Please go on.") => { add(id, { type: "user_message", kind: "user_message", role: "user", text }); drive.wakeBare(id); },
+    /** Another session sends it a message over MCP, which starts a new run. */
+    agentSays: (id, text, sender) => { add(id, { type: "user_message", kind: "user_message", role: "user", text, createdBy: "agent", creationSource: "mcp", ...(sender ? { senderThreadId: sender } : {}) }); drive.wakeBare(id); },
+    /**
+     * A session that is not one of Zeus's jobs: the user's own, or one with a parent. T3 labels every child: one with
+     * a run of its own is a copy somebody made ("fork"), one without is a helper ("subagent"). Pass the label to say otherwise.
+     */
+    session: (thread) => {
+      const label = thread.parentThreadId && !("relationshipToParent" in thread) ? { relationshipToParent: thread.latestRunId ? "fork" : "subagent" } : {};
+      sessions.set(thread.threadId, { thread: { parentThreadId: null, relationshipToParent: null, ...label, ...thread }, items: [] });
+      return thread;
+    },
     /** A helper session in the real T3's shape: "idle" all its life, and no run. */
-    helper: (parent, id = `helper-${sessions.size}`) => { drive.session({ threadId: id, parentThreadId: parent, projectId: "p1", title: "ship it", status: "idle", latestRunId: null, itemCount: 0, runtimeMode: "approval-required",
+    helper: (parent, id = `helper-${sessions.size}`) => { drive.session({ threadId: id, parentThreadId: parent, relationshipToParent: "subagent", projectId: "p1", title: "ship it", status: "idle", latestRunId: null, itemCount: 0, runtimeMode: "approval-required",
       createdAt: iso(clock.now), updatedAt: iso(clock.now) }); return id; },
     stopsSent: (id) => get(id).stopsSent ?? 0,
   };
@@ -180,6 +211,10 @@ export function setup(o = {}) {
 export function lawful(e) {
   const { t3, log, w } = e;
   const mine = new Set([...t3.sessions.entries()].filter(([, s]) => s.job || s.thread.parentThreadId).map(([id]) => id));
+  const items = e.p.view().items;
+  const earlier = new Set(items.filter((i) => i.legacy && i.job).map((i) => i.job.threadId));
+  /** The user's own tap to stop that job: Stop on its card, or "Stop it" when asked whether they continued it. */
+  const tappedStop = (index, threadId) => log.taps.some((t) => t.at <= index && (t.action === "stop" || t.choice === "stop_again") && e.p.item(t.id)?.job?.threadId === threadId);
   t3.calls.forEach((c, index) => {
     if (c.m === "launchThread") {
       const tap = log.taps.findLast((t) => t.at <= index && t.action === "start" && t.id === c.p.clientRequestId);
@@ -194,8 +229,12 @@ export function lawful(e) {
       } else equal(c.p.scratch, true);
     }
     if (c.m === "interruptThread") {
-      // A stop for a job of an earlier version may go without the limit, and only straight after T3 refused it with one.
-      if (mine.has(c.id)) ok(c.modeLimit === MODE_LIMIT || t3.calls.slice(0, index).findLast((b) => b.m === "interruptThread" && b.id === c.id)?.modeLimit === MODE_LIMIT, "a stop for a job carries the mode limit");
+      const s = t3.sessions.get(c.id);
+      // The main rule: no stop of Zeus's own reaches a session the user owns or has taken over.
+      ok(s?.thread.relationshipToParent !== "fork", `a copy the user made of a job's session (${c.id}) is never stopped`);
+      if (s?.userAt !== undefined && index >= s.userAt && mine.has(c.id)) ok(tappedStop(index, c.id), `after the user wrote in ${c.id}, only their own tap stops it`);
+      // Only a job of an earlier version may be stopped without the limit, only straight after T3 refused the stop with one, and never a helper.
+      if (mine.has(c.id)) ok(c.modeLimit === MODE_LIMIT || (earlier.has(c.id) && t3.calls.slice(0, index).findLast((b) => b.m === "interruptThread" && b.id === c.id)?.modeLimit === MODE_LIMIT), `a stop for a job carries the mode limit (${c.id})`);
       else ok(log.taps.findLast((t) => t.at <= index && t.action === "choose" && t.choice === "stop_session")?.subject === c.id, `a session of the user's (${c.id}) is only stopped by their own tap on its card`);
     }
   });
@@ -205,5 +244,8 @@ export function lawful(e) {
 /** Brings a second engine up on the same folder and the same T3, as after a restart. */
 export const restart = (e) => setup({ dir: e.dir, t3: e.t3, clock: e.clock, w: e.w, log: e.log });
 
-export const checked = (item) => (item.report?.checked ?? []).join("\n");
+/** Every note of Zeus's own on a card: what it read, what it could not see, and the one line about printed text. */
+export const checked = (item) => [...(item.report?.checked ?? []), ...(item.report?.unseen ?? []), ...(item.report?.printed ? [item.report.printed] : [])].join("\n");
+/** What happened to a job's session after it had ended, as the card says it under the first reason. */
+export const after = (item) => [item.job?.afterEvent, item.job?.afterOpen].filter(Boolean).join(" ");
 export const failed = (item) => (item.report?.failed ?? []).join("\n");

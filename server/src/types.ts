@@ -49,6 +49,8 @@ export interface T3Thread {
   settled?: boolean;
   snoozed?: boolean;
   parentThreadId?: string | null;
+  /** What a thread with a parent is to it, as T3 says: a helper it started (`subagent`) or a copy somebody made (`fork`). Null when T3 does not say. */
+  relationshipToParent?: "fork" | "subagent" | null;
   itemCount?: number;
   pullRequests?: T3PullRequestRef[];
   hasPendingRequest?: boolean;
@@ -84,6 +86,11 @@ export interface T3TimelineItem {
   toolName?: string;
   status?: string;
   createdAt?: string;
+  /** Who T3 records as the author of a message (`user`, `agent`, `system`) and through what it came (`web`, `mobile`, `mcp`, `provider`, `server`). Null when T3 does not say. */
+  createdBy?: string | null;
+  creationSource?: string | null;
+  /** The session that sent a message, when one did. */
+  senderThreadId?: string | null;
   raw?: unknown;
 }
 

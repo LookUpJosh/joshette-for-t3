@@ -55,7 +55,7 @@ export const DEFAULT_SETTINGS: ProactiveSettings = {
  * Said before Suggest is turned on, and beside the switch for as long as it is on. A job is a session of the user's own
  * Claude in T3: whatever that Claude is already allowed to do without asking, a job may do without asking too.
  */
-export const ALLOW_RULES_WARNING = "A job runs as your own Claude in T3. Allow rules you have saved there (every \"always allow\" you tapped, and what your settings files permit) also apply inside these jobs: whatever they allow runs without waiting for your tap. Ask-first mode only holds back what your rules do not already allow, and I only read a job's steps after they happen.";
+export const ALLOW_RULES_WARNING = "A job runs as your own Claude in T3. Allow rules you have saved there (every \"always allow\" you tapped, and what your settings files permit) also apply inside these jobs: whatever they allow runs without waiting for your tap. T3's own tools may also run without asking for a tap: with them a job can start, message or stop other sessions and make schedules. Ask-first mode only holds back what your rules and T3 do not already allow, and I only read a job's steps after they happen.";
 
 /** However many the user taps, never more than this run at once. */
 export const HARD_AT_ONCE = 3;

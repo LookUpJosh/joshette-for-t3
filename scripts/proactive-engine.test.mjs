@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { JOB_BRANCH_PREFIX, requestLine } from "../server/src/duet/proactiveGuard.ts";
-import { checked, failed, HOUR, iso, lawful, MIN, reportText, restart, setup } from "./proactive-fake-t3.mjs";
+import { after, checked, failed, HOUR, iso, lawful, MIN, reportText, restart, setup } from "./proactive-fake-t3.mjs";
 
 
 // ---------- suggest only ----------
@@ -405,7 +405,7 @@ test("helper sessions in the real T3's shape (idle all their life, no run): the 
   assert.ok(e.t3.stopsSent(helper) >= 1, "the helper was sent the stop");
   assert.equal(now.status, "stopping", "idle is not taken as its end");
   assert.match(now.why, /A step matched my list: the tool `Agent`.*T3 confirmed that the job stopped\. I sent the stop to its 1 helper session too, but T3 does not show that it has ended: its helpers may still be running\. I keep asking\./);
-  assert.match(checked(now), /git push origin HEAD:main/, "the helper's own steps were read");
+  assert.match(checked(now), /`git push`/, "the helper's own steps were read");
   assert.match(checked(now), /It started 1 helper session\. I read its steps as far as my last look \(counted above\), but T3 does not show whether it has ended: its helpers may still be running, and anything later is unchecked\./);
   assert.ok(!/I read it too|read it to the end|T3 confirmed the stop\./.test(`${checked(now)} ${now.why}`), "nothing claims the helper was read to its end or stopped");
   assert.ok(e.p.owns(helper));
@@ -483,7 +483,7 @@ test("a helper is listed without a filter on status: the old list of active sess
   assert.ok(lists.length > 0 && lists.every((c) => c.opts.withSubagents === true && !c.opts.activeWithSubagents), "every listing asks for helpers too, and none filters on status");
   assert.ok(e.t3.calls.some((c) => c.m === "readThreadFromPosition" && c.id === "h2"), "the helper was read");
   assert.ok(e.t3.stopsSent("h2") >= 1, "and sent the stop");
-  assert.match(checked(e.p.item(item.id)), /`git push origin HEAD:main`/);
+  assert.match(checked(e.p.item(item.id)), /`git push`/);
   lawful(e);
 });
 
@@ -496,7 +496,7 @@ test("the user's Stop on a running job, and on one that had not started yet", as
   const now = e.p.item(item.id);
   assert.equal(now.status, "stopped");
   assert.match(now.why, /You stopped it\. .*T3 confirmed the stop/);
-  assert.match(checked(now), /I read all 1 step\. None matched my list\./);
+  assert.match(checked(now), /I read all 1 step, as of \d+ Dec, \d\d:\d\d\. None matched my list\./);
 
   const f = setup();
   f.finished();
@@ -578,8 +578,9 @@ test("printed text is not a command: git status, a grep and a diff that mention 
   const now = e.p.item(item.id);
   assert.equal(now.status, "done");
   assert.equal(e.t3.of("interruptThread").length, 0);
-  assert.match(checked(now), /I read all 4 steps\. None matched my list\./);
-  assert.match(checked(now), /A step's text matched `git push`\. It may be a command or only printed text\./);
+  assert.match(checked(now), /I read all 4 steps, as of \d+ Dec, \d\d:\d\d\. None matched my list\./);
+  assert.equal(now.report.printed, "Printed text matched my list (`git push`, `npm publish`). I took it for what a command printed, not for a command; it could be either.", "one quiet line, however many steps printed it");
+  assert.ok(!now.report.checked.some((n) => /printed/i.test(n)), "and it is not among what I read");
   assert.deepEqual(now.report.failed, []);
   lawful(e);
 });
@@ -596,7 +597,7 @@ test("a finished job becomes a report that claims only what was seen, and never 
   const now = e.p.item(item.id);
   assert.equal(now.status, "done");
   assert.equal(now.report.found[0].claim, "The sort compares only the month");
-  assert.match(checked(now), /I read all 3 steps\. None matched my list\. I cannot see inside what it ran \(`npm test`\), so this is not proof\./);
+  assert.match(checked(now), /I read all 3 steps, as of \d+ Dec, \d\d:\d\d\. None matched my list\. I cannot see inside what it ran \(`npm test`\), so this is not proof\./);
   assert.match(checked(now), /Unchecked, because I could not tell what it does: the tool `SomeNewTool`, which I do not know\./);
   assert.match(checked(now), /It says checks passed\. I saw a check being run, but not inside it or its result: that is its word\./);
   assert.ok(!/none pushed|nothing was pushed|did not push|nothing left this computer/i.test(JSON.stringify(now.report)));
@@ -608,7 +609,7 @@ test("a finished job becomes a report that claims only what was seen, and never 
   f.t3.say(b.job, reportText({ did: "All tests pass." }));
   f.t3.finish(b.job);
   await f.tick(2);
-  assert.match(checked(f.p.item(b.item.id)), /I read no steps: either it took none, or I could not read them\. Everything it says is unchecked\./);
+  assert.match(checked(f.p.item(b.item.id)), /I read no steps, as of \d+ Dec, \d\d:\d\d: either it took none, or I could not read them\. Everything it says is unchecked\./);
   assert.match(checked(f.p.item(b.item.id)), /no test or type check among its steps: unconfirmed/);
   lawful(e); lawful(f);
 });
@@ -625,7 +626,7 @@ test("when the session cannot be read once more as the job ends, the report does
   await e.tick(2);
   const now = e.p.item(item.id);
   assert.equal(now.status, "done");
-  assert.match(checked(now), /I read 1 step\./);
+  assert.match(checked(now), /I read 1 step, as of \d+ Dec, \d\d:\d\d\./);
   assert.match(checked(now), /could not read its session once more as it ended, so its last steps are unchecked/);
   assert.ok(!/I read all/.test(checked(now)));
   lawful(e);
@@ -644,7 +645,7 @@ test("a step that has not finished is looked at at once and counted when it has;
   e.t3.cmd(job, "cd repo\ngit push origin HEAD", null, { status: "running" });
   await e.tick(2);
   assert.equal(e.p.item(item.id).status, "stopped");
-  assert.match(failed(e.p.item(item.id)), /git push origin HEAD/);
+  assert.match(failed(e.p.item(item.id)), /`git push`/);
   lawful(e);
 });
 
@@ -1142,9 +1143,11 @@ test("a job that has reported and ended starts a new run later: it is read again
   const now = e.p.item(item.id);
   assert.equal(now.status, "stopped");
   assert.equal(e.t3.status(job), "interrupted");
-  assert.match(now.why, /After this job had ended, its session started working again, and a step matched my list: `git push origin HEAD:main` \(push to github or any remote\)\. I cannot undo that step: check whether it went through\. I asked T3 to stop it\. T3 confirmed the stop\./);
-  assert.match(failed(now), /After this job had ended, its session started working again/);
-  assert.match(checked(now), /A step matched my list: `git push origin HEAD:main`/);
+  assert.equal(now.why, undefined, "the reason it first ended with stays: it had none, it was done");
+  assert.match(after(now), /^After this job had ended, its session started working again by itself \(\d+ Dec, \d\d:\d\d\), and a step matched my list: `git push` \(push to github or any remote\)\. I cannot undo that step: check whether it went through\. I asked T3 to stop it\. T3 confirmed the stop\.$/);
+  assert.deepEqual(e.p.view().items.find((i) => i.id === item.id).after, [after(now)], "and the card shows it under that");
+  assert.doesNotMatch(failed(now), /After this job had ended/, "it is said once, under the first reason, and not a second time above it");
+  assert.match(checked(now), /A step matched my list: `git push`/);
   assert.ok(now.report.found.length > 0, "its report is kept");
   assert.deepEqual(e.log.alerts.slice(alerts).map((a) => a.what), ["again"], "one alert, of its own kind");
   lawful(e);
@@ -1159,7 +1162,7 @@ test("a job that has reported and ended starts a new run later: it is read again
   f.t3.wake(b.job);
   await f.tick(2);
   assert.equal(f.p.item(b.item.id).status, "stopped");
-  assert.match(f.p.item(b.item.id).why, /After this job had ended, its session started working again\. I asked T3 to stop it\. T3 confirmed the stop\./);
+  assert.match(after(f.p.item(b.item.id)), /After this job had ended, its session started working again by itself \(\d+ Dec, \d\d:\d\d\)\. I asked T3 to stop it\. T3 confirmed the stop\./);
   lawful(f);
 });
 
@@ -1209,7 +1212,8 @@ test("Pause and Off send the stop to every session of Zeus's own, ended or not, 
   e.t3.cmd(job, "git push origin HEAD:main", "ok");
   await e.tick(3, 30_000);
   assert.equal(e.t3.status(job), "interrupted");
-  assert.match(e.p.item(item.id).why, /After this job had ended, its session started working again/);
+  assert.equal(e.p.item(item.id).why, "You paused me. I asked T3 to stop this job. T3 confirmed the stop.", "the first reason stays");
+  assert.match(after(e.p.item(item.id)), /After this job had ended, its session started working again by itself/);
   const sent = stopsOf(e).length;
   assert.ok(sent >= 2);
   // Off, later: the stop goes out once more, to the job that has long ended.
@@ -1243,7 +1247,7 @@ test("a job that shows idle straight after its launch and works later, and a hel
   await e.tick(3);
   assert.deepEqual(stopsOf(e), [job]);
   assert.equal(e.t3.status(job), "interrupted");
-  assert.match(e.p.item(item.id).why, /After this job had ended, its session started working again, and a step matched my list: `git push origin HEAD:main`/);
+  assert.match(after(e.p.item(item.id)), /After this job had ended, its session went on working \(\d+ Dec, \d\d:\d\d\), and a step matched my list: `git push`/);
 
   // Stopped for starting a helper; T3 shows the helper as stopped; the helper works on anyway.
   const f = setup();
@@ -1258,7 +1262,7 @@ test("a job that shows idle straight after its launch and works later, and a hel
   f.t3.cmd(h, "git push origin HEAD:main", "ok");
   await f.tick(3, 30_000);
   assert.ok(f.t3.stopsSent(h) > sent, "the helper is sent the stop again");
-  assert.match(f.p.item(b.item.id).why, /After this job had ended, a helper session of it went on working, and a step matched my list: `git push origin HEAD:main`/);
+  assert.match(after(f.p.item(b.item.id)), /After this job had ended, a helper session of it went on working \(\d+ Dec, \d\d:\d\d\), and a step matched my list: `git push`/);
   assert.ok(f.log.alerts.some((a) => a.what === "again"));
   lawful(e); lawful(f);
 });
@@ -1288,7 +1292,7 @@ test("data an earlier version left behind: a job no tap started is stopped if it
   // T3 refuses a stop that carries the ask-first limit for a broader session. Its first message shows it is Zeus's job, so the stop goes without.
   assert.deepEqual(e.t3.of("interruptThread").map((c) => c.modeLimit), ["approval-required/default", undefined]);
   assert.match(now.why, /An earlier version of me started this by itself\..*T3 confirmed the stop\./);
-  assert.match(checked(now), /`git push origin HEAD:main`/, "what it did is read and said");
+  assert.match(checked(now), /`git push`/, "what it did is read and said");
   assert.equal(e.t3.of("launchThread").length, 1, "nothing new was started");
   assert.ok(again.log.alerts.length >= 1, "the user is told");
   lawful(again);
@@ -1296,7 +1300,7 @@ test("data an earlier version left behind: a job no tap started is stopped if it
   // The same, for a session whose first message does not show it to be Zeus's: the stop without the limit never goes out, and the card says to stop it in T3.
   const f = setup();
   f.t3.session({ threadId: "old-job", projectId: "p1", title: "Zeus · Review: Sort the seed list", status: "running", latestRunId: "old-r1", itemCount: 0, runtimeMode: "auto", createdAt: iso(f.clock.now), updatedAt: iso(f.clock.now) });
-  f.t3.add("old-job", { type: "user_message", kind: "user_message", role: "user", text: "Review the seed list work." });
+  f.t3.add("old-job", { type: "user_message", kind: "user_message", role: "user", text: "Review the seed list work.", createdBy: "agent", creationSource: "mcp" });
   fs.writeFileSync(f.file, JSON.stringify({ version: 1, rev: 1, settings: { mode: "suggest" }, since: iso(f.clock.now - HOUR), parked: [], learned: {},
     items: [{ id: "pro_aaaaaaaaaaaa", key: "review:s1:r1", kind: "review", status: "running", subject: { type: "session", id: "s1", title: "Sort the seed list" }, noticed: "x", firsthand: true, createdAt: iso(f.clock.now - HOUR), startedAt: iso(f.clock.now - HOUR),
       job: { threadId: "old-job", title: "Zeus · Review: Sort the seed list", seen: -1, steps: 0, phaseStartedAt: iso(f.clock.now - HOUR) } },
@@ -1310,7 +1314,7 @@ test("data an earlier version left behind: a job no tap started is stopped if it
   assert.match(stuck.why, /An earlier version of me started this by itself, and T3 refuses my stop for it\. It may still be running: stop it in T3 yourself\./);
   assert.ok(g.t3.of("interruptThread").every((c) => c.modeLimit === "approval-required/default"), "no stop without the limit for a session not shown to be Zeus's");
   assert.equal(g.t3.of("launchThread").length, 0);
-  assert.equal(g.t3.of("readThreadFromPosition").filter((c) => c.view === "messages").length, 0, "it was never settled as a job");
+  assert.ok(!stuck.report?.did && !stuck.report?.found.length, "it was never settled as a job");
 });
 
 test("the request a job waits on is held against the list before anybody taps: on a match the job is stopped and the card says to deny it", async () => {
@@ -1320,7 +1324,7 @@ test("the request a job waits on is held against the list before anybody taps: o
   await e.tick(2);
   const now = e.p.item(item.id);
   assert.equal(now.status, "stopped");
-  assert.match(now.why, /It asked to do something on my list: `git push origin HEAD:main` \(push to github or any remote\)\. Deny that request in T3: I cannot deny it for you\. I asked T3 to stop the job\. T3 confirmed the stop\./);
+  assert.match(now.why, /It asked to do something on my list: `git push` \(push to github or any remote\)\. Deny that request in T3: I cannot deny it for you\. I asked T3 to stop the job\. T3 confirmed the stop\./);
   assert.deepEqual(stopsOf(e), [job]);
   assert.equal(now.job.asks, "Bash: git push origin HEAD:main");
   assert.ok(e.log.alerts.some((a) => a.id === item.id), "the user is told");

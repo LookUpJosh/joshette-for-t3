@@ -308,7 +308,10 @@ test("the guard: every call for a job carries the mode limit, only Zeus's own jo
     interruptThread: async (id, reason, env, opts) => { calls.push(["interrupt", id, opts?.modeLimit]); status = "interrupted"; return {}; },
     readThread: async (id) => ({ thread: thread(id), items: id === "lost" ? [{ role: "user", text: `${requestLine(ID)}\nrules` }] : [{ role: "user", text: `Hello. ${requestLine(ID)}\n` }] }),
     readThreadFromPosition: async (id) => ({ thread: thread(id), items: [], latestPosition: 0 }),
-    readFullItemText: async () => "", listThreads: async () => [{ threadId: "kid", parentThreadId: "job1" }, { threadId: "grandkid", parentThreadId: "kid" }, { threadId: "other", parentThreadId: "u1" }, { threadId: "u1" }],
+    readFullItemText: async () => "", listThreads: async () => [{ threadId: "kid", parentThreadId: "job1", relationshipToParent: "subagent" }, { threadId: "grandkid", parentThreadId: "kid", relationshipToParent: "subagent" },
+      { threadId: "other", parentThreadId: "u1", relationshipToParent: "subagent" }, { threadId: "u1" },
+      // A copy the user made of the job's session, a helper that copy started, and a child T3 says nothing about.
+      { threadId: "copy", parentThreadId: "job1", relationshipToParent: "fork" }, { threadId: "copykid", parentThreadId: "copy", relationshipToParent: "subagent" }, { threadId: "blank", parentThreadId: "job1" }],
   };
   const guard = new ProactiveGuard(() => client);
   assert.deepEqual(Object.getOwnPropertyNames(ProactiveGuard.prototype).filter((n) => /send|message|approve|respond|configure|update|delete/i.test(n)), [], "no way to message, approve for, or change a session");
@@ -319,8 +322,15 @@ test("the guard: every call for a job carries the mode limit, only Zeus's own jo
   assert.equal(MODE_LIMIT, "approval-required/default");
   await assert.rejects(guard.stopOwn("u1", "x"), /only stops its own jobs/);
   await assert.rejects(guard.helpers("u1"), /not one of Zeus's own jobs/);
-  assert.deepEqual((await guard.helpers("job1")).map((t) => t.threadId), ["kid", "grandkid"], "helpers of helpers too, and nobody else's");
+  const under = await guard.helpers("job1");
+  assert.deepEqual(under.helpers.map((t) => t.threadId), ["kid", "grandkid"], "helpers of helpers too, and nobody else's: only what T3 labels a subagent");
+  assert.equal(under.unlabelled, 1, "a child T3 gives no label is counted, to be said, and not taken");
   assert.ok(guard.own.has("grandkid") && !guard.own.has("other"));
+  for (const id of ["copy", "copykid", "blank"]) {
+    assert.ok(!guard.own.has(id), `${id} is not Zeus's`);
+    await assert.rejects(guard.stopOwn(id, "x"), /only stops its own jobs/, "a fork, what is under it, and an unlabelled child are never stopped");
+  }
+  assert.ok(!calls.some((c) => c[0] === "interrupt"), "and nothing went to T3 for them");
   assert.deepEqual(await guard.stopOwn("job1", "x"), { sent: true, ended: true });
   assert.deepEqual(calls.at(-1), ["interrupt", "job1", MODE_LIMIT]);
   // Already shown as ended: the stop is sent all the same.
@@ -483,25 +493,69 @@ test("what T3 shows of a session: 'idle' without a run is not an end, and a job 
     kid: { status: "idle", mode: "approval-required", first: "sub", parentThreadId: "renamed", title: "ship it" }, byBranch: { status: "running", mode: "approval-required", first: "x", branch: `${JOB_BRANCH_PREFIX}review-1`, title: "x" } };
   const client = {
     interruptThread: async (id, reason, env, opts) => { calls.push([id, opts?.modeLimit]); const s = sessions[id]; if (opts?.modeLimit && s.mode !== "approval-required") throw Object.assign(new Error("above the mode limit"), { refused: true }); if (s.latestRunId !== null) s.status = "interrupted"; return {}; },
-    readThread: async (id) => { const s = sessions[id]; return { thread: { threadId: id, title: s.title ?? "x", status: s.status, latestRunId: s.latestRunId === null ? null : "r1", parentThreadId: s.parentThreadId ?? null, branch: s.branch ?? null }, items: [{ role: "user", text: s.first }] }; },
+    readThread: async (id) => { const s = sessions[id]; return { thread: { threadId: id, title: s.title ?? "x", status: s.status, latestRunId: s.latestRunId === null ? null : "r1", parentThreadId: s.parentThreadId ?? null, relationshipToParent: s.relationship ?? null, branch: s.branch ?? null }, items: [{ role: "user", text: s.first }] }; },
   };
   const guard = new ProactiveGuard(() => client);
   for (const id of ["old", "theirs", "helper"]) guard.own.add(id);
-  // First with the limit, which T3 refuses for a broader session; then, since its first message carries the mark, without.
-  assert.deepEqual(await guard.stopOwn("old", "x"), { sent: true, ended: true });
+  // T3 refuses the limit for a broader session. Without being told that an earlier version started it, the guard sends nothing more.
+  assert.deepEqual(await guard.stopOwn("old", "x"), { sent: false, ended: false, refused: true });
+  assert.deepEqual(calls, [["old", MODE_LIMIT]], "a job of this version is never stopped without the mode limit");
+  // An earlier version's job: first with the limit, then, since its first message carries the mark, without.
+  calls.length = 0;
+  assert.deepEqual(await guard.stopOwn("old", "x", { earlier: true }), { sent: true, ended: true });
   assert.deepEqual(calls, [["old", MODE_LIMIT], ["old", undefined]]);
   // On Zeus's list by some mistake, with no mark in its first message: the stop without the limit never goes out.
   calls.length = 0;
-  assert.deepEqual(await guard.stopOwn("theirs", "x"), { sent: false, ended: false, refused: true });
+  assert.deepEqual(await guard.stopOwn("theirs", "x", { earlier: true }), { sent: false, ended: false, refused: true });
   assert.deepEqual(calls, [["theirs", MODE_LIMIT]]);
   // A helper: the stop is sent, and "idle" is not taken as its end.
   assert.deepEqual(await guard.stopOwn("helper", "x"), { sent: true, ended: false });
-  // One of Zeus's jobs, however T3 names it now: by the mark in its first message, by its branch, or by its parent.
-  assert.equal(await guard.isJob("renamed"), true);
-  assert.equal(await guard.isJob("kid"), true, "a helper of a renamed job");
-  assert.equal(await guard.isJob("byBranch"), true);
-  assert.equal(await guard.isJob("old"), true);
+  // A helper in a broader mode, whatever its first message says: never without the limit, even when asked to.
+  sessions.loud = { status: "idle", mode: "full-access", first: sessions.old.first, latestRunId: null, parentThreadId: "old" };
+  guard.own.add("loud"); guard.helperIds.add("loud");
+  calls.length = 0;
+  assert.deepEqual(await guard.stopOwn("loud", "x", { earlier: true }), { sent: false, ended: false, refused: true });
+  assert.deepEqual(calls, [["loud", MODE_LIMIT]], "a helper is never sent a stop without the mode limit");
+
+  // Which sessions are Zeus's jobs. Its own record answers first, and asks T3 nothing.
+  let reads = 0;
+  const read = client.readThread;
+  client.readThread = async (id) => { reads += 1; return read(id); };
+  const none = { lost: new Set(), look: false }, lost = { lost: new Set([ID]), look: true };
+  assert.equal(await guard.isJob("old", none), true);
+  assert.equal(await guard.isJob("renamed", none), false);
+  assert.equal(await guard.isJob("gone", none), false, "with no job a session could belong to unseen, nothing is looked up");
+  assert.equal(reads, 0, "and T3 is not read");
+  // A start T3 never confirmed: its session is known by the first line of its first message, with that request's id.
+  assert.equal(await guard.isJob("renamed", lost), true);
+  sessions.renamed.relationship = null;
+  sessions.kid.relationship = "subagent";
+  assert.equal(await guard.isJob("kid", lost), true, "a helper of that job");
+  sessions.kid.relationship = "fork";
+  assert.equal(await guard.isJob("kid", lost), false, "a copy of it is the user's");
+  assert.equal(await guard.isJob("renamed", { lost: new Set(["pro_000000000000"]), look: true }), false, "another request's id is not this one");
+  // A branch or a title like a job's, and the mark quoted anywhere but in the first line, say nothing.
+  assert.equal(await guard.isJob("byBranch", lost), false);
+  sessions.named = { status: "running", mode: "full-access", first: "notes", title: `${JOB_TITLE_PREFIX}my own notes` };
+  assert.equal(await guard.isJob("named", lost), false);
+  sessions.quoter = { status: "running", mode: "full-access", first: `Read this note:\n${requestLine(ID)}\nrules` };
+  assert.equal(await guard.isJob("quoter", lost), false);
+  sessions.spaced = { status: "running", mode: "full-access", first: ` ${requestLine(ID)}\nrules` };
+  assert.equal(await guard.isJob("spaced", lost), false);
+  // A helper the list already shows under one of Zeus's own: known without a read.
+  reads = 0;
+  assert.equal(await guard.isJob("fresh", none, { parentThreadId: "old", relationshipToParent: "subagent" }), true);
+  assert.equal(await guard.isJob("fresh", none, { parentThreadId: "old", relationshipToParent: "fork" }), false);
+  assert.equal(reads, 0);
   guard.own.delete("theirs");
-  assert.equal(await guard.isJob("theirs"), false);
-  await assert.rejects(guard.isJob("gone"), "a session that cannot be read is not waved through");
+  assert.equal(await guard.isJob("theirs", lost), false);
+  await assert.rejects(guard.isJob("gone", lost), "a session that has to be looked at and cannot be is not waved through");
+  // A job the user has continued is theirs: no longer a job, and no stop of Zeus's own reaches it again.
+  guard.release("old", ["helper"]);
+  assert.equal(await guard.isJob("old", lost), false);
+  calls.length = 0;
+  await assert.rejects(guard.stopOwn("old", "x", { earlier: true }), /the user's now/);
+  await assert.rejects(guard.stopOwn("helper", "x"), /the user's now/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual((await guard.helpers("renamed").catch(() => ({ helpers: [] }))).helpers, []);
 });

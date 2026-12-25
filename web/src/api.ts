@@ -104,9 +104,9 @@ export const api = {
   getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),
   olderMessages: (channelId: string, before?: string) =>
     req<{ messages: DuetMessage[]; more: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older${before ? `?before=${encodeURIComponent(before)}` : ""}`),
-  /** The messages around one that is not on the phone, or the ones that come after it. */
+  /** The messages around one that is not on the phone, or the ones that come after it. A connection that hangs counts as lost. */
   messagesNear: (channelId: string, id: string, onlyAfter = false) =>
-    req<{ messages: DuetMessage[]; more: boolean; newer: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older?${onlyAfter ? "after" : "around"}=${encodeURIComponent(id)}`),
+    req<{ messages: DuetMessage[]; more: boolean; newer: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older?${onlyAfter ? "after" : "around"}=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(12_000) }),
   search: (q: string, signal?: AbortSignal) => req<{ hits: ChatHit[] }>(`/api/search?q=${encodeURIComponent(q)}`, { signal }),
   /** Totals come from the server. It only needs to know when the day began here. */
   usage: () => req<UsageReport>(`/api/usage?dayStart=${new Date().setHours(0, 0, 0, 0)}`),

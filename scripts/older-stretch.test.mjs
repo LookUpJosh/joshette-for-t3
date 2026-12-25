@@ -113,6 +113,27 @@ test("on a phone, with 12,000 messages", { timeout: 300_000, skip: !browser }, a
       assert.ok(pages() <= 4, `${pages()} pages`);
     });
 
+    await t.test("a jump that loses the connection says so, keeps the place and can be tried again", async () => {
+      const says = (words) => `document.body.innerText.includes(${JSON.stringify(words)})`, lost = says("The connection was lost.");
+      p.setHold((url) => url.includes("/older?around") && "fail");
+      await search("spare key");
+      assert.ok(await p.until(lost));
+      assert.equal(await p.js(says("could not be found")), false);
+      assert.ok(await p.js(inView(quoted)), "the reader is still where they were");
+      // Still away: it says so again. A connection that hangs counts as lost too.
+      p.setHold((url) => url.includes("/older?around"));
+      assert.ok(await press(button("Try again")));
+      assert.ok(await p.until(`!${lost}`));
+      assert.ok(await p.until(lost, 20_000), "not looking for ever");
+      p.setHold((url) => url.includes("/older?around") && { status: 500, body: { error: "Broken" } });
+      await press(button("Try again"));
+      assert.ok(await p.until(says("That message could not be opened.")));
+      p.setHold(null);
+      assert.ok(await press(button("Try again")));
+      assert.ok(await p.until(inView(old), 5000));
+      assert.equal(await p.js(says("Try again")), false);
+    });
+
     await t.test("an old stretch near the end grows into the live chat", async () => {
       await search("walrus");
       assert.ok(await p.until(inView("msg_deep_11990"), 5000));

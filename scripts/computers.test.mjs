@@ -487,7 +487,8 @@ test("work for a project or session that is on two computers is not started unti
   await w.ready();
   w.others.laptop.projects.push({ id: "p2", title: "Only there", workspaceRoot: "/p2" });
   w.home.projects.push({ id: "p3", title: "Only here", workspaceRoot: "/p3" });
-  w.service.store.addRule({ name: "All", actionType: "any", matchPattern: "Start", mode: "auto_allow", enabled: true, description: "" });
+  // Also when the user lets such work start without asking.
+  for (const actionType of ["launch_session", "send_message"]) w.service.store.addRule({ name: "Always", actionType, mode: "auto_allow", enabled: true, description: "" });
   const run = (payload, actionType = "launch_session") => w.service.processStructuredOutputs("everything",
     `On it.\n\`\`\`duet-approval\n${JSON.stringify({ actionType, summary: "Start the garden work", payload })}\n\`\`\``);
   const both = await run({ title: "New", projectId: "p1" });

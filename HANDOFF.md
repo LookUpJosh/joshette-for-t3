@@ -6,7 +6,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Live: voice 20.0**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
-**Prepared, not released:** 20.1 on `zeus/five-rounds`, round 1 of five test and fix rounds (see "New in 20.1"). It is live only once the user has said yes, it is merged into `main`, built there and Zeus restarted.
+**Prepared, not released:** 20.1 on `zeus/20.1-fix`: round 1 of five test and fix rounds from `zeus/five-rounds`, and three fixes on top (see "New in 20.1"). Later rounds on `zeus/five-rounds` are not part of it. It is live only once the user has said yes, it is merged into `main`, built there and Zeus restarted.
 
 **Candidate, not released:** `zeus/next` holds 20.1, every linked computer, instant alerts and better than Duet in one build (see "Candidate `zeus/next`").
 
@@ -64,7 +64,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Candidate `zeus/next`: 20.1, every linked computer and instant alerts together (not released; simulated only)
 
-One build of three finished branches, for one release after 20.1. Each merge is its own commit, so one can still be dropped: 591d467 (20.1, `73656fa`), 4a2bfe8 (`zeus/all-computers`, `8c7cbc1`), 09fa8a0 (`zeus/instant-alerts`, `70ea7a4`). It also holds `zeus/better-than-duet`, on which this branch was built. Fixes come after the merges; 122a333 and 4427ccc need all three.
+One build of three finished branches, for one release after 20.1. Each merge is its own commit, so one can still be dropped: 591d467 (20.1, `73656fa`), b7814b7 (20.1's last three fixes, `ef7bffb`), 4a2bfe8 (`zeus/all-computers`, `8c7cbc1`), 09fa8a0 (`zeus/instant-alerts`, `70ea7a4`). It also holds `zeus/better-than-duet`, on which this branch was built. Fixes come after the merges; 122a333 and 4427ccc need all three.
 
 **What the merge broke, now fixed** (tests in `computers.test.mjs` and `together.test.mjs`):
 - **Short sessions on another computer were never told.** All computers shared one "newest seen" time. Each other computer now has its own, by its own clock, in `state.watch.computers`; an empty one means it had no sessions yet, so every later one is new. It is dropped once a link was gone for more than 10 minutes. **Do not compare times of two computers.** This PC's `watch.at` is only moved by this PC.
@@ -82,6 +82,11 @@ One build of three finished branches, for one release after 20.1. Each merge is 
 - **Folding:** only cards titled "Finished: …". One whose summary says plainly that the work was not done (`saysNotDone`) keeps its own card. It knows clear English phrases only.
 - **A T3 event during a slow refresh** made Zeus check every 0.1 s until it ended. Now one check follows.
 - Two suspicions did not hold: a mic warning is never hidden behind the live words (test in `call-words`), and T3 numbers a session's items without gaps.
+
+**With 20.1's last fixes (`ef7bffb`)**
+- Merged without conflicts; its gzip live stream, question detection and rule matching are unchanged.
+- **Which computer comes before the rules:** a card whose project or session is on two computers is refused before `ruleFor` looks at it, so an "Always allow" rule can't start work in the wrong place. A rule holds for every computer.
+- The loading times below were measured with the brotli stream. See "New in 20.1" for what gzip costs.
 
 **Measured**
 - What Zeus is sent with 78 open tasks and 80 sessions, then 80 more on a laptop: chat 15,659 to 18,550 characters, a call 11,020 to 12,725. An unchanged next turn adds nothing. A laptop going away costs 4,824 (chat) or 2,278 (call) once.
@@ -120,16 +125,24 @@ Six things people asked of Claude Duet in reviews and issues, each in its own co
 
 **Opening the app**
 - `web/index.html` holds a starting screen (`#start`) that shows before any file has come; fonts and styles no longer hold up the page (`stylesLater` in `vite.config.ts`). Files under `/assets` are kept by the phone for good and sent packed; `index.html` is never kept. The build makes `.br` and `.gz` copies.
-- `/api/events` is packed too, flushed after each event (`server/src/compress.ts`). `?plain=1` turns that off, and the app falls back to it by itself. A snapshot has an id; a phone that comes back names the one it shows (`?have=`) and gets `snapshot_same`. **A browser's own retry repeats the old address, so `have` is ignored when `Last-Event-ID` is there.** Every answer must carry an id.
+- `/api/events` is packed too, flushed after each event (`server/src/compress.ts`). **Always with gzip, never brotli, for every browser (`streamEncoding`):** in Playwright's WebKit on Windows a brotli stream hung on "Connecting" for about 8 s. Files and JSON answers still use brotli. The flush is a sync flush: a small event takes about 12 bytes instead of 90, and leaves at once. `?plain=1` turns that off, and the app falls back to it by itself. A snapshot has an id; a phone that comes back names the one it shows (`?have=`) and gets `snapshot_same`. **A browser's own retry repeats the old address, so `have` is ignored when `Last-Event-ID` is there.** Every answer must carry an id.
+- Safari leaves out every stylesheet that comes after one still on its way, so the fonts' stylesheet counts as print only until it has come (`styles.ts`). Chromium does not show this; check it on WebKit.
 - The newest 24 messages are drawn first, the rest in steps (`olderMessages.ts`). One `app-open` line per start in `voice-events.log` says where the time went.
-- `node scripts/bench/load.mjs <folder>` measures it. Median of 5 with a processor 4 times slower and 485 KB of state, 19.9 to 20.1: weak 4G first open 2860 to 184 ms until something shows, 6388 to 1882 ms until the chat; later open 344 to 252 and 3814 to 988 ms; good 4G later open 1367 to 772 ms and 1450 to 41 KB.
+- `node scripts/bench/load.mjs <folder>` measures it. Median of 5 with a processor 4 times slower and 485 KB of state, 19.9 to 20.1: weak 4G first open 2860 to 184 ms until something shows, 6388 to 1882 ms until the chat; later open 344 to 252 and 3814 to 988 ms; good 4G later open 1367 to 772 ms and 1450 to 41 KB (135 KB since the live stream uses gzip, see the next line).
+- What gzip on the live stream costs against brotli, same measurement, run one after the other: each full state 132 to 136 KB instead of 42 to 44 (20.0 sent all 485 KB unpacked). Brotli also sent a repeated state for almost nothing; gzip remembers only 32 KB, so every state change costs the full 130 KB or so. Coming back to a new reply: 258 KB instead of 43. Weak 4G, median of 5: chat on screen at first open 2113 against 1948 ms, later open 1327 against 1433, back to a new reply 705 against 663: within what differs from run to run, apart from about 0.2 s for the extra data.
 
 **Messages**
 - A message accepted just before Zeus dies is sent after the restart. `unsent` on the unfinished reply lists what T3 has not heard; it is cleared in the same save that records the turn. Calls do not have this.
 - Session messages: shown once, long ones read whole (`wholeItem`), over 64,000 characters refused instead of cut. A failure gives words, files and quotes back and says why, also when the session is no longer on screen. A second tap on Send does not press Stop or the microphone that take its place (`justSent`).
 - Tapping a quote from far back stays there (`leave` in `followLatest.ts`).
 - "Zeus Daemon Unreachable" goes away by itself.
-- A label such as "Question:" inside a report is not a question for the user (`askedInReply` in `waits.ts`): the same label again in other parts marks a report, and in a long reply a label has to ask for the user's choice. A finished session's preview starts at the reply's own summary, else after titles and file paths.
+- A long report's own questions are not questions for the user (`reportQuestions` in `waits.ts`). A repeated label alone proves nothing. The reply must have 1,500 characters or more and three sections or more where the question comes first, starts with a question word, and has its result, finding, method or hypothesis under it. "Decision" and "Need" never count, nor does anything with options or a recommendation under it, nor any question in a reply that says work is blocked or waiting. **Every other labelled question gets a card, as in 20.0: when unclear, show the card. A missed question is worse than a card too many.** A finished session's preview starts at the reply's own summary, else after titles and file paths.
+
+**Approvals** (`server/src/duet/standingRules.ts`)
+- An action runs by itself only when a rule for that very kind of action allows it. A rule for "any" action allows nothing: no action only reads. The saved "read-only" rule matched "read" in "thread" and "already", and could launch a session without asking; it is still in the data, unchanged, and now does nothing.
+- Asking wins over allowing. Words in a rule that allows match whole words ("read" is not in "thread"). Words in a rule that asks also match part of a word ("deploy" covers "redeploy" and "deployment"). "Any action, always ask" without words now applies too.
+- "Always allow" saves its rule once, says so when another rule still asks first, and is not offered for actions Zeus does not know.
+- Not covered: Zeus's own T3 thread has T3's tools and can start or message sessions with them directly. Only its instructions ask it to use a card there.
 
 **By hand**
 - Tasks can be edited (`TaskEditor.tsx`), and deleting one asks first. The server refuses a second open task with the same name in a channel, and notes over 800 characters.
@@ -151,7 +164,7 @@ Six things people asked of Claude Duet in reviews and issues, each in its own co
 
 **Only the iPhone can show:** the starting screen and how fast it opens; replies growing live; calls (speed, talk-over, voice); that a double tap on Send in a session is harmless; the task form with the keyboard open; quotes still there after closing and opening the app.
 
-**Back to 20.0:** check out `de2809b` in the main checkout, build, restart. Saved data needs no change: 20.0 ignores the new fields.
+**Back to 20.0:** check out `de2809b` in the main checkout, build, restart. Saved data needs no change: 20.0 ignores the new fields. **After going back, delete the "Always allow" rules and turn off "Auto-allow read-only inspections": 20.0 reads them loosely and would let more run without asking.**
 
 ## Not released: every linked computer (branch `zeus/all-computers`; tested with two fake T3s, and with answers recorded from a real link; Zeus's own sign-in over a real link is not tested)
 

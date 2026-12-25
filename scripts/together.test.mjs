@@ -24,7 +24,9 @@ async function pair(t, { here = {}, laptop = {}, page = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-together-")), procs = [], closing = [];
   const start = async (name, more) => {
     const port = await freePort(), t3Port = await freePort(), at = path.join(dir, name);
-    fs.mkdirSync(at, { recursive: true });
+    // No morning brief here: it is due from 08:30, and a test must not depend on what time it is run.
+    fs.mkdirSync(path.join(at, "data"), { recursive: true });
+    fs.writeFileSync(path.join(at, "data", "state.json"), JSON.stringify({ settings: { morningBriefEnabled: false } }));
     procs.push(spawn(process.execPath, ["scripts/bench/zeus.mjs", at, String(port), String(t3Port)], { stdio: ["pipe", "ignore", "inherit"], env: { ...process.env, ...more } }));
     const ctl = async (body) => (await fetch(`http://127.0.0.1:${t3Port}/ctl`, body && { method: "POST", body: JSON.stringify(body) })).json();
     await until(() => ctl().catch(() => null), 10_000, "a fake T3 did not start");

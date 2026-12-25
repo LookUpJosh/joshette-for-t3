@@ -19,6 +19,9 @@ const until = async (what, ms, why) => {
 
 async function bench(t, settings = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-instant-")), port = await freePort(), t3Port = await freePort();
+  // No morning brief here: it is due from 08:30, and a test must not depend on what time it is run.
+  fs.mkdirSync(path.join(dir, "data"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "data", "state.json"), JSON.stringify({ settings: { morningBriefEnabled: false } }));
   const proc = spawn(process.execPath, ["scripts/bench/zeus.mjs", dir, String(port), String(t3Port)], { stdio: ["pipe", "ignore", "inherit"], env: { ...process.env, BENCH_SOURCE: "1" } });
   const t3 = `http://127.0.0.1:${t3Port}`, site = `http://127.0.0.1:${port}`;
   const ctl = async (body) => (await fetch(`${t3}/ctl`, body && { method: "POST", body: JSON.stringify(body) })).json();

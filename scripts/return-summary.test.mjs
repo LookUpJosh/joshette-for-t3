@@ -4,6 +4,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { returnSummary, spanWords, summarySentence, timeLine } from "../web/src/returnSummary.ts";
 import { ReturnSummary } from "../web/src/components/ReturnSummary.tsx";
+import { sessionCardWords } from "../server/src/duet/outcome.ts";
+import { foldRuns } from "../web/src/sessionRuns.ts";
 import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
 
 const NOW = Date.parse("2026-12-20T18:00:00Z");
@@ -85,12 +87,13 @@ test("on the screen: the sentence, then each waiting card, then what stopped, th
   const read = talk(400);
   const chat = [read, finished(360, "Alpha"), finished(300, "Beta"), stopped(240, "Upload test"), question(200, "Which search?"), finished(100, "Gamma"), finished(60, "Delta")];
   const html = renderToStaticMarkup(React.createElement(ReturnSummary, { summary: sum(chat, chat[1].id), onOpenSession: () => {}, computerOf: () => undefined,
-    renderCard: (c) => React.createElement("div", { "data-card": c.id }, c.questions[0].question) }));
+    renderCard: (c) => React.createElement("div", { "data-card": c.id }, c.questions?.[0].question ?? sessionCardWords(c).title + " " + sessionCardWords(c).outcome) }));
   const order = ["In the last", "Which search?", "Stopped: Upload test", "The test server did not start.", ">4 sessions finished<", "Show all", ">Beta<", ">Gamma<", ">Delta<"].map((w) => html.indexOf(w));
   assert.ok(order.every((i) => i >= 0), JSON.stringify(order));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   assert.ok(!html.includes(">Alpha<"), "the oldest waits behind Show all");
-  assert.ok(!html.includes("data-msg"), "the summary is not a message: it does not move what has been read");
+  // Every session it shows has an element of its own, so reading the summary counts as reading them.
+  assert.deepEqual([...html.matchAll(/data-msg="([^"]+)"/g)].map((m) => m[1]).sort(), [chat[1], chat[2], chat[3], chat[5], chat[6]].map((m) => m.id).sort());
 });
 
 test("on a phone: coming back after hours, the summary is under the New line and the question in it can be answered", { timeout: 240_000, skip: !browser }, async (t) => {
@@ -114,7 +117,9 @@ test("on a phone: coming back after hours, the summary is under the New line and
     const seen = JSON.parse(await p.js(`JSON.stringify((() => { const line = document.querySelector("[data-new-line]"), s = document.querySelector("[data-return-summary]"), top = line.closest(".overflow-y-auto").getBoundingClientRect().top;
       return { follows: line.nextElementSibling === s, lineTop: Math.round(line.getBoundingClientRect().top - top), says: s.querySelector(".zr-says").textContent,
         sayTop: Math.round(s.querySelector(".zr-says").getBoundingClientRect().top - top), question: s.querySelector(".zq-headline")?.textContent, options: s.querySelectorAll(".zq-option").length,
-        stopped: s.querySelector(".zr-stop")?.textContent, folded: s.querySelector(".zr-head")?.textContent,
+        stopped: s.querySelector('[data-session-card="stopped"]')?.textContent, folded: s.querySelector(".zr-head")?.textContent,
+        below: [...document.querySelectorAll("[data-session-card], [data-run]")].filter((e) => !s.contains(e)).length,
+        once: ["Job 3", "Upload test"].map((name) => line.closest(".overflow-y-auto").textContent.split(name).length - 1),
         rows: [...document.querySelectorAll("[data-msg] .zq")].map((e) => e.textContent), times: document.querySelectorAll("[data-time-line]").length }; })())`));
     assert.equal(seen.follows, true, "right under the New line");
     assert.ok(seen.lineTop > 40 && seen.lineTop < 200, `the line is near the top (${seen.lineTop})`);
@@ -124,6 +129,9 @@ test("on a phone: coming back after hours, the summary is under the New line and
     assert.equal(seen.options, 2);
     assert.match(seen.stopped, /Stopped: Upload test/);
     assert.match(seen.folded, /4 sessions finished/);
+    // Nothing the summary shows is shown again in the history under it.
+    assert.equal(seen.below, 0, "no second card for a finished or stopped session");
+    assert.deepEqual(seen.once, [1, 1]);
     // In the history below, the question is one line that leads back up, not a second card to answer.
     assert.equal(seen.rows.length, 1);
     assert.match(seen.rows[0], /Which search should the site use\?.*Answer/);
@@ -134,4 +142,65 @@ test("on a phone: coming back after hours, the summary is under the New line and
     await p.js(`[...document.querySelectorAll("[data-return-summary] button")].find((b) => b.textContent.trim() === "Undo").click()`);
     assert.ok(await p.until(`document.querySelectorAll("[data-return-summary] .zq-option").length === 2`), "undone, the question is back");
   });
+});
+
+// ---- Round two ----
+
+const said = (minutes, name, body, more = {}) => msg(minutes, { kind: "session_event", status: "completed", title: `Finished: ${name}`, threadId: name, body: body + "\nNext: Review the result in T3 Code.", ...more });
+
+test("a session whose words take the work back is not counted or named as finished", () => {
+  const read = talk(400);
+  const chat = [read, finished(300, "A"), said(200, "Auth refactor", "I refactored the auth module and all its callers. The migration didn’t run, so production is unchanged."),
+    said(150, "Export", "The export no longer works."), finished(100, "B")];
+  const s = sum(chat, chat[1].id);
+  assert.equal(words(s), "In the last 5 hours, 2 sessions finished and 2 finished with something to check.");
+  assert.deepEqual(s.finished.map((m) => m.cards[0].title), ["Finished: A", "Finished: B"]);
+  assert.deepEqual(s.doubtful.map((m) => m.cards[0].title), ["Finished: Auth refactor", "Finished: Export"]);
+  assert.doesNotMatch(words(s), /Nothing is waiting/);
+  const html = renderToStaticMarkup(React.createElement(ReturnSummary, { summary: s, onOpenSession: () => {}, computerOf: () => undefined,
+    renderCard: (c) => React.createElement("div", { "data-card": c.id }, sessionCardWords(c).title + ": " + (sessionCardWords(c).caveat ?? sessionCardWords(c).outcome)) }));
+  const tick = html.indexOf(">2 sessions finished<");
+  assert.ok(tick > 0);
+  assert.ok(html.indexOf("Auth refactor") < tick && html.indexOf("The migration didn’t run") < tick, "above the tick, with the sentence");
+  assert.ok(!html.slice(tick).includes("Auth refactor") && !html.slice(tick).includes("Export"), "not under it");
+  // Standing first, each part names what it counts.
+  const only = [read, said(200, "Auth refactor", "The migration didn't run.")];
+  assert.equal(words(sum(only, only[1].id)), "In the last 3 hours, 1 session finished with something to check.");
+  const notDone = [read, said(90, "Deploy", "I could not deploy: the build fails.")];
+  assert.equal(words(sum(notDone, notDone[1].id)), "In the last 2 hours, 1 session says the work was not done.");
+});
+
+test("a session that ended with an open question waits on the reader, in a project's channel too", () => {
+  const read = talk(400);
+  const asking = said(120, "Thumbnail format", "The thumbnails are made. Which format do you want for the thumbnails?", { metadata: { asks: "reply:r1" } });
+  const chat = [read, finished(300, "A"), asking];
+  // The question card itself is in the main chat, not in this channel.
+  const open = { id: "q9", kind: "t3_question", wait: "reply", status: "pending", threadId: "Thumbnail format", requestId: "reply:r1", createdAt: asking.createdAt,
+    questions: [{ id: "reply", question: "Which format do you want for the thumbnails?" }] };
+  const s = returnSummary(chat, chat[1].id, ago(0), NOW, [open]);
+  assert.equal(words(s), "In the last 5 hours, 1 session finished and 1 is waiting on you.");
+  assert.deepEqual(s.waiting, [open]);
+  assert.deepEqual(s.finished.map((m) => m.cards[0].title), ["Finished: A"]);
+  // Once it is answered or dismissed, it is a finished session.
+  assert.equal(words(sum(chat, chat[1].id)), "In the last 5 hours, 2 sessions finished. Nothing is waiting on you.");
+  // In the main chat the question card is among the messages: it is counted once.
+  const main = [read, finished(300, "A"), asking, msg(120, open)];
+  assert.equal(returnSummary(main, main[1].id, ago(0), NOW, [main[3].cards[0]]).waiting.length, 1);
+});
+
+test("each finished or stopped session is shown once: in the summary while it stands, in the history when it is gone", () => {
+  const read = talk(400);
+  const chat = [read, finished(360, "A"), finished(300, "B"), stopped(240, "Upload test"), talk(230), finished(100, "C"), said(90, "Export", "The export no longer works."), finished(1, "Late")];
+  const s = sum(chat, chat[1].id, ago(30));
+  const ids = (items) => items.flatMap((x) => ("line" in x ? [] : "run" in x ? x.run.map((m) => m.id) : [x.msg.id]));
+  const below = ids(foldRuns(chat, ago(30), chat[1].id, [], s.shown));
+  for (const m of chat) {
+    const above = s.shown.has(m.id), under = below.includes(m.id);
+    assert.equal(Number(above) + Number(under), 1, `${m.cards?.[0]?.title ?? m.content} is shown once`);
+  }
+  // What came after the summary was made is in the history, not lost.
+  assert.ok(below.includes(chat.at(-1).id));
+  assert.deepEqual(foldRuns(chat, ago(30), chat[1].id, [], s.shown).filter((x) => "line" in x), [{ line: chat[1].id }]);
+  // With the summary gone, everything is in the history.
+  assert.deepEqual(ids(foldRuns(chat, ago(30), null)).sort(), chat.map((m) => m.id).sort());
 });

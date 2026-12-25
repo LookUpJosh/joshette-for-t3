@@ -66,3 +66,38 @@ test("on a phone: folded, opened, closed, and found by the search", { timeout: 2
     assert.ok(await p.until(`(() => { const b = document.querySelector("[data-msg='n31']").getBoundingClientRect(); return ${cards} === 9 && b.height > 60 && b.top > 40 && b.bottom < innerHeight - 100; })()`), "the found notice is open and in view");
   });
 });
+
+// ---- Round two: who sits under the green tick, and nothing twice ----
+import { askingCard, isFinishedNotice } from "../web/src/sessionRuns.ts";
+
+test("a session that may not have done the work, or that ended with an open question, is never folded under the tick", () => {
+  const said = (i, body, more = {}) => notice(i, "completed", { cards: [{ ...notice(i).cards[0], body, ...more }] });
+  const bad = said(2, "I refactored the auth module and all its callers. The migration didn't run, so production is unchanged.\nNext: Review the result in T3 Code.");
+  assert.deepEqual(shape(foldRuns([notice(1), bad, notice(3), notice(4), notice(5)], at(59), null)), ["n1", "n2", "n3+n4+n5"]);
+  for (const body of ["The migration didn’t run.", "All set. It is not finished for the admin pages.", "Done. The export no longer works.", "Works now. I couldn't run the browser tests."]) {
+    assert.equal(isFinishedNotice(said(1, body)), false, body);
+  }
+  for (const body of ["It works.", "The calendar no longer drifts by a day near midnight.", "The tests pass (212 passed, 0 failed)."]) assert.equal(isFinishedNotice(said(1, body)), true, body);
+
+  // An asking session: its question card waits, here or in another channel.
+  const asking = said(2, "The thumbnails are made.", { metadata: { asks: "reply:r2" } });
+  const open = { id: "q", kind: "t3_question", wait: "reply", status: "pending", threadId: "t2", requestId: "reply:r2", createdAt: at(2) };
+  assert.equal(askingCard(asking.cards[0], [open]), open);
+  assert.deepEqual(shape(foldRuns([notice(1), asking, notice(3), notice(4), notice(5)], at(59), null, [open])), ["n1", "n2", "n3+n4+n5"]);
+  // Answered or dismissed, it is a finished session like the others. Another run's question is not its own.
+  assert.deepEqual(shape(foldRuns([notice(1), asking, notice(3), notice(4), notice(5)], at(59), null, [])), ["n1+n2+n3+n4+n5"]);
+  assert.equal(askingCard(asking.cards[0], [{ ...open, requestId: "reply:r9" }]), undefined);
+  assert.equal(askingCard(asking.cards[0], [{ ...open, threadId: "t7" }]), undefined);
+  // A card saved before the question's id was kept goes by the session and the time.
+  const before = said(2, "The thumbnails are made.");
+  assert.equal(askingCard(before.cards[0], [open]), open);
+  assert.equal(askingCard(before.cards[0], [{ ...open, createdAt: at(30) }]), undefined);
+});
+
+test("what the summary shows is left out of the history, and the New line keeps its place", () => {
+  const chat = [talk(1), notice(2), notice(3), talk(4), notice(5), notice(6), notice(7), notice(8)];
+  const items = foldRuns(chat, at(59), "n2", [], new Set(["n2", "n3", "n5", "n6", "n7"]));
+  assert.deepEqual(items.map((x) => ("line" in x ? `line:${x.line}` : "run" in x ? x.run.map((m) => m.id).join("+") : x.msg.id)), ["m1", "line:n2", "m4", "n8"]);
+  // Without a summary nothing is left out.
+  assert.deepEqual(shape(foldRuns(chat, at(59), "n2")), ["m1", "n2", "n3", "m4", "n5+n6+n7+n8"]);
+});

@@ -136,3 +136,87 @@ test("the card is a few lines: name, time, outcome, caveat, standing, and it ope
     onResolveCard: async () => {}, onOpenSession: () => {}, onOpenArtifact: () => {}, onAskAboutSession: () => {} }));
   for (const shown of ["Stopped: Flaky upload test", "The test server did not start.", "Diagnose &amp; Fix", "See session"]) assert.ok(stopped.includes(shown), shown);
 });
+
+// ---- Round two: bad news is never under a green tick ----
+
+const drawCard = (card, more = {}) => renderToStaticMarkup(React.createElement(DuetCardView, { card, onResolveCard: async () => {}, onOpenSession: () => {}, onOpenArtifact: () => {}, onAskAboutSession: () => {}, ...more }));
+
+test("every kind of negative takes good news back, with either apostrophe, wherever it stands in the reply", () => {
+  for (const [reply, caveat] of [
+    ["I refactored the auth module and all its callers. The migration didn't run, so production is unchanged.", "The migration didn't run, so production is unchanged."],
+    ["I refactored the auth module and all its callers. The migration didn’t run, so production is unchanged.", "The migration didn’t run, so production is unchanged."],
+    ["The new importer is in place and reads all three formats. I couldn't test it against the bank's files.", "I couldn't test it against the bank's files."],
+    ["The new importer is in place and reads all three formats. The sandbox wasn’t reachable.", "The sandbox wasn’t reachable."],
+    ["The settings page has the new layout on every screen. The export button no longer works.", "The export button no longer works."],
+    ["The settings page has the new layout on every screen. Saving won't keep the theme yet.", "Saving won't keep the theme yet."],
+    ["The settings page has the new layout on every screen. The old tests haven’t been updated.", "The old tests haven’t been updated."],
+  ]) assert.equal(outcomeOf(reply).caveat, caveat, reply);
+  for (const said of ["It didn't run.", "It didn’t run.", "I couldn't finish.", "That wasn't done.", "It doesn’t build.", "The export no longer works.", "It is not finished."]) assert.ok(takesBack(said), said);
+  // "No longer" is good news only when what has stopped was itself a fault.
+  for (const said of ["The calendar no longer drifts by a day.", "The page no longer crashes on load.", "The job is no longer stuck."]) assert.ok(!takesBack(said), said);
+
+  // The card's summary is only the start of a long reply. A bad sentence far down it is found in the whole reply.
+  const long = `Done. The report builder is rewritten and all its pages use it.\n\n${"- Another page was moved over to the new builder and looks the same as before.\n".repeat(30)}\nThe nightly export didn't run after the change.`;
+  assert.equal(outcomeOf(long.slice(0, 480)).caveat, undefined, "not in the start of it");
+  assert.equal(outcomeOf(long.slice(0, 480), long).caveat, "The nightly export didn't run after the change.");
+  // Deep in a reply only clear words count: a "but" there is not bad news.
+  assert.equal(outcomeOf("The report builder is rewritten.", `The report builder is rewritten.\n\n${"- A page was moved.\n".repeat(30)}\nIt is slower to start but faster to draw.`).caveat, undefined);
+});
+
+test("a session whose words may take the work back is amber, on a card of its own, and says why", (t) => {
+  const w = world(t);
+  const reply = "I refactored the auth module and all its callers. The migration didn’t run, so production is unchanged.";
+  w.service.postThreadOutcomeEvent(thread(), false, plainSummary(reply), null, "r1", reply);
+  w.service.postThreadOutcomeEvent(thread({ threadId: "t2" }), false, "The migration didn't run.", null, "r1", "The migration didn't run.");
+  w.service.postThreadOutcomeEvent(thread({ threadId: "t3" }), false, "The calendar no longer drifts by a day.", null, "r1", "The calendar no longer drifts by a day.");
+  const [bad, itself, good] = w.cards();
+  assert.equal(bad.metadata.caveat, "The migration didn’t run, so production is unchanged.");
+  assert.deepEqual([bad, itself, good].map((c) => sessionCardWords(c).doubt), [true, true, false]);
+  const html = drawCard(bad);
+  assert.match(html, /data-session-card="doubt"/);
+  assert.match(html, /zs-mark-doubt/);
+  assert.match(html, /class="zs-caveat">The migration didn’t run, so production is unchanged\.</);
+  // With no later sentence, the outcome is itself the amber one.
+  assert.match(drawCard(itself), /class="zs-outcome zs-outcome-doubt">The migration didn&#x27;t run\.</);
+  assert.match(drawCard(good), /data-session-card="finished"/);
+  assert.doesNotMatch(drawCard(good), /doubt/);
+  // A card saved before this was caught is read again from what it kept.
+  const old = { id: "o1", kind: "session_event", status: "completed", title: "Finished: Auth refactor", createdAt: new Date().toISOString(),
+    body: "I refactored the auth module and all its callers. The migration didn't run, so production is unchanged.\nNext: Review the result in T3 Code.",
+    metadata: { outcome: "I refactored the auth module and all its callers.", standing: "Household budget" } };
+  assert.equal(sessionCardWords(old).caveat, "The migration didn't run, so production is unchanged.");
+  assert.match(drawCard(old), /data-session-card="doubt"/);
+  // A stopped session is red, not amber.
+  assert.equal(sessionCardWords({ ...old, status: "failed", title: "Attention: Auth refactor stopped (failed)" }).doubt, false);
+});
+
+test("a finished or stopped session on another computer says which, also on a card saved before", (t) => {
+  const w = world(t);
+  w.service.postThreadOutcomeEvent(thread({ computer: "Laptop" }), false, "It works.", null, "r1", "It works.");
+  w.service.postThreadOutcomeEvent(thread({ threadId: "t2", computer: "Laptop" }), true, "The test server did not start.", null, "r1", null);
+  for (const c of w.cards()) {
+    assert.equal(c.metadata.computer, "Laptop");
+    assert.ok(drawCard(c).includes("Household budget · Laptop"), c.title);
+  }
+  const saved = { id: "s1", kind: "session_event", status: "failed", title: "Attention: Twin session stopped (failed)", subtitle: "Laptop · Recipe site · claude-opus-5-6", projectTitle: "Recipe site",
+    body: "It stopped.\nNext: Inspect the stopped run before retrying.", createdAt: new Date().toISOString() };
+  assert.equal(sessionCardWords(saved).standing, "Recipe site · Laptop");
+  assert.equal(sessionCardWords({ ...saved, subtitle: "Recipe site · claude-opus-5-6" }).standing, "Recipe site");
+});
+
+test("a session that ended with a question is marked as asking, in the project's channel too, until the question is closed", (t) => {
+  const w = world(t);
+  w.store.getState().channels.push({ id: "proj", name: "Household budget", linkedProjectId: "p1", createdAt: new Date().toISOString() });
+  w.store.getState().messagesByChannel.proj = [];
+  const asked = { text: "Which format do you want for the thumbnails?", found: ["Which format do you want for the thumbnails?"] };
+  w.service.postThreadOutcomeEvent(thread(), false, "The thumbnails are made. Which format do you want for the thumbnails?", asked, "r1", "The thumbnails are made.\n\nWhich format do you want for the thumbnails?");
+  const inProject = w.store.getState().messagesByChannel.proj.flatMap((m) => m.cards ?? []);
+  assert.equal(inProject.length, 1);
+  assert.equal(inProject[0].metadata.asks, "reply:r1");
+  const question = w.store.getAllPendingCards().find((c) => c.wait === "reply");
+  assert.equal(question.requestId, inProject[0].metadata.asks, "the finished card names the question it ended with");
+  const html = drawCard(inProject[0], { asking: true });
+  assert.match(html, /data-session-card="asking"/);
+  assert.match(html, /Ended with a question for you/);
+  assert.doesNotMatch(html, /lucide-circle-check|lucide-check-circle/);
+});

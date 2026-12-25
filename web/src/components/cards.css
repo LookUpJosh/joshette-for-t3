@@ -134,6 +134,8 @@
 .zs-mark { margin-top: 1px; display: grid; height: 22px; width: 22px; flex: none; place-items: center; color: var(--ok); }
 .zs-mark-stop { color: var(--err); }
 .zs-mark-run { color: var(--text-muted); }
+.zs-mark-doubt { color: var(--warn); }
+.zs-outcome-doubt { color: var(--warn); }
 .zs-text { display: block; min-width: 0; flex: 1; }
 .zs-top { display: flex; align-items: baseline; gap: 10px; }
 .zs-title { min-width: 0; flex: 1; font-size: 15.5px; font-weight: 600; line-height: 1.3; color: var(--text-primary); }

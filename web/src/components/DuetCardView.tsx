@@ -30,6 +30,8 @@ interface Props {
   onAskAboutSession?: (threadId: string, title: string) => void;
   /** This question is shown in full elsewhere on the screen; here it is one line that leads there. */
   onShowQuestion?: () => void;
+  /** For a finished session's card: it ended with a question that is still open. */
+  asking?: boolean;
 }
 
 export const DuetCardView: React.FC<Props> = ({
@@ -40,6 +42,7 @@ export const DuetCardView: React.FC<Props> = ({
   onPinArtifact,
   onAskAboutSession,
   onShowQuestion,
+  asking,
 }) => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -213,7 +216,7 @@ export const DuetCardView: React.FC<Props> = ({
     );
   }
 
-  if (card.kind === "session_event") return <SessionCard card={card} onOpenSession={onOpenSession} onAskAboutSession={onAskAboutSession} />;
+  if (card.kind === "session_event") return <SessionCard card={card} onOpenSession={onOpenSession} onAskAboutSession={onAskAboutSession} asking={asking} />;
 
   if (card.kind === "t3_question") return <QuestionCard key={card.id} card={card} onOpenSession={onOpenSession} onShow={onShowQuestion} onDismiss={() => onResolveCard(card.id, "deny")} />;
 

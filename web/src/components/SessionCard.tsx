@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, ExternalLink, RefreshCw } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, ExternalLink, HelpCircle, RefreshCw } from "lucide-react";
 import type { DuetCard } from "../../../server/src/types";
 import { sessionCardWords } from "../../../server/src/duet/outcome";
 import { api } from "../api";
@@ -15,7 +15,9 @@ export const SessionCard: React.FC<{
   card: DuetCard;
   onOpenSession: (threadId: string) => void;
   onAskAboutSession?: (threadId: string, title: string) => void;
-}> = ({ card, onOpenSession, onAskAboutSession }) => {
+  /** It ended with a question that is still open: it waits on the reader, and is not shown as finished. */
+  asking?: boolean;
+}> = ({ card, onOpenSession, onAskAboutSession, asking }) => {
   const w = sessionCardWords(card);
   const [open, setOpen] = useState(false);
   const [reply, setReply] = useState<string | null>(null);
@@ -50,15 +52,18 @@ export const SessionCard: React.FC<{
   );
   const head = (
     <>
-      <span className={`zs-mark ${w.stopped ? "zs-mark-stop" : running ? "zs-mark-run" : ""}`}>
-        {w.stopped ? <AlertTriangle className="h-[18px] w-[18px]" /> : running ? <RefreshCw className="h-[17px] w-[17px]" /> : <CheckCircle2 className="h-[19px] w-[19px]" />}
+      <span className={`zs-mark ${w.stopped ? "zs-mark-stop" : running ? "zs-mark-run" : asking || w.doubt ? "zs-mark-doubt" : ""}`}>
+        {w.stopped ? <AlertTriangle className="h-[18px] w-[18px]" /> : running ? <RefreshCw className="h-[17px] w-[17px]" />
+          : asking ? <HelpCircle className="h-[19px] w-[19px]" /> : w.doubt ? <AlertCircle className="h-[19px] w-[19px]" /> : <CheckCircle2 className="h-[19px] w-[19px]" />}
       </span>
       <span className="zs-text">
         <span className="zs-top">
           <span className="zs-title">{w.title}</span>
           <time className="zs-time" dateTime={card.createdAt}>{whenSaid(card.createdAt)}</time>
         </span>
-        <span className="zs-outcome">{w.outcome}</span>
+        {asking && <span className="zs-caveat">Ended with a question for you. It is waiting under Needs you.</span>}
+        {/* With no later sentence to show, the outcome is itself the one that may take it back. */}
+        <span className={`zs-outcome ${w.doubt && !w.caveat && !asking ? "zs-outcome-doubt" : ""}`}>{w.outcome}</span>
         {w.caveat && <span className="zs-caveat">{w.caveat}</span>}
         {(w.standing || more) && (
           <span className="zs-standing">
@@ -70,7 +75,7 @@ export const SessionCard: React.FC<{
     </>
   );
   return (
-    <div className={`zs ${w.stopped ? "zs-stopped" : ""}`} data-session-card>
+    <div className={`zs ${w.stopped ? "zs-stopped" : ""}`} data-session-card={w.stopped ? "stopped" : asking ? "asking" : w.doubt ? "doubt" : running ? "running" : "finished"}>
       {more
         ? <button type="button" className="zs-head" aria-expanded={open} onClick={toggle}>{head}</button>
         : <div className="zs-head">{head}</div>}

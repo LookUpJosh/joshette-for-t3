@@ -25,6 +25,7 @@ import {
 import type {
   DuetAttachment,
   DuetChannel,
+  DuetCard,
   DuetMessage,
   DuetQuote,
   DuetWorkspaceSnapshot,
@@ -45,7 +46,7 @@ import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type Picke
 import { holdSending, useDraft, useKept } from "../drafts";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { foldRuns } from "../sessionRuns";
+import { askingCard, foldRuns } from "../sessionRuns";
 import { returnSummary, timeLine } from "../returnSummary";
 import { ReturnSummary, TimeLine } from "./ReturnSummary";
 import { RunHeader, SessionRun } from "./SessionRun";
@@ -207,12 +208,20 @@ export const FeedView: React.FC<Props> = ({
   const upToNowRef = useRef(upToNow);
   upToNowRef.current = upToNow;
   useEffect(() => onReturn(() => setFoldBefore(upToNowRef.current())), []);
-  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId), [messages, foldBefore.at, lineId]);
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
   const openRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o, ...run.map((m) => m.id)]));
   const closeRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o].filter((id) => !run.some((m) => m.id === id))));
   // On return after a while, what needs the reader stands first under the line. It is worked out from what was there then.
-  const summary = useMemo(() => returnSummary(messages, lineId, foldBefore.at), [lineId, foldBefore.at, messages.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Counted again when a card that waits is answered, so a session that asked something moves on with it.
+  const pendingCards = snapshot.pendingCards, pendingKey = pendingCards.map((c) => c.id).join(" ");
+  const summary = useMemo(() => returnSummary(messages, lineId, foldBefore.at, Date.now(), pendingCards), [lineId, foldBefore.at, messages.length, pendingKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // What the summary shows is not shown again below it. Without a summary the history has everything, in its place.
+  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId, pendingCards, summary?.shown), [messages, foldBefore.at, lineId, pendingKey, summary]); // eslint-disable-line react-hooks/exhaustive-deps
+  const askAbout = (card: DuetCard) => (tid: string, title: string) => sendOrSay(onSend(
+    card.status === "failed"
+      ? `Diagnose why "${title}" (id: ${idForModel(tid)}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
+      : `Summarize what happened in "${title}" (id: ${idForModel(tid)}) and recommend next steps.`,
+  ));
   const summaryCards = useMemo(() => new Set(summary?.waiting.map((c) => c.id)), [summary]);
   const liveCard = (id: string) => { for (const m of messages) { const c = m.cards?.find((x) => x.id === id); if (c) return c; } return null; };
   const showSummary = () => scrollRef.current?.querySelector("[data-return-summary]")?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -226,15 +235,17 @@ export const FeedView: React.FC<Props> = ({
     const label = times.get(id) ?? (id === lineId && summary ? timeLine(undefined, messages.find((m) => m.id === id)?.createdAt ?? "") : null);
     return label ? [<TimeLine key={`time-${id}`} label={label} />] : [];
   };
-  const withLine = (id: string, row: React.ReactElement) => [
+  const withLine = (id: string, row: React.ReactElement | null) => [
     ...(id === lineId ? [] : timeOf(id)),
     ...(id === lineId ? [<NewLine key="new-line" />] : []),
     ...(id === lineId && summary ? [
       <ReturnSummary key="return-summary" summary={summary} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label}
-        renderCard={(c) => { const card = liveCard(c.id) ?? c; return <DuetCardView card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact} />; }} />,
+        renderCard={(c) => { const card = liveCard(c.id) ?? c; return <DuetCardView card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact}
+          onAskAboutSession={askAbout(card)} asking={Boolean(askingCard(card, pendingCards))} />; }} />,
     ] : []),
-    ...(id === lineId ? timeOf(id) : []),
-    row,
+    // The time belongs to the message, so it goes when the message is shown in the summary instead.
+    ...(id === lineId && row ? timeOf(id) : []),
+    ...(row ? [row] : []),
   ];
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
@@ -848,13 +859,8 @@ export const FeedView: React.FC<Props> = ({
                       onOpenArtifact={onOpenArtifact}
                       onPinArtifact={onPinArtifact}
                       onShowQuestion={summaryCards.has(card.id) ? showSummary : undefined}
-                      onAskAboutSession={(tid, title) =>
-                        sendOrSay(onSend(
-                          card.status === "failed"
-                            ? `Diagnose why "${title}" (id: ${idForModel(tid)}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
-                            : `Summarize what happened in "${title}" (id: ${idForModel(tid)}) and recommend next steps.`,
-                        ))
-                      }
+                      asking={Boolean(askingCard(card, pendingCards))}
+                      onAskAboutSession={askAbout(card)}
                     />
                     </div>
                   ))}
@@ -998,6 +1004,7 @@ export const FeedView: React.FC<Props> = ({
 
           {/* Messages */}
           {feed.flatMap((item) => {
+            if ("line" in item) return withLine(item.line, null);
             if (!("run" in item)) return drawRow(item.msg, item.index);
             const { run } = item, opened = run.some((m) => openRuns.has(m.id));
             if (!opened) return withLine(run[0].id, <SessionRun key={`run-${run[0].id}`} run={run} onOpen={() => openRun(run)} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label} />);

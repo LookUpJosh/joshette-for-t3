@@ -1,0 +1,142 @@
+// What the user does by hand, on a phone-sized screen against the real server: change or delete a task, edit a
+// document, send to a T3 session. Nothing is lost or repeated when a step fails, and the screen says why.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
+
+const typeInto = (sel, text) => `(() => { const el = document.querySelector(${JSON.stringify(sel)}); el.focus();
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, ${JSON.stringify(text)});
+  el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true })); return true; })()`;
+const tap = (label, within = "document") => `(() => { const b = [...${within}.querySelectorAll("button")].find((b) => b.getClientRects().length && (b.getAttribute("aria-label") === ${JSON.stringify(label)} || b.textContent.trim() === ${JSON.stringify(label)})); b?.click(); return Boolean(b); })()`;
+const shows = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
+const alertSays = (text) => `[...document.querySelectorAll('[role="alert"]')].some((a) => a.textContent.includes(${JSON.stringify(text)}))`;
+
+test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", timeout: 240_000 }, async (t) => {
+  const ids = {};
+  const z = await zeus(t, (store) => {
+    ids.task = store.addLoop({ title: "Send the invoice", notes: "To the printer", priority: "normal", owner: "zeus", dueAt: "Friday", status: "open", channelId: "everything" }).id;
+    store.addLoop({ title: "Water the plants", priority: "normal", owner: "user", status: "open", channelId: "everything" });
+    ids.doc = store.createArtifact({ title: "Trip plan", type: "doc", content: "Leave at nine.", pinnedToSidebar: false }).id;
+    store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Hello." });
+  });
+  const api = async (url, method = "GET", body) => {
+    const r = await fetch(z.site + url, { method, headers: { cookie: z.cookie, origin: z.site, "content-type": "application/json" }, body: body && JSON.stringify(body) });
+    return { status: r.status, ...(await r.json()) };
+  };
+  const task = async (id = ids.task) => (await api("/api/snapshot")).loops.find((l) => l.id === id);
+  const doc = async () => (await api("/api/snapshot")).artifacts.find((a) => a.id === ids.doc);
+  const p = await phone(z), { js, until } = p;
+  const see = async (expr, why, ms) => assert.ok(await until(`Boolean(${expr})`, ms), `${why ?? expr}\n${await js("document.body.innerText.slice(0, 1500)")}`);
+  const open = async (hold, at) => { await p.go(hold, at); await see(`document.querySelector("textarea")`, "the app opens", 20_000); };
+
+  await t.test("the server says no instead of cutting text or making two of the same task", async () => {
+    const clash = await api(`/api/loops/${ids.task}`, "PATCH", { title: " water the PLANTS " });
+    assert.equal(clash.status, 400); assert.match(clash.error, /already on your list/);
+    const long = await api(`/api/loops/${ids.task}`, "PATCH", { notes: "n".repeat(801) });
+    assert.equal(long.status, 400); assert.match(long.error, /800/);
+    const same = await task(); assert.equal(same.title, "Send the invoice"); assert.equal(same.notes, "To the printer");
+    assert.equal((await api(`/api/loops/${ids.task}`, "PATCH", { title: "Send the Invoice" })).status, 200, "its own name in other letters is fine");
+    assert.equal((await api(`/api/loops/${ids.task}`, "PATCH", { title: "Send the invoice" })).status, 200);
+  });
+
+  await t.test("a task: every field, a failed save, clearing the date, and a question before it goes", async () => {
+    await open(null);
+    assert.ok(await js(tap("Tasks"))); await see(tap("Edit Send the invoice"));
+    await see(`document.querySelector('form[aria-label="Edit Send the invoice"]')`);
+    const f = `form[aria-label="Edit Send the invoice"]`;
+    assert.equal(await js(`Math.min(...[...document.querySelectorAll('${f} input, ${f} textarea, ${f} select')].map((e) => parseFloat(getComputedStyle(e).fontSize)))`), 16, "iPhone zooms in on anything smaller");
+    await js(typeInto(`${f} input`, "Send the final invoice")); await js(typeInto(`${f} textarea`, "To the accountant"));
+    await js(typeInto(`${f} select`, "high"));
+    await js(typeInto(`${f} label:last-of-type select`, (await js(`document.querySelectorAll('${f} select')[0].value`)))); // stays as it is
+    await js(`(() => { const s = document.querySelectorAll('${f} select')[1]; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, "user"); s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    assert.ok(await js(tap("Clear due date")));
+
+    // Away to another screen and back: still being edited, nothing saved.
+    assert.ok(await js(tap("Chat"))); await wait(200); await js(tap("Tasks"));
+    await see(`document.querySelector('${f} input')?.value === "Send the final invoice"`, "the edit is still there after another screen");
+    assert.equal((await task()).title, "Send the invoice");
+
+    p.setHold((url, r) => (r.method === "PATCH" ? { status: 500, body: { error: "The disk is full." } } : null));
+    assert.ok(await js(tap("Save"))); await see(alertSays("Not saved. The disk is full."));
+    assert.equal(await js(`document.querySelector('${f} input').value`), "Send the final invoice");
+    p.setHold(null);
+    assert.ok(await js(tap("Save"))); await see(`!document.querySelector('${f}') && ${shows("Send the final invoice")}`, "saved and closed");
+    const now = await task();
+    assert.deepEqual([now.title, now.notes, now.priority, now.owner, now.dueAt], ["Send the final invoice", "To the accountant", "high", "user", undefined]);
+
+    assert.ok(await js(tap("Delete Send the final invoice"))); await see(shows("Delete this task?"));
+    assert.ok(await task(), "not gone at the first tap");
+    assert.ok(await js(tap("Keep it"))); await see(`!${shows("Delete this task?")}`); assert.ok(await task());
+    await js(tap("Delete Send the final invoice")); await see(tap("Delete", `document.querySelector('[role="alertdialog"]')`));
+    await see(`!${shows("Send the final invoice")}`); assert.equal(await task(), undefined);
+  });
+
+  await t.test("a document in Make: a look saves nothing, a failed save keeps the text, a change by Zeus is not written over", async () => {
+    await open(null);
+    assert.ok(await js(tap("Make")));
+    await see(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
+    await see(tap("Edit")); const box = 'textarea[aria-label="Document text"]'; await see(`document.querySelector('${box}')`);
+    const before = (await doc()).updatedAt;
+    await js(`document.querySelector('${box}').focus()`); await js(`document.querySelector('${box}').blur()`); await wait(300);
+    assert.equal((await doc()).updatedAt, before, "only looking changes nothing");
+
+    p.setHold((url, r) => (r.method === "PATCH" ? { status: 500, body: { error: "The disk is full." } } : null));
+    await js(typeInto(box, "Leave at ten.")); await js(`document.querySelector('${box}').blur()`);
+    await see(alertSays("Not saved. Your text is still here. The disk is full."));
+    p.setHold(null);
+    await open(null); // a reload
+    await js(tap("Make"));
+    await see(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
+    await see(tap("Edit")); await see(`document.querySelector('${box}')?.value === "Leave at ten."`, "the text is still there after a reload");
+
+    await api(`/api/artifacts/${ids.doc}`, "PATCH", { content: "Leave at noon." }); await api("/api/connection/local", "POST", {});
+    await see(alertSays("This changed while you were editing"));
+    await js(`document.querySelector('${box}').focus()`); await js(`document.querySelector('${box}').blur()`); await wait(300);
+    assert.equal((await doc()).content, "Leave at noon.", "not written over without asking");
+    assert.ok(await js(tap("Save mine"))); await see(`!${alertSays("This changed while")}`);
+    for (let i = 0; i < 40 && (await doc()).content !== "Leave at ten."; i++) await wait(50);
+    assert.equal((await doc()).content, "Leave at ten.");
+  });
+
+  await t.test("a session: sent once, long messages whole, a failure gives the words back and says why", async () => {
+    const said = (n) => Array.from({ length: n }, (_, i) => ({ id: `m${i}`, position: i + 40, role: i % 2 ? "assistant" : "user", type: i % 2 ? "assistant_message" : "user_message", text: `Line ${i}` }));
+    let items = said(150), total = 190, send = "ok", down = false, sends = 0;
+    items[149].text = "Long. " + "word ".repeat(3000) + "THE END";
+    const answer = (url, r) => {
+      if (url.startsWith("/api/t3/threads/abc/send")) {
+        sends++;
+        if (send !== "ok") return { status: 400, body: { error: send } };
+        // T3 still gives the newest 150, so the count stays the same.
+        const text = JSON.parse(r.postData).message; items = [...items.slice(1), { id: `n${sends}`, position: 190 + sends, role: "user", type: "user_message", text }]; total++;
+        return { status: 200, body: { result: {} } };
+      }
+      if (url.startsWith("/api/t3/threads/abc")) return down ? { status: 400, body: { error: "T3 Code isn't answering right now." } }
+        : { status: 200, body: { thread: { threadId: "abc", title: "Printer driver", status: "idle", projectId: "p" }, items, totalItems: total, runs: [], pendingRequests: [] } };
+      return null;
+    };
+    await open(answer, "/?session=abc"); await see(shows("THE END"), "a long message is shown to its end"); await see(shows("40 earlier messages not shown here"));
+    const box = "textarea", count = (text) => `document.body.innerText.split(${JSON.stringify(text)}).length - 1`;
+    await js(typeInto(box, "Try the other port")); await see(tap("Send") + ` || ` + tap("Send to T3 session") + ` || (document.querySelector("textarea").form?.requestSubmit(), true)`);
+    await see(`${count("Try the other port")} >= 1`); await wait(2500);
+    assert.equal(await js(count("Try the other port")), 1, "once, also when the list was already full"); assert.equal(sends, 1);
+
+    send = "The session is gone."; await js(typeInto(box, "And then restart"));
+    await js(`document.querySelector("textarea").form.requestSubmit()`); await see(shows("Not sent. The session is gone."));
+    assert.equal(await js(`document.querySelector("textarea").value`), "And then restart");
+    await wait(6500); assert.ok(await js(shows("Not sent. The session is gone.")), "a refresh does not take the reason away");
+
+    // Once it is sent, the old reason is gone.
+    send = "ok"; await js(`document.querySelector("textarea").form.requestSubmit()`); await see(`!${shows("Not sent.")}`);
+    down = true; await see(shows("T3 Code isn't answering right now."), "says T3 does not answer", 12_000);
+    assert.ok(await js(shows("THE END")), "the conversation stays while T3 does not answer");
+  });
+
+  await t.test("Escape closes the panel on top, and only that one", async () => {
+    await open(null);
+    const esc = `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })), true`;
+    assert.ok(await js(tap("Sessions on your computer"))); await wait(300);
+    const pressed = `document.querySelector('[aria-label="Sessions on your computer"]')?.getAttribute("aria-expanded")`;
+    assert.equal(await js(pressed), "true"); await js(esc); await wait(300);
+    assert.equal(await js(pressed), "false", "the panel closed");
+  });
+});

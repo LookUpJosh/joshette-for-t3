@@ -232,6 +232,8 @@ async function getWarmEdgeClient(voice: string, lane = 0): Promise<MsEdgeTTS> {
  * already open and handshaked before sentence 1 finishes generating.
  */
 export function warmVoiceTts(voiceId?: string): void {
+  // Tests say nothing aloud, and an idle line to the voice service kept them from ending.
+  if (process.env.NODE_TEST_CONTEXT) return;
   const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
   if (openaiKey && (process.env.ZEUS_TTS_PROVIDER || process.env.JOSHETTE_TTS_PROVIDER || "").toLowerCase() === "openai") {
     return;

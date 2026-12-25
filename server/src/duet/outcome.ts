@@ -5,37 +5,20 @@
 // speaks of something that failed, was skipped or is still open, the first such sentence is shown with it, so a reply that
 // opens with "Done." and ends with "but the deploy failed" can't read as good news.
 
+import { sortReply, type Sort } from "./sortReply.js";
+
+export { sortReply, type Sort } from "./sortReply.js";
+
 export interface Outcome {
   /** The session's first sentence, word for word. */
   outcome: string;
-  /** The first later sentence that takes something back, word for word. */
+  /** The later sentence that decided how the reply is sorted, word for word: the problem, or what gives pause. */
   caveat?: string;
+  /** Clean, unclear or a problem. See sortReply. */
+  sort: Sort;
 }
 
 const LIMIT = 220;
-
-/**
- * Words that take something back. Every "…n't" counts (didn't, couldn't, wasn't, won't), and so does "no longer" unless
- * what follows is itself a fault ("no longer crashes"). One too many only costs an amber line; one missed reads as good news.
- */
-const BAD = /\b(?:fail(?:s|ed|ing|ure|ures)?|errors?|broken?|breaks?|crash(?:es|ed)?|not|\w+n't|no longer|never|cannot|unable|skipp?(?:ed|ing)?|blocked|caveats?|warnings?|still (?:fail\w*|broken|missing|needs?|open|wrong|red|pending|to do)|remain(?:s|ing)?|todo|to do|unverified|untested|unfinished|incomplete|partial(?:ly)?|timed out|timeouts?|workaround|missing|wrong|stuck|gave up|reverted|rolled back|(?:is|was|are|were|went) down|unavailable)\b/i;
-/** Words that often lead into bad news. They count near the outcome, not deep in a long reply. */
-const TURN = /\b(?:however|but|except|although|though)\b/i;
-/** The plain negatives. In the outcome itself they put the card in doubt. */
-const NEGATIVE = /\b(?:not|\w+n't|no longer|never|cannot|unable|nothing|none)\b/i;
-/** The same words where they say all is well: "0 failed", "no errors", "no longer drifts", "not only". */
-const FINE = /\b(?:(?:0|no|zero|without(?: any)?|free of) (?:\w+ )?(?:fail\w*|errors?|warnings?|crash\w*|problems?|issues?|regressions?|caveats?|timeouts?)|no longer (?:fail\w*|crash\w*|break\w*|broken|drift\w*|errors?|hang\w*|leak\w*|flak\w*|flicker\w*|throw\w*|block\w*|stuck|slow|missing|wrong|needed|required|necessary|times? out|an? (?:problem|issue))|not only|nothing (?:fail\w*|broke\w*|is missing|was skipped|remains)|none (?:fail\w*|skipped|missing)|if not|whether or not|rule(?:s|d)? out \w+ \w+ \w+)\b/gi;
-
-/** Both kinds of apostrophe read the same. */
-const plain = (s: string) => s.replace(/[\u2018\u2019\u02bc\u2032]/g, "'").replace(FINE, " ");
-
-/** True for a sentence that takes something back. `far` is for sentences deep in a reply, where only clear words count. */
-export const takesBack = (sentence: string, far = false): boolean => {
-  const s = plain(sentence);
-  return BAD.test(s) || (!far && TURN.test(s));
-};
-/** True for an outcome that is itself a negative: "The migration didn't run." */
-export const saysNo = (sentence: string): boolean => NEGATIVE.test(plain(sentence));
 
 /** A reply's sentences in order. List items and lines are sentences of their own; headings are left out. */
 export function sentences(text: string): string[] {
@@ -68,9 +51,11 @@ export function outcomeOf(reply: string | null | undefined, whole?: string | nul
   const [outcome, rest] = cut(first);
   // A long first sentence that is cut must not lose the half that takes it back.
   // `whole` is the full reply when `reply` is only its start: a bad sentence anywhere in it is found.
-  const late = rest && takesBack(rest) ? "…" + rest : all.slice(used).find((x) => takesBack(x))
-    ?? (whole ? sentences(whole).slice(1).find((x) => !first.includes(x) && !all.slice(0, used).includes(x) && takesBack(x, true)) : undefined);
-  return { outcome, ...(late ? { caveat: cut(late)[0] } : {}) };
+  // `whole` is the full reply when `reply` is only its start: what decides the sorting can stand anywhere in it.
+  const sorted = sortReply(whole ?? reply);
+  const why = sorted.because?.replace(/\s+/g, " ").trim();
+  const late = why && !outcome.includes(why) && !first.includes(why) ? (rest && rest.includes(why) ? "…" + rest : why) : rest && sorted.sort !== "clean" && sortReply(rest).sort !== "clean" ? "…" + rest : undefined;
+  return { outcome, sort: sorted.sort, ...(late ? { caveat: cut(late)[0] } : {}) };
 }
 
 /** The sentence every card used to end with. It says nothing about this session. */
@@ -84,8 +69,10 @@ export interface SessionCardWords {
   caveat?: string;
   /** A next step the session itself named. */
   next?: string;
-  /** It finished, but its own words may take that back. Such a card is amber, and never sits under a green tick. */
+  /** It finished, and its own words say something is not right. Such a card is amber. */
   doubt: boolean;
+  /** How its reply was sorted. Only a clean one sits under the green tick and folds; an unclear one is a plain card. */
+  sort: Sort;
   /** Where it stands, from what is known: project, computer, pull request. */
   standing: string;
   /** Text to show when opened, if the whole reply was not kept. */
@@ -107,14 +94,20 @@ export function sessionCardWords(card: CardLike): SessionCardWords {
   const said = text(after.join(" "));
   const next = text(meta.next) ?? (said && !STOCK_NEXT.test(said) ? said : undefined);
   const read = summary.trim() === "No final reply was available." ? null : outcomeOf(summary);
-  // A card saved before every negative was caught is read again, so what it missed then shows now.
-  const found = text(meta.outcome) ? { outcome: text(meta.outcome)!, caveat: text(meta.caveat) ?? (read?.caveat && !text(meta.outcome)!.includes(read.caveat) ? read.caveat : undefined) } : read;
+  // The server sorts the whole reply when it writes the card. A card from before that is sorted here, from the part it kept:
+  // that part may be cut, so it can show a problem but cannot vouch for a long reply.
+  const kept = meta.sort === "clean" || meta.sort === "unclear" || meta.sort === "problem" ? (meta.sort as Sort) : undefined;
+  const old: Sort = !read ? "unclear" : read.sort === "clean" && (summary.trim().length >= 400 || /…$/.test(summary.trim())) ? "unclear" : read.sort;
+  const sort: Sort = stopped || card.status !== "completed" ? "unclear" : kept ?? old;
+  const found = text(meta.outcome)
+    ? { outcome: text(meta.outcome)!, caveat: kept ? text(meta.caveat) : read?.caveat && !text(meta.outcome)!.includes(read.caveat) ? read.caveat : sort === "clean" ? undefined : text(meta.caveat) }
+    : read;
   // The model's name is left out: a card written before carries it between the project and the pull request.
   const standing = text(meta.standing) ?? [card.projectTitle ?? card.subtitle?.split(" · ")[0], cardComputer(card), card.prNumber ? `PR #${card.prNumber}` : ""].filter(Boolean).join(" · ");
   const outcome = found?.outcome ?? (stopped ? "It stopped without a final reply." : "It finished without a final reply.");
   const whole = summary.replace(/\s+/g, " ").trim();
-  const doubt = !stopped && card.status === "completed" && Boolean(found && (found.caveat || saysNo(found.outcome)));
-  return { title, stopped, doubt, outcome, ...(found?.caveat ? { caveat: found.caveat } : {}), ...(next ? { next } : {}), standing,
+  const doubt = !stopped && card.status === "completed" && sort === "problem";
+  return { title, stopped, doubt, sort, outcome, ...(found?.caveat ? { caveat: found.caveat } : {}), ...(next ? { next } : {}), standing,
     ...(!meta.reply && found && whole.length > outcome.length + (found.caveat?.length ?? 0) + 12 ? { rest: summary.trim() } : {}) };
 }
 

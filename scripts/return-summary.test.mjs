@@ -153,7 +153,7 @@ test("a session whose words take the work back is not counted or named as finish
   const chat = [read, finished(300, "A"), said(200, "Auth refactor", "I refactored the auth module and all its callers. The migration didn’t run, so production is unchanged."),
     said(150, "Export", "The export no longer works."), finished(100, "B")];
   const s = sum(chat, chat[1].id);
-  assert.equal(words(s), "In the last 5 hours, 2 sessions finished and 2 finished with something to check.");
+  assert.equal(words(s), "In the last 5 hours, 2 sessions finished and 2 finished with a problem.");
   assert.deepEqual(s.finished.map((m) => m.cards[0].title), ["Finished: A", "Finished: B"]);
   assert.deepEqual(s.doubtful.map((m) => m.cards[0].title), ["Finished: Auth refactor", "Finished: Export"]);
   assert.doesNotMatch(words(s), /Nothing is waiting/);
@@ -165,7 +165,7 @@ test("a session whose words take the work back is not counted or named as finish
   assert.ok(!html.slice(tick).includes("Auth refactor") && !html.slice(tick).includes("Export"), "not under it");
   // Standing first, each part names what it counts.
   const only = [read, said(200, "Auth refactor", "The migration didn't run.")];
-  assert.equal(words(sum(only, only[1].id)), "In the last 3 hours, 1 session finished with something to check.");
+  assert.equal(words(sum(only, only[1].id)), "In the last 3 hours, 1 session finished with a problem.");
   const notDone = [read, said(90, "Deploy", "I could not deploy: the build fails.")];
   assert.equal(words(sum(notDone, notDone[1].id)), "In the last 2 hours, 1 session says the work was not done.");
 });
@@ -181,8 +181,8 @@ test("a session that ended with an open question waits on the reader, in a proje
   assert.equal(words(s), "In the last 5 hours, 1 session finished and 1 is waiting on you.");
   assert.deepEqual(s.waiting, [open]);
   assert.deepEqual(s.finished.map((m) => m.cards[0].title), ["Finished: A"]);
-  // Once it is answered or dismissed, it is a finished session.
-  assert.equal(words(sum(chat, chat[1].id)), "In the last 5 hours, 2 sessions finished. Nothing is waiting on you.");
+  // Once it is answered or dismissed it waits on no one. Its reply still ends in a question, so it keeps a plain card and is not under the tick.
+  assert.equal(words(sum(chat, chat[1].id)), "In the last 5 hours, 1 session finished and 1 finished with a note to read. Nothing is waiting on you.");
   // In the main chat the question card is among the messages: it is counted once.
   const main = [read, finished(300, "A"), asking, msg(120, open)];
   assert.equal(returnSummary(main, main[1].id, ago(0), NOW, [main[3].cards[0]]).waiting.length, 1);

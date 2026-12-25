@@ -153,6 +153,8 @@
 .zs-mark-stop { color: var(--err); }
 .zs-mark-run { color: var(--text-muted); }
 .zs-mark-doubt { color: var(--warn); }
+.zs-mark-plain { color: var(--text-muted); }
+.zs-also { margin-top: 4px; display: block; border-left: 2px solid var(--border-strong); padding-left: 9px; font-size: 14px; line-height: 1.45; color: var(--text-secondary); }
 .zs-outcome.zs-outcome-doubt { color: var(--warn); }
 .zs-text { display: block; min-width: 0; flex: 1; }
 .zs-top { display: flex; align-items: baseline; gap: 10px; }

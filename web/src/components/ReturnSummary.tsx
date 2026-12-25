@@ -26,7 +26,7 @@ export const ReturnSummary: React.FC<{
   const [all, setAll] = useState(false);
   const card = (m: DuetMessage) => m.cards!.find((c) => c.kind === "session_event")!;
   const finished = summary.finished, shown = all ? finished : finished.slice(-NAMED);
-  const failed = [...summary.stopped, ...summary.checks, ...summary.notDone, ...summary.doubtful];
+  const failed = [...summary.stopped, ...summary.checks, ...summary.notDone, ...summary.doubtful, ...summary.unclear];
   return (
     <section data-return-summary className="zr" aria-label="Since you last read this chat">
       <p className="zr-says">

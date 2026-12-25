@@ -1410,7 +1410,7 @@ export class DuetService {
       metadata: {
         standing, ...(t.computer ? { computer: t.computer } : {}),
         // It ended with a question: while that is open, the session waits on the user and is not counted as finished.
-        ...(asked ? { asks: "reply:" + t.latestRunId } : {}), ...(words ? { outcome: redactSecrets(words.outcome), ...(words.caveat ? { caveat: redactSecrets(words.caveat) } : {}) } : {}),
+        ...(asked ? { asks: "reply:" + t.latestRunId } : {}), ...(words ? { outcome: redactSecrets(words.outcome), sort: words.sort, ...(words.caveat ? { caveat: redactSecrets(words.caveat) } : {}) } : {}),
         ...(action?.[1] ? { next: action[1].slice(0, 180) } : {}),
         // The whole reply is kept beside the chat, not in it: the card opens to it.
         ...(reply && this.keepReply(cardId, reply) ? { reply: cardId } : {}),

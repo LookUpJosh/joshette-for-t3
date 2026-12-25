@@ -1,5 +1,5 @@
 import type { DuetCard, DuetMessage } from "../../server/src/types";
-import { askingCard, inDoubt, saysNotDone } from "./sessionRuns";
+import { askingCard, inDoubt, isUnclear, saysNotDone } from "./sessionRuns";
 
 // What Zeus says first when the reader comes back to a chat with a lot in it. Every number is counted from the cards in
 // the chat, and the time is how long ago the first unread one arrived. Nothing is said that the cards don't show: Zeus
@@ -20,6 +20,8 @@ export interface ReturnSummary {
   notDone: DuetMessage[];
   /** Sessions that finished with a sentence that may take it back. Not counted as finished either: shown in amber. */
   doubtful: DuetMessage[];
+  /** Finished, and neither clearly clean nor clearly a problem: each keeps a plain card to read. */
+  unclear: DuetMessage[];
   /** Messages shown here, so the history below does not show them a second time while this stands. */
   shown: Set<string>;
   /** Finished notices, oldest first, and how many different sessions they are. */
@@ -47,14 +49,15 @@ export function returnSummary(messages: DuetMessage[], lineId: string | null, up
   // A session that ended with a question still open waits on the reader. It is not finished, whichever channel this is.
   const asking = ended.filter((m) => askingCard(card(m), pending)), settled = ended.filter((m) => !asking.includes(m));
   const notDone = settled.filter((m) => saysNotDone(card(m)!.body)), doubtful = settled.filter((m) => !notDone.includes(m) && inDoubt(card(m)));
-  const finished = settled.filter((m) => !notDone.includes(m) && !doubtful.includes(m));
+  const unclear = settled.filter((m) => !notDone.includes(m) && !doubtful.includes(m) && isUnclear(card(m)));
+  const finished = settled.filter((m) => !notDone.includes(m) && !doubtful.includes(m) && !unclear.includes(m));
   const failed = fresh.filter((m) => card(m)?.status === "failed");
   const stopped = failed.filter((m) => !/^PR #\d+ checks failed$/.test(card(m)!.title)), checks = failed.filter((m) => !stopped.includes(m));
   // A question asked before the line still waits.
   const here = messages.filter(there).flatMap((m) => m.cards ?? []).filter(needsReader);
   const waiting = [...here, ...asking.map((m) => askingCard(card(m), pending)!).filter((c, i, all) => all.indexOf(c) === i && !here.some((h) => h.id === c.id))];
   if (!ended.length && !failed.length && !fresh.some((m) => m.cards?.some(needsReader))) return null;
-  return { sinceMs, waiting, stopped, checks, notDone, doubtful, finished, finishedSessions: new Set(finished.map((m) => card(m)!.threadId ?? m.id)).size,
+  return { sinceMs, waiting, stopped, checks, notDone, doubtful, unclear, finished, finishedSessions: new Set(finished.map((m) => card(m)!.threadId ?? m.id)).size,
     shown: new Set([...ended, ...failed].map((m) => m.id)) };
 }
 
@@ -76,7 +79,8 @@ export function summarySentence(s: ReturnSummary): { text: string; strong?: bool
   // Each part can stand first, so each can name what it counts.
   const some = (count: number) => (parts.length ? String(count) : n(count, "session", "sessions"));
   if (s.notDone.length) parts.push(`${some(s.notDone.length)} ${s.notDone.length === 1 ? "says" : "say"} the work was not done`);
-  if (s.doubtful.length) parts.push(`${some(s.doubtful.length)} finished with something to check`);
+  if (s.doubtful.length) parts.push(`${some(s.doubtful.length)} finished with a problem`);
+  if (s.unclear.length) parts.push(`${some(s.unclear.length)} finished with a note to read`);
   if (s.checks.length) parts.push(`${n(s.checks.length, "pull request check", "pull request checks")} failed`);
   const w = s.waiting.length, questions = s.waiting.every((c) => c.kind === "t3_question");
   const waits = w ? `${w} ${parts.length && questions ? "" : questions ? (w === 1 ? "question " : "questions ") : (w === 1 ? "thing " : "things ")}${w === 1 ? "is" : "are"} waiting on you` : "";

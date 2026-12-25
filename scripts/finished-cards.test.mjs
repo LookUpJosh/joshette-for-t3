@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { outcomeOf, sessionCardWords, takesBack } from "../server/src/duet/outcome.ts";
+import { outcomeOf, sessionCardWords, sortReply } from "../server/src/duet/outcome.ts";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService, plainSummary } from "../server/src/duet/service.ts";
 import { DuetCardView } from "../web/src/components/DuetCardView.tsx";
@@ -55,8 +55,9 @@ test("words that say all is well raise no caveat", () => {
     "The calendar no longer drifts by a day near midnight.\n\nNothing failed and the suite ran without errors.",
     "All 184 photos are under 200 KB.\n\n- Pages load a second faster.\n- Zero regressions in the visual check.",
   ]) assert.equal(outcomeOf(reply).caveat, undefined, reply);
-  assert.equal(takesBack("0 failed, 3 skipped"), true);
-  assert.equal(takesBack("It failed twice."), true);
+  // Skipped tests beside the passes are no problem. A failure is.
+  assert.equal(sortReply("The suite ran: 0 failed, 3 skipped.").sort, "clean");
+  assert.equal(sortReply("Done. It failed twice.").sort, "problem");
 });
 
 test("a card saved by an older version reads the new way: no prefix, no model name, no stock next step", () => {
@@ -151,16 +152,17 @@ test("every kind of negative takes good news back, with either apostrophe, where
     ["The settings page has the new layout on every screen. Saving won't keep the theme yet.", "Saving won't keep the theme yet."],
     ["The settings page has the new layout on every screen. The old tests haven’t been updated.", "The old tests haven’t been updated."],
   ]) assert.equal(outcomeOf(reply).caveat, caveat, reply);
-  for (const said of ["It didn't run.", "It didn’t run.", "I couldn't finish.", "That wasn't done.", "It doesn’t build.", "The export no longer works.", "It is not finished."]) assert.ok(takesBack(said), said);
+  for (const said of ["It didn't run.", "It didn’t run.", "I couldn't finish.", "That wasn't done.", "It doesn’t build.", "The export no longer works.", "It is not finished."]) assert.equal(sortReply("Done. " + said).sort, "problem", said);
   // "No longer" is good news only when what has stopped was itself a fault.
-  for (const said of ["The calendar no longer drifts by a day.", "The page no longer crashes on load.", "The job is no longer stuck."]) assert.ok(!takesBack(said), said);
+  for (const said of ["The calendar no longer drifts by a day.", "The page no longer crashes on load.", "The job is no longer stuck."]) assert.equal(sortReply(said).sort, "clean", said);
 
   // The card's summary is only the start of a long reply. A bad sentence far down it is found in the whole reply.
   const long = `Done. The report builder is rewritten and all its pages use it.\n\n${"- Another page was moved over to the new builder and looks the same as before.\n".repeat(30)}\nThe nightly export didn't run after the change.`;
-  assert.equal(outcomeOf(long.slice(0, 480)).caveat, undefined, "not in the start of it");
+  assert.doesNotMatch(outcomeOf(long.slice(0, 480)).caveat ?? "", /nightly/, "not in the start of it");
   assert.equal(outcomeOf(long.slice(0, 480), long).caveat, "The nightly export didn't run after the change.");
-  // Deep in a reply only clear words count: a "but" there is not bad news.
-  assert.equal(outcomeOf("The report builder is rewritten.", `The report builder is rewritten.\n\n${"- A page was moved.\n".repeat(30)}\nIt is slower to start but faster to draw.`).caveat, undefined);
+  // A "but" deep in a reply is no problem, and no clean ending either: the card is a plain one that shows the sentence.
+  const mixed = outcomeOf("The report builder is rewritten.", `The report builder is rewritten.\n\n${"- A page was moved.\n".repeat(30)}\nIt is slower to start but faster to draw.`);
+  assert.deepEqual([mixed.sort, mixed.caveat], ["unclear", "It is slower to start but faster to draw."]);
 });
 
 test("a session whose words may take the work back is amber, on a card of its own, and says why", (t) => {

@@ -5,7 +5,7 @@ import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
 
 const at = (i) => new Date(Date.UTC(2026, 11, 20, 10, i)).toISOString();
 const notice = (i, status = "completed", more = {}) => ({ id: `n${i}`, channelId: "everything", role: "assistant", source: "proactive", content: "**x** finished in T3 Code.", createdAt: at(i),
-  cards: [{ id: `c${i}`, kind: "session_event", title: `Finished: Job ${i}`, status, body: "", createdAt: at(i), threadId: `t${i}` }], ...more });
+  cards: [{ id: `c${i}`, kind: "session_event", title: `Finished: Job ${i}`, status, body: "Done. The tests pass.", createdAt: at(i), threadId: `t${i}` }], ...more });
 const talk = (i) => ({ id: `m${i}`, channelId: "everything", role: "user", source: "chat", content: "Hello", createdAt: at(i) });
 const shape = (items) => items.map((x) => ("run" in x ? x.run.map((m) => m.id).join("+") : x.msg.id));
 

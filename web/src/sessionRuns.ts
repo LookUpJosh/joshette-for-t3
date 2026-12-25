@@ -25,15 +25,19 @@ export function askingCard(card: DuetCard | undefined, pending: readonly DuetCar
     (typeof asks === "string" ? p.requestId === asks : Math.abs(Date.parse(p.createdAt) - at) < 120_000));
 }
 
-/** A finished session whose own words may take that back: it is amber, keeps its own card and never sits under the green tick. */
+/** A finished session whose own words say something is not right: it is amber and keeps its own card. */
 export const inDoubt = (card: DuetCard | undefined): boolean =>
   Boolean(card && card.kind === "session_event" && card.status === "completed" && (saysNotDone(card.body) || sessionCardWords(card).doubt));
+
+/** A finished session that cannot be called clean or a problem: a plain card of its own, neither green nor amber. */
+export const isUnclear = (card: DuetCard | undefined): boolean =>
+  Boolean(card && card.kind === "session_event" && card.status === "completed" && !inDoubt(card) && sessionCardWords(card).sort !== "clean");
 
 /** A plain "finished" notice of a session. One about a pull request, or one that stopped, asks something, may not have done the work or has a reaction keeps its own card. */
 export const isFinishedNotice = (m: DuetMessage, pending: readonly DuetCard[] = []): boolean => {
   const card = m.cards?.[0];
   return m.source === "proactive" && m.cards?.length === 1 && card?.kind === "session_event" && card.status === "completed" &&
-    card.title.startsWith("Finished: ") && !inDoubt(card) && !m.reactions?.length && !askingCard(card, pending);
+    card.title.startsWith("Finished: ") && !inDoubt(card) && !isUnclear(card) && !m.reactions?.length && !askingCard(card, pending);
 };
 
 /** `line`: the "New" line stands here, and the message it was on is shown above the history, in the summary. */

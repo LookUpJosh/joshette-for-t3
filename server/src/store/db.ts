@@ -257,10 +257,35 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
   };
 }
 
+/** Saved state with the parts it lacks filled in. */
+function complete(parsed: Partial<PersistedDuetState>): PersistedDuetState {
+  const defaults = createDefaultState();
+  return {
+    ...defaults,
+    ...parsed,
+    settings: {
+      ...defaults.settings,
+      ...(parsed.settings ?? {}),
+      voiceId: resolveVoiceId(parsed.settings?.voiceId) ?? DEFAULT_VOICE_ID,
+    },
+    groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
+    channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
+    messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel, parsed.replies),
+    artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
+    rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
+    memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
+    loops: Array.isArray(parsed.loops) ? parsed.loops : defaults.loops,
+  };
+}
+
 export class DuetStore {
   readonly dataDir: string;
   readonly history: MessageHistory;
   private readonly statePath: string;
+  /** The save before the newest one, for when state.json comes back damaged. */
+  private readonly backupPath: string;
+  /** Size of the state.json this store wrote or read. A file that differs is not ours and never becomes the backup. */
+  private goodSize = -1;
   private state: PersistedDuetState;
   private saveTimer: NodeJS.Timeout | null = null;
   private unsavedSince: number | null = null;
@@ -268,6 +293,7 @@ export class DuetStore {
   constructor(dataDir?: string) {
     this.dataDir = dataDir || path.resolve(process.cwd(), ".duet-data");
     this.statePath = path.join(this.dataDir, "state.json");
+    this.backupPath = this.statePath + ".bak";
     fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     this.history = new MessageHistory(this.dataDir);
     this.keepCopyBeforeHistory();
@@ -281,10 +307,10 @@ export class DuetStore {
   }
 
   /** Waits out a short lock, as from a file sync or a virus scan. */
-  private readState(): string {
+  private readWhole(file: string): string {
     for (let tries = 5; ; tries--) {
       try {
-        return fs.readFileSync(this.statePath, "utf8");
+        return fs.readFileSync(file, "utf8");
       } catch (err) {
         if (!tries) throw err;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
@@ -292,50 +318,92 @@ export class DuetStore {
     }
   }
 
-  private load(): PersistedDuetState {
-    let raw: string | null = null;
+  /** What a saved file holds, or null when there is none or it is damaged. A damaged one is kept under another name. */
+  private open(file: string): Partial<PersistedDuetState> | null {
+    if (!fs.existsSync(file)) return null;
+    // Throws when the file is only out of reach: saving over it would lose every chat and setting in it.
+    const raw = this.readWhole(file);
     try {
-      if (fs.existsSync(this.statePath)) {
-        raw = this.readState();
-        const parsed = JSON.parse(raw) as Partial<PersistedDuetState>;
-        const defaults = createDefaultState();
-        return {
-          ...defaults,
-          ...parsed,
-          settings: {
-            ...defaults.settings,
-            ...(parsed.settings ?? {}),
-            voiceId: resolveVoiceId(parsed.settings?.voiceId) ?? DEFAULT_VOICE_ID,
-          },
-          groups: Array.isArray(parsed.groups) ? parsed.groups : defaults.groups,
-          channels: Array.isArray(parsed.channels) && parsed.channels.length > 0 ? parsed.channels : defaults.channels,
-          messagesByChannel: loadMessages(parsed.messagesByChannel ?? defaults.messagesByChannel, parsed.replies),
-          artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : defaults.artifacts,
-          rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
-          memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
-          loops: Array.isArray(parsed.loops) ? parsed.loops : defaults.loops,
-        };
-      }
+      const parsed = JSON.parse(raw) as Partial<PersistedDuetState> | null;
+      if (parsed?.settings || parsed?.messagesByChannel || parsed?.channels) return parsed;
+      throw new Error("nothing saved in it");
     } catch (err) {
-      // Saving over a file that is only out of reach would lose every chat and setting in it.
-      if (raw === null) throw err;
-      const kept = path.join(this.dataDir, `state.damaged-${Date.now()}.json`);
-      fs.copyFileSync(this.statePath, kept);
-      console.warn(`[ZeusStore] state.json is damaged. Kept it as ${path.basename(kept)} and started fresh:`, err);
+      const kept = `state.damaged-${Date.now()}${file === this.backupPath ? "-backup" : ""}.json`;
+      fs.copyFileSync(file, path.join(this.dataDir, kept));
+      console.warn(`[ZeusStore] ${path.basename(file)} is damaged. Kept it as ${kept}:`, err instanceof Error ? err.message : err);
+      return null;
     }
-    const fresh = createDefaultState();
-    this.writeNow(fresh);
-    return fresh;
+  }
+
+  private load(): PersistedDuetState {
+    const had = fs.existsSync(this.statePath), newest = this.open(this.statePath);
+    if (newest) {
+      this.goodSize = fs.statSync(this.statePath).size;
+      return complete(newest);
+    }
+    const copyFrom = fs.existsSync(this.backupPath) ? fs.statSync(this.backupPath).mtime : null;
+    const copy = this.open(this.backupPath), state = copy ? complete(copy) : createDefaultState();
+    // A first start has no file, no copy of one and no history.
+    if (had || copyFrom || this.history.channels().length) {
+      const when = copyFrom?.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: computerTimeZone() });
+      const what = had ? "was damaged" : "was missing";
+      const id = uid("msg"), createdAt = nowIso();
+      (state.messagesByChannel.everything ??= []).push({ id, createdAt, channelId: "everything", role: "assistant", source: "proactive", content: copy
+        ? `**My saved data ${what} when I started, so I went back to my last good copy, from ${when}.** Anything newer than that is gone, so please check your latest messages and tasks.`
+        : `**My saved data ${what} when I started, and there was no good copy to go back to.** I had to start empty: chats, tasks, notes and settings are gone from here.${had || copyFrom ? " The damaged file is still in my data folder on the PC." : ""} Older messages may still show when you scroll up.` });
+      const channel = state.channels.find((ch) => ch.id === "everything");
+      if (channel) channel.unreadCount += 1;
+      console.warn(`[ZeusStore] state.json ${what}. Started ${copy ? `from the copy of ${when}` : "empty"}.`);
+    }
+    this.writeNow(state);
+    return state;
   }
 
   private writeNow(state: PersistedDuetState): void {
-    const tmp = `${this.statePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf8", mode: 0o600 });
+    const tmp = `${this.statePath}.tmp`, text = Buffer.from(JSON.stringify(state, null, 2));
+    const fd = fs.openSync(tmp, "w", 0o600);
+    try {
+      fs.writeFileSync(fd, text);
+      // On the disk before it takes the old file's place. After a power cut the new name could else lead to zeros.
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    this.keepBackup();
     fs.renameSync(tmp, this.statePath);
+    this.goodSize = text.length;
     try {
       fs.chmodSync(this.statePath, 0o600);
     } catch {
       // no-op on Windows
+    }
+  }
+
+  /** The file about to be replaced becomes the backup, if it is still as it was saved. state.json itself stays in place. */
+  private keepBackup(): void {
+    try {
+      if (!this.stillGood()) return;
+      const next = `${this.backupPath}.tmp`;
+      fs.rmSync(next, { force: true });
+      try { fs.linkSync(this.statePath, next); } catch { fs.copyFileSync(this.statePath, next); }
+      fs.renameSync(next, this.backupPath);
+    } catch (err) {
+      // The older backup stays, and saving goes on.
+      console.warn("[ZeusStore] No new backup this time:", err instanceof Error ? err.message : err);
+    }
+  }
+
+  private stillGood(): boolean {
+    let fd: number;
+    try { fd = fs.openSync(this.statePath, "r"); } catch { return false; }
+    try {
+      const { size } = fs.fstatSync(fd), ends = Buffer.alloc(2);
+      if (size !== this.goodSize || size < 2) return false;
+      fs.readSync(fd, ends, 0, 1, 0);
+      fs.readSync(fd, ends, 1, 1, size - 1);
+      return ends.toString() === "{}";
+    } finally {
+      fs.closeSync(fd);
     }
   }
 

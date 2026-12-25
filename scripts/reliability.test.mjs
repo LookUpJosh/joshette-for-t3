@@ -177,6 +177,54 @@ test("damaged saved data is set aside, never overwritten", t => {
   assert.equal(fs.readFileSync(path.join(dir, kept[0]), "utf8"), '{"version":1,"messagesByCh');
 });
 
+const DAMAGE = {
+  "all zeros": (file) => fs.writeFileSync(file, Buffer.alloc(fs.statSync(file).size)),
+  "cut off": (file) => fs.truncateSync(file, fs.statSync(file).size >> 1),
+  "empty": (file) => fs.truncateSync(file, 0),
+  "nothing in it": (file) => fs.writeFileSync(file, "{}"),
+  "missing": (file) => fs.rmSync(file),
+};
+const notes = (store) => store.getState().messagesByChannel.everything.filter(m => /^\*\*My saved data was/.test(m.content));
+
+for (const [name, damage] of Object.entries(DAMAGE)) test(`saved data comes back from the last good copy, and Zeus says so: ${name}`, t => {
+  const dir = tempDir(t), file = path.join(dir, "state.json"), first = new DuetStore(dir);
+  first.addLoop({ title: "Water the beans" }); first.flush();
+  first.addMessage({ channelId: "everything", role: "user", source: "chat", content: "The newest words" }); first.flush();
+  damage(file);
+  const second = new DuetStore(dir), titles = () => second.getState().loops.map(l => l.title);
+  assert.deepEqual(titles(), ["Water the beans"]);
+  assert.equal(notes(second).length, 1);
+  assert.match(notes(second)[0].content, name === "missing" ? /was missing.*last good copy, from \w+ \d+/ : /was damaged.*last good copy, from \w+ \d+/);
+  assert.equal(fs.readdirSync(dir).filter(f => f.startsWith("state.damaged-")).length, name === "missing" ? 0 : 1);
+  // The copy survives the first saves after that, and the note comes once.
+  assert.deepEqual(JSON.parse(fs.readFileSync(file + ".bak", "utf8")).loops.map(l => l.title), ["Water the beans"]);
+  second.flush();
+  assert.equal(notes(new DuetStore(dir)).length, 1);
+  // Damage while Zeus runs never reaches the copy.
+  if (name === "missing" || name === "nothing in it") return;
+  damage(file); second.flush();
+  assert.deepEqual(JSON.parse(fs.readFileSync(file + ".bak", "utf8")).loops.map(l => l.title), ["Water the beans"]);
+});
+
+test("without a good copy Zeus says that it starts empty; a first start says nothing", t => {
+  const dir = tempDir(t), file = path.join(dir, "state.json"), first = new DuetStore(dir);
+  assert.equal(notes(first).length, 0);
+  first.flush();
+  for (const f of [file, file + ".bak"]) DAMAGE["all zeros"](f);
+  const second = new DuetStore(dir);
+  assert.match(notes(second)[0].content, /no good copy.*start empty.*still in my data folder/);
+  assert.equal(fs.readdirSync(dir).filter(f => f.startsWith("state.damaged-")).length, 2);
+});
+
+test("each save is on the disk before it takes the old file's place", t => {
+  const store = new DuetStore(tempDir(t)), real = { fsync: fs.fsyncSync, rename: fs.renameSync }, steps = [];
+  fs.fsyncSync = (fd) => { steps.push("disk"); real.fsync(fd); };
+  fs.renameSync = (a, b) => { steps.push(path.basename(b)); real.rename(a, b); };
+  t.after(() => { fs.fsyncSync = real.fsync; fs.renameSync = real.rename; });
+  store.flush();
+  assert.deepEqual(steps, ["disk", "state.json.bak", "state.json"]);
+});
+
 test("saved data that cannot be read stops the start instead of being replaced", t => {
   const dir = tempDir(t), file = path.join(dir, "state.json");
   new DuetStore(dir);

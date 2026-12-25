@@ -40,7 +40,7 @@ import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 import { holdSending, useDraft, useKept } from "../drafts";
 import { useEscape } from "../useEscape";
 import { splitQuotes } from "../../../server/src/duet/quotes";
-import { showMessage, useQuotes, useSteadyWords } from "../cite";
+import { holdQuotes, showMessage, useQuotes, useSteadyWords } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 interface PendingAttachment {
@@ -71,6 +71,8 @@ interface Props {
   threadId: string;
   onAskDuet: (prompt: string) => void;
   onAfterMutation: () => Promise<void>;
+  /** A message could not be sent, and this session is no longer on screen to say so. */
+  onSendFailed: (title: string) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -91,7 +93,7 @@ const Reply: React.FC<{ id?: string; text: string; status?: string }> = ({ id, t
   );
 };
 
-export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, onAfterMutation }) => {
+export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, onAfterMutation, onSendFailed }) => {
   const [view, setView] = useState<"messages" | "activity">("messages");
   const [thread, setThread] = useState<T3Thread | null>(
     snapshot.t3.threads.find((t) => t.threadId === threadId) ?? null,
@@ -122,6 +124,11 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const recognitionRef = useRef<any>(null);
   const dictationBaseRef = useRef("");
   const loadReqIdRef = useRef(0);
+  // A second tap on Send lands on Stop, or on the microphone, which take its place.
+  const sentAtRef = useRef(0);
+  const justSent = () => Date.now() - sentAtRef.current < 1000;
+  const goneRef = useRef(false);
+  useEffect(() => { goneRef.current = false; return () => { goneRef.current = true; }; }, []);
 
   const SpeechRecognitionCtor =
     typeof window !== "undefined"
@@ -208,10 +215,11 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
   useGrowingBox(textareaRef, input, { scrollRef: timelineRef, nearBottomRef: followingRef });
 
-  const { quotes, note: quoteNote, cite, take: takeQuotes, giveBack: giveQuotesBack, remove: removeQuote } = useQuotes(textareaRef);
+  const { quotes, note: quoteNote, cite, take: takeQuotes, giveBack: giveQuotesBack, remove: removeQuote } = useQuotes(textareaRef, `session:${threadId}`);
   const showQuoted = ({ messageId }: DuetQuote) => {
     const list = timelineRef.current, el = list?.querySelector<HTMLElement>(`[data-cite="${CSS.escape(messageId!)}"]`);
-    if (!list || !el) return;
+    if (!list) return;
+    if (!el) return setActionError("The original message is not in what Zeus shows of this session. Open the session in T3 to see it.");
     followingRef.current = false;
     showMessage(list, el);
   };
@@ -308,7 +316,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   };
 
   const toggleVoice = () => {
-    if (!SpeechRecognitionCtor) return;
+    if (!SpeechRecognitionCtor || justSent()) return;
     if (listening) {
       try {
         recognitionRef.current?.stop();
@@ -349,6 +357,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!canSend) return;
+    sentAtRef.current = Date.now();
 
     if (listening) {
       try {
@@ -384,7 +393,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     const sent = pendingAttachments;
     setPendingAttachments([]);
 
-    const settled = holdSending(`session:${threadId}`, trimmed);
+    const settled = holdSending(`session:${threadId}`, trimmed), quotesSettled = holdQuotes(`session:${threadId}`, cited);
     try {
       await api.sendToThread(
         threadId,
@@ -398,6 +407,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       // It was sent, whatever happens to this refresh.
       await onAfterMutation().catch(() => undefined);
     } catch (err) {
+      if (goneRef.current) onSendFailed(thread?.title || "a session");
       setActionError(`Not sent. ${err instanceof Error ? err.message : String(err)}`);
       setOptimisticTurn(null);
       setAwaitingReply(false);
@@ -408,11 +418,14 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       setFreshSession(freshSession);
     } finally {
       settled();
+      quotesSettled();
+      sentAtRef.current = Date.now();
       setSending(false);
     }
   };
 
   const handleInterrupt = async () => {
+    if (justSent()) return;
     try {
       await api.interruptThread(threadId, "Stopped from Zeus Session Inspector");
       setAwaitingReply(false);

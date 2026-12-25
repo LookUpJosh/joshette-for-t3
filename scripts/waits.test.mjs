@@ -8,7 +8,7 @@ import path from "node:path";
 import { DuetCardView } from "../web/src/components/DuetCardView.tsx";
 import { CoordinatorContextManager } from "../server/src/duet/contextBuilder.ts";
 import { SessionPush } from "../server/src/duet/push.ts";
-import { DuetService } from "../server/src/duet/service.ts";
+import { DuetService, plainSummary } from "../server/src/duet/service.ts";
 import { askedInReply, openWaits, redactSecrets, runThatWorked } from "../server/src/duet/waits.ts";
 import { DuetStore } from "../server/src/store/db.ts";
 
@@ -318,6 +318,44 @@ test("real questions are told apart from rhetoric, offers and advice", () => {
   for (const text of quiet) assert.equal(askedInReply(text), null, text);
   assert.equal(askedInReply("Nearly there.\n\nPlease send me the API key?")?.secret, true);
   assert.equal(askedInReply("Done.\n\nShould I revoke the token?")?.secret, false);
+});
+
+test("a report's own questions are not questions for the user, and a labelled one that is still counts", () => {
+  const filler = "The birds came back earlier than last spring, and the counts at the lake were higher at dawn than at dusk. ".repeat(4);
+  const section = (n, ...qs) => `## Study ${n}\n\n${filler}\n\n${qs.map((q) => `- **Question:** ${q}\n- **Method:** weekly counts from the shore`).join("\n")}\n\n${filler}`;
+  const own = ["can one route predict the number of nests?", "which feeder draws the most finches?", "does rain delay the first song?", "should the counts be combined?", "how do you tell the finches apart?"];
+  const quiet = [
+    ["# Bird report", ...own.map((q, i) => section(i + 1, q)), "The full text is in the notes folder."],
+    // Also when the report ends on one, or keeps them together.
+    ["# Bird report", section(1, own[0]), section(2, own[1])  + "\n\n- **Question:** which lake is warmer?"],
+    ["# Bird report", section(1, ...own), "Saved."],
+    ["Report done.", filler, "- **Open question:** does the lake freeze first?", filler, filler, "Saved."],
+    ["Report done.", filler, "Question: can one route predict the number of nests?", filler, filler, "Saved."],
+  ];
+  for (const parts of quiet) assert.equal(askedInReply(parts.join("\n\n")), null, parts.join("\n\n").replaceAll(filler, "~"));
+  const report = own.map((q, i) => section(i + 1, q)).join("\n\n");
+  const asks = [
+    ["Question for you: which lake first?", report, /^which lake first\?$/],
+    [report, "Decision needed: north lake or south lake?", /^north lake or south lake\?$/],
+    [report, "Question: which lake should I start with?", /^which lake should I start with\?$/],
+    [filler, filler, "**Question:** which lake comes first?", /^which lake comes first\?$/],
+    ["Question: should I delete the old counts?", filler, filler, filler, /delete the old counts/],
+    // In the middle, but plainly to the user.
+    [filler, filler, "Question: do you want the old counts kept?", filler, filler, "Saved.", /old counts kept/],
+    [filler, filler, "Decision needed: red or blue tags?", filler, filler, "Saved.", /red or blue/],
+    ["All set.", "Question: red or blue tags?", "The rest is done.", "Tests pass.", /red or blue/],
+    [filler, filler, "Question 1: which lake first?\nQuestion 2: which month?", /lake first\? which month\?/],
+  ];
+  for (const parts of asks) { const want = parts.pop(); assert.match(askedInReply(parts.join("\n\n"))?.text ?? "", want, String(want)); }
+});
+
+test("a card's preview starts with what was found, not with a title, a file path or a note", () => {
+  const words = "Finches came nine days earlier.";
+  for (const reply of [`# Bird report\n\n${words}`, `**Bird report**\n\n/work/birds/report.md\n\n${words}`, `# Bird report\n\nPrivate: keep this in the family.\n\n[report](/work/birds/report.md)\n\n## Summary\n\n${words}\n\n## Method\n\nCounting.`,
+    `Saved to \`C:\\birds\\report.md\`\n\n**In short:** ${words}`, words]) assert.ok(plainSummary(reply).startsWith(words), plainSummary(reply));
+  assert.equal(plainSummary("# Only a title"), "Only a title");
+  assert.match(plainSummary("# Done\n\nIt works.\n\n**Next:** plug it in."), /Next: plug it in/);
+  assert.match(plainSummary("In summary judgement was fine."), /^In summary judgement/);
 });
 
 test("a plain request for a secret gets a link to T3, never a text box", async t => {

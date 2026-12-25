@@ -30,7 +30,8 @@ interface Props {
     content?: string;
     generatePrompt?: string;
   }) => Promise<MakeArtifact>;
-  onUpdate: (id: string, patch: Partial<MakeArtifact>) => Promise<void>;
+  /** Gives the saved document. `base` is the version on screen; the server refuses when there is a newer one. */
+  onUpdate: (id: string, patch: Partial<MakeArtifact>, base?: string) => Promise<MakeArtifact>;
   onDelete: (id: string) => Promise<void>;
 }
 
@@ -82,9 +83,11 @@ export const MakeView: React.FC<Props> = ({
   const handleSave = async (over = false) => {
     if (!active || !draft || (changedUnderneath && !over)) return;
     const { title, content } = draft;
-    if (await attempt("Not saved. Your text is still here.", () => onUpdate(active.id, { title: title.trim() || active.title, content }))) {
-      setDraft((cur) => (!cur || (cur.title === title && cur.content === content) ? null : { ...cur, base: null }));
-    }
+    await attempt("Not saved. Your text is still here.", async () => {
+      const saved = await onUpdate(active.id, { title: title.trim() || active.title, content }, active.updatedAt);
+      // What was typed meanwhile goes on from the version just saved.
+      setDraft((cur) => (!cur || (cur.title === title && cur.content === content) ? null : { ...cur, base: saved.updatedAt }));
+    });
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -241,7 +244,7 @@ export const MakeView: React.FC<Props> = ({
               onChange={(e) => edit({ title: e.target.value })}
               aria-label="Title"
               onBlur={() => void handleSave()}
-              className="font-serif-duet min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none"
+              className="font-serif-duet min-w-[10rem] flex-1 bg-transparent text-lg font-semibold outline-none"
             />
             <div className="flex items-center gap-1.5">
               <div

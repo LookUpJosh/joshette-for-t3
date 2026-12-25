@@ -3870,8 +3870,18 @@ function buildLowReasoningOptions(
 }
 
 /** A reply as one plain run of text, for a short summary. */
-function plainSummary(reply: string): string | null {
-  return reply.replace(/```[\s\S]*?```/g, " ")
+/** A heading or label that says the short version follows. */
+const SHORT_VERSION = /^[ \t]*(?:#{1,6}[ \t]+(?:(?:short|quick|plain|executive) )?(?:summary|tl;?dr|in short|bottom line|key (?:findings|takeaways))[ \t]*:?[ \t]*$|(?:\*\*)?(?:(?:short|quick|plain|executive) )?(?:summary|tl;?dr|in short|bottom line|key (?:findings|takeaways))(?::\*\*|\*\*:|:|\*\*[ \t]*$))/im;
+/** A title, a line in bold, or only a file or link: it says nothing about how the work went. */
+const OPENER = /^\s*(?:#{1,6}[ \t]+[^\n]*|\*\*[^*\n]+\*\*[ \t]*|(?:[-*][ \t]+)?(?:[\w ]{1,20}:?[ \t]+)?(?:\[[^\]\n]*\]\([^)\n]+\)|`?(?:[A-Za-z]:[\\/]|~?\/)[^\s`]+`?)[.]?[ \t]*)\n+/;
+
+/** What a finished session's card, alert and call say about its last reply. */
+export function plainSummary(reply: string): string | null {
+  let text = reply;
+  const short = SHORT_VERSION.exec(text);
+  if (short && text.slice(short.index + short[0].length).trim()) text = text.slice(short.index + short[0].length);
+  for (let next; (next = text.replace(OPENER, "")) !== text && next.trim();) text = next;
+  return text.replace(/```[\s\S]*?```/g, " ")
     .replace(/!(?=\[[^\]]*\]\()/g, "").replace(/\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/[*#`]/g, "").trim() || null;
 }
 

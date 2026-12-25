@@ -82,10 +82,10 @@ const TaskRow: React.FC<{
         {isDone ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
       </button>
       {edit ? <TaskEditor edit={edit} onChange={setEdit} onSave={(patch) => onEdit(loop.id, patch)} /> : <>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`text-xs font-semibold ${isDone ? "line-through opacity-60" : ""}`}
+            className={`min-w-0 text-xs font-semibold ${isDone ? "line-through opacity-60" : ""}`}
           >
             {loop.title}
           </span>
@@ -114,9 +114,9 @@ const TaskRow: React.FC<{
             </span>
           )}
           {loop.dueAt && (
-            <span className="flex items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-              <Clock className="h-3 w-3" />
-              {loop.dueAt}
+            <span className="flex min-w-0 items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <Clock className="h-3 w-3 shrink-0" />
+              <span className="min-w-0">{loop.dueAt}</span>
             </span>
           )}
         </div>

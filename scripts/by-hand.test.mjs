@@ -17,7 +17,10 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     ids.task = store.addLoop({ title: "Send the invoice", notes: "To the printer", priority: "normal", owner: "zeus", dueAt: "Friday", status: "open", channelId: "everything" }).id;
     store.addLoop({ title: "Water the plants", priority: "normal", owner: "user", status: "open", channelId: "everything" });
     ids.doc = store.createArtifact({ title: "Trip plan", type: "doc", content: "Leave at nine.", pinnedToSidebar: false }).id;
-    store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Hello." });
+    for (let i = 0; i < 700; i++) { const m = store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Older ${i}. ${"Some words here. ".repeat(i % 7)}`, createdAt: new Date(Date.now() - (800 - i) * 60_000).toISOString() }); if (i === 80) ids.old = m.id, ids.at = m.createdAt; }
+    store.addMessage({ channelId: "everything", role: "user", source: "chat", content: "About this", quotes: [{ text: "Older 80.", by: "user", messageId: ids.old, at: ids.at }] });
+    const last = store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Hello." });
+    store.setLastRead("everything", last.id);
   });
   const api = async (url, method = "GET", body) => {
     const r = await fetch(z.site + url, { method, headers: { cookie: z.cookie, origin: z.site, "content-type": "application/json" }, body: body && JSON.stringify(body) });
@@ -129,6 +132,68 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     send = "ok"; await js(`document.querySelector("textarea").form.requestSubmit()`); await see(`!${shows("Not sent.")}`);
     down = true; await see(shows("T3 Code isn't answering right now."), "says T3 does not answer", 12_000);
     assert.ok(await js(shows("THE END")), "the conversation stays while T3 does not answer");
+  });
+
+  await t.test("a session: the second tap on Send does not stop what it started, and nothing too long is cut", async () => {
+    let status = "idle", stops = 0, sent = [];
+    await open((url, r) => {
+      if (url.includes("/send")) { status = "running"; sent.push(JSON.parse(r.postData).message); return { status: 200, body: { result: {} } }; }
+      if (url.includes("/interrupt")) { stops++; return { status: 200, body: {} }; }
+      if (url.startsWith("/api/t3/threads/abc")) return { status: 200, body: { thread: { threadId: "abc", title: "Printer driver", status, projectId: "p" }, items: [{ id: "a", position: 0, role: "assistant", type: "assistant_message", text: "Ready." }], totalItems: 1, runs: [], pendingRequests: [] } };
+      return null;
+    }, "/?session=abc");
+    await see(shows("Ready.")); await js(typeInto("textarea", "Go on"));
+    // The finger does not know that the button under it has changed.
+    const place = `(() => { const r = [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Send").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`;
+    const [x, y] = await js(place), press = `document.elementFromPoint(${x}, ${y})?.closest("button")?.click()`;
+    await js(press); for (const gap of [80, 150, 200, 200]) { await wait(gap); await js(press); }
+    await wait(300); assert.deepEqual([sent, stops], [["Go on"], 0]);
+
+    const long = await api("/api/t3/threads/abc/send", "POST", { message: "x".repeat(64_001) });
+    assert.equal(long.status, 400); assert.match(long.error, /64,001 characters/);
+  });
+
+  await t.test("a quote stays with its text: other screens, a reload, another chat, a failed send", async () => {
+    await open(null); await see(shows("Hello."));
+    const mark = `(() => { const el = [...document.querySelectorAll('[data-cite][data-cite-by="assistant"]')].at(-1), r = document.createRange(); r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r); return true; })()`;
+    const drafts = `document.querySelectorAll(".duet-quote-draft").length`;
+    await js(mark); await see(tap("Cite")); await see(`${drafts} === 1`); await js(typeInto("textarea", "Yes, that"));
+    await js(tap("Tasks")); await wait(200); await js(tap("Chat")); await see(`${drafts} === 1`, "still there after another screen");
+    await open(null); await see(`${drafts} === 1 && document.querySelector("textarea").value === "Yes, that"`, "and after a reload");
+    const other = (name) => `(() => { const b = [...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith(${JSON.stringify(name)})); b?.click(); return Boolean(b); })()`;
+    await js(other("pr-watch")); await see(`document.querySelector("textarea").value === ""`); assert.equal(await js(drafts), 0, "not in another chat");
+    await js(other("Everything")); await see(`${drafts} === 1`);
+  });
+
+  await t.test("a quote of a much older message is found, and the chat stays there", async () => {
+    await open(null); await see(`document.querySelector(".duet-sent-quotes button")`);
+    await wait(1200); await js(`document.querySelector(".duet-sent-quotes button").click()`);
+    const there = `(() => { const el = document.querySelector('[data-msg="${ids.old}"]'), r = el?.getBoundingClientRect(); return Boolean(r && r.bottom > 0 && r.top < innerHeight); })()`;
+    await see(there, "at the old message", 15_000); await wait(2500); assert.ok(await js(there), "and it stays");
+  });
+
+  await t.test("a save from a phone that missed a change is refused; words typed during a save are not lost", async () => {
+    const old = (await doc()).updatedAt; await api(`/api/artifacts/${ids.doc}`, "PATCH", { content: "By Zeus." });
+    const late = await api(`/api/artifacts/${ids.doc}`, "PATCH", { content: "Mine.", base: old });
+    assert.equal(late.status, 400); assert.match(late.error, /has changed/); assert.equal((await doc()).content, "By Zeus.");
+    assert.equal((await api(`/api/artifacts/${ids.doc}`, "PATCH", { content: "Mine.", base: (await doc()).updatedAt })).status, 200);
+
+    const long = "https://example.com/" + "a".repeat(170);
+    const { loop } = await api("/api/loops", "POST", { title: long }); await api(`/api/loops/${loop.id}`, "PATCH", { notes: "n".repeat(700), dueAt: "d".repeat(80) });
+    await open(null); await js(tap("Tasks")); await see(tap(`Edit ${long}`));
+    let wide = `Math.max(...[...document.querySelectorAll("main *")].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect().right))`;
+    p.setHold((url, r) => r.method === "PATCH"); await js(typeInto("form textarea", "Short"));
+    await js(tap("Save")); await see(tap("Saving…")); assert.ok(await js(`document.querySelector("form textarea").matches(":disabled")`));
+    p.setHold(null); p.release(); await see(`!document.querySelector("form textarea")`);
+    assert.ok((await js(wide)) <= 376, `nothing sticks out to the right: ${await js(wide)}`);
+
+    await api(`/api/loops/${loop.id}`, "PATCH", { status: "done" }); await api("/api/loops", "POST", { title: long });
+    const again = await api(`/api/loops/${loop.id}`, "PATCH", { status: "open" }); assert.equal(again.status, 400); assert.match(again.error, /already an open task/);
+  });
+
+  await t.test("the screen that says Zeus cannot be reached goes away by itself", async () => {
+    await p.go((url) => (url.startsWith("/api/") ? "fail" : null)); await see(shows("Zeus Daemon Unreachable"), undefined, 15_000);
+    p.setHold(null); await see(`document.querySelector("textarea")`, "back without a tap", 8000);
   });
 
   await t.test("Escape closes the panel on top, and only that one", async () => {

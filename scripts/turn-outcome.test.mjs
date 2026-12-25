@@ -46,7 +46,7 @@ test("the recorded capped Chief of Staff turn explains itself", async t => {
   assert.equal(m.failed, true);
   assert.match(m.content, /Codex has reached its usage limit/);
   assert.match(m.content, /try again at 3:51 PM\./);
-  assert.match(m.content, /Settings, under Zeus Brain/);
+  assert.match(m.content, /Settings, under Zeus's model/);
   assert.doesNotMatch(m.content, /Done|https?:/);
   assert.ok(m.activities.some(a => a.status === "error"));
 });

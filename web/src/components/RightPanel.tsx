@@ -210,7 +210,7 @@ export const RightPanel: React.FC<Props> = ({
                 <div>
                   <div className="font-serif-duet text-base font-semibold">{artifact.title}</div>
                   <div className="text-[11px] uppercase" style={{ color: "var(--text-muted)" }}>
-                    Make · {artifact.type}
+                    Document · {artifact.type}
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
@@ -229,7 +229,7 @@ export const RightPanel: React.FC<Props> = ({
                     onClick={() => onOpenMake(artifact.id)}
                     className="rounded-lg border p-1.5"
                     style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                    title="Open in Make Studio"
+                    title="Open in Documents"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                   </button>
@@ -262,7 +262,7 @@ export const RightPanel: React.FC<Props> = ({
             <div>
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                  Standing Rules ({snapshot.rules.filter((r) => r.enabled).length} active)
+                  Rules ({snapshot.rules.filter((r) => r.enabled).length} active)
                 </span>
                 <button
                   onClick={onOpenRulesSettings}
@@ -293,7 +293,7 @@ export const RightPanel: React.FC<Props> = ({
 
             <div>
               <div className="mb-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                Shared Memory ({snapshot.memories.length})
+                What Zeus knows ({snapshot.memories.length})
               </div>
               <div className="space-y-1.5">
                 {snapshot.memories.map((m) => (

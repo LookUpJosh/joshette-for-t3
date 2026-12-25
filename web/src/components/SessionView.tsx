@@ -637,7 +637,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               className="flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
               style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
             >
-              Open in T3
+              Open on computer
               <ExternalLink className="h-3 w-3" />
             </a>
           )}
@@ -713,7 +713,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               className="rounded-xl border p-6 text-center text-xs"
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
             >
-              No messages in this T3 Code session yet. Send a prompt or photo below to kick it off.
+              Nothing in this session yet. Send a message or a photo below to start it.
             </div>
           ) : (
             <>
@@ -1108,7 +1108,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                 disabled={!canSend}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-35"
                 style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
-                title="Send to T3 session"
+                title="Send"
                 aria-label="Send"
               >
                 {hasUploading || sending ? (

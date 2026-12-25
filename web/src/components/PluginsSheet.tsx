@@ -41,7 +41,7 @@ interface PluginEntry {
   id: string;
   name: string;
   description: string;
-  category: "T3 Providers" | "Files and documents" | "Tools & MCP";
+  category: "T3 Providers" | "Files and documents" | "Tools";
   connected: boolean;
   badgeText?: string;
   actionLabel: string;
@@ -71,7 +71,7 @@ export const PluginsSheet: React.FC<Props> = ({
   onOpenTasks,
   onOpenNewSession,
 }) => {
-  const [filter, setFilter] = useState<"All" | "Connected" | "T3 Providers" | "Files and documents" | "Tools & MCP">("All");
+  const [filter, setFilter] = useState<"All" | "Connected" | "T3 Providers" | "Files and documents" | "Tools">("All");
   const [query, setQuery] = useState("");
   const [marqueePaused, setMarqueePaused] = useState(false);
   const [shuffleSeed, setShuffleSeed] = useState(0);
@@ -87,17 +87,17 @@ export const PluginsSheet: React.FC<Props> = ({
       id: "t3-control-plane",
       name: snapshot.connection?.environmentName
         ? `T3 Code (${snapshot.connection.environmentName})`
-        : "T3 Code Control Plane",
+        : "Your computer",
       description: snapshot.connected
-        ? `Attached via PKCE OAuth · ${snapshot.t3.projects.length} projects & ${snapshot.t3.threads.length} sessions`
-        : "Attach to your local or remote T3 Code server to orchestrate sessions",
-      category: "Tools & MCP",
+        ? `Connected · ${snapshot.t3.projects.length} projects and ${snapshot.t3.threads.length} sessions`
+        : "Connect Zeus to T3 Code on your computer so it can run sessions",
+      category: "Tools",
       connected: snapshot.connected,
       actionLabel: snapshot.connected ? "Connected" : "Connect",
       tintBg: "var(--tint-plum-soft-bg)",
       tintFg: "var(--tint-plum-soft-fg)",
       icon: <Plug className="h-5 w-5" />,
-      meta: snapshot.connected ? `MCP · ${snapshot.connection?.mode ?? "local"}` : "Not attached",
+      meta: snapshot.connected ? "Connected" : "Not connected",
       onAction: () => {
         onClose();
         onOpenSettings("connection");
@@ -147,19 +147,19 @@ export const PluginsSheet: React.FC<Props> = ({
       {
         id: "files-photos",
         name: "Photos & File Uploads",
-        description: "Attach images, PDFs, logs, and code directly to Zeus & forward them to T3 Code threads",
+        description: "Attach images, PDFs, logs and code for Zeus, and pass them on to sessions",
         category: "Files and documents",
         connected: true,
         actionLabel: "Connected",
         tintBg: "var(--tint-blue-bg)",
         tintFg: "var(--tint-blue-fg)",
         icon: <ImageIcon className="h-5 w-5" />,
-        meta: "MCP · t3_attachment_prepare_upload",
+        meta: "Photos and files",
         onAction: () => onClose(),
       },
       {
         id: "make-studio",
-        name: "Make Living Artifacts",
+        name: "Documents",
         description: "Draft briefs, plans, digests, and interactive HTML dashboards pinned to your workspace",
         category: "Files and documents",
         connected: true,
@@ -167,7 +167,7 @@ export const PluginsSheet: React.FC<Props> = ({
         tintBg: "var(--tint-amber-bg)",
         tintFg: "var(--tint-amber-fg)",
         icon: <FileText className="h-5 w-5" />,
-        meta: `Workspace · ${snapshot.artifacts.length} artifact${snapshot.artifacts.length === 1 ? "" : "s"}`,
+        meta: `${snapshot.artifacts.length} document${snapshot.artifacts.length === 1 ? "" : "s"}`,
         onAction: () => {
           onClose();
           onOpenMake();
@@ -177,7 +177,7 @@ export const PluginsSheet: React.FC<Props> = ({
         id: "git-worktrees",
         name: "Git Worktrees & Parallel Sessions",
         description: "Spin up isolated branches and parallel coding agents across any T3 Code project",
-        category: "Tools & MCP",
+        category: "Tools",
         connected: snapshot.connected,
         actionLabel: "Launch",
         tintBg: "var(--tint-sage-bg)",
@@ -193,7 +193,7 @@ export const PluginsSheet: React.FC<Props> = ({
         id: "scheduled-tasks",
         name: "Scheduled Tasks & Morning Brief",
         description: "Automate recurring T3 Code routines and daily chief-of-staff status digests",
-        category: "Tools & MCP",
+        category: "Tools",
         connected: snapshot.connected,
         actionLabel: "Open",
         tintBg: "var(--tint-plum-soft-bg)",
@@ -208,21 +208,21 @@ export const PluginsSheet: React.FC<Props> = ({
       {
         id: "pr-watch",
         name: "Pull Request Watch & Reviews",
-        description: "Track linked GitHub PRs, CI check status, and review feedback across active threads",
-        category: "Tools & MCP",
+        description: "Follow linked pull requests, their checks and review comments across sessions",
+        category: "Tools",
         connected: snapshot.connected,
         actionLabel: snapshot.connected ? "Connected" : "Connect",
         tintBg: "var(--tint-plum-bg)",
         tintFg: "var(--tint-plum-fg)",
         icon: <GitPullRequest className="h-5 w-5" />,
-        meta: "MCP · link_pull_request & watch_pull_request",
+        meta: "Pull requests",
         onAction: () => onClose(),
       },
       {
         id: "remote-tailscale",
         name: "Remote Environments & Tailscale",
         description: "Pair Zeus with remote T3 Code hosts or orchestrate linked SSH / VPS environments",
-        category: "Tools & MCP",
+        category: "Tools",
         connected: snapshot.t3.linkedEnvironments.length > 0 || snapshot.connection?.mode === "remote",
         actionLabel: snapshot.t3.linkedEnvironments.length > 0 ? "Connected" : "Connect",
         tintBg: "var(--tint-cyan-bg)",
@@ -238,20 +238,20 @@ export const PluginsSheet: React.FC<Props> = ({
         id: "device-simulators",
         name: "iOS & Android Device Panel",
         description: "Drive connected simulators and emulators directly through T3 Code device tools",
-        category: "Tools & MCP",
+        category: "Tools",
         connected: snapshot.connected,
         actionLabel: snapshot.connected ? "Connected" : "Add",
         tintBg: "var(--tint-stone-bg)",
         tintFg: "var(--tint-stone-fg)",
         icon: <Smartphone className="h-5 w-5" />,
-        meta: "MCP · device_open & device_screenshot",
+        meta: "Simulators",
         onAction: () => onClose(),
       },
       {
         id: "voice-input",
         name: "Voice Dictation",
         description: "Dictate prompts hands-free from desktop or mobile (requires HTTPS via Tailscale Serve on mobile)",
-        category: "Tools & MCP",
+        category: "Tools",
         connected: true,
         actionLabel: "Connected",
         tintBg: "var(--tint-plum-soft-bg)",
@@ -285,12 +285,12 @@ export const PluginsSheet: React.FC<Props> = ({
       })),
       { id: "wt", label: "Git Worktrees", tint: { bg: "var(--tint-sage-bg)", fg: "var(--tint-sage-fg)" }, icon: <GitBranch className="h-3.5 w-3.5" /> },
       { id: "pr", label: "PR Watch", tint: { bg: "var(--tint-plum-bg)", fg: "var(--tint-plum-fg)" }, icon: <GitPullRequest className="h-3.5 w-3.5" /> },
-      { id: "mk", label: "Make Studio", tint: { bg: "var(--tint-amber-bg)", fg: "var(--tint-amber-fg)" }, icon: <Layers className="h-3.5 w-3.5" /> },
+      { id: "mk", label: "Documents", tint: { bg: "var(--tint-amber-bg)", fg: "var(--tint-amber-fg)" }, icon: <Layers className="h-3.5 w-3.5" /> },
       { id: "ts", label: "Tailscale", tint: { bg: "var(--tint-cyan-bg)", fg: "var(--tint-cyan-fg)" }, icon: <Globe className="h-3.5 w-3.5" /> },
       { id: "sc", label: "Schedules", tint: { bg: "var(--tint-plum-soft-bg)", fg: "var(--tint-plum-soft-fg)" }, icon: <CalendarClock className="h-3.5 w-3.5" /> },
       { id: "up", label: "Photos & Files", tint: { bg: "var(--tint-blue-bg)", fg: "var(--tint-blue-fg)" }, icon: <ImageIcon className="h-3.5 w-3.5" /> },
       { id: "dv", label: "Simulators", tint: { bg: "var(--tint-stone-bg)", fg: "var(--tint-stone-fg)" }, icon: <Smartphone className="h-3.5 w-3.5" /> },
-      { id: "rl", label: "Standing Rules", tint: { bg: "var(--tint-plum-soft-bg)", fg: "var(--tint-plum-soft-fg)" }, icon: <Wrench className="h-3.5 w-3.5" /> },
+      { id: "rl", label: "Rules", tint: { bg: "var(--tint-plum-soft-bg)", fg: "var(--tint-plum-soft-fg)" }, icon: <Wrench className="h-3.5 w-3.5" /> },
     ];
     if (shuffleSeed === 0) return base;
     const copy = [...base];
@@ -319,7 +319,7 @@ export const PluginsSheet: React.FC<Props> = ({
     });
   }, [plugins, filter, query]);
 
-  const tabs: Array<typeof filter> = ["All", "Connected", "T3 Providers", "Files and documents", "Tools & MCP"];
+  const tabs: Array<typeof filter> = ["All", "Connected", "T3 Providers", "Files and documents", "Tools"];
 
   return (
     <div

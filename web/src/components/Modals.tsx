@@ -912,13 +912,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
-    { id: "connection", label: "T3 & Security", icon: Wifi },
+    { id: "connection", label: "Connection", icon: Wifi },
     { id: "usage", label: "Usage", icon: Gauge },
     { id: "calendar", label: "Calendar", icon: CalendarClock },
-    { id: "brain", label: "Zeus Brain", icon: Cpu },
-    { id: "rules", label: "Standing Rules", icon: ShieldCheck },
-    { id: "proactive", label: "Proactive & Brief", icon: Bell },
-    { id: "memory", label: "Shared Memory", icon: Brain },
+    { id: "brain", label: "Zeus's model", icon: Cpu },
+    { id: "rules", label: "Rules", icon: ShieldCheck },
+    { id: "proactive", label: "Alerts & briefs", icon: Bell },
+    { id: "memory", label: "What Zeus knows", icon: Brain },
   ];
 
   return (
@@ -990,7 +990,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         style={{ background: snapshot.connected ? "var(--ok)" : "var(--err)" }}
                       />
                       {snapshot.connected
-                        ? `Attached to ${snapshot.connection?.environmentName || "T3 Code"}`
+                        ? `Connected to ${snapshot.connection?.environmentName || "your computer"}`
                         : "Not connected to T3 Code"}
                     </div>
                     {snapshot.connection && (
@@ -1021,7 +1021,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <Wifi className="h-3.5 w-3.5" />
                       )}
-                      Auto-Attach Local T3
+                      Connect to this computer
                     </button>
                     {snapshot.connected && (
                       <>
@@ -1607,7 +1607,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="space-y-2.5 rounded-xl border p-3.5"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
               >
-                <div className="text-xs font-semibold">Add Standing Rule</div>
+                <div className="text-xs font-semibold">Add a rule</div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     type="text"
@@ -1769,7 +1769,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-xs font-semibold">End-of-Day Executive Wrap-Up</div>
+                    <div className="text-xs font-semibold">Evening summary</div>
                     <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                       Synthesizes what shipped today, what&apos;s still running overnight, and tomorrow&apos;s highest-leverage first move.
                     </div>
@@ -1811,7 +1811,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
                   >
                     <Moon className="h-3.5 w-3.5" />
-                    Run EOD Wrap-Up Now
+                    Run the evening summary now
                   </button>
                 </div>
               </div>
@@ -1881,11 +1881,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {[
                   {
                     key: "notifyOnSessionComplete" as const,
-                    label: "Notify with outcome summary when a T3 session finishes",
+                    label: "Tell me when a session finishes, with its outcome",
                   },
                   {
                     key: "notifyOnSessionError" as const,
-                    label: "Notify when a T3 session fails or errors",
+                    label: "Tell me when a session stops or fails",
                   },
                   {
                     key: "notifyOnNeedsInput" as const,
@@ -1961,7 +1961,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="space-y-2.5 rounded-xl border p-3.5"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
               >
-                <div className="text-xs font-semibold">Add Shared Memory</div>
+                <div className="text-xs font-semibold">Add something Zeus should know</div>
                 <div className="flex flex-wrap gap-2">
                   <select
                     value={memCategory}
@@ -2122,7 +2122,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         id: "act-brief",
         section: "Actions",
         label: "Generate Morning Brief Now",
-        meta: "Summarize all T3 sessions, PRs & open loops",
+        meta: "Sum up all sessions, pull requests and tasks",
         icon: <Sun className="h-4 w-4" />,
         run: () => {
           onClose();
@@ -2132,7 +2132,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "act-eod",
         section: "Actions",
-        label: "Generate End-of-Day Wrap-Up",
+        label: "Run the evening summary",
         meta: "Review what shipped today & tomorrow's first move",
         icon: <Moon className="h-4 w-4" />,
         run: () => {
@@ -2164,7 +2164,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "act-settings",
         section: "Actions",
-        label: "Open Settings & Standing Rules",
+        label: "Open Settings and Rules",
         icon: <ShieldCheck className="h-4 w-4" />,
         run: () => {
           onClose();
@@ -2214,8 +2214,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "nav-tasks",
         section: "Workspace",
-        label: "Tasks, Open Loops & T3 Queue",
-        meta: `${openLoopCount} open loops · ${snapshot.pendingCards.filter(c => c.kind === "approval").length} pending approvals · ${snapshot.t3.threads.length} sessions`,
+        label: "Tasks",
+        meta: `${openLoopCount} open tasks · ${snapshot.pendingCards.filter(c => c.kind === "approval").length} pending approvals · ${snapshot.t3.threads.length} sessions`,
         icon: <CheckSquare className="h-4 w-4" />,
         run: () => {
           onSelectNav({ kind: "tasks" });
@@ -2225,7 +2225,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "nav-make",
         section: "Workspace",
-        label: "Make Studio",
+        label: "Documents",
         meta: `${snapshot.artifacts.length} living artifacts`,
         icon: <FileText className="h-4 w-4" />,
         run: () => {
@@ -2282,7 +2282,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     for (const art of snapshot.artifacts) {
       list.push({
         id: `art-${art.id}`,
-        section: "Make Artifacts",
+        section: "Documents",
         label: art.title,
         meta: art.type,
         icon: <FileText className="h-4 w-4" />,
@@ -2358,7 +2358,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to channels, T3 sessions, Make artifacts, or run an action..."
+            placeholder="Jump to a chat, a session or a document, or run an action…"
             className="flex-1 bg-transparent text-sm outline-none"
             style={{ color: "var(--text-primary)" }}
           />

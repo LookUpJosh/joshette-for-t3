@@ -604,10 +604,10 @@ export const FeedView: React.FC<Props> = ({
   };
 
   const quickPrompts = [
-    "Give me a Morning Brief across all my active T3 Code sessions.",
-    "Which T3 Code sessions are currently running or waiting for my input?",
-    "Launch a T3 Code session in a new worktree to audit tests.",
-    "Create a Make dashboard summarizing my active T3 Code projects.",
+    "Give me a morning brief across all my active sessions.",
+    "Which sessions are running or waiting on me?",
+    "Start a session in a new worktree to audit the tests.",
+    "Make a document that sums up my active projects.",
   ];
 
   const pickerMsg = picker && messages.find((m) => m.id === picker.id);
@@ -618,7 +618,7 @@ export const FeedView: React.FC<Props> = ({
     ? channel.id === "everything"
       ? inCall ? "Message" : "Message Zeus"
       : `Message #${channel.name}`
-    : "Connect to T3 Code in Plugins…";
+    : "Can't reach your computer…";
 
   /** One message. */
   const drawRow = (msg: DuetMessage, index: number, inRun = false): React.ReactElement[] => {
@@ -882,7 +882,7 @@ export const FeedView: React.FC<Props> = ({
           <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
           <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
           <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Sent directly to Zeus &amp; your T3 Code coordinator thread
+            Sent to Zeus
           </div>
         </div>
       )}
@@ -948,7 +948,7 @@ export const FeedView: React.FC<Props> = ({
                 className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
                 style={{ color: "var(--text-muted)" }}
               >
-                Message Zeus, attach photos or files, or spin up parallel T3 Code sessions across any provider.
+                Message Zeus, attach photos or files, or ask for work to be started on your computer.
               </p>
               <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {quickPrompts.map((prompt) => (
@@ -1201,7 +1201,7 @@ export const FeedView: React.FC<Props> = ({
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Moon className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  <span>Run EOD Wrap-Up</span>
+                  <span>Evening summary</span>
                 </button>
 
                 <button
@@ -1214,7 +1214,7 @@ export const FeedView: React.FC<Props> = ({
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  <span>Open Make Studio</span>
+                  <span>Documents</span>
                 </button>
               </div>
             )}

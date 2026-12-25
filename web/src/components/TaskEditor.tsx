@@ -77,7 +77,7 @@ export const TaskEditor: React.FC<{
           <select value={now.owner} onChange={(e) => set({ owner: e.target.value as TaskFields["owner"] })} className={`${field} mt-1`} style={box}>
             <option value="user">You</option>
             <option value="zeus">Zeus</option>
-            <option value="t3_session">T3 session</option>
+            <option value="t3_session">A session</option>
           </select>
         </label>
       </div>

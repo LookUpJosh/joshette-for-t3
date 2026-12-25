@@ -88,7 +88,7 @@ export const DuetCardView: React.FC<Props> = ({
             className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
             style={{ background: "var(--bg-surface)", color: "var(--accent)" }}
           >
-            {card.title.startsWith("EOD") ? "Wrap-Up" : "Morning Brief"}
+            {card.title.startsWith("EOD") ? "Evening summary" : "Morning brief"}
           </span>
         </div>
       </div>
@@ -181,7 +181,7 @@ export const DuetCardView: React.FC<Props> = ({
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold">{card.title}</div>
             <div className="truncate text-xs" style={{ color: "var(--text-secondary)" }}>
-              {card.subtitle || "Make Artifact"} {card.body ? `· ${card.body}` : ""}
+              {card.subtitle || "Document"} {card.body ? `· ${card.body}` : ""}
             </div>
           </div>
         </div>

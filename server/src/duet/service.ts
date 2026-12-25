@@ -1320,8 +1320,9 @@ export class DuetService {
       ? `**${t.title}** ran into an issue${on} (${t.status}).`
       : `**${t.title}** finished in T3 Code${on}.`;
     this.postSessionEvent(t, feedText + "\n\n" + body + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), card);
-    const title = isFailed ? "Session stopped (" + t.status + ")" : "Session completed";
-    const notice = t.title.slice(0, 90) + on + ": " + summary.slice(0, 150) + "\nNext: " + next;
+    const title = isFailed ? "Session stopped" : "Session finished";
+    // The alert and the toast name a next step only when the session gave one.
+    const notice = t.title.slice(0, 90) + on + ": " + summary.slice(0, 150) + (action?.[1] ? "\nNext: " + next : "");
     this.push.enqueue({ title, body: notice, id: card.id, threadId: t.threadId, failed: isFailed });
     this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, tone: isFailed ? "error" : "success" } });
     this.emitSnapshot(true);

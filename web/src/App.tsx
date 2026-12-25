@@ -44,6 +44,13 @@ const NO_MESSAGES: DuetMessage[] = [];
 const STREAM_OPEN_MS = 2500;
 const STREAM_FIRST_MS = 8000;
 
+
+/** What the bar says when T3 on the computer does not answer. Zeus keeps trying by itself, so it says so. */
+export function cantReach(error: string | null | undefined): string {
+  if (!error || /fetch failed|ECONN|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|timed? ?out|network|socket|aborted/i.test(error)) return "I can't reach your computer. Trying again\u2026";
+  return `I can't reach your computer: ${error}`;
+}
+
 export const App: React.FC = () => {
   const {
     preference: themePreference,
@@ -863,7 +870,7 @@ export const App: React.FC = () => {
               onClick={() => setSettingsTab("connection")}
               className="duet-glass-flat flex h-[38px] w-[38px] items-center justify-center rounded-full text-[14px] font-semibold tracking-tight transition active:scale-95"
               style={{ color: "var(--text-primary)" }}
-              title="Settings, Profile & Standing Rules"
+              title="Settings"
               aria-label="Open settings"
             >
               {initials}
@@ -883,7 +890,7 @@ export const App: React.FC = () => {
             }}
           >
             <span>
-              Not attached to T3 Code{snapshot.connectionError ? ` — ${snapshot.connectionError}` : "."}
+              {cantReach(snapshot.connectionError)}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -893,7 +900,7 @@ export const App: React.FC = () => {
                     .then(setSnapshot)
                     .catch((e) =>
                       pushToast({
-                        title: "Local T3 auto-attach failed",
+                        title: "Couldn't connect to your computer",
                         body: e instanceof Error ? e.message : String(e),
                         tone: "error",
                       }),
@@ -902,7 +909,7 @@ export const App: React.FC = () => {
                 className="rounded-full px-3 py-1 text-[11px] font-medium text-white"
                 style={{ background: "var(--accent)" }}
               >
-                Auto-Attach
+                Connect
               </button>
               <button
                 onClick={() => setSettingsTab("connection")}
@@ -1159,7 +1166,7 @@ export const App: React.FC = () => {
             const res = await api.launchThread(payload);
             setSnapshot(res.snapshot);
             pushToast({
-              title: "T3 Code session launched",
+              title: "Session started",
               body: payload.title,
               tone: "success",
             });
@@ -1196,7 +1203,7 @@ export const App: React.FC = () => {
           onConnectLocal={async () => {
             const next = await api.connectLocal();
             setSnapshot(next);
-            pushToast({ title: "Attached to local T3 Code", tone: "success" });
+            pushToast({ title: "Connected to your computer", tone: "success" });
           }}
           onConnectRemote={async (origin, code) => {
             const next = await api.connectRemote(origin, code);
@@ -1223,7 +1230,7 @@ export const App: React.FC = () => {
           onBindCoordinatorThread={async (threadId) => {
             const next = await api.bindCoordinatorThread(threadId);
             setSnapshot(next);
-            pushToast({ title: "Coordinator thread updated", tone: "success" });
+            pushToast({ title: "Zeus's own session updated", tone: "success" });
           }}
           onAddRule={async (rule) => {
             const res = await api.addRule(rule);

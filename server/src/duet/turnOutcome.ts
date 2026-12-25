@@ -44,7 +44,7 @@ export function describeTurnProblem(end: TurnEnd): string | null {
     return `**${provider} has reached its usage limit, so I couldn't ${hasReply ? "finish" : "answer"}.** ` +
       (retry ? `It says to try again ${retry}. ` : "It didn't say when the limit resets. ") +
       (voice ? "To continue now, choose a model from another provider in voice settings."
-        : "To continue now, choose a model from another provider in Settings, under Zeus Brain.");
+        : "To continue now, choose a model from another provider in Settings, under Zeus's model.");
   }
   if (STOPPED.has(status)) {
     return `**That turn was stopped before it finished.** ${hasReply ? "The reply above may be incomplete." : "There is no reply."} Send your message again if you still need an answer.`;

@@ -411,10 +411,10 @@ export const TasksView: React.FC<Props> = ({
                   <Sun className="h-4 w-4" />
                 </div>
                 <div>
-                  <div className="text-sm font-semibold">Daily Morning Brief</div>
+                  <div className="text-sm font-semibold">Morning brief</div>
                   <div className="text-xs" style={{ color: "var(--text-muted)" }}>
                     {snapshot.settings.morningBriefEnabled
-                      ? `Scheduled daily at ${snapshot.settings.morningBriefTime}`
+                      ? `Every day at ${snapshot.settings.morningBriefTime}`
                       : "Paused in Settings"}
                     {snapshot.settings.lastMorningBriefDate ? ` · Last run ${snapshot.settings.lastMorningBriefDate}` : ""}
                   </div>
@@ -427,11 +427,11 @@ export const TasksView: React.FC<Props> = ({
                 style={{ background: "var(--accent)" }}
               >
                 <Play className="h-3 w-3 fill-current" />
-                Run Now
+                Run now
               </button>
             </div>
 
-            {/* Built-in End-of-Day Executive Wrap-Up routine card */}
+            {/* Built-in Evening summary routine card */}
             <div
               className="flex items-center justify-between gap-3 rounded-xl border px-4 py-3"
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
@@ -444,11 +444,11 @@ export const TasksView: React.FC<Props> = ({
                   <Moon className="h-4 w-4" />
                 </div>
                 <div>
-                  <div className="text-sm font-semibold">End-of-Day Executive Wrap-Up</div>
+                  <div className="text-sm font-semibold">Evening summary</div>
                   <div className="text-xs" style={{ color: "var(--text-muted)" }}>
                     {snapshot.settings.eodWrapEnabled
-                      ? `Scheduled daily at ${snapshot.settings.eodWrapTime || "17:30"}`
-                      : "Manual trigger (enable schedule in Settings)"}
+                      ? `Every day at ${snapshot.settings.eodWrapTime || "17:30"}`
+                      : "Only when you run it. Settings can give it a time."}
                     {snapshot.settings.lastEodWrapDate ? ` · Last run ${snapshot.settings.lastEodWrapDate}` : ""}
                   </div>
                 </div>
@@ -460,7 +460,7 @@ export const TasksView: React.FC<Props> = ({
                 style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
               >
                 <Play className="h-3 w-3 fill-current" />
-                Run Now
+                Run now
               </button>
             </div>
 
@@ -471,7 +471,7 @@ export const TasksView: React.FC<Props> = ({
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
               >
                 {formError?.form === "schedule" && <p role="alert" className="text-xs" style={{ color: "var(--err)" }}>{formError.text}</p>}
-                <div className="text-sm font-semibold">New T3 Code Scheduled Task</div>
+                <div className="text-sm font-semibold">New routine</div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <input
                     value={schedTitle}

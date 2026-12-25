@@ -80,7 +80,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
   await t.test("a document in Make: a look saves nothing, a failed save keeps the text, a change by Zeus is not written over", async () => {
     await open(null);
-    assert.ok(await js(tap("Make")));
+    assert.ok(await js(tap("Documents")));
     await see(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
     await see(tap("Edit")); const box = 'textarea[aria-label="Document text"]'; await see(`document.querySelector('${box}')`);
     const before = (await doc()).updatedAt;
@@ -92,7 +92,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     await see(alertSays("Not saved. Your text is still here. The disk is full."));
     p.setHold(null);
     await open(null); // a reload
-    await js(tap("Make"));
+    await js(tap("Documents"));
     await see(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
     await see(tap("Edit")); await see(`document.querySelector('${box}')?.value === "Leave at ten."`, "the text is still there after a reload");
 

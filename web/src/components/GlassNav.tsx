@@ -56,7 +56,7 @@ export function GlassNav({ tab, needsYou, computerOpen, onSelect, onComputer }: 
       <div className="duet-glass pointer-events-auto flex h-[60px] flex-1 rounded-full p-[5px]">
         {item("chat", "Chat", tab === "chat" ? <ChatIcon /> : <ChatOutline />)}
         {item("tasks", "Tasks", <ListTodo className="h-6 w-6" strokeWidth={1.8} />, needsYou)}
-        {item("cards", "Make", <CardsIcon />)}
+        {item("cards", "Documents", <CardsIcon />)}
       </div>
       <button
         type="button"

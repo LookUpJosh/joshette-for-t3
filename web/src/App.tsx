@@ -1,3 +1,4 @@
+import { placeOf } from "./computers";
 import { ChatFade } from "./components/ChatFade";
 import { DuetCardView } from "./components/DuetCardView";
 import { checkPush, configurePush, pushEnabled } from "./api";
@@ -757,7 +758,7 @@ export const App: React.FC = () => {
                   ? "Thinking it through"
                   : sessionWaiting
                     ? "Needs your input"
-                    : activeSession?.projectTitle || "T3 Session"
+                    : placeOf(activeSession, "T3 Session")
                 : snapshot.coordinator.busy
                   ? "Thinking it through"
                   : activeChannel?.description || "Channel";

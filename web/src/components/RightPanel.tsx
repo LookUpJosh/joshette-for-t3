@@ -1,3 +1,4 @@
+import { placeOf } from "../computers";
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
@@ -164,7 +165,7 @@ export const RightPanel: React.FC<Props> = ({
                       </div>
                       <div className="mt-1 flex items-center gap-1.5 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
                         <Terminal className="h-3 w-3 shrink-0" />
-                        <span className="truncate">{t.projectTitle || "Scratch"}</span>
+                        <span className="truncate">{placeOf(t, "Scratch")}</span>
                         {t.model && (
                           <>
                             <span>·</span>
@@ -192,7 +193,7 @@ export const RightPanel: React.FC<Props> = ({
                     >
                       <div className="truncate font-medium">{p.title}</div>
                       <div className="truncate font-mono-duet text-[10px]" style={{ color: "var(--text-muted)" }}>
-                        {p.workspaceRoot || "Workspace"}
+                        {[p.computer, p.workspaceRoot || "Workspace"].filter(Boolean).join(" · ")}
                       </div>
                     </div>
                   ))}

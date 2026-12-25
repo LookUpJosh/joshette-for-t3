@@ -4,9 +4,11 @@ import type {
   DuetMemoryItem,
   DuetMessage,
   StandingRule,
+  T3LinkedEnvironment,
   T3Project,
   T3Thread,
 } from "../types.js";
+import { idForModel, whereIs } from "../t3/computerIds.js";
 import { quoteHint } from "./quotes.js";
 
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
@@ -21,6 +23,8 @@ export interface BuildEnvelopeInput {
   reactions?: string[];
   projects: T3Project[];
   threads: T3Thread[];
+  /** The other computers T3 is linked to, if any. */
+  environments?: T3LinkedEnvironment[];
   memories: DuetMemoryItem[];
   rules: StandingRule[];
   loops?: DuetLoop[];
@@ -61,6 +65,7 @@ interface CoordinatorSessionState {
   lastRulesSig: string;
   lastLoopsSig: string;
   lastDocsSig: string;
+  lastComputersSig?: string;
   /** Last message ID already bridged into this thread per channel. */
   lastSeenMsgIdByChannel: Map<string, string>;
   /** Message IDs directly authored/handled by this coordinator thread so we never echo them back. */
@@ -77,8 +82,20 @@ const CHAT_IDLE_ROLLOVER_MS = 12 * 60 * 60 * 1000;
 const CHAT_IDLE_MIN_TURNS = 8;
 const CHAT_PREEXISTING_ITEMS_ROLLOVER = 80;
 
+/** Which computer something is on, for things that are not on this one. */
+const onPart = (x: { computer?: string; outOfDate?: boolean }) => (x.computer ? `, on ${x.computer}${x.outOfDate ? ", LAST KNOWN" : ""}` : "");
+
+/** How to work with other computers. Empty with none linked. */
+function computerNote(environments: T3LinkedEnvironment[] | undefined): string {
+  if (!environments?.length) return "";
+  return [
+    ...environments.map((e) => `- ${e.label} (environmentId: ${e.environmentId}): ${!e.problem ? "reachable" : e.problem === "Checking" ? "not checked yet" : `NOT AVAILABLE. ${e.problem}`}${e.access && e.access !== "full-access" ? `; ${e.access} link, so only sessions started from this PC can be changed` : ""}`),
+    `Projects and sessions with an environmentId are on that computer. Pass it with their id in every T3 tool call, and put it next to threadId or projectId in duet blocks: the same id can mean something else on this PC. Say which computer you mean. LAST KNOWN means nobody can tell now whether it is still so. Files can't be sent there.`,
+  ].join("\n");
+}
+
 function formatProjectLine(p: T3Project): string {
-  return `- ${p.title} (id: ${p.id}, root: ${p.workspaceRoot})`;
+  return `- ${p.title} (id: ${idForModel(p.id)}, root: ${p.workspaceRoot}${onPart(p)})`;
 }
 
 function formatPrPart(t: T3Thread): string {
@@ -94,11 +111,11 @@ function formatThreadLine(t: T3Thread, compact: boolean): string {
   const inputFlag = t.hasPendingRequest ? `, NEEDS INPUT${t.waitingFor ? ` (${t.waitingFor})` : ""}` : "";
   const prPart = formatPrPart(t);
   if (compact) {
-    return `- [${t.status}] "${t.title}" (id: ${t.threadId}, ${t.projectTitle ?? "scratch"}${inputFlag}${prPart})`;
+    return `- [${t.status}] "${t.title}" (id: ${idForModel(t.threadId)}, ${t.projectTitle ?? "scratch"}${onPart(t)}${inputFlag}${prPart})`;
   }
   const modelPart = t.model ? `, model: ${t.model}` : "";
   const linkPart = t.link ? `, link: ${t.link}` : "";
-  return `- [${t.status}] "${t.title}" (id: ${t.threadId}, project: ${t.projectTitle ?? t.projectId ?? "scratch"}${modelPart}${inputFlag}${prPart}${linkPart})`;
+  return `- [${t.status}] "${t.title}" (id: ${idForModel(t.threadId)}, project: ${t.projectTitle ?? (t.projectId ? whereIs(t.projectId).id : "scratch")}${onPart(t)}${modelPart}${inputFlag}${prPart}${linkPart})`;
 }
 
 function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, channelId?: string): string[] {
@@ -115,7 +132,7 @@ function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, ch
         l.status,
         `owner:${l.owner}`,
         l.dueAt ? `due:${l.dueAt}` : "",
-        l.threadId ? `thread:${l.threadId}` : "",
+        l.threadId ? `thread:${idForModel(l.threadId)}` : "",
         `id:${l.id}`,
       ]
         .filter(Boolean)
@@ -264,7 +281,10 @@ export class CoordinatorContextManager {
 
     const isBootstrap = !s.bootstrapped || shouldRollover;
 
-    const selectedProjects = input.projects.slice(0, isVoice ? 10 : 15);
+    // This PC's come first and could fill the list, so the others get room of their own.
+    const away = (p: T3Project) => Boolean(whereIs(p.id).environmentId);
+    const selectedProjects = [...input.projects.filter((p) => !away(p)).slice(0, isVoice ? 10 : 15), ...input.projects.filter(away).slice(0, isVoice ? 5 : 10)];
+    const computers = computerNote(input.environments);
     const projectMap = new Map<string, string>(selectedProjects.map((p) => [p.id, formatProjectLine(p)]));
 
     const selectedThreads = selectRelevantThreads(
@@ -325,8 +345,13 @@ export class CoordinatorContextManager {
       if (s.lastChannelId !== input.channel.id) {
         const ch = input.channel;
         deltaSections.push(
-          `Channel switched to: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}${ch.systemInstructions ? ` — ${ch.systemInstructions}` : ""}`,
+          `Channel switched to: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${idForModel(ch.linkedProjectId)})` : ""}${ch.systemInstructions ? ` — ${ch.systemInstructions}` : ""}`,
         );
+        deltaItemsCount += 1;
+      }
+
+      if (computers !== (s.lastComputersSig ?? "")) {
+        deltaSections.push(computers ? `Other computers:\n${computers}` : "Other computers: none are linked any more.");
         deltaItemsCount += 1;
       }
 
@@ -431,6 +456,7 @@ export class CoordinatorContextManager {
     s.lastRulesSig = rulesSig;
     s.lastLoopsSig = loopsSig;
     s.lastDocsSig = docsSig;
+    s.lastComputersSig = computers;
     const latestEligible = eligibleMsgs[eligibleMsgs.length - 1];
     if (latestEligible) {
       s.lastSeenMsgIdByChannel.set(input.channel.id, latestEligible.id);
@@ -467,9 +493,10 @@ export class CoordinatorContextManager {
       `- Orchestrate parallel T3 Code coding/research agents (t3_thread_launch / create_threads) when requests split into independent workstreams; keep ownership clear and synthesize outcomes.`,
       `- Close every loop: track commitments, delegated follow-ups, and unresolved blockers via duet-loop blocks, and mark them done when resolved.`,
       `Channel: ${ch.id === "everything" ? "Everything" : `#${ch.name}`}${ch.description ? ` — ${ch.description}` : ""}`,
-      ch.linkedProjectId ? `Linked T3 Project ID: ${ch.linkedProjectId}` : "",
+      ch.linkedProjectId ? `Linked T3 Project ID: ${idForModel(ch.linkedProjectId)}` : "",
       ch.systemInstructions ? `Channel instructions: ${ch.systemInstructions}` : "",
       ``,
+      computerNote(input.environments) && `Other computers linked to T3:\n${computerNote(input.environments)}\n`,
       `T3 Projects (${input.projects.length}):`,
       projectMap.size > 0 ? [...projectMap.values()].join("\n") : "- (none)",
       ``,
@@ -552,10 +579,11 @@ export class CoordinatorContextManager {
       input.lookup ? lookupNote(input.lookup) : "",
       input.pictureFolders?.length ? `${pictureNote(input.pictureFolders)} On a call, put pictures only in the duet-detail block.` : "",
       `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done|update","id":"for a listed task","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
-      `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
+      `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${idForModel(ch.linkedProjectId)})` : ""}`,
       `If the user asks for a list, steps, code or the full detail, say the main point in a sentence or two and put the full written version last, in a \`\`\`duet-detail block of Markdown. The user reads it in the chat; it is never spoken. If you ask the user to decide something, you may add a \`\`\`duet-reply block with one or two short tappable answers, like {"replies":["Go ahead"]}, before any duet-detail block.`,
       `Now and then, when a friend would, you may also put a silent \`\`\`duet-react block like {"emoji":"😂"} after your spoken sentences to react to what the user said. Always say something too: on a call a reaction alone is silence.`,
       ch.systemInstructions ? `Channel note: ${ch.systemInstructions}` : "",
+      computerNote(input.environments) && `Other computers linked to T3:\n${computerNote(input.environments)}`,
       projectMap.size > 0 ? `Projects:\n${[...projectMap.values()].join("\n")}` : "",
       threadMap.size > 0 ? `Active/Recent Sessions:\n${[...threadMap.values()].join("\n")}` : "",
       loopLines.length > 0 ? `Open Loops:\n${loopLines.join("\n")}` : "",

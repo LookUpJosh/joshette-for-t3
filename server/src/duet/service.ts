@@ -15,6 +15,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DuetStore, uid } from "../store/db.js";
 import { T3McpClient, T3McpError } from "../t3/mcpClient.js";
+import { idForModel, onComputer, whereIs } from "../t3/computerIds.js";
+import { Computers } from "./computers.js";
 import { asksAboutUsage, dueWarnings, readUsage, usageText, warningText, type UsageReport } from "./usage.js";
 import { autoConnectLocalT3, connectRemoteT3, discoverLocalT3Server, getT3HomeDir, type T3McpAccessLevel } from "../t3/oauth.js";
 import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoiceTts } from "../voice.js";
@@ -38,7 +40,6 @@ import type {
   MakeArtifactType,
   ReactionAnswer,
   T3ConnectionConfig,
-  T3LinkedEnvironment,
   T3PendingRequest,
   T3Project,
   T3ProviderCapability,
@@ -48,7 +49,7 @@ import type {
   T3Wait,
 } from "../types.js";
 import { dealtWith, DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedInBackground, type ReplyLedger, type ReplyPart, type ReplyTurn } from "./replies.js";
-import { Pictures } from "./pictures.js";
+import { Pictures, picturesElsewhere } from "./pictures.js";
 import { applyLoopBlocks } from "./loopBlocks.js";
 import { replaceBlocks } from "./fences.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
@@ -110,7 +111,6 @@ export class DuetService {
   private pendingRequests: T3PendingRequest[] = [];
   private capabilities: T3ProviderCapability[] = [];
   private scheduledTasks: T3ScheduledTask[] = [];
-  private linkedEnvironments: T3LinkedEnvironment[] = [];
   private lastSyncedAt: string | null = null;
 
   // Previous snapshot for proactive transition detection
@@ -160,10 +160,29 @@ export class DuetService {
 
   /** Zeus's own copies of pictures that replies name by their path on this PC. */
   readonly pictures: Pictures;
+  /** The other computers T3 is linked to. `projects`, `threads` and `pendingRequests` above are this PC's only. */
+  readonly computers: Computers;
 
   constructor(readonly store: DuetStore) {
     this.pictures = new Pictures(store);
     this.push = new SessionPush(store);
+    this.computers = new Computers(store.dataDir, {
+      client: () => this.client,
+      own: () => this.ownName(),
+      read: (client, c, found, commit) => this.watchSessions(client, c.environmentId, found.threads, found.active, c.pending, (pending) => {
+        c.pending = pending;
+        commit();
+        for (const t of c.threads) this.flagWaiting(t);
+      }),
+      removed: (id) => {
+        for (const card of this.store.getAllPendingCards()) {
+          if (card.kind === "t3_question" && card.threadId && card.requestId && whereIs(card.threadId).environmentId === id) {
+            this.closeQuestion(card.threadId, card.requestId, "T3 is no longer linked to this computer.");
+          }
+        }
+      },
+      changed: () => this.emitSnapshot(false),
+    });
     this.calendar = new CalendarStore(store.dataDir);
     this.googleCalendar = new GoogleReader({
       calendar: this.calendar,
@@ -239,6 +258,7 @@ export class DuetService {
       this.watchTimer = null;
     }
     void this.client?.close();
+    this.computers.save(true);
     this.store.flush();
   }
 
@@ -317,7 +337,7 @@ export class DuetService {
     this.pendingRequests = [];
     this.capabilities = [];
     this.scheduledTasks = [];
-    this.linkedEnvironments = [];
+    this.computers.clear();
     this.connectionError = null;
     this.hasInitialSync = false;
     this.lastProjectsSyncAtMs = 0;
@@ -483,7 +503,10 @@ export class DuetService {
   }
 
   /** Refresh after T3 has accepted a change. The change stands if this fails, and the next tick tries again. */
-  private async refreshAfterChange(includeStaticMetadata = false): Promise<void> {
+  private async refreshAfterChange(includeStaticMetadata = false, id?: string): Promise<void> {
+    const elsewhere = id && whereIs(id).environmentId;
+    // Another computer is read in the background, so the user does not wait for it.
+    if (elsewhere) return this.computers.refresh(elsewhere);
     await this.syncFromT3(includeStaticMetadata).catch((err) =>
       console.warn("[Zeus] Refresh after a change failed:", err instanceof Error ? err.message : err));
   }
@@ -525,13 +548,11 @@ export class DuetService {
       }
 
       if (includeStaticMetadata || this.capabilities.length === 0) {
-        const [caps, env, links] = await Promise.all([
+        const [caps, env] = await Promise.all([
           client.getCapabilities().catch(() => this.capabilities),
           client.readEnvironment().catch(() => null),
-          client.listEnvironmentLinks().catch(() => []),
         ]);
         this.capabilities = caps;
-        this.linkedEnvironments = links;
         if (env && this.store.getState().connection) {
           const current = this.store.getState().connection!;
           const envId = typeof env.environmentId === "string" ? env.environmentId : current.environmentId;
@@ -574,77 +595,87 @@ export class DuetService {
       // older and delegated threads can wait for input without a recent edit.
       const active = await client.listThreads({ allProjects: true, limit: 100, activeWithSubagents: true })
         .catch(() => [] as T3Thread[]);
-      const questionThreads = new Map(threads.map(t => [t.threadId, t]));
-      for (const t of active) {
-        if (!questionThreads.has(t.threadId)) {
-          t.projectTitle = projectMap.get(t.projectId ?? "")?.title;
-          questionThreads.set(t.threadId, t);
-        }
-      }
-
-      // A successful empty list resolves a request. A failed read or an omitted
-      // thread does not. Recheck persisted cards even after a restart.
-      const ids = new Set([...questionThreads.values()].filter(t => !TERMINAL_STATUSES.has(t.status.toLowerCase()) && t.status !== "rolled_back").map(t => t.threadId));
-      for (const card of this.store.getAllPendingCards()) {
-        if (card.kind === "t3_question" && card.threadId && card.wait !== "reply") ids.add(card.threadId);
-      }
-      for (const req of this.pendingRequests) ids.add(req.threadId);
-      const checked = new Set<string>();
-      const waitsChecked = new Set<string>();
-      const fresh: T3PendingRequest[] = [];
-      const candidates = [...ids];
-      for (let i = 0; i < candidates.length; i += 6) {
-        await Promise.all(candidates.slice(i, i + 6).map(async threadId => {
-          const t = questionThreads.get(threadId);
-          try {
-            const requests = await client.listPendingRequests(threadId);
-            checked.add(threadId);
-            for (const req of requests) {
-              fresh.push({ ...req, threadTitle: t?.title, projectTitle: t?.projectTitle });
-            }
-          } catch {
-            // Preserve pending state on transient MCP failures. Retry next tick.
-          }
-          try {
-            await this.readWaits(client, threadId, t);
-            waitsChecked.add(threadId);
-          } catch {
-            // Same here: an unreadable session keeps its cards.
-          }
-        }));
-      }
-      if (client !== this.client) return;
-      const pendingRequests = [
-        ...fresh.filter(r => this.store.findCardByRequestId(r.threadId, r.requestId)?.status !== "resolved"),
-        ...this.pendingRequests.filter(r => !checked.has(r.threadId)),
-      ];
-      const pendingByThread = new Map<string, number>();
-      for (const req of pendingRequests) {
-        pendingByThread.set(req.threadId, (pendingByThread.get(req.threadId) ?? 0) + 1);
-      }
-      for (const t of active) {
-        if (pendingByThread.has(t.threadId) && !threads.some(item => item.threadId === t.threadId)) threads.push(t);
-      }
-      for (const id of this.waits.keys()) if (!ids.has(id)) this.waits.delete(id);
-      for (const t of active) {
-        if (this.waits.get(t.threadId)?.open.length && !threads.some(item => item.threadId === t.threadId)) threads.push(t);
-      }
-
-      this.projects = projects;
-      this.threads = threads;
-      this.pendingRequests = pendingRequests;
-      this.lastSyncedAt = new Date().toISOString();
-      this.connectionError = null;
-
-      this.syncWaitCards(threads, waitsChecked);
-      await this.closeMovedOnReplies(client, threads);
-      for (const t of threads) this.flagWaiting(t);
-      await this.detectProactiveEvents(threads, pendingRequests, checked);
-      for (const t of threads) this.flagWaiting(t);
-      this.emitSnapshot(false);
+      for (const t of active) t.projectTitle ??= projectMap.get(t.projectId ?? "")?.title;
+      await this.watchSessions(client, undefined, threads, active, this.pendingRequests, (pendingRequests) => {
+        this.projects = projects;
+        this.threads = threads;
+        this.pendingRequests = pendingRequests;
+        this.lastSyncedAt = new Date().toISOString();
+        this.connectionError = null;
+      });
+      if (client === this.client) this.computers.tick(includeStaticMetadata);
     } finally {
       this.syncInFlight = false;
     }
+  }
+
+  /** What the sessions of one computer wait for, and what changed in them. `keep` stores it before anything is posted. */
+  private async watchSessions(client: T3McpClient, computer: string | undefined, threads: T3Thread[], active: T3Thread[],
+    known: T3PendingRequest[], keep: (pending: T3PendingRequest[]) => void): Promise<void> {
+    const here = (id: string) => whereIs(id).environmentId === computer;
+    const questionThreads = new Map(threads.map(t => [t.threadId, t]));
+    for (const t of active) {
+      if (!questionThreads.has(t.threadId)) {
+        questionThreads.set(t.threadId, t);
+      }
+    }
+
+    // A successful empty list resolves a request. A failed read or an omitted
+    // thread does not. Recheck persisted cards even after a restart.
+    const ids = new Set([...questionThreads.values()].filter(t => !TERMINAL_STATUSES.has(t.status.toLowerCase()) && t.status !== "rolled_back").map(t => t.threadId));
+    for (const card of this.store.getAllPendingCards()) {
+      if (card.kind === "t3_question" && card.threadId && card.wait !== "reply" && here(card.threadId)) ids.add(card.threadId);
+    }
+    for (const req of known) ids.add(req.threadId);
+    const checked = new Set<string>();
+    const waitsChecked = new Set<string>();
+    const fresh: T3PendingRequest[] = [];
+    const candidates = [...ids];
+    for (let i = 0; i < candidates.length; i += 6) {
+      await Promise.all(candidates.slice(i, i + 6).map(async threadId => {
+        const t = questionThreads.get(threadId);
+        try {
+          const requests = await client.listPendingRequests(threadId);
+          checked.add(threadId);
+          for (const req of requests) {
+            fresh.push({ ...req, threadTitle: t?.title, projectTitle: t?.projectTitle, ...(t?.computer ? { computer: t.computer } : {}) });
+          }
+        } catch {
+          // Preserve pending state on transient MCP failures. Retry next tick.
+        }
+        try {
+          await this.readWaits(client, threadId, t);
+          waitsChecked.add(threadId);
+        } catch {
+          // Same here: an unreadable session keeps its cards.
+        }
+      }));
+    }
+    if (client !== this.client) return;
+    const pendingRequests = [
+      ...fresh.filter(r => this.store.findCardByRequestId(r.threadId, r.requestId)?.status !== "resolved"),
+      ...known.filter(r => !checked.has(r.threadId)),
+    ];
+    const pendingByThread = new Map<string, number>();
+    for (const req of pendingRequests) {
+      pendingByThread.set(req.threadId, (pendingByThread.get(req.threadId) ?? 0) + 1);
+    }
+    for (const t of active) {
+      if (pendingByThread.has(t.threadId) && !threads.some(item => item.threadId === t.threadId)) threads.push(t);
+    }
+    for (const id of this.waits.keys()) if (here(id) && !ids.has(id)) this.waits.delete(id);
+    for (const t of active) {
+      if (this.waits.get(t.threadId)?.open.length && !threads.some(item => item.threadId === t.threadId)) threads.push(t);
+    }
+
+    keep(pendingRequests);
+
+    this.syncWaitCards(threads, waitsChecked);
+    await this.closeMovedOnReplies(client, threads, here);
+    for (const t of threads) this.flagWaiting(t);
+    await this.detectProactiveEvents(threads, pendingRequests, checked);
+    for (const t of threads) this.flagWaiting(t);
+    this.emitSnapshot(false);
   }
 
   /**
@@ -710,7 +741,7 @@ export class DuetService {
     const full: DuetCard = {
       id: uid("card"),
       kind: "t3_question",
-      subtitle: [t.projectTitle, t.title].filter(Boolean).join(" \u00b7 "),
+      subtitle: [t.computer, t.projectTitle, t.title].filter(Boolean).join(" \u00b7 "),
       status: "pending",
       threadId: t.threadId,
       threadLink: t.link,
@@ -741,9 +772,9 @@ export class DuetService {
   }
 
   /** A question asked in plain text is settled once its session starts another run, or is put away. */
-  private async closeMovedOnReplies(client: T3McpClient, threads: T3Thread[]): Promise<void> {
+  private async closeMovedOnReplies(client: T3McpClient, threads: T3Thread[], here: (id: string) => boolean): Promise<void> {
     for (const card of this.store.getAllPendingCards()) {
-      if (card.wait !== "reply" || !card.threadId || !card.requestId) continue;
+      if (card.wait !== "reply" || !card.threadId || !card.requestId || !here(card.threadId)) continue;
       let t = threads.find(item => item.threadId === card.threadId);
       let archived = false;
       if (!t) {
@@ -764,7 +795,7 @@ export class DuetService {
 
   /** Marks a session that waits on the user, with the words the coordinator needs to say so. */
   private flagWaiting(t: T3Thread): void {
-    const structured = this.pendingRequests.filter(r => r.threadId === t.threadId);
+    const structured = (this.computers.of(t.threadId)?.pending ?? this.pendingRequests).filter(r => r.threadId === t.threadId);
     const internal = isInternalThreadTitle(t.title);
     const waits = internal ? [] : this.waits.get(t.threadId)?.open ?? [];
     const replies = this.store.getAllPendingCards().filter(c => c.wait === "reply" && c.threadId === t.threadId);
@@ -780,6 +811,44 @@ export class DuetService {
     t.waitingFor = said.length ? said.join("; ") : undefined;
   }
 
+  /** Says so when something failed because the session's computer can't be reached. */
+  private computerAway(id: string, err: unknown): string | null {
+    const { environmentId } = whereIs(id), why = environmentId && this.computers.failed(environmentId, err);
+    return why ? `${this.computers.name(this.computers.get(environmentId)!)}: ${why.charAt(0).toLowerCase()}${why.slice(1)}.` : null;
+  }
+
+  /** Runs something the user asked for in a session, with a reason they can use if its computer turns it down. */
+  private async inSession<T>(threadId: string, work: Promise<T>, reading = false): Promise<T> {
+    try {
+      return await work;
+    } catch (err) {
+      const c = this.computers.of(threadId);
+      if (!c) throw err;
+      const name = this.computers.name(c), away = this.computerAway(threadId, err), text = err instanceof Error ? err.message : String(err);
+      if (/through a linked environment, so/i.test(text)) {
+        throw new Error(`${name} only lets this PC change sessions it started there. To change the others, link it again in T3 with full access.`);
+      }
+      if (/escalation_denied|broader than|above this caller/i.test(text)) throw new Error(`The link to ${name} allows less than this session does. Link it again in T3 with full access.`);
+      if (!reading && !(err instanceof T3McpError && err.refused)) throw new Error(`${name} did not confirm this, so it may have arrived. Check the session before trying again.`);
+      throw away ? new Error(away) : err;
+    }
+  }
+
+  /** The model names a computer next to an id. This PC's own name adds nothing. */
+  private place(id: string, environmentId?: unknown): string {
+    const own = this.store.getState().connection?.environmentId;
+    const at = whereIs(typeof environmentId === "string" && environmentId ? onComputer(environmentId, id) : id);
+    return at.environmentId === own ? at.id : onComputer(at.environmentId, at.id);
+  }
+
+  /** A finished message as its page shows it. */
+  private withPictures(threadId: string, itemId: string, text: string): Promise<string> {
+    const { environmentId } = whereIs(threadId);
+    if (!environmentId) return this.pictures.forItem(threadId, itemId, text);
+    const c = this.computers.get(environmentId);
+    return Promise.resolve(picturesElsewhere(text, c ? this.computers.name(c) : "another computer"));
+  }
+
   /** Any message to a session closes its open secret and approval cards, and loses what was typed. */
   private async assertNoOpenCard(threadId: string): Promise<void> {
     const client = this.requireClient();
@@ -789,8 +858,9 @@ export class DuetService {
       if (TERMINAL_STATUSES.has(thread.status.toLowerCase())) return;
       await this.readWaits(client, threadId, thread);
       open = this.waits.get(threadId)?.open ?? [];
-    } catch {
-      throw new Error("Could not check this session for open cards, so nothing was sent. Try again in a moment.");
+    } catch (err) {
+      const away = this.computerAway(threadId, err);
+      throw new Error(away ? `Not sent. ${away}` : "Could not check this session for open cards, so nothing was sent. Try again in a moment.");
     }
     if (open.some(w => w.kind === "secret")) {
       throw new Error("Not sent: this session has a secret card open in T3, and a message would close it. Answer the card in T3 first, then send this again.");
@@ -822,7 +892,7 @@ export class DuetService {
         id: uid("card"),
         kind: "t3_question",
         title: req.title || `Input needed: ${req.threadTitle || "T3 Session"}`,
-        subtitle: `${req.projectTitle ? `${req.projectTitle} · ` : ""}${req.threadTitle || req.threadId}`,
+        subtitle: [req.computer, req.projectTitle, req.threadTitle || whereIs(req.threadId).id].filter(Boolean).join(" · "),
         body: req.message,
         status: "pending",
         threadId: req.threadId,
@@ -894,7 +964,7 @@ export class DuetService {
                   id: uid("card"),
                   kind: "session_event",
                   title: `PR #${pr.number} checks failed`,
-                  subtitle: [t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
+                  subtitle: [t.computer, t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
                   body: `CI checks on PR #${pr.number} flipped to ${pr.checksState}. Tap Diagnose & Fix to have Zeus investigate and patch it.`,
                   status: "failed",
                   threadId: t.threadId,
@@ -912,7 +982,7 @@ export class DuetService {
                   id: uid("card"),
                   kind: "session_event",
                   title: `PR #${pr.number} checks passing`,
-                  subtitle: [t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
+                  subtitle: [t.computer, t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
                   body: `All checks on PR #${pr.number} are now green and ready for review or merge.`,
                   status: "completed",
                   threadId: t.threadId,
@@ -930,7 +1000,7 @@ export class DuetService {
                   id: uid("card"),
                   kind: "session_event",
                   title: `PR #${pr.number} merged`,
-                  subtitle: [t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
+                  subtitle: [t.computer, t.projectTitle, pr.title || t.title].filter(Boolean).join(" · "),
                   body: `Pull request #${pr.number} has been merged.`,
                   status: "completed",
                   threadId: t.threadId,
@@ -1028,7 +1098,8 @@ export class DuetService {
           done = { ...t, status: worked.status, latestRunId: worked.runId };
           failed = !["completed", "idle"].includes(worked.status);
         }
-        const recovery = client && status === "failed" && !pending.has(t.threadId)
+        // Switching accounts goes by the accounts on this PC, so it is left alone elsewhere.
+        const recovery = client && status === "failed" && !whereIs(t.threadId).environmentId && !pending.has(t.threadId)
           ? await recoverCap(client, t, state.recoveries ??= {}, () => this.store.flush(),
               () => this.client === client).catch(() => undefined)
           : undefined;
@@ -1095,7 +1166,7 @@ export class DuetService {
       const reply = items.slice(lastUser + 1).findLast(it =>
         (it.role === "assistant" || it.kind === "assistant_message") && it.text?.trim() && it.status !== "streaming");
       // Copied now, so that the session's page has them even if the files go before it is opened.
-      if (reply?.text) void this.pictures.forItem(t.threadId, reply.itemId ?? String(reply.position), reply.text).catch(() => {});
+      if (reply?.text) void this.withPictures(t.threadId, reply.itemId ?? String(reply.position), reply.text).catch(() => {});
       return reply?.text?.trim() || null;
     } catch {
       return null;
@@ -1121,7 +1192,7 @@ export class DuetService {
       ? `PR #${primaryPr.number}${primaryPr.checksState ? ` (${primaryPr.checksState})` : ""}`
       : "";
 
-    const subtitle = [t.projectTitle, t.model, prBadge].filter(Boolean).join(" · ");
+    const subtitle = [t.computer, t.projectTitle, t.model, prBadge].filter(Boolean).join(" · ");
 
     const card: DuetCard = {
       id: uid("card"),
@@ -1169,7 +1240,7 @@ export class DuetService {
   private async noteCallWork(coordId: string, item: T3TimelineItem): Promise<void> {
     const text = item.textTruncated && this.client ? await this.client.readFullItemText(coordId, item) : item.text ?? "";
     const { coordinatorThreadId, voiceCoordinatorThreadId } = this.store.getState().settings;
-    for (const id of threadIdsIn(text)) {
+    for (const id of threadIdsIn(text).map((x) => this.place(x))) {
       if (id !== coordId && id !== coordinatorThreadId && id !== voiceCoordinatorThreadId) this.callWork.add(id);
     }
   }
@@ -2015,8 +2086,7 @@ export class DuetService {
         userMessage: promptBody,
         extraDirective: combinedDirective,
         reactions: reactions.lines,
-        projects: this.projects,
-        threads: this.threads.filter(t => !isInternalThreadTitle(t.title) || t.hasPendingRequest),
+        ...this.everywhere(),
         ...channelItems(channelId, state.memories, state.loops, state.channels),
         lookup: this.lookupCommand(),
         pictureFolders: this.pictures.settings().folders,
@@ -2911,7 +2981,7 @@ export class DuetService {
     });
 
     // 2b. Extract ```duet-loop blocks (Master Chief of Staff commitment & follow-up ledger)
-    const loops = applyLoopBlocks(this.store, cleanText, channelId);
+    const loops = applyLoopBlocks(this.store, cleanText, channelId, (id, computer) => this.place(id, computer));
     if (loops.saved) saved = true;
     cleanText = loops.text;
     problems.push(...loops.problems);
@@ -2930,9 +3000,8 @@ export class DuetService {
     for (const block of approvalBlocks) {
       const actionType = (String(block.actionType || "custom") as DuetApprovalAction["type"]);
       const summary = String(block.summary || block.title || "Execute T3 action");
-      const payload = (block.payload && typeof block.payload === "object"
-        ? (block.payload as Record<string, unknown>)
-        : {}) as Record<string, unknown>;
+      const payload = { ...(block.payload && typeof block.payload === "object" ? block.payload as Record<string, unknown> : {}) };
+      for (const key of ["threadId", "projectId"]) if (typeof payload[key] === "string") payload[key] = this.place(payload[key], payload.environmentId);
 
       const action: DuetApprovalAction = { type: actionType, summary, payload };
       const autoRule = again ? undefined : this.findMatchingRule(action);
@@ -3014,31 +3083,33 @@ export class DuetService {
     const p = action.payload;
     switch (action.type) {
       case "launch_session": {
-        const res = await this.client.launchThread({
+        const elsewhere = typeof p.environmentId === "string" && p.environmentId !== this.store.getState().connection?.environmentId ? p.environmentId : undefined;
+        const res = await this.launchThere({
+          ...(elsewhere ? { environmentId: elsewhere } : {}),
           title: String(p.title || "Duet Session"),
           projectId: typeof p.projectId === "string" ? p.projectId : undefined,
           scratch: Boolean(p.scratch),
           message: typeof p.message === "string" ? p.message : undefined,
           runtimeMode: (p.runtimeMode as "full-access" | "auto" | "auto-accept-edits" | "approval-required") || undefined,
         });
-        await this.refreshAfterChange();
-        return `Launched T3 Code session (${res.threadId}).`;
+        await this.refreshAfterChange(false, res.threadId);
+        return `Launched T3 Code session (${idForModel(res.threadId)}).`;
       }
       case "send_message": {
         const threadId = String(p.threadId || "");
         const message = String(p.message || "");
         if (!threadId || !message) throw new Error("Missing threadId or message");
         await this.assertNoOpenCard(threadId);
-        await this.client.sendMessage(threadId, message);
-        await this.refreshAfterChange();
-        return `Sent message to session ${threadId}.`;
+        await this.inSession(threadId, this.client.sendMessage(threadId, message));
+        await this.refreshAfterChange(false, threadId);
+        return `Sent message to session ${idForModel(threadId)}.`;
       }
       case "interrupt_session": {
         const threadId = String(p.threadId || "");
         if (!threadId) throw new Error("Missing threadId");
-        await this.client.interruptThread(threadId, String(p.reason || "Approved interrupt from Duet"));
-        await this.refreshAfterChange();
-        return `Stopped running turn on session ${threadId}.`;
+        await this.inSession(threadId, this.client.interruptThread(threadId, String(p.reason || "Approved interrupt from Duet")));
+        await this.refreshAfterChange(false, threadId);
+        return `Stopped running turn on session ${idForModel(threadId)}.`;
       }
       case "schedule_task": {
         await this.client.scheduleTask({
@@ -3454,20 +3525,25 @@ export class DuetService {
 
   async getThreadDetail(threadId: string, view: "messages" | "activity" = "messages") {
     const client = this.requireClient();
-    const [detail, pending] = await Promise.all([
+    const [detail, pending] = await this.inSession(threadId, Promise.all([
       client.readThreadFromPosition(threadId, {
         view,
         pageLimit: 100,
         maxPages: 40,
       }),
       client.listPendingRequests(threadId),
-    ]);
+    ]), true);
+    const elsewhere = this.computers.of(threadId);
+    if (elsewhere) {
+      detail.thread.computer = this.computers.name(elsewhere);
+      detail.thread.projectTitle ??= elsewhere.projects.find((p) => p.id === detail.thread.projectId)?.title;
+    }
     const recent = detail.items.length > 150 ? detail.items.slice(-150) : detail.items;
     const latest: T3TimelineItem[] = [];
     // One at a time: long messages are rare, and each is read in several parts.
     for (const it of recent) latest.push((it.role === "user" || it.role === "assistant") && it.textTruncated ? await this.wholeItem(client, threadId, it) : it);
     const items = await Promise.all(latest.map(async (it) => it.role === "assistant" && it.text && !RUNNING_STATUSES.has(it.status ?? "")
-      ? { ...it, text: await this.pictures.forItem(threadId, it.itemId ?? String(it.position), it.text) } : it));
+      ? { ...it, text: await this.withPictures(threadId, it.itemId ?? String(it.position), it.text) } : it));
     return {
       thread: detail.thread,
       items,
@@ -3498,10 +3574,22 @@ export class DuetService {
     return { ...it, text, textTruncated: false };
   }
 
-  async launchSession(params: Parameters<T3McpClient["launchThread"]>[0]) {
+  /** Starts a session on the project's computer, with no more freedom than its link allows. */
+  private async launchThere(params: Parameters<T3McpClient["launchThread"]>[0]) {
     const client = this.requireClient();
-    const res = await client.launchThread(params);
-    await this.refreshAfterChange();
+    const c = this.computers.get(params.environmentId) ?? this.computers.of(params.projectId);
+    if (!c) return client.launchThread(params);
+    if (c.access === "read-only") throw new Error(`The link to ${this.computers.name(c)} only allows reading. Link it again in T3 with full access.`);
+    const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"] as const;
+    const most = modes.indexOf((c.access ?? "full-access") as typeof modes[number]), asked = modes.indexOf(params.runtimeMode ?? "auto");
+    const runtimeMode = modes[most < 0 ? asked : Math.min(most, asked)];
+    return this.inSession(onComputer(c.environmentId, "new"), client.launchThread({ ...params, runtimeMode }));
+  }
+
+  async launchSession(params: Parameters<T3McpClient["launchThread"]>[0]) {
+    this.requireClient();
+    const res = await this.launchThere(params);
+    await this.refreshAfterChange(false, res.threadId);
     this.emitToast("Launched T3 Session", params.title, "success");
     return res;
   }
@@ -3513,6 +3601,10 @@ export class DuetService {
     attachments?: DuetAttachment[],
   ) {
     const client = this.requireClient();
+    const elsewhere = this.computers.of(threadId);
+    if (elsewhere && attachments?.length) {
+      throw new Error(`T3 can't pass files to ${this.computers.name(elsewhere)} yet. Take the file out to send the words alone.`);
+    }
     await this.assertNoOpenCard(threadId);
     const uploadedForT3: Array<{
       id: string;
@@ -3556,16 +3648,16 @@ export class DuetService {
       const combinedMessage = [message.trim(), ...uploadNotes].filter(Boolean).join("\n\n");
       res = await client.sendThreadAttachments(threadId, uploadedForT3, combinedMessage || undefined);
     } else {
-      res = await client.sendMessage(threadId, message, { freshSession, clientRequestId: uid(DIRECT_PREFIX.slice(0, -1)) });
+      res = await this.inSession(threadId, client.sendMessage(threadId, message, { freshSession, clientRequestId: uid(DIRECT_PREFIX.slice(0, -1)) }));
     }
-    await this.refreshAfterChange();
+    await this.refreshAfterChange(false, threadId);
     return res;
   }
 
   async interruptSession(threadId: string, reason?: string) {
     const client = this.requireClient();
-    const res = await client.interruptThread(threadId, reason);
-    await this.refreshAfterChange();
+    const res = await this.inSession(threadId, client.interruptThread(threadId, reason));
+    await this.refreshAfterChange(false, threadId);
     return res;
   }
 
@@ -3574,8 +3666,8 @@ export class DuetService {
     modelSelection: { instanceId?: string; provider?: string; model: string },
   ) {
     const client = this.requireClient();
-    const res = await client.configureThread(threadId, modelSelection);
-    await this.refreshAfterChange();
+    const res = await this.inSession(threadId, client.configureThread(threadId, modelSelection));
+    await this.refreshAfterChange(false, threadId);
     return res;
   }
 
@@ -3588,7 +3680,7 @@ export class DuetService {
     this.answering.add(card.id);
     try {
       const { thread } = await this.requireClient().readThread(threadId, { limit: 1, maxCharsPerItem: 1 })
-        .catch(() => { throw Error("Could not reach this session. Reconnect and try again."); });
+        .catch((err) => { throw Error(this.computerAway(threadId, err) ?? "Could not reach this session. Reconnect and try again."); });
       if ((thread.latestRunId ?? null) !== (card.metadata?.run ?? null)) {
         this.closeQuestion(threadId, card.requestId!, "The session has moved on.");
         this.emitSnapshot(true);
@@ -3607,7 +3699,7 @@ export class DuetService {
     } finally {
       this.answering.delete(card.id);
     }
-    void this.syncFromT3(false).catch(() => {});
+    void this.refreshAfterChange(false, threadId);
   }
 
   private closeQuestion(threadId: string, requestId: string, note = "This request is no longer pending.") {
@@ -3617,8 +3709,10 @@ export class DuetService {
       this.store.updateCard(card.id, { status: "resolved", resolvedAt: new Date().toISOString(),
         body: note, questions: undefined });
     }
-    this.pendingRequests = this.pendingRequests.filter(r => r.threadId !== threadId || r.requestId !== requestId);
-    const thread = this.threads.find(t => t.threadId === threadId);
+    const elsewhere = this.computers.of(threadId), others = (r: T3PendingRequest) => r.threadId !== threadId || r.requestId !== requestId;
+    if (elsewhere) elsewhere.pending = elsewhere.pending.filter(others);
+    else this.pendingRequests = this.pendingRequests.filter(others);
+    const thread = (elsewhere?.threads ?? this.threads).find(t => t.threadId === threadId);
     if (thread) this.flagWaiting(thread);
   }
 
@@ -3631,7 +3725,7 @@ export class DuetService {
     this.answering.add(key);
     try {
       const check = async () => (await client.listPendingRequests(threadId)).find(r => r.requestId === requestId);
-      const current = await check().catch(() => { throw Error("Could not verify this request. Reconnect and try again."); });
+      const current = await check().catch((err) => { throw Error(this.computerAway(threadId, err) ?? "Could not verify this request. Reconnect and try again."); });
       if (!current) {
         this.closeQuestion(threadId, requestId);
         this.emitSnapshot(true);
@@ -3733,6 +3827,26 @@ export class DuetService {
   // Snapshot for Frontend
   // ============================================================
 
+  private ownName(): string {
+    return this.store.getState().connection?.environmentName || "This PC";
+  }
+
+  /** Projects and sessions of this PC and of every linked computer. With none linked, exactly this PC's. */
+  private everywhere() {
+    const shown = (t: T3Thread) => !isInternalThreadTitle(t.title) || Boolean(t.hasPendingRequest);
+    const own = this.ownName();
+    const others = this.computers.view(!this.client || Boolean(this.connectionError));
+    const threads = this.threads.filter(shown);
+    if (!others.environments.length) return { projects: this.projects, threads, pendingRequests: this.pendingRequests, environments: others.environments };
+    const at = (t: T3Thread) => Date.parse(t.updatedAt ?? "") || 0;
+    return {
+      projects: [...this.projects.map((p) => ({ ...p, computer: own })), ...others.projects],
+      threads: [...threads.map((t) => ({ ...t, computer: own })), ...others.threads.filter(shown)].sort((a, b) => at(b) - at(a)),
+      pendingRequests: [...this.pendingRequests, ...others.pending],
+      environments: others.environments,
+    };
+  }
+
   getSnapshot(): DuetWorkspaceSnapshot {
     const state = this.store.getState();
     const conn = state.connection
@@ -3776,6 +3890,8 @@ export class DuetService {
       autoVoiceModel?.modelLabel ??
       activeVoiceModelSlug;
 
+    const { projects, threads, pendingRequests, environments } = this.everywhere();
+
     return {
       connected: Boolean(this.client && !this.connectionError),
       connection: conn,
@@ -3814,12 +3930,12 @@ export class DuetService {
       loops: state.loops,
       pendingCards: this.store.getAllPendingCards(),
       t3: {
-        projects: this.projects,
-        threads: this.threads.filter(t => !isInternalThreadTitle(t.title) || t.hasPendingRequest),
-        pendingRequests: this.pendingRequests,
+        projects,
+        threads,
+        pendingRequests,
         capabilities: this.capabilities,
         scheduledTasks: this.scheduledTasks,
-        linkedEnvironments: this.linkedEnvironments,
+        linkedEnvironments: environments,
         lastSyncedAt: this.lastSyncedAt,
       },
     };

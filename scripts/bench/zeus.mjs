@@ -9,6 +9,9 @@
 //   {"session":{"title":"...","status":"running|completed|failed","texts":["..."]}}   makes or changes a project session
 //   {"question":{"threadId":"...","question":"...","options":["A","B"]}}
 //   {"restart":true}     kills Zeus hard and starts it again; {"stop":true} / {"start":true} do one half
+//   {"links":[{"environmentId":"b","label":"Laptop","status":"reachable|unreachable|expired","access":"full-access","port":4431}]}   computers this T3 is
+//                        linked to. Each is another fake T3: run this file with BENCH_T3_ONLY=1 for one without a Zeus
+//   {"slowMs":5000}      T3 takes this long over every call    {"projects":[...]}   other projects
 // GET /ctl gives everything T3 holds, and every message Zeus sent.
 import http from "node:http";
 import fs from "node:fs";
@@ -22,9 +25,22 @@ const dir = path.resolve(process.argv[2] ?? "bench-data");
 const zeusPort = Number(process.argv[3] ?? 4410), t3Port = Number(process.argv[4] ?? 4411);
 if (zeusPort === 4310 || dir.includes(".duet-data")) throw new Error("That is the live Zeus.");
 const now = () => new Date().toISOString();
-const S = { threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {} };
+const S = { threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {}, links: [], slowMs: 0,
+  projects: [{ id: "proj-garden", title: "Garden planner", workspaceRoot: "/work/garden" }, { id: "proj-site", title: "Recipe site", workspaceRoot: "/work/recipes" }] };
 const model = { instanceId: "claudeAgent", provider: "claudeAgent", model: "claude-opus-5-6" };
-const projects = [{ id: "proj-garden", title: "Garden planner", workspaceRoot: "/work/garden" }, { id: "proj-site", title: "Recipe site", workspaceRoot: "/work/recipes" }];
+const t3Only = Boolean(process.env.BENCH_T3_ONLY);
+/** As T3 does it: a call that names a linked computer runs there, with T3's own words when it can't. */
+const forward = async (name, { environmentId, ...args }) => {
+  const link = S.links.find((l) => l.environmentId === environmentId), no = (code, message) => refuse(JSON.stringify({ _tag: "OrchestratorMcpFailure", code, message }));
+  if (!link) no("invalid_request", `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`);
+  if (link.status === "expired") no("capability_denied", `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`);
+  if (link.status === "unreachable") { await new Promise((r) => setTimeout(r, link.delayMs ?? 3000)); no("orchestration_error", `${link.label} did not answer at http://127.0.0.1:${link.port}.`); }
+  let res;
+  try { res = await (await fetch(`http://127.0.0.1:${link.port}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: 1, method: "tools/call", params: { name, arguments: args } }) })).json(); }
+  catch { no("orchestration_error", `${link.label} did not answer at http://127.0.0.1:${link.port}.`); }
+  if (res.result.isError) refuse(res.result.content[0].text);
+  return res.result.structuredContent;
+};
 
 const newThread = (more = {}) => {
   const id = more.threadId ?? `fake-${crypto.randomUUID()}`;
@@ -59,8 +75,8 @@ const send = (a, more = {}) => {
 };
 const tools = {
   t3_environment_read: () => ({ environmentId: "fake", label: "Fake T3" }),
-  t3_environment_links: () => ({ links: [] }),
-  t3_project_list: () => ({ projects, nextCursor: null }),
+  t3_environment_links: async () => { if (S.links.some((l) => l.status === "unreachable")) await new Promise((r) => setTimeout(r, 3000)); return { environmentId: "fake", links: S.links.map(({ port, delayMs, ...l }) => ({ expiresAt: now(), lastError: null, status: "reachable", access: "full-access", ...l })) }; },
+  t3_project_list: () => ({ projects: S.projects, nextCursor: null }),
   t3_thread_list: (a) => ({ threads: Object.values(S.threads).filter((t) => (!a.projectId || t.projectId === a.projectId) && (!a.statuses || a.statuses.includes(info(t).status))).map(info).reverse(), nextCursor: null }),
   t3_thread_read: (a) => {
     const t = need(a.threadId), all = t.items.filter((i) => (a.itemId ? i.itemId === a.itemId : i.position > (a.afterPosition ?? -1)) && (a.view === "activity" || /message/.test(i.type)));
@@ -103,6 +119,7 @@ const tools = {
 let zeus;
 const stopZeus = () => new Promise((r) => { if (!zeus || zeus.exitCode !== null) return r(); zeus.once("exit", r); zeus.kill("SIGKILL"); });
 const startZeus = () => {
+  if (t3Only) return;
   const log = fs.openSync(path.join(dir, "zeus.log"), "a");
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3)/i.test(k)));
   zeus = spawn(process.execPath, [path.join(process.env.BENCH_DIST ?? path.join(root, "dist"), "server/index.js")], { cwd: root, stdio: ["ignore", log, log],
@@ -110,14 +127,14 @@ const startZeus = () => {
 };
 
 const control = async (c) => {
-  for (const k of ["delayMs", "down", "refuseSend"]) if (k in c) S[k] = c[k];
+  for (const k of ["delayMs", "down", "refuseSend", "links", "slowMs", "projects"]) if (k in c) S[k] = c[k];
   if (c.replies) S.replies.push(...c.replies);
   if (c.wake) { const t = need(c.wake.threadId), run = start(t); add(t, run, { type: "notification", text: "Command finished" }); say(t, run, c.wake.text); end(run); }
   let made;
   if (c.session) {
-    const { title, status, texts = [], projectId = "proj-garden" } = c.session;
+    const { title, status, texts = [], projectId = "proj-garden", threadId } = c.session;
     made = Object.values(S.threads).find((t) => t.title === title);
-    if (!made) { made = newThread({ title, projectId }); add(made, start(made), { type: "user_message", role: "user", text: `Please work on: ${title}`, createdBy: "user", creationSource: "web" }); }
+    if (!made) { made = newThread({ title, projectId, ...(threadId ? { threadId } : {}) }); add(made, start(made), { type: "user_message", role: "user", text: `Please work on: ${title}`, createdBy: "user", creationSource: "web" }); }
     else if (status === "running" && made.runs.at(-1).status !== "running") start(made);
     for (const x of texts) say(made, made.runs.at(-1), x);
     if (status && status !== "running") end(made.runs.at(-1), status);
@@ -150,8 +167,9 @@ http.createServer(async (req, res) => {
     if (m.method !== "tools/call") return json(200, m.id ? { jsonrpc: "2.0", id: m.id, result: {} } : {});
     const { name, arguments: args } = m.params;
     if (!/_list|_read$|links|capabilities|^list_/.test(name) && args.action !== "list" && args.action !== "read") S.calls.push({ at: now(), name, args });
+    if (S.slowMs) await new Promise((r) => setTimeout(r, S.slowMs));
     let result;
-    try { result = { structuredContent: tools[name] ? tools[name](args) : refuse(`The bench has no tool ${name}`) }; }
+    try { result = { structuredContent: args.environmentId && args.environmentId !== "fake" && !/attachment/.test(name) ? await forward(name, args) : tools[name] ? await tools[name](args) : refuse(`The bench has no tool ${name}`) }; }
     catch (err) { if (!err.refuse) throw err; result = { isError: true, content: [{ type: "text", text: err.message }] }; }
     json(200, { jsonrpc: "2.0", id: m.id, result });
   } catch (err) { json(500, { error: String(err?.stack ?? err) }); }

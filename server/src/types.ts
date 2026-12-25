@@ -15,6 +15,10 @@ export interface T3Project {
   id: string;
   title: string;
   workspaceRoot: string;
+  /** The computer it is on. Only set when T3 is linked to others. */
+  computer?: string;
+  /** Its computer can't be reached now, so this is how it was last seen. */
+  outOfDate?: boolean;
   defaultModelSelection?: {
     provider?: string;
     instanceId?: string;
@@ -36,6 +40,9 @@ export interface T3Thread {
   threadId: string;
   projectId: string | null;
   projectTitle?: string;
+  /** As in T3Project. */
+  computer?: string;
+  outOfDate?: boolean;
   title: string;
   link?: string;
   status: string; // running | idle | completed | failed | waiting | needs_input | etc.
@@ -106,6 +113,7 @@ export interface T3PendingRequest {
   threadId: string;
   threadTitle?: string;
   projectTitle?: string;
+  computer?: string;
   kind?: string;
   title?: string;
   message?: string;
@@ -150,11 +158,26 @@ export interface T3ScheduledTask {
   webhookUrl?: string | null;
 }
 
+/** Another computer, as T3 lists it. */
+export interface T3Link {
+  environmentId: string;
+  label: string;
+  status: "reachable" | "unreachable" | "expired";
+  /** What T3 there lets this one do. Below "full-access" it may change only sessions started from here. */
+  access?: string;
+  expiresAt?: string;
+}
+
+/** Another computer, as Zeus shows it. */
 export interface T3LinkedEnvironment {
   environmentId: string;
   label: string;
-  reachable?: boolean;
-  lastError?: string | null;
+  access?: string;
+  /** Why its projects are out of date, in plain words. Not set while it answers. */
+  problem?: string;
+  /** When it last answered. Only set together with `problem`. */
+  lastSeenAt?: string;
+  capabilities: T3ProviderCapability[];
 }
 
 // ============================================================

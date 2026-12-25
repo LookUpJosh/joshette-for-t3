@@ -863,8 +863,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         priority,
         owner,
         dueAt: typeof body.dueAt === "string" ? body.dueAt.trim().slice(0, 80) : undefined,
-        threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 120) : undefined,
-        projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 120) : undefined,
+        threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 240) : undefined,
+        projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 240) : undefined,
         ...ownChannel(body.channelId),
         source: "manual",
       });

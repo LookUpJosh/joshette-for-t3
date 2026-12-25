@@ -1,0 +1,323 @@
+// Projects and sessions on other computers, with two fake T3s that repeat each other's ids. Forwarding and its errors
+// are worded as in T3 0.1.9. No live T3, no real link.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { DuetStore } from "../server/src/store/db.ts";
+import { DuetService } from "../server/src/duet/service.ts";
+import { T3McpClient } from "../server/src/t3/mcpClient.ts";
+import { applyLoopBlocks } from "../server/src/duet/loopBlocks.ts";
+import { CoordinatorContextManager } from "../server/src/duet/contextBuilder.ts";
+import { idForModel, isHelperThread, onComputer, whereIs } from "../server/src/t3/computerIds.ts";
+import { threadIdsIn } from "../server/src/duet/checkIns.ts";
+import { mentionedThread } from "../web/src/spokenReply.ts";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, ok, ms = 5000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) if (await ok()) return;
+  assert.fail(`never happened: ${what}`);
+}
+const failure = (code, message) => Object.assign(new Error(JSON.stringify({ code, message })), { refuse: true });
+
+/** One T3 with the projects and sessions it is given. */
+function fakeT3(name) {
+  const t3 = { name, calls: [], reads: [], requests: {}, slowMs: 0, lose: false,
+    projects: [{ id: "p1", title: `${name} project`, workspaceRoot: `/${name}` }],
+    threads: { t1: { threadId: "t1", projectId: "p1", title: `${name} session`, status: "completed", latestRunId: "r1", itemCount: 1, updatedAt: "2026-12-24T10:00:00.000Z", createdAt: "2026-12-24T09:00:00.000Z" } },
+    items: { t1: [{ itemId: "i1", position: 0, type: "assistant_message", text: `Hello from ${name}. ![Chart](C:/work/chart.png)`, status: "completed", runId: "r1" }] } };
+  t3.run = async (tool, a) => {
+    if (t3.slowMs) await sleep(t3.slowMs);
+    const need = () => t3.threads[a.threadId] ?? (() => { throw failure("thread_not_found", "Thread not found"); })();
+    const write = (out) => { t3.calls.push({ tool, ...a }); if (t3.lose) throw failure("orchestration_error", "The linked environment stopped answering."); return out; };
+    t3.reads.push(tool);
+    switch (tool) {
+      case "t3_project_list": return { projects: t3.projects, nextCursor: null };
+      case "t3_thread_list": return { threads: Object.values(t3.threads).filter((t) => !a.statuses || a.statuses.includes(t.status)), nextCursor: null };
+      case "t3_thread_read": return { thread: need(), items: (t3.items[a.threadId] ?? []).filter((i) => i.position > (a.afterPosition ?? -1)), nextPosition: null, hasMore: false, recentRuns: [] };
+      case "t3_thread_send": need(); return write({ threadId: a.threadId, runId: "r2" });
+      case "t3_thread_configure": need(); return write({ sequence: 1 });
+      case "t3_thread_interrupt": need(); return write({ ok: true });
+      case "t3_thread_launch": { t3.threads.t9 = { threadId: "t9", projectId: a.projectId, title: a.title, status: "running", updatedAt: "2026-12-24T11:00:00.000Z" }; return write({ threadId: "t9", projectId: a.projectId, runId: "r9" }); }
+      case "t3_pending_request": {
+        const mine = t3.requests[a.threadId] ?? {};
+        if (a.action === "list") return { requestIds: Object.keys(mine) };
+        if (a.action === "read") return { requestId: a.requestId, threadId: a.threadId, questions: mine[a.requestId] };
+        delete mine[a.requestId];
+        return write({ sequence: 2 });
+      }
+      case "orchestrator_capabilities": return { providers: [{ driverKind: "claudeAgent", providerInstanceId: `${name}-account`, models: [{ id: "m", label: "M" }] }] };
+      case "list_scheduled_tasks": return { tasks: [] };
+      default: throw failure("invalid_request", `no tool ${tool}`);
+    }
+  };
+  return t3;
+}
+
+/** This PC's T3, linked to others, and a Zeus on it. */
+async function setup(t, names = ["laptop"]) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-computers-"));
+  const home = fakeT3("home"), others = Object.fromEntries(names.map((n) => [n, fakeT3(n)]));
+  const links = names.map((n) => ({ environmentId: `env-${n}`, label: n.toUpperCase(), status: "reachable", access: "full-access", expiresAt: "2027-01-01T00:00:00Z", lastError: null }));
+  const world = { linksMs: 0, off: false, offMs: 0, noTool: false };
+  const server = http.createServer(async (req, res) => {
+    let body = ""; for await (const part of req) body += part;
+    const say = (value) => { res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "s" }); res.end(JSON.stringify(value)); };
+    if (req.method === "DELETE") return say({});
+    const m = JSON.parse(body);
+    if (m.method !== "tools/call") return say({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18" } });
+    const { name, arguments: { environmentId, ...args } } = m.params;
+    try {
+      let out;
+      if (name === "t3_environment_read") out = { environmentId: "env-home", label: "HOME" };
+      else if (name === "t3_environment_links") {
+        if (world.noTool) return say({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: "Tool not found" } });
+        if (world.off) throw failure("capability_denied", "Linked environments is off on this machine, so no tool can act on another machine.");
+        await sleep(world.linksMs);
+        out = { environmentId: "env-home", links, notListed: "" };
+      } else if (environmentId && environmentId !== "env-home") {
+        const link = links.find((l) => l.environmentId === environmentId);
+        if (!link) throw failure("invalid_request", `This environment is not linked to ${environmentId}.`);
+        if (link.status === "expired") throw failure("capability_denied", `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`);
+        if (link.status === "unreachable") { await sleep(world.offMs); throw failure("orchestration_error", `${link.label} did not answer at http://100.0.0.1:3773.`); }
+        if (link.access !== "full-access" && /send|interrupt|configure/.test(name)) throw failure("capability_denied", "This work was started from HOME through a linked environment, so it may change only threads that link started. A link paired with full access is not limited this way.");
+        out = await others[environmentId.slice(4)].run(name, args);
+      } else out = await home.run(name, args);
+      say({ jsonrpc: "2.0", id: m.id, result: { structuredContent: out } });
+    } catch (err) {
+      say({ jsonrpc: "2.0", id: m.id, result: { isError: true, content: [{ type: "text", text: err.message }] } });
+    }
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const origin = `http://127.0.0.1:${server.address().port}`, made = [];
+  const zeus = () => {
+    const store = new DuetStore(dir), service = new DuetService(store);
+    store.setConnection({ mode: "local", origin, accessToken: "x", environmentId: "env-home", environmentName: "HOME", connectedAt: "2026-12-24T00:00:00Z" });
+    service.client = new T3McpClient(origin, "x");
+    made.push(service);
+    return service;
+  };
+  t.after(async () => { for (const s of made) s.stop(); await sleep(50); server.closeAllConnections(); server.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const service = zeus();
+  const sync = async (s = service) => { await s.syncFromT3(true); };
+  const linked = (n = "laptop", s = service) => s.getSnapshot().t3.linkedEnvironments.find((c) => c.environmentId === `env-${n}`);
+  const ready = async (n = "laptop", s = service) => { await sync(s); await until(`${n} is read`, () => linked(n, s) && !linked(n, s).problem); };
+  return { dir, home, others, links, world, service, zeus, sync, linked, ready };
+}
+const there = (id, n = "laptop") => onComputer(`env-${n}`, id);
+
+test("an id names its computer and comes apart again", () => {
+  for (const [env, id] of [["54216467-8fda", "mcp:1"], ["odd~env", "thread:a~b/c%7E"]]) assert.deepEqual(whereIs(onComputer(env, id)), { environmentId: env, id });
+  assert.equal(onComputer(undefined, "mcp:1"), "mcp:1");
+  assert.equal(onComputer("a", onComputer("a", "x")), onComputer("a", "x"));
+  assert.ok(isHelperThread(onComputer("a", "thread:provider:1")) && isHelperThread("thread:delegated-task:1") && !isHelperThread("mcp:1"));
+  assert.equal(idForModel(onComputer("a", "x")), "x, environmentId: a");
+});
+
+test("with only this PC nothing is labelled and nothing is kept", async t => {
+  const w = await setup(t, []);
+  await w.sync();
+  await sleep(100);
+  const { t3 } = w.service.getSnapshot();
+  assert.deepEqual(t3.linkedEnvironments, []);
+  assert.deepEqual(Object.keys(t3.projects[0]).sort(), ["defaultModelSelection", "id", "title", "workspaceRoot"]);
+  assert.ok(!("computer" in t3.threads[0]) && !("outOfDate" in t3.threads[0]));
+  w.service.stop();
+  assert.ok(!fs.existsSync(path.join(w.dir, "computers.json")));
+});
+
+test("an older T3, or one with the feature off, shows this PC as before", async t => {
+  const w = await setup(t);
+  w.world.noTool = true;
+  await w.sync();
+  await sleep(100);
+  assert.equal(w.service.getSnapshot().t3.linkedEnvironments.length, 0);
+  assert.equal(w.service.getSnapshot().connected, true);
+});
+
+test("the same ids on two computers stay two projects and two sessions, each with its computer", async t => {
+  const w = await setup(t);
+  await w.ready();
+  const { t3 } = w.service.getSnapshot();
+  assert.deepEqual(t3.projects.map((p) => [p.id, p.title, p.computer]), [["p1", "home project", "HOME"], [there("p1"), "laptop project", "LAPTOP"]]);
+  assert.deepEqual(t3.threads.map((x) => [x.threadId, x.projectId, x.projectTitle, x.computer]).sort(),
+    [["t1", "p1", "home project", "HOME"], [there("t1"), there("p1"), "laptop project", "LAPTOP"]].sort());
+  assert.equal(t3.linkedEnvironments[0].capabilities[0].instanceId, "laptop-account");
+});
+
+test("two computers with one name are told apart", async t => {
+  const w = await setup(t, ["a", "b"]);
+  for (const l of w.links) l.label = "PC";
+  await w.ready("a"); await w.ready("b");
+  assert.equal(new Set(w.service.getSnapshot().t3.projects.map((p) => p.computer)).size, 3);
+});
+
+test("a session there shows its own messages, and no picture from this PC", async t => {
+  const w = await setup(t);
+  await w.ready();
+  const detail = await w.service.getThreadDetail(there("t1"));
+  assert.match(detail.items[0].text, /^Hello from laptop\. \*Picture “Chart” not shown: it's on LAPTOP/);
+  assert.deepEqual([detail.thread.threadId, detail.thread.computer, detail.thread.projectTitle], [there("t1"), "LAPTOP", "laptop project"]);
+  assert.match((await w.service.getThreadDetail("t1")).items[0].text, /^Hello from home/);
+});
+
+test("sending, stopping, changing the model and starting go to the right computer only", async t => {
+  const w = await setup(t);
+  await w.ready();
+  await w.service.sendToSession(there("t1"), "for the laptop");
+  await w.service.interruptSession(there("t1"));
+  await w.service.configureSession(there("t1"), { model: "m" });
+  const made = await w.service.launchSession({ title: "New", projectId: there("p1"), runtimeMode: "auto" });
+  assert.deepEqual(w.home.calls, []);
+  assert.deepEqual(w.others.laptop.calls.map((c) => [c.tool, c.threadId ?? c.projectId, c.message]),
+    [["t3_thread_send", "t1", "for the laptop"], ["t3_thread_interrupt", "t1", undefined], ["t3_thread_configure", "t1", undefined], ["t3_thread_launch", "p1", undefined]]);
+  assert.equal(made.threadId, there("t9"));
+  await w.service.sendToSession("t1", "for home");
+  assert.deepEqual(w.home.calls.map((c) => c.message), ["for home"]);
+  assert.equal(w.others.laptop.calls.length, 4);
+});
+
+test("the same question id on both computers: each gets its card and its own answer", async t => {
+  const w = await setup(t);
+  const ask = (t3) => { t3.threads.t1.status = "waiting"; t3.requests.t1 = { q1: [{ id: "a", header: "Pick", question: `${t3.name}?`, options: [{ label: "Yes" }, { label: "No" }] }] }; };
+  ask(w.home); ask(w.others.laptop);
+  await w.ready();
+  await until("two cards", () => w.service.getSnapshot().pendingCards.length === 2);
+  const { pendingCards, t3 } = w.service.getSnapshot();
+  assert.equal(t3.pendingRequests.length, 2);
+  const card = pendingCards.find((c) => c.threadId === there("t1"));
+  assert.match(card.subtitle, /^LAPTOP · laptop project · laptop session$/);
+  await w.service.resolveCard({ cardId: card.id, decision: "respond", answers: { a: "Yes" } });
+  assert.deepEqual(w.others.laptop.calls.map((c) => [c.tool, c.requestId, c.answers]), [["t3_pending_request", "q1", { a: "Yes" }]]);
+  assert.deepEqual(w.home.calls, []);
+  await w.sync();
+  assert.deepEqual(w.service.getSnapshot().pendingCards.map((c) => c.threadId), ["t1"], "the question here is still open");
+});
+
+test("a computer that is off keeps its projects, says so, survives a restart and comes back", async t => {
+  const w = await setup(t);
+  w.others.laptop.threads.t1.status = "running";
+  await w.ready();
+  w.service.stop();
+  w.links[0].status = "unreachable";
+  const again = w.zeus();
+  assert.deepEqual(again.getSnapshot().t3.projects.map((p) => p.title), ["laptop project"], "shown before anything is read");
+  await w.sync(again);
+  await until("it is marked", () => /off or can't be reached/.test(w.linked("laptop", again)?.problem));
+  const c = w.linked("laptop", again), { t3 } = again.getSnapshot();
+  assert.ok(Date.parse(c.lastSeenAt) > Date.now() - 60_000);
+  const s = t3.threads.find((x) => x.threadId === there("t1"));
+  assert.deepEqual([s.outOfDate, s.status], [true, "unknown"], "nobody knows that it still runs");
+  assert.ok(!t3.projects.find((p) => p.id === "p1").outOfDate);
+  await assert.rejects(again.sendToSession(there("t1"), "x"), /^Error: Not sent\. LAPTOP: it is off or can't be reached\.$/);
+  await assert.rejects(again.getThreadDetail(there("t1")), /LAPTOP: it is off or can't be reached/);
+  assert.deepEqual([...w.home.calls, ...w.others.laptop.calls], []);
+  w.links[0].status = "reachable";
+  await w.ready("laptop", again);
+  assert.equal(again.getSnapshot().t3.threads.find((x) => x.threadId === there("t1")).status, "running");
+});
+
+test("an expired link says how to mend it, and an unlinked computer goes away with its open cards", async t => {
+  const w = await setup(t);
+  w.others.laptop.threads.t1.status = "waiting";
+  w.others.laptop.requests.t1 = { q1: [{ id: "a", question: "Go?", options: [{ label: "Yes" }] }] };
+  await w.ready();
+  assert.equal(w.service.getSnapshot().pendingCards.length, 1);
+  w.links[0].status = "expired";
+  await w.sync();
+  await until("expired", () => /expired\. Link it again in T3/.test(w.linked()?.problem));
+  assert.equal(w.service.getSnapshot().t3.projects.length, 2);
+  w.links.length = 0;
+  await w.sync();
+  await until("gone", () => !w.linked());
+  assert.equal(w.service.getSnapshot().t3.projects.length, 1);
+  assert.equal(w.service.getSnapshot().pendingCards.length, 0);
+});
+
+test("a slow computer holds up neither this PC nor the others", async t => {
+  const w = await setup(t, ["slow", "quick"]);
+  w.others.slow.slowMs = 1500;
+  const from = Date.now();
+  await w.sync();
+  assert.ok(Date.now() - from < 1000, "this PC did not wait");
+  assert.equal(w.service.getSnapshot().t3.projects[0].title, "home project");
+  await until("the quick one is there", () => w.linked("quick") && !w.linked("quick").problem, 1200);
+  assert.equal(w.linked("slow").problem, "Checking");
+  await until("the slow one follows", () => !w.linked("slow").problem, 9000);
+});
+
+test("known computers are read at once after a restart, though T3 is slow to list the links", async t => {
+  const w = await setup(t);
+  await w.ready();
+  w.service.stop();
+  w.world.linksMs = 3000;
+  const again = w.zeus();
+  await w.sync(again);
+  await until("read", () => !w.linked("laptop", again).problem, 1500);
+});
+
+test("a link below full access says what is missing, and a start asks for no more than it allows", async t => {
+  const w = await setup(t);
+  w.links[0].access = "approval-required";
+  await w.ready();
+  await assert.rejects(w.service.sendToSession(there("t1"), "x"), /LAPTOP only lets this PC change sessions it started there.*full access/);
+  assert.ok(!w.linked().problem, "the computer itself is fine");
+  await w.service.launchSession({ title: "New", projectId: there("p1"), runtimeMode: "full-access" });
+  assert.equal(w.others.laptop.calls.at(-1).runtimeMode, "approval-required");
+});
+
+test("a message that got lost on the way is sent once and not called unsent", async t => {
+  const w = await setup(t);
+  await w.ready();
+  w.others.laptop.lose = true;
+  await assert.rejects(w.service.sendToSession(there("t1"), "once"), /LAPTOP did not confirm this, so it may have arrived/);
+  assert.equal(w.others.laptop.calls.length, 1);
+});
+
+test("files are refused before anything is sent", async t => {
+  const w = await setup(t);
+  await w.ready();
+  await assert.rejects(w.service.sendToSession(there("t1"), "look", false, [{ id: "att_1", name: "a.png", type: "image" }]), /can't pass files to LAPTOP/);
+  assert.deepEqual([...w.home.calls, ...w.others.laptop.calls], []);
+});
+
+test("a finished session there is reported once, with its computer; Zeus's own threads there are not", async t => {
+  const w = await setup(t);
+  Object.assign(w.others.laptop.threads.t1, { status: "running", latestRunId: "r1" });
+  w.others.laptop.threads.z = { threadId: "z", title: "Zeus Chief of Staff", status: "running", latestRunId: "z1", updatedAt: "2026-12-24T10:00:00Z" };
+  await w.ready();
+  w.others.laptop.threads.t1.status = w.others.laptop.threads.z.status = "completed";
+  const cards = () => w.service.getSnapshot().messagesByChannel.everything.flatMap((m) => m.cards ?? []).filter((c) => /^Finished/.test(c.title));
+  await until("reported", async () => { await w.sync(); return cards().length; });
+  await w.sync(); await sleep(200);
+  assert.deepEqual(cards().map((c) => [c.title, c.threadId, c.subtitle.split(" · ")[0]]), [["Finished: laptop session", there("t1"), "LAPTOP"]]);
+});
+
+test("the model gets T3's id and the computer, and what it writes back finds that computer", async t => {
+  const w = await setup(t);
+  await w.ready();
+  const all = w.service.everywhere();
+  const base = { mode: "chat", coordId: "c", channel: { id: "everything", name: "Everything" }, userMessage: "hi", memories: [], rules: [], channelMessages: [] };
+  const said = new CoordinatorContextManager().buildEnvelope({ ...base, ...all }).message;
+  assert.match(said, /"laptop session" \(id: t1, environmentId: env-laptop, project: laptop project, on LAPTOP/);
+  assert.match(said, /- LAPTOP \(environmentId: env-laptop\): reachable/);
+  assert.doesNotMatch(said, /pc~/);
+  assert.doesNotMatch(new CoordinatorContextManager().buildEnvelope({ ...base, projects: w.service.projects, threads: w.service.threads }).message, /environmentId|omputer/);
+  assert.equal(w.service.place("t1", "env-laptop"), there("t1"));
+  assert.equal(w.service.place("t1", "env-home"), "t1");
+  applyLoopBlocks(w.service.store, '```duet-loop\n{"action":"add","title":"Check it","threadId":"t1","environmentId":"env-laptop"}\n```', "everything", (id, c) => w.service.place(id, c));
+  assert.equal(w.service.store.getState().loops.find((l) => l.title === "Check it").threadId, there("t1"));
+  await w.service.executeApprovalAction({ type: "send_message", summary: "", payload: { threadId: w.service.place("t1", "env-laptop"), message: "approved" } });
+  assert.deepEqual([w.home.calls.length, w.others.laptop.calls.map((c) => c.message)], [0, ["approved"]]);
+  assert.deepEqual(threadIdsIn(JSON.stringify({ toolName: "t3_thread_send", input: { threadId: "t1", environmentId: "env-laptop" } })), [there("t1")]);
+});
+
+test("a reply opens the session on the computer it names, or none when that is unclear", () => {
+  const a = { threadId: "same-id-123", title: "Tidy the photos", computer: "HOME" }, b = { ...a, threadId: there("same-id-123"), computer: "LAPTOP" };
+  assert.equal(mentionedThread("Tidy the photos on LAPTOP is done.", [a, b]), b);
+  assert.equal(mentionedThread("Tidy the photos on HOME is done.", [b, a]), a);
+  assert.equal(mentionedThread("Tidy the photos is done.", [a, b]), null);
+  assert.equal(mentionedThread("Tidy the photos is done.", [a]), a);
+});

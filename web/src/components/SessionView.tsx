@@ -1,3 +1,5 @@
+import { capabilitiesFor, howOld, otherComputer, placeOf } from "../computers";
+import { idForModel } from "../../../server/src/t3/computerIds";
 import { JumpToLatest } from "./JumpToLatest";
 import { DuetCardView } from "./DuetCardView";
 import { QuestionForm } from "./QuestionForm";
@@ -122,6 +124,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const recognitionRef = useRef<any>(null);
   const dictationBaseRef = useRef("");
   const loadReqIdRef = useRef(0);
+  /** Loads still under way. A slow computer can take longer than the time between two of them. */
+  const loadsRef = useRef(0);
 
   const SpeechRecognitionCtor =
     typeof window !== "undefined"
@@ -132,6 +136,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
   const load = async (silent = false) => {
     const reqId = ++loadReqIdRef.current;
+    loadsRef.current++;
     if (!silent) setLoading(true);
     try {
       const data = await api.getThreadDetail(threadId, view);
@@ -154,6 +159,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       if (reqId !== loadReqIdRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      loadsRef.current--;
       if (!silent && reqId === loadReqIdRef.current) setLoading(false);
     }
   };
@@ -171,6 +177,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   }, [threadId, view]);
 
   const summaryThread = snapshot.t3.threads.find((t) => t.threadId === threadId) ?? thread;
+  const computer = otherComputer(snapshot, threadId);
+  const capabilities = capabilitiesFor(snapshot, threadId);
   const isRunning = ["running", "working", "in_progress", "streaming"].includes(
     (summaryThread?.status || "").toLowerCase(),
   );
@@ -184,6 +192,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     const intervalMs = isThinking ? 2000 : 6000;
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
+      if (loadsRef.current > 0) return;
       void load(true);
     }, intervalMs);
     const onVisibility = () => {
@@ -491,7 +500,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       >
         <div className="flex min-w-0 items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
           <span className="truncate font-medium" style={{ color: "var(--text-secondary)" }}>
-            {summaryThread?.projectTitle || "No project"}
+            {placeOf(summaryThread, "No project")}
           </span>
           {summaryThread?.branch && (
             <>
@@ -512,7 +521,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:gap-2 sm:overflow-visible sm:pb-0">
           {/* Live Provider/Model Switcher */}
-          {snapshot.t3.capabilities.length > 0 && (
+          {capabilities.length > 0 && (
             <div
               className="flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs"
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
@@ -534,7 +543,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                     ? `${summaryThread.providerInstanceId || "t3"} · ${summaryThread.model}`
                     : "Default model"}
                 </option>
-                {snapshot.t3.capabilities
+                {capabilities
                   .filter((c) => c.models.length > 0)
                   .map((cap) => (
                     <optgroup key={cap.instanceId} label={cap.label || cap.instanceId}>
@@ -584,7 +593,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             type="button"
             onClick={() =>
               onAskDuet(
-                `Inspect T3 session "${summaryThread?.title || threadId}" (${threadId}) and give me a concise summary + recommended next step.`,
+                `Inspect T3 session "${summaryThread?.title || threadId}" (id: ${idForModel(threadId)}) and give me a concise summary + recommended next step.`,
               )
             }
             className="flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
@@ -618,6 +627,12 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
           )}
         </div>
       </header>
+
+      {computer?.problem && computer.problem !== "Checking" && (
+        <div role="status" className="shrink-0 border-b px-4 py-2 text-xs sm:px-5" style={{ background: "var(--warn-soft)", borderColor: "var(--border-subtle)", color: "var(--warn)" }}>
+          {computer.label}: {computer.problem}. {howOld(computer)}.
+        </div>
+      )}
 
       {/* Pending Question Banner */}
       {pending.length > 0 && (

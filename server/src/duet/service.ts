@@ -94,6 +94,8 @@ export class DuetService {
   private t3Events: T3Events | null = null;
   /** T3 told of a change that no check has looked at yet. */
   private changeWaiting = false;
+  /** A session ended but its last words were not there yet, so look again soon. */
+  private outcomeWaiting = false;
   private coordinatorBusy = false;
   private voiceCoordinatorBusy = false;
   /** The chat turn the user stopped last, by number. */
@@ -347,6 +349,7 @@ export class DuetService {
   }
 
   private computeNextWatchIntervalMs(): number {
+    if (this.outcomeWaiting) return 2500;
     const settings = this.store.getState().settings;
     if (settings.notifyOnNeedsInput && (this.activeSseClients || this.store.getState().push?.devices.length)) {
       return Math.max(2500, Math.min(5000, settings.sessionWatchIntervalSec * 1000));
@@ -1007,6 +1010,7 @@ export class DuetService {
     const initial = !state.watch;
     const watch = state.watch ??= { at: now, threads: {} };
     const since = Date.parse(watch.at);
+    this.outcomeWaiting = false;
     for (const t of threads) {
       const key = "thread:" + t.threadId;
       const prev = watch.threads[key];
@@ -1040,6 +1044,7 @@ export class DuetService {
           } catch {
             if ((prev?.attempts ?? 0) < 2) {
               watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
+              this.outcomeWaiting = true;
               continue;
             }
             worked = { runId: run, status };
@@ -1090,6 +1095,7 @@ export class DuetService {
         const snippet = recovery ? recovery.notice.replace(". ", ". Next: ") : reply && plainSummary(reply);
         if ((enabled() || mayAsk) && !snippet && (prev?.attempts ?? 0) < 2) {
           watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
+          this.outcomeWaiting = true;
           continue;
         }
         for (const loop of state.loops) {

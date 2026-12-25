@@ -127,7 +127,7 @@ export class T3Events {
       let beat = HEARTBEAT_MS, text = "";
       const decoder = new TextDecoder();
       for await (const chunk of res.body) {
-        expect(beat * this.times.silentBeats);
+        if (this.live.has(name)) expect(beat * this.times.silentBeats);
         text += decoder.decode(chunk, { stream: true });
         const lines = text.split(/\r?\n/);
         text = lines.pop()!;

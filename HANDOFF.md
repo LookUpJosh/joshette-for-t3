@@ -4,13 +4,15 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 21.0** (`a3cff9d`, since 2026-12-24, 10:34 PM Central), on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
+**Live: voice 21.1** (`5a6cb5e`, since 2026-12-25, 4:24 AM Central), on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`, apart from this file. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
 **Released on 2026-12-24:** 20.1 (`ef7bffb`, see "New in 20.1"), then 21.0, which contains it: every linked computer, instant alerts and better than Duet (see "Candidate `zeus/next`"). An independent session rechecked `a3cff9d` (510 of 510 tests) and it passed on WebKit for Windows. Neither release is confirmed on the iPhone, and 21.0 has not been tried with a real second computer. Both are committed locally only; ask before pushing.
 
-**Back to 20.1:** stop Zeus, rename `dist` to something else and `dist-20.1` to `dist`, start it again. 20.1 and 20.0 open data saved by 21.0. The data from just before the switch is in `.duet-data/backups/2026-12-24-pre-21.0/`.
+**Released on 2026-12-25:** 21.1: the number on the app's icon, the alert for a reply, two iPhone fixes (page zoom, sound after a call) and the follow-ups under "New in 21.1". An independent session passed the exact commit and it passed on WebKit for Windows (the cite test needed its second try; a bare page loses the same paste right after a cut). Not confirmed on an iPhone. Committed locally only.
 
-**Prepared, not released: voice 21.1** (branch `zeus/icon-badge`, with `zeus/next` `7587cff` and `main` `f122d46` merged in, no clash). It is 21.0 plus the number on the app's icon, the alert for a reply, and the follow-ups under "New in 21.1". Nothing of it is live, and nothing of it has been seen on an iPhone. The way back to 21.0 is in that section.
+**Known in 21.1, can wait:** deleting a chat with unread replies does not tell other open devices, so their icon keeps the old number until the next change; after an outage of the alert provider each unseen reply of the last hour gives its own alert; a reply within about 20 s of a restart can alert although the app is open; one icon call that takes over 4 s can leave an old number; pasting words that come with a picture keeps only the picture.
+
+**Back to 21.0:** stop Zeus, rename `dist` to something else and `dist-21.0` to `dist`, start it again. 21.0 opens data saved by 21.1; waiting alerts go out once at once, even for a reply already read. The data from just before the switch is in `.duet-data/backups/2026-12-25-pre-21.1/`. `dist-20.1` and `.duet-data/backups/2026-12-24-pre-21.0/` are the step before that.
 
 **Last task:** 20.0, highlight, copy and cite (see "New in 20.0"; it needs the iPhone list at the end of that section). Before it: 19.9, repeated "Finished" notices (see "New in 19.9"). Before it: 19.8, pictures from the PC in replies (see "New in 19.8"). Before it: 19.7, replies that never appeared in the chat (see "New in 19.7"). Earlier: 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
@@ -52,7 +54,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
-## New in 21.1 (prepared, not released; simulated only, never seen on an iPhone)
+## New in 21.1 (live; simulated only, never confirmed on an iPhone)
 
 21.1 is 21.0 with the number on the app's icon and the alert for a reply (next section, checked twice by an independent session), and these follow-ups from the second check. `VOICE_VERSION` is 21.1.
 

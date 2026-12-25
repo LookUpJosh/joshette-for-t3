@@ -2285,7 +2285,8 @@ export class DuetService {
         });
       };
 
-      const pumpVoiceSentences = (rawLiveText: string) => {
+      /** `whole`: the message is finished, so its end is a sentence end and no opening clause is cut off to start early. */
+      const pumpVoiceSentences = (rawLiveText: string, whole = false) => {
         if (!isVoice || voiceStreamClosed || !rawLiveText) return;
         if (isVoiceAborted()) {
           voiceStreamClosed = true;
@@ -2300,9 +2301,9 @@ export class DuetService {
         lastVoiceRawText = streamable;
 
         while (true) {
-          const next = extractNextStreamableVoiceChunk(streamable, voiceSpokenOffset, voiceSeq === 0);
+          const next = extractNextStreamableVoiceChunk(whole ? streamable + "\n" : streamable, voiceSpokenOffset, voiceSeq === 0);
           if (!next) break;
-          voiceSpokenOffset = next.nextOffset;
+          voiceSpokenOffset = Math.min(next.nextOffset, streamable.length);
           emitVoiceSentence(next.chunk, false);
         }
       };
@@ -2383,7 +2384,7 @@ export class DuetService {
               lastVoiceRawText = "";
               emittedVoiceChunks.length = 0;
             }
-            pumpVoiceSentences(finalText);
+            pumpVoiceSentences(finalText, extracted.assistantDone);
             // A line before a tool call has nothing after it to mark its end. Speak it now, not after the tool.
             if (extracted.assistantDone && !voiceStreamClosed) {
               const text = getStreamableVoicePrefix(finalText);
@@ -2538,7 +2539,8 @@ export class DuetService {
             voiceStreamClosed = true;
             break;
           }
-          const next = extractNextStreamableVoiceChunk(remainingRaw, tailOffset, voiceSeq === 0);
+          // The reply is whole by now: nothing is gained by cutting its first sentence at a comma.
+          const next = extractNextStreamableVoiceChunk(remainingRaw, tailOffset, false);
           if (!next) break;
           tailOffset = next.nextOffset;
           const tailLeft = remainingRaw.slice(tailOffset).trim();

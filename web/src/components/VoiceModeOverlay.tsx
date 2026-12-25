@@ -727,10 +727,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       let hadSpeech = Boolean(opts.initialTranscript?.trim());
       bargeInEchoPrefixRef.current = opts.echoPrefixToIgnore?.trim() || "";
 
+      /** Zeus's last words were a question, so a few words now are an answer. */
+      const zeusAsked = () => /\?["')\]]*$/.test(spokenHistoryRef.current.at(-1) ?? "");
       const scheduleAutoSubmit = (combined: string) => {
         if (!autoListenRef.current) return;
         if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-        let delayMs = silenceFor(phraseKind(combined), pauseMsRef.current);
+        let delayMs = silenceFor(phraseKind(combined, zeusAsked()), pauseMsRef.current, zeusAsked());
         // Right after a barge-in, give short starter words ("wait", "hold on", "hey") extra room
         // so the user can finish their full interrupting thought without getting cut off.
         if (postBargeInGraceRef.current) {
@@ -875,9 +877,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             committedPrefixRef.current = pending;
             bargeInEchoPrefixRef.current = "";
             incompleteResumesRef.current += 1;
-            const targetMs = silenceFor(phraseKind(pending), pauseMsRef.current);
+            const kind = phraseKind(pending, zeusAsked());
+            const targetMs = silenceFor(kind, pauseMsRef.current, zeusAsked());
             const elapsed = lastSpeechAtRef.current ? Date.now() - lastSpeechAtRef.current : 0;
-            const remainingMs = remainingAfterReopen(targetMs, elapsed, phraseKind(pending));
+            const remainingMs = remainingAfterReopen(targetMs, elapsed, kind);
 
             if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
             silenceTimerRef.current = window.setTimeout(() => {

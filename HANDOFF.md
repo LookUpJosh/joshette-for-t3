@@ -81,6 +81,42 @@ One build of three finished branches, for one release after 20.1. Each merge is 
 
 **Not proven:** the iPhone; a real link, with Zeus's own sign-in and with two T3 versions (the rules above were read in T3's code and copied into the fake T3); the real T3 update.
 
+## Not released: natural calls (branch `zeus/natural-calls`, from `zeus/next`; simulated only, no real voice or iPhone)
+
+What made a call feel unlike talking to a person, in order of effect, and what was done. Test: `scripts/natural-calls.test.mjs`. Bench: `npx tsx scripts/bench/call-turns.mjs` plays one scripted call (`scripts/lib/callTurns.mjs`) in the real app on the pretend iPhone and prints the times.
+
+- **Zeus waited the same 1.5 s after every kind of sentence.** `phraseKind` has a new kind, `complete`: a question (by its question mark, or by how it begins with four words or more and no loose end) or a sentence of four words or more that the recogniser closed with a full stop. It waits the chosen pause less 0.5 s, never under 0.9 s (`silenceFor`), and 0.35 s instead of 0.6 s after Safari ended at a breath (`remainingAfterReopen`). Everything with a loose end waits as before.
+- **A short answer to Zeus's question waited 3 s** ("tomorrow", "the second one", "both"). When Zeus's last spoken piece ended in a question mark (`zeusAsked` in `VoiceModeOverlay.tsx`), up to four words without a loose end are `finished`, and "yes" or "no" waits 1.0 s instead of 1.25 s. More short answers are known by themselves ("sure", "not yet", "do it").
+- **The same half second after every piece of a reply**, also after "Yep." and at a comma. `web/src/speechRhythm.ts` picks the silence from the words: 0.14 s at a comma, 0.22 s after one or two words, 0.40 s after a sentence, 0.46 s after a question, 0.08 s after the last piece. `prepareSpeechBuffer` takes the tail as its third argument; with one, the silence in front of the piece is cut to 0.02 s, so the pause is exact. Only the live reply path (`runStreamConsumer`) uses it. Listen, notices and the native player keep 0.35 s.
+- **The mic came back late.** The last piece kept 0.35 s of silence that only made the user wait. It keeps 0.08 s now.
+- **A one-sentence reply was cut at its comma** and voiced as two halves, each with a sentence pause. A message T3 has finished is now split at sentence ends only (`pumpVoiceSentences(text, whole)`, and the final flush in `service.ts`).
+- **Shorthand read out letter by letter**: `server/src/spokenWords.ts` (`sayWords`, inside `synthesizeSpeech` only, like `spellCodes`) says "e.g.", "etc.", "vs.", "~5 min", "->", "&" and `snake_case` in words.
+- **Wording** (`buildVoiceBootstrap`): write for the ear, do not open two replies the same way, ask one question at most and end on it. Not tried with the real model.
+
+**Pretend iPhone, two runs each (ms).** Pretended: Safari ends recognition after 1.0 s without a word, is deaf for 0.58 s while it reopens, and the mic takes 0.4 s to open. None of these is known from the real phone.
+
+| | before | after |
+|---|---|---|
+| Last word to send: whole question, or a closed sentence | 1720 | 1010 |
+| Last word to send: "Yes." after Zeus asked | 1380 | 1010 |
+| Last word to send: "check my tasks", "The garden plan." | 1730 | 1730 |
+| Silence after "Yep." / at a comma / after a sentence | 530 / 530 / 520 | 200 / 130 / 370 |
+| Zeus's last sound to an open mic | 1275 | 1005 |
+| Reply text to first sound (voice and mic answer at once here) | 200 | 200 |
+
+- A 2 s pause after "So I was thinking about", and more words 0.7 s after a whole question, still go out as one message with no word lost.
+- **More words 1.2 s or later after a whole question are cut off, before and after.** Before, the first of them fell into the gap while Safari reopened; now Zeus has sent the question by then. If the real Safari waits longer than a second before it ends, the old build allowed up to 1.5 s there and this one allows 1.0 s. The pause setting moves it.
+
+**One turn, where the time goes.** Measured here: only the table above. From earlier notes in this file: a turn took about 5.0 s on Sonnet, the model starts after about 0.5 s, T3 gives the reply whole, Edge answers a sentence after 0.1 to 2 s, the phone's mic takes about 1.2 s to open at call start. Not measured: the recogniser's delay after the last word, the model's time per reply, and the talk-over mic's opening before the first sound (`mic N ms` in the `first-audio` log line). The live log was not read for this work.
+
+**Looked at and left alone**
+- "Open mic early (test)" would take the talk-over mic's opening out of the wait for the first sound. It is still waiting for the iPhone.
+- A spoken line while the model only thinks: 18.1 decided that nothing is said without a tool call on record.
+- The 320 ms between the end of a reply and the mic's start, and talk-over itself. After a talk-over the first words are still lost while the mic opens.
+- Sentence grouping and the speed stay as they are until the listening test is answered. Brian has no speaking styles on the free service, so delivery can only change through wording, pauses and grouping.
+
+**Only the iPhone can show:** when Safari really ends at a breath, and so how much sooner Zeus answers; that he does not jump in after a question when more was coming; how the new pauses sound with Brian (too quick after "Yep.", a clipped first consonant); that the mic is open sooner after his last word and his last word is whole; that one-sentence replies sound better unbroken and do not start later.
+
 ## Not released: better than Duet (branch `zeus/better-than-duet`, simulated only; not confirmed on the iPhone)
 
 Six things people asked of Claude Duet in reviews and issues, each in its own commit and independent of the others.

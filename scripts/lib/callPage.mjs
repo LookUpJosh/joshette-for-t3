@@ -52,6 +52,7 @@ window.fetch = async (url, init) => {
   if (at === "/api/chat") { sent.push(JSON.parse(init.body).content); return json({ accepted: true }); }
   if (at === "/api/auth/status") return json({ authenticated: true, envManaged: false });
   if (at === "/api/snapshot" || at === "/api/voice/warm") return json(SNAPSHOT);
+  if (at === "/api/voice/speak" && window.speech) return new Response(window.speech(JSON.parse(init.body).text), { status: 200 });
   if (at === "/api/voice/start-sound" || at === "/api/voice/speak") return new Response(wav(at.endsWith("speak") ? 1 : 0.3), { status: 200 });
   return json({});
 };

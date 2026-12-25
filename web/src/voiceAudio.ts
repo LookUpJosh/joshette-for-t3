@@ -2,6 +2,7 @@ import { currentOutput, loadVoiceToggle, selectVoiceOutput, type OutputMode } fr
 import { api } from "./api";
 import { analyseClip, EchoPath, hopFor } from "./echoModel";
 import type { EchoReference } from "./bargeIn";
+import { tailFor } from "./speechRhythm";
 
 /**
  * Split replies sentence-by-sentence so sentence 1 starts playing almost
@@ -128,7 +129,7 @@ const TAIL_SEC = 0.35;
 // Apply the envelope directly to the private decoded PCM. This makes both
 // endpoints exactly silent even when the audio thread starts a source late.
 const EDGE_FADE_SEC = 0.012;
-export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean) {
+export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean, tailSec = TAIL_SEC) {
   const rate = buffer.sampleRate;
   const first = trimLead ? buffer.getChannelData(0).findIndex(v => Math.abs(v) > 0.003) : 0;
   const offset = Math.max(0, first - Math.round(rate * 0.02));
@@ -139,7 +140,7 @@ export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean) {
     while (i > last && Math.abs(pcm[i]) <= 0.003) i--;
     last = Math.max(last, i);
   }
-  const end = last < 0 ? buffer.length : Math.min(buffer.length, last + 1 + Math.round(rate * TAIL_SEC));
+  const end = last < 0 ? buffer.length : Math.min(buffer.length, last + 1 + Math.round(rate * tailSec));
   const frames = end - offset;
   const fade = Math.min(Math.round(rate * EDGE_FADE_SEC), Math.floor(frames / 2));
   let peak = 0;
@@ -1004,13 +1005,14 @@ export class ZeusVoicePlayer {
    * Queue a chunk directly after the previous one on the context timeline.
    * Resolves when the chunk finishes playing or is stopped.
    */
-  private scheduleBuffer(ctx: AudioContext, bus: GainNode, audioBuffer: AudioBuffer): Promise<void> {
+  private scheduleBuffer(ctx: AudioContext, bus: GainNode, audioBuffer: AudioBuffer, tailSec?: number): Promise<void> {
     return new Promise((resolve) => {
       // Server PCM and the MP3 fallback both match the hardware-selected rate.
       // Accumulate whole frames, never rounded milliseconds or callback times.
       const rate = ctx.sampleRate;
       this.decodedHz = audioBuffer.sampleRate;
-      const chunk = prepareSpeechBuffer(audioBuffer, !this.endFrame || ctx.currentTime * rate >= this.endFrame);
+      // With a pause chosen for the words, the silence in front goes too: the pause is then exactly that.
+      const chunk = prepareSpeechBuffer(audioBuffer, tailSec !== undefined || !this.endFrame || ctx.currentTime * rate >= this.endFrame, tailSec);
       const earliest = Math.ceil(this.safeStartTime(ctx) * rate);
       const start = this.endFrame
         ? Math.max(earliest, this.endFrame - Math.min(this.lastFade, chunk.fade))
@@ -1053,12 +1055,12 @@ export class ZeusVoicePlayer {
     return {
       ready: () => scheduled.length >= 3 ? scheduled.shift()! : Promise.resolve(),
       drained: () => lastEnded,
-      add: (audioBuffer: AudioBuffer, onAudible: () => void) => {
+      add: (audioBuffer: AudioBuffer, onAudible: () => void, tailSec?: number) => {
         if (this.runToken !== token) return;
         void lastEnded.then(() => {
           if (this.runToken === token) onAudible();
         });
-        lastEnded = this.scheduleBuffer(ctx, bus, audioBuffer);
+        lastEnded = this.scheduleBuffer(ctx, bus, audioBuffer, tailSec);
         scheduled.push(lastEnded);
       },
     };
@@ -1398,7 +1400,9 @@ export class ZeusVoicePlayer {
           opts.onStart?.();
         }
         // The queue and the decoded slot are both native or both Web Audio for the whole session.
-        (queue.add as (audio: unknown, onAudible: () => void) => void)(decoded, () => opts.onChunk?.(slot.text));
+        // Nothing more to say once the last piece is known and no later one holds words.
+        const last = session.finalSeq !== null && ![...session.slots].some(([seq, later]) => seq >= nextSeq && later.text);
+        (queue.add as (audio: unknown, onAudible: () => void, tailSec?: number) => void)(decoded, () => opts.onChunk?.(slot.text), tailFor(slot.text, last));
 
         if (session.finalSeq !== null && nextSeq > session.finalSeq) {
           break;

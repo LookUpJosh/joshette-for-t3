@@ -9,11 +9,17 @@ const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, 
 /** Recognisers repeat the same words with punctuation when they settle. That is not new speech. */
 export const saidMore = (before: string, now: string) => words(before) !== words(now);
 
-export type Phrase = "empty" | "standalone" | "unfinished" | "finished";
+/** "complete" is a finished phrase that is plainly whole: a question, or a sentence the recogniser itself has closed. */
+export type Phrase = "empty" | "standalone" | "unfinished" | "finished" | "complete";
+/** A whole question or closed sentence gets this much less than the chosen pause, but never under COMPLETE_MIN_MS. */
+const COMPLETE_LESS_MS = 500, COMPLETE_MIN_MS = 900;
+/** "Yes" to something Zeus has just asked is an answer, and rarely the start of more. */
+const ANSWER_MS = 1000;
 /** Silence to allow, counted from the last new word. */
-export function silenceFor(phrase: Phrase, pauseMs: number) {
-  if (phrase === "standalone") return Math.min(1250, pauseMs);
+export function silenceFor(phrase: Phrase, pauseMs: number, asked = false) {
+  if (phrase === "standalone") return Math.min(asked ? ANSWER_MS : 1250, pauseMs);
   if (phrase === "unfinished") return pauseMs + UNFINISHED_EXTRA_MS;
+  if (phrase === "complete") return Math.min(pauseMs, Math.max(COMPLETE_MIN_MS, pauseMs - COMPLETE_LESS_MS));
   return pauseMs;
 }
 /** "OK cool" or "yes go ahead": a short answer made only of complete short answers needs no extra time. */
@@ -26,5 +32,7 @@ export function onlyShortAnswers(phrase: string, known: ReadonlySet<string>): bo
 }
 /** After "yes" or "thank you" there is rarely more, so the reopened mic gets only a moment. */
 const REOPEN_SHORT_MS = 250;
+/** The recogniser closed a whole sentence by itself: its own judgement and ours agree, so the wait is short. */
+const REOPEN_COMPLETE_MS = 350;
 export const remainingAfterReopen = (targetMs: number, elapsedMs: number, phrase: Phrase = "finished") =>
-  Math.max(phrase === "standalone" ? REOPEN_SHORT_MS : REOPEN_MS, targetMs - elapsedMs);
+  Math.max(phrase === "standalone" ? REOPEN_SHORT_MS : phrase === "complete" ? REOPEN_COMPLETE_MS : REOPEN_MS, targetMs - elapsedMs);

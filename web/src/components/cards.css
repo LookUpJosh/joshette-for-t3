@@ -202,6 +202,7 @@
 }
 .zt-open .zt-title { display: block; }
 .zt-due { max-width: 42%; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--text-muted); }
+.zt-high { flex: none; border-radius: 999px; background: var(--err-soft, color-mix(in srgb, var(--err) 14%, transparent)); padding: 2px 8px; font-size: 12px; font-weight: 600; line-height: 1.4; color: var(--err); }
 .zt-due-late { font-weight: 600; color: var(--err); }
 .zt-due-today { font-weight: 600; color: var(--warn); }
 .zt-more { padding: 0 14px 12px 48px; }

@@ -1,6 +1,6 @@
 import { isHere, placeOf } from "../computers";
 import { isHelperThread } from "../../../server/src/t3/computerIds";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CalendarClock,
   CheckCircle2,
@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
 import { DuetCardView } from "./DuetCardView";
-import { dueDate, dueWords, groupTasks, todayOf } from "../taskGroups";
+import { dueDate, dueWords, groupTasks, todayOf, watchDay } from "../taskGroups";
 import { startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
 
 interface Props {
@@ -88,6 +88,8 @@ const TaskRow: React.FC<{
         </button>
         <button type="button" className="zt-main" aria-expanded={open} onClick={() => setOpened(!open)}>
           <span className={`zt-title ${isDone ? "line-through opacity-60" : ""}`}>{loop.title}</span>
+          {/* Said in a word: the colour of the circle alone does not tell why a row stands where it does. */}
+          {isHigh && !isDone && <span className="zt-high">High</span>}
           {due && <span className={`zt-due zt-due-${due.tone}`}>{due.text}</span>}
         </button>
       </div>
@@ -133,7 +135,18 @@ export const TasksView: React.FC<Props> = ({
   const [view, setView] = useState<"tasks" | "sessions" | "routines">("tasks");
   const [adding, setAdding] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const today = todayOf();
+  // The groups go by the day, so they are made again when the day changes and when the app comes back.
+  const [today, setToday] = useState(() => todayOf());
+  useEffect(() => watchDay(setToday, {
+    now: () => new Date(), setTimeout: (run, ms) => window.setTimeout(run, ms), clearTimeout: (t) => window.clearTimeout(t),
+    onBack: (back) => {
+      const seen = () => { if (!document.hidden) back(); };
+      document.addEventListener("visibilitychange", seen);
+      window.addEventListener("focus", seen);
+      window.addEventListener("pageshow", seen);
+      return () => { document.removeEventListener("visibilitychange", seen); window.removeEventListener("focus", seen); window.removeEventListener("pageshow", seen); };
+    },
+  }), []);
   const pageRef = useRef<HTMLDivElement>(null);
   const go = (to: typeof view) => { setView(to); requestAnimationFrame(() => { if (pageRef.current) pageRef.current.scrollTop = 0; }); };
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "waiting" | "completed">("all");
@@ -236,7 +249,8 @@ export const TasksView: React.FC<Props> = ({
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden" style={{ background: "var(--bg-canvas)" }}>
-      <div ref={pageRef} className="flex-1 overflow-y-auto px-4 sm:px-6" style={{ paddingTop: "6px", paddingBottom: "calc(var(--nav-bottom) + var(--nav-space) + 1.5rem)" }}>
+      {/* The page runs on under the top controls, as the chat does, and fades there instead of being cut off. */}
+      <div ref={pageRef} data-tasks-page className="flex-1 overflow-y-auto px-4 sm:px-6" style={{ paddingTop: "calc(var(--bar-top) + 4.25rem + 6px)", paddingBottom: "calc(var(--nav-bottom) + var(--nav-space) + 1.5rem)" }}>
         <div className="mx-auto max-w-4xl space-y-6">
           {/* The header is part of the page and scrolls away with it. */}
           {view === "tasks" ? (

@@ -696,7 +696,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {activeNav.kind === "channel" && (
+        {(activeNav.kind === "channel" || activeNav.kind === "tasks") && (
           <ChatFade edge="top" />
         )}
 
@@ -970,10 +970,7 @@ export const App: React.FC = () => {
           )}
 
           {activeNav.kind === "tasks" && (
-            <div
-              className="h-full"
-              style={{ paddingTop: "calc(var(--bar-top) + 4.25rem)" }}
-            >
+            <div className="h-full">
               <TasksView
                 snapshot={snapshot}
                 onResolveCard={handleResolveCard}

@@ -19,7 +19,7 @@ import type {
   StandingRule,
   T3ConnectionConfig,
 } from "../types.js";
-import { computerTimeZone, dayInZone } from "../duet/dates.js";
+import { computerTimeZone, datesIn, dayInZone } from "../duet/dates.js";
 import { settleDueDate } from "../duet/dueDate.js";
 
 export interface PersistedDuetState {
@@ -28,6 +28,8 @@ export interface PersistedDuetState {
   watch?: {
     at: string;
     threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
+    /** Runs the user stopped from here, by session, until the stop is reported. */
+    stopped?: Record<string, string | null>;
   };
   push?: import("../duet/push.js").PushState;
   /** Which replies have reached the chat, by thread. */
@@ -853,7 +855,8 @@ export class DuetStore {
     const loop = this.state.loops.find((l) => l.id === id);
     if (!loop) return null;
     const prevStatus = loop.status;
-    if (patch.dueAt) patch = { ...patch, dueAt: settleDueDate(patch.dueAt, dayInZone(Date.now(), computerTimeZone())) };
+    // A date that is only repeated keeps the year it was saved for.
+    if (patch.dueAt && !(patch.dueAt.trim() === loop.dueAt && datesIn(loop.dueAt).length)) patch = { ...patch, dueAt: settleDueDate(patch.dueAt, dayInZone(Date.now(), computerTimeZone())) };
     Object.assign(loop, patch, { updatedAt: nowIso() });
     if (patch.status === "done" && prevStatus !== "done") {
       loop.completedAt = nowIso();

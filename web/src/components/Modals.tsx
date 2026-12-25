@@ -1,6 +1,6 @@
 import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useDraft } from "../drafts";
+import { draftNow, setDraft, useDraft } from "../drafts";
 import {
   Bell,
   Brain,
@@ -145,6 +145,9 @@ interface NewSessionModalProps {
   }) => Promise<void>;
 }
 
+/** The last launch that was tried and its id, until it has started. */
+const LAUNCH_TRY = "new-session:try";
+
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   snapshot,
   defaultProjectId,
@@ -172,8 +175,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [interactionMode, setInteractionMode] = useState<"default" | "plan">("default");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** The same launch tried again carries the same id, so an answer that got lost cannot start it twice. */
-  const attempt = useRef({ what: "", id: "" });
 
   const selectedProvider = snapshot.t3.capabilities.find((c) => c.instanceId === providerKey);
 
@@ -219,8 +220,12 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             : { type: "root" },
       };
       const what = JSON.stringify(launch);
-      if (attempt.current.what !== what) attempt.current = { what, id: `zeus-launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` };
-      await onLaunch({ ...launch, clientRequestId: attempt.current.id });
+      // The same launch tried again carries the same id, also after a reload, so an answer that got lost cannot start it twice.
+      const [id, before] = draftNow(LAUNCH_TRY).split("\n");
+      const attempt = before === what ? id : `zeus-launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      setDraft(LAUNCH_TRY, `${attempt}\n${what}`);
+      await onLaunch({ ...launch, clientRequestId: attempt });
+      setDraft(LAUNCH_TRY, "");
       setTitle("");
       setMessage("");
       onClose();

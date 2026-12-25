@@ -122,6 +122,24 @@ test("a session the user stopped from Zeus is no trouble; the next one that stop
   assert.equal(alerts.length, 1);
 });
 
+test("a stop of the user's own stays one when Zeus restarts before it is reported", async t => {
+  const { service, store, poll, dir } = setup(t);
+  await poll({ latestRunId: "2", status: "running" });
+  service.threads = [{ ...thread, latestRunId: "2", status: "running" }];
+  service.client.interruptThread = async () => ({});
+  service.refreshAfterChange = async () => {};
+  await service.interruptSession("app");
+  store.flush();
+  const again = new DuetService(new DuetStore(dir)), alerts = [];
+  again.client = service.client;
+  again.push.enqueue = a => alerts.push(a);
+  await again.detectProactiveEvents([{ ...thread, latestRunId: "2", status: "interrupted" }], []);
+  assert.match(again.getSnapshot().messagesByChannel.everything.at(-1).content, /You stopped \*\*Build app\*\*/);
+  assert.equal(alerts.length, 0);
+  assert.deepEqual(again.store.getState().watch.stopped, {});
+  again.store.flush();
+});
+
 test("closed app, signed encrypted request, retry, preferences and expired endpoint", async t => {
   const { store, service, poll, feed } = setup(t);
   let calls = 0;

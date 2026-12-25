@@ -129,8 +129,6 @@ export class DuetService {
   private sessionSends = new Map<string, Promise<Record<string, unknown>>>();
   /** How often a file could not be handed to T3, by its id. */
   private uploadTries = new Map<string, number>();
-  /** Runs the user stopped from here, by session. That is no trouble to report. */
-  private stoppedHere = new Map<string, string | null>();
   /** How long "Answering Yes" can be undone. */
   answerDelayMs = 5000;
   /** Secret and approval cards open in T3, and how far each session's timeline has been read. */
@@ -1161,9 +1159,10 @@ export class DuetService {
     asked: ReturnType<typeof askedInReply> = null,
     latestRun: string | null = t.latestRunId ?? null,
   ): void {
-    const stopped = isFailed && ["interrupted", "cancelled"].includes(t.status) && this.stoppedHere.has(t.threadId)
-      && [latestRun, t.latestRunId ?? null].includes(this.stoppedHere.get(t.threadId)!);
-    if (this.stoppedHere.has(t.threadId)) this.stoppedHere.delete(t.threadId);
+    const mine = this.store.getState().watch?.stopped?.[t.threadId];
+    const stopped = isFailed && ["interrupted", "cancelled"].includes(t.status) && mine !== undefined
+      && [latestRun, t.latestRunId ?? null].includes(mine);
+    this.noteStop(t.threadId, undefined);
     const action = snippet?.match(/(?:^|\n|\. )\s*(?:[-\u2022]\s*)?(?:next(?: steps?| action)?|first step(?: for [^:\n]+)?)\s*[:\u2014-]\s*([^\n]+)/i);
     const summary = (action ? snippet?.replace(action[0], action[0].startsWith(".") ? "." : "") : snippet)
       ?.replace(/\s+/g, " ").trim().slice(0, 480)
@@ -3726,10 +3725,19 @@ export class DuetService {
     return res;
   }
 
+  /** A run the user stops from here is no trouble to report, also when Zeus restarts before it says so. */
+  private noteStop(threadId: string, run: string | null | undefined): void {
+    const { watch } = this.store.getState();
+    if (!watch || (run === undefined && !(threadId in (watch.stopped ?? {})))) return;
+    if (run === undefined) delete watch.stopped![threadId];
+    else (watch.stopped ??= {})[threadId] = run;
+    this.store.scheduleSave();
+  }
+
   async interruptSession(threadId: string, reason?: string) {
     const client = this.requireClient();
-    this.stoppedHere.set(threadId, this.threads.find((t) => t.threadId === threadId)?.latestRunId ?? null);
-    const res = await client.interruptThread(threadId, reason).catch((err) => { this.stoppedHere.delete(threadId); throw err; });
+    this.noteStop(threadId, this.threads.find((t) => t.threadId === threadId)?.latestRunId ?? null);
+    const res = await client.interruptThread(threadId, reason).catch((err) => { this.noteStop(threadId, undefined); throw err; });
     await this.refreshAfterChange();
     return res;
   }

@@ -36,8 +36,12 @@ test("everyday things in the chat", { skip: !browser && "no Edge or Chrome", tim
     if (!button("Launch new T3 Code session")) z.tap("Open menu"); await z.need("launch", () => button("Launch new T3 Code session")); z.tap("Launch new T3 Code session"); await z.need("form", () => document.querySelector('input[placeholder^="e.g. Fix"]'));
     const title = document.querySelector('input[placeholder^="e.g. Fix"]'), form = title.closest("form"), ids = () => z.asked.filter(([at]) => at === "/api/t3/threads/launch").map(([, b]) => b.clientRequestId);
     type(title, "Garden"); await wait(50); form.requestSubmit(); await z.need("one", () => ids().length === 1); await wait(200); form.requestSubmit(); await z.need("two", () => ids().length === 2); await wait(200);
-    type(title, "Kitchen"); await wait(50); form.requestSubmit(); await z.need("three", () => ids().length === 3); return ids();`,
-  ([a, b, c]) => { assert.ok(a); assert.equal(a, b); assert.notEqual(a, c); });
+    // Closed and opened again: the words are still there, so the id has to be as well.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await z.need("closed", () => !document.querySelector('input[placeholder^="e.g. Fix"]'));
+    z.tap("Launch new T3 Code session"); await z.need("form again", () => document.querySelector('input[placeholder^="e.g. Fix"]')?.value === "Garden"); const again = document.querySelector('input[placeholder^="e.g. Fix"]'); await wait(100);
+    again.closest("form").requestSubmit(); await z.need("reopened", () => ids().length === 3); await wait(200); const onDisk = JSON.stringify(localStorage).includes(ids()[2]);
+    type(again, "Kitchen"); await wait(50); again.closest("form").requestSubmit(); await z.need("another", () => ids().length === 4); return [...ids(), onDisk];`,
+  ([a, b, reopened, c, onDisk]) => { assert.ok(a); assert.equal(a, b); assert.equal(a, reopened); assert.ok(onDisk, "outlives a reload"); assert.notEqual(a, c); });
 });
 
 test("an old card that waits is marked as standing apart from the newest messages", (t) => {

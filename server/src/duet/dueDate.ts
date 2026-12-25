@@ -1,4 +1,4 @@
-import { addDays, validDay, weekdayOf, ymdOf } from "./dates.js";
+import { addDays, daysBetween, validDay, weekdayOf, ymdOf } from "./dates.js";
 
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
@@ -21,7 +21,11 @@ export function settleDueDate(text: string, today: string): string {
   }
   const ahead = word === "tomorrow" ? 1 : DAYS.includes(word) ? (DAYS.indexOf(word) - weekdayOf(today) + 7) % 7 : 0;
   // "Friday the 8th" or "Friday, Jan 8" already says which one.
-  if (DAYS.includes(word) && /\d(?:st|nd|rd|th)\b|\d{4}-|\/\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(rest)) return text.trim();
+  if (DAYS.includes(word) && /\d(?:st|nd|rd|th)\b|\d{4}-|\/\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(rest)) {
+    // One that has passed gets its year, or it would be read as the next one to come.
+    const day = countedDay(rest, today);
+    return day && day.slice(0, 10) < today ? day : text.trim();
+  }
   return [addDays(today, ahead), word === "tonight" && !rest ? "tonight" : rest].filter(Boolean).join(" ");
 }
 
@@ -42,13 +46,20 @@ function countedDay(text: string, today: string): string | null {
   m = new RegExp(`^(?:on |by )?(?:(${MONTHS})\\.? (\\d{1,2})(?:st|nd|rd|th)?|(\\d{1,2})(?:st|nd|rd|th)?(?: of)? (${MONTHS}))(?:,? (\\d{4}))?${TIME}$`, "i").exec(text);
   if (m) {
     const month = "janfebmaraprmayjunjulaugsepoctnovdec".indexOf((m[1] ?? m[4]).slice(0, 3).toLowerCase()) / 3 + 1, day = Number(m[2] ?? m[3]);
-    const year = m[5] ? Number(m[5]) : Number(today.slice(0, 4));
-    if (!validDay(year, month, day)) return null;
-    // Without a year it is the next one to come.
-    const found = ymdOf(year, month, day);
-    return with_(!m[5] && found < today && validDay(year + 1, month, day) ? ymdOf(year + 1, month, day) : found, m[6]);
+    const found = m[5] ? (validDay(Number(m[5]), month, day) ? ymdOf(Number(m[5]), month, day) : null) : nearestDay(month, day, today);
+    return found && with_(found, m[6]);
   }
   return null;
+}
+
+/**
+ * A day without a year is the nearest one, so what was due last week is late and not a year away, also over New Year.
+ * Null for a February 29 with no leap year near.
+ */
+function nearestDay(month: number, day: number, today: string): string | null {
+  const year = Number(today.slice(0, 4)), away = (d: string) => Math.abs(daysBetween(today, d));
+  const near = [year + 1, year, year - 1].filter((y) => validDay(y, month, day)).map((y) => ymdOf(y, month, day)).filter((d) => away(d) <= 183);
+  return near.sort((a, b) => away(a) - away(b))[0] ?? null;
 }
 
 /** A day that is not in the calendar, like February 30. Words nobody can place are not meant here. */

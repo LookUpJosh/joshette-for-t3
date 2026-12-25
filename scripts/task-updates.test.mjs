@@ -202,3 +202,36 @@ test("what a task change could not keep is said", async t => {
   for (const said of [/priority “someday”/, /owner “the cat”/, /2027-02-30.*not in the calendar/, /up to 800 characters/]) assert.match(cleanText, said);
   assert.deepEqual([d.task("Rent")[0].dueAt, d.task("Rent")[0].notes.length], [undefined, 800]);
 });
+
+test("a date without a year is the nearest one: just passed is late, over New Year too", () => {
+  for (const [today, text, want] of [
+    ["2026-12-24", "Dec 20", "2026-12-20"], ["2026-12-25", "20 December at 5pm", "2026-12-20 5pm"], ["2026-12-24", "Dec 24", "2026-12-24"], ["2026-12-24", "Jan 5", "2027-01-05"],
+    ["2027-01-03", "Dec 28", "2026-12-28"], ["2027-01-03", "Jan 2", "2027-01-02"], ["2026-12-31", "Jan 1", "2027-01-01"], ["2027-01-01", "Dec 31", "2026-12-31"],
+    // Next year only once it is more than about half a year past.
+    ["2026-12-24", "July 1", "2026-07-01"], ["2026-12-24", "June 1", "2027-06-01"], ["2026-06-15", "Dec 10", "2026-12-10"],
+    ["2027-12-24", "Feb 29", "2028-02-29"], ["2028-03-05", "Feb 29", "2028-02-29"], ["2028-02-29", "Feb 29", "2028-02-29"], ["2026-12-24", "Feb 29", "Feb 29"], ["2028-12-24", "Feb 29", "Feb 29"],
+    ["2026-12-24", "Dec 20, 2027", "2027-12-20"], ["2026-12-24", "Sunday, Dec 20", "2026-12-20"], ["2026-12-24", "Friday, Jan 8", "Friday, Jan 8"],
+  ]) assert.equal(settleDueDate(text, today), want, `${text} on ${today}`);
+});
+
+test("a date just passed is saved as this year's, in the time zone of the user, and saved ones are left alone", async t => {
+  const zone = process.env.TZ;
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+  // One moment, two calendars: still December 31 in Chicago, already January 1 in Auckland.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01T02:00:00Z") });
+  for (const [tz, today] of [["America/Chicago", "2026-12-31"], ["Pacific/Auckland", "2027-01-01"]]) {
+    process.env.TZ = tz;
+    const d = desk(t);
+    await d.say({ action: "add", title: "Rent", dueAt: "Dec 29" });
+    await d.say({ action: "add", title: "Call Ben", dueAt: "today" });
+    assert.equal(d.task("Rent")[0].dueAt, "2026-12-29", tz);
+    assert.equal(d.task("Call Ben")[0].dueAt, today, tz);
+    assert.equal(loopCandidates(d.task("Rent"), today)[0].dueDate, "2026-12-29", "late, not a year away");
+    // Written before dates got their year.
+    d.store.getState().loops.push({ ...d.task("Rent")[0], id: "old", title: "Old one", dueAt: "Dec 20" });
+    d.restart();
+    assert.equal(d.task("Old one")[0].dueAt, "Dec 20");
+    await d.say({ action: "update", id: "old", title: "Old one", dueAt: "Dec 20", priority: "high" });
+    assert.deepEqual([d.task("Old one")[0].dueAt, d.task("Old one")[0].priority], ["Dec 20", "high"]);
+  }
+});

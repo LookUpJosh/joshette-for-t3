@@ -96,7 +96,7 @@ export const App: React.FC = () => {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [jump, setJump] = useState<{ channelId: string; messageId: string; at: string } | null>(null);
+  const [jump, setJump] = useState<{ channelId: string; messageId: string } | null>(null);
 
   // Toasts & native background notifications
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -1288,7 +1288,7 @@ export const App: React.FC = () => {
           onClose={() => setSearchOpen(false)}
           onShowMessage={(hit) => {
             setSearchOpen(false);
-            setJump({ channelId: hit.channelId, messageId: hit.id, at: hit.createdAt });
+            setJump({ channelId: hit.channelId, messageId: hit.id });
             handleSelectNav({ kind: "channel", channelId: hit.channelId });
           }}
           onOpenChannel={(channelId) => { setSearchOpen(false); handleSelectNav({ kind: "channel", channelId }); }}

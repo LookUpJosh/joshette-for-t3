@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { T3McpClient, T3McpError } from "../t3/mcpClient.js";
-import { whereIs } from "../t3/computerIds.js";
+import { plainName, whereIs } from "../t3/computerIds.js";
 import type { T3Link, T3LinkedEnvironment, T3PendingRequest, T3Project, T3ProviderCapability, T3Thread } from "../types.js";
 
 /** Kept short, so a session's state here is at most this old. */
@@ -85,7 +85,7 @@ export class Computers {
       this.via = kept.via;
       for (const c of kept.computers) {
         if (!c?.environmentId || !Array.isArray(c.projects) || !Array.isArray(c.threads)) continue;
-        this.all.set(c.environmentId, { ...c, capabilities: c.capabilities ?? [], pending: [] });
+        this.all.set(c.environmentId, { ...c, label: plainName(c.label), capabilities: c.capabilities ?? [], pending: [] });
       }
     } catch { /* None kept yet, or unreadable: it is only a copy. */ }
   }

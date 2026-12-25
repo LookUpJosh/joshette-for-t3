@@ -97,7 +97,7 @@ interface Props {
   onToggleRightPanel: () => void;
   onOpenVoiceMode: () => void;
   /** A message to open the chat at, from the search. */
-  jump?: { channelId: string; messageId: string; at: string } | null;
+  jump?: { channelId: string; messageId: string } | null;
   onJumped?: () => void;
   /** A call is live in this channel. */
   inCall: boolean;
@@ -182,9 +182,13 @@ export const FeedView: React.FC<Props> = ({
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
-  const { followingRef, away, onScroll, follow, leave } = useFollowLatest(scrollRef, channel.id);
-  const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
+  const elsewhereRef = useRef(false);
+  const { followingRef, away, onScroll, follow: followEnd, leave } = useFollowLatest(scrollRef, channel.id, elsewhereRef);
+  const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId, elsewhereRef);
   const { messages, olderIds } = history;
+  const follow = () => { history.toNewest(); followEnd(); };
+  /** Where the newest message is, or would be. */
+  const end = history.elsewhere ? Infinity : messages.length;
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
   const jumpHere = jump?.channelId === channel.id ? jump : null;
   const jumpingRef = useRef(false);
@@ -262,11 +266,11 @@ export const FeedView: React.FC<Props> = ({
   quotesRef.current = quotes;
 
   /** Goes to a message, fetching older ones if it is not on screen any more. */
-  const goTo = async (messageId: string, at: string | undefined, missing: string) => {
+  const goTo = async (messageId: string, missing: string) => {
     const list = scrollRef.current, was = followingRef.current;
     if (!list || !messageId) return;
     const arrived = leave(), slow = window.setTimeout(() => setLooking(true), 250);
-    const known = await history.find(messageId, at);
+    const known = await history.find(messageId);
     window.clearTimeout(slow);
     setLooking(false);
     // It may be folded away among others.
@@ -280,10 +284,10 @@ export const FeedView: React.FC<Props> = ({
     window.setTimeout(arrived, 200);
     if (!el) setDictationError(missing);
   };
-  const showQuoted = ({ messageId, at }: DuetQuote) => goTo(messageId ?? "", at, "The original message could not be found.");
+  const showQuoted = ({ messageId }: DuetQuote) => goTo(messageId ?? "", "The original message could not be found.");
   // After the chat's own effects, which open it at its end or at the "New" line.
   useEffect(() => {
-    if (jumpHere) void goTo(jumpHere.messageId, jumpHere.at, "That message could not be found.").finally(() => onJumped?.());
+    if (jumpHere) void goTo(jumpHere.messageId, "That message could not be found.").finally(() => onJumped?.());
   }, [jumpHere]);
 
   /** A tap on a message shows its buttons. */
@@ -597,7 +601,7 @@ export const FeedView: React.FC<Props> = ({
   /** One message. */
   const drawRow = (msg: DuetMessage, index: number, inRun = false): React.ReactElement[] => {
     const row = keptRows.row(msg, () => {
-            const latest = index === messages.length - 1;
+            const latest = index === end - 1;
             const mine = msg.role === "user";
             const badgeRow = (
               <ReactionBadges
@@ -712,7 +716,7 @@ export const FeedView: React.FC<Props> = ({
                   </div>
 
                   {/* Subtle right-aligned delivery status */}
-                  {!inCall && index >= messages.length - 2 && !messages.slice(index + 1).some((m) => m.role === "user" || m.content) && (
+                  {!inCall && index >= end - 2 && !messages.slice(index + 1).some((m) => m.role === "user" || m.content) && (
                     <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                       {msg.deliveryStatus === "waiting" ? "Waiting" : msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
                     </div>
@@ -774,7 +778,7 @@ export const FeedView: React.FC<Props> = ({
                     onReact={reactTo}
                     msg={msg}
                     latest={latest}
-                    thread={index >= messages.length - 12 && !msg.streaming && (msg.source === "chat" || msg.source === "voice")
+                    thread={index >= end - 12 && !msg.streaming && (msg.source === "chat" || msg.source === "voice")
                       ? mentionedThread(`${msg.content}\n${msg.detail ?? ""}`, snapshot.t3.threads,
                           [snapshot.settings.coordinatorThreadId, snapshot.settings.voiceCoordinatorThreadId])
                       : null}
@@ -957,6 +961,13 @@ export const FeedView: React.FC<Props> = ({
             if (!opened) return withLine(run[0].id, <SessionRun key={`run-${run[0].id}`} run={run} onOpen={() => openRun(run)} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label} />);
             return [...withLine(run[0].id, <RunHeader key={`run-${run[0].id}`} count={run.length} onClose={() => closeRun(run)} />), ...run.flatMap((m) => drawRow(m, messages.indexOf(m), true))];
           })}
+
+          {history.bottom && (
+            <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
+              {history.bottom === "more" ? <span role="status">Loading newer messages…</span>
+                : <button type="button" onClick={history.retryBelow} className="min-h-8 underline">Couldn't load newer messages. Try again</button>}
+            </div>
+          )}
         </div>
       </div>
 

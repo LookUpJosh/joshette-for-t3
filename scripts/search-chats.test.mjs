@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { searchChat } from "../server/src/store/history.ts";
+import { searchChat, searchSteps } from "../server/src/store/history.ts";
 import { markWords, whenSaid } from "../web/src/searchText.ts";
 import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
 
@@ -20,6 +20,23 @@ test("the exact words come first, then the newest", () => {
   const list = [said("exact", "book the flight home", 1), said("old", "flight: book it", 2), said("new", "a book about a flight", 3)];
   assert.deepEqual(searchChat(list, "book the flight").map((h) => h.id), ["exact", "new", "old"]);
   assert.equal(searchChat(Array.from({ length: 90 }, (_, i) => said(`m${i}`, "same words", i % 60)), "same").length, 40);
+});
+
+test("a search in steps finds the same as one in a single go, whatever words it looks for", () => {
+  const words = "garden soil fence tulips recipe deploy branch".split(" ");
+  const list = Array.from({ length: 3000 }, (_, i) => said(`m${i}`, i % 97 ? `${words[i % 7]} **${words[(i * 3) % 7]}** ${words[(i * 5) % 7]}` : "soil [gar](https://x.example/a)den fence", i % 60));
+  // As it was before it was made quicker: every message in full.
+  const slowly = (q) => list.map((m) => searchChat([m], q)[0]).filter(Boolean).map((h) => ({ ...h, exact: list.find((m) => m.id === h.id).content.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*]+/g, " ").replace(/\s+/g, " ").includes(q) }))
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.createdAt.localeCompare(a.createdAt)).slice(0, 40).map((h) => h.id);
+  for (const q of ["garden", "soil garden", "garden soil fence", "gard", "deploy branch", "zebra"]) assert.deepEqual(searchChat(list, q).map((h) => h.id), slowly(q), q);
+});
+
+test("a long search leaves room for everything else", () => {
+  const filler = "garden soil fence tulips recipe deploy branch session review notes ".repeat(12), list = Array.from({ length: 12_000 }, (_, i) => said(`m${i}`, `${filler}${i}`, i % 60));
+  const search = searchSteps(list, "tulips garden notes soil");
+  let steps = 0;
+  while (!search.next().done) steps++;
+  assert.ok(steps > 3, `${steps} pauses`);
 });
 
 test("the line shown starts near the words and has no Markdown in it", () => {
@@ -86,18 +103,20 @@ test("on a phone: search from the menu, and a tap opens the chat at that message
       assert.equal(await p.js(`!!document.querySelector('[role="dialog"][aria-label="Search"]')`), false);
     });
 
-    await t.test("sending right after a jump goes to the newest, and is not pulled back", async () => {
+    await t.test("going to the newest right after a jump is not pulled back", async () => {
       await open();
       await type("spare key");
       assert.ok(await p.until(`!!document.querySelector("[data-hit]")`));
       await press(`document.querySelector("[data-hit]")`);
       assert.ok(await p.until(inView(old), 15_000));
       const list = `document.querySelector("[data-msg]").parentElement.parentElement`;
-      await p.js(`(() => { const l = ${list}; l.scrollTop = l.scrollHeight; return true; })()`);
-      await wait(200);
+      // The same step that sending takes.
+      assert.ok(await p.until(`${button("Scroll to latest")} && !${button("Scroll to latest")}.disabled`));
+      await press(button("Scroll to latest"));
+      await wait(1200);
       await p.js(`(() => { const d = document.createElement("div"); d.style.height = "300px"; ${list}.firstElementChild.append(d); return true; })()`);
       await wait(400);
-      assert.ok(await p.js(`(() => { const l = ${list}; return l.scrollHeight - l.scrollTop - l.clientHeight < 400; })()`), "still at the end");
+      assert.ok(await p.js(`(() => { const l = ${list}; return l.scrollHeight - l.scrollTop - l.clientHeight < 400 && !l.querySelector('[data-msg="${old}"]'); })()`), "still at the end");
     });
 
     await t.test("a message in another channel, above that channel's New line", async () => {

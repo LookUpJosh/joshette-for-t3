@@ -8,7 +8,7 @@ import type {
   T3Thread,
   T3TimelineItem,
 } from "../types.js";
-import { onComputer, whereIs } from "./computerIds.js";
+import { isTaken, onComputer, plainName, whereIs } from "./computerIds.js";
 
 /** What T3 says when a call never reached the other computer. Any other trouble on the way may have come after it was done. */
 const NEVER_ARRIVED = /did not answer at|refused to start an MCP session|turned off|lost its credential|cannot reach linked environments/i;
@@ -19,6 +19,7 @@ function routed(args: Record<string, unknown>): Record<string, unknown> {
   for (const key of ["threadId", "projectId"]) {
     if (typeof out[key] !== "string") continue;
     const at = whereIs(out[key]);
+    if (!at.environmentId && isTaken(at.id)) throw new Error("That id does not say clearly which computer it is on, so nothing was done.");
     if (!at.environmentId) continue;
     if (out.environmentId && out.environmentId !== at.environmentId) throw new Error("That names two different computers, so nothing was done.");
     out[key] = at.id;
@@ -299,9 +300,9 @@ export class T3McpClient {
     const text = (v: unknown) => (typeof v === "string" ? v : undefined);
     return {
       self: text(raw.environmentId) ?? null,
-      links: (raw.links as Array<Record<string, unknown>>).flatMap((l) => typeof l.environmentId !== "string" || !l.environmentId ? [] : [{
+      links: (raw.links as Array<Record<string, unknown>>).flatMap((l) => typeof l.environmentId !== "string" || !/^[^\s\p{C}]{1,200}$/u.test(l.environmentId) ? [] : [{
         environmentId: l.environmentId,
-        label: text(l.label)?.trim() || "Another computer",
+        label: plainName(l.label),
         status: l.status === "reachable" || l.status === "expired" ? l.status : "unreachable" as const,
         access: text(l.access),
         expiresAt: text(l.expiresAt),
@@ -324,6 +325,7 @@ export class T3McpClient {
         ...(environmentId ? { environmentId } : {}),
       });
       for (const p of res.projects ?? []) {
+        if (isTaken(String(p.id ?? p.projectId ?? ""))) continue;
         projects.push({
           id: onComputer(environmentId, String(p.id ?? p.projectId ?? "")),
           title: String(p.title ?? p.name ?? "Untitled Project"),
@@ -365,6 +367,7 @@ export class T3McpClient {
         nextCursor?: number | null;
       }>("t3_thread_list", args);
       for (const raw of page.threads ?? []) {
+        if (isTaken(String(raw.threadId ?? raw.id ?? ""))) continue;
         const t = normalizeThread(raw, opts.environmentId);
         threads.set(t.threadId, t);
       }
@@ -423,7 +426,7 @@ export class T3McpClient {
         : nextPosition !== null && items.length > 0 && nextPosition > (opts.afterPosition ?? -1);
 
     return {
-      thread: normalizeThread({ ...threadObj, threadId: threadObj.threadId ?? whereIs(threadId).id }, whereIs(threadId).environmentId ?? opts.environmentId),
+      thread: normalizeThread({ ...threadObj, threadId: whereIs(threadId).id }, whereIs(threadId).environmentId ?? opts.environmentId),
       items,
       nextPosition,
       hasMore,
@@ -625,6 +628,7 @@ export class T3McpClient {
 
     const res = await this.callTool<Record<string, unknown>>("t3_thread_launch", args, 45_000);
     const computer = params.environmentId ?? (params.projectId ? whereIs(params.projectId).environmentId : undefined);
+    if (isTaken(String(res.threadId ?? ""))) throw new Error("The session was started, but its id can't be used here. Open it in T3.");
     return {
       threadId: onComputer(computer, String(res.threadId ?? "")),
       projectId: typeof res.projectId === "string" ? onComputer(computer, res.projectId) : null,
@@ -940,7 +944,7 @@ function normalizeThread(t: Record<string, unknown>, environmentId?: string): T3
 
   return {
     threadId: onComputer(environmentId, String(t.threadId ?? t.id ?? "")),
-    projectId: typeof t.projectId === "string" ? onComputer(environmentId, t.projectId) : null,
+    projectId: typeof t.projectId === "string" && !isTaken(t.projectId) ? onComputer(environmentId, t.projectId) : null,
     title: String(t.title ?? "Untitled Session"),
     link: typeof t.link === "string" ? t.link : undefined,
     status: String(t.status ?? "idle"),
@@ -963,7 +967,7 @@ function normalizeThread(t: Record<string, unknown>, environmentId?: string): T3
     worktreePath: typeof t.worktreePath === "string" ? t.worktreePath : null,
     settled: Boolean(t.settled),
     snoozed: Boolean(t.snoozed),
-    parentThreadId: typeof t.parentThreadId === "string" ? onComputer(environmentId, t.parentThreadId) : null,
+    parentThreadId: typeof t.parentThreadId === "string" && !isTaken(t.parentThreadId) ? onComputer(environmentId, t.parentThreadId) : null,
     itemCount: typeof t.itemCount === "number" ? t.itemCount : undefined,
     pullRequests: prs,
     createdAt: typeof t.createdAt === "string" ? t.createdAt : undefined,

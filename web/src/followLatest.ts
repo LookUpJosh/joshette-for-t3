@@ -24,9 +24,9 @@ const spot = (el: HTMLElement): ScrollSpot => ({ top: el.scrollTop, height: el.s
 /**
  * Keeps the end of a chat in view as it changes, for as long as the reader is there: reply buttons,
  * pictures and cards that arrive late, a taller message box, the keyboard. `key` names the chat; a
- * different one opens at its end.
+ * different one opens at its end. While `elsewhereRef` is set the list ends before the newest message, so its end is not it.
  */
-export function useFollowLatest(listRef: RefObject<HTMLElement | null>, key: string) {
+export function useFollowLatest(listRef: RefObject<HTMLElement | null>, key: string, elsewhereRef?: RefObject<boolean>) {
   const followingRef = useRef(true);
   const lastRef = useRef<ScrollSpot>({ top: 0, height: 0, view: 0 });
   /** Set while we take the reader to an older message: what loads above scrolls the list, and that is not theirs. */
@@ -39,10 +39,10 @@ export function useFollowLatest(listRef: RefObject<HTMLElement | null>, key: str
     const el = listRef.current;
     if (!el) return;
     const now = spot(el);
-    followingRef.current = !awayRef.current && stillFollowing(followingRef.current, lastRef.current, now);
+    followingRef.current = !awayRef.current && !elsewhereRef?.current && stillFollowing(followingRef.current, lastRef.current, now);
     lastRef.current = now;
-    setAway(!followingRef.current && left(now) > 140 && now.height > now.view + 220);
-  }, [listRef]);
+    setAway(Boolean(elsewhereRef?.current) || (!followingRef.current && left(now) > 140 && now.height > now.view + 220));
+  }, [listRef, elsewhereRef]);
 
   const toEnd = useCallback((smooth = true) => {
     const el = listRef.current;

@@ -59,6 +59,26 @@ test("a line cut off by a crash loses only itself, and a repeated message shows 
   assert.equal(h.all("everything")[1].content, "newer");
 });
 
+test("what is added after a long history was read is there without reading it again, in order", (t) => {
+  const dir = folder(t), h = new MessageHistory(dir), ids = () => h.all("everything").map((m) => m.id);
+  h.add("everything", [msg(1), msg(2)]);
+  assert.deepEqual(ids(), ["m1", "m2"]);
+  const read = fs.readFileSync; let reads = 0;
+  fs.readFileSync = (...a) => { reads++; return read(...a); };
+  t.after(() => { fs.readFileSync = read; });
+  h.add("everything", [msg(4), msg(5)]);
+  assert.deepEqual(ids(), ["m1", "m2", "m4", "m5"]);
+  assert.equal(reads, 0);
+  // An older one, and a newer copy of one, need the whole file.
+  h.add("everything", [msg(3)]); h.add("everything", [msg(2, { content: "newer" })]);
+  assert.deepEqual(ids(), ["m1", "m2", "m3", "m4", "m5"]);
+  assert.equal(h.all("everything")[1].content, "newer");
+  // Another program wrote to it.
+  fs.appendFileSync(path.join(dir, "history", "everything.jsonl"), JSON.stringify(msg(9)) + "\n");
+  h.add("everything", [msg(10)]);
+  assert.deepEqual(ids().slice(-2), ["m9", "m10"]);
+});
+
 test("a copy of state.json is kept once before anything moves", (t) => {
   const dir = folder(t), copy = path.join(dir, "state.before-history.json");
   const first = new DuetStore(dir); first.flush();

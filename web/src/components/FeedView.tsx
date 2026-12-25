@@ -240,7 +240,8 @@ export const FeedView: React.FC<Props> = ({
     ...(id === lineId ? [<NewLine key="new-line" />] : []),
     ...(id === lineId && summary ? [
       <ReturnSummary key="return-summary" summary={summary} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label}
-        renderCard={(c) => { const card = liveCard(c.id) ?? c; return <DuetCardView card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact}
+        // A question from a session that ended in a project's channel is in the main chat: its live state comes from what waits.
+        renderCard={(c) => { const card = liveCard(c.id) ?? pendingCards.find((p) => p.id === c.id) ?? c; return <DuetCardView card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact}
           onAskAboutSession={askAbout(card)} asking={Boolean(askingCard(card, pendingCards))} />; }} />,
     ] : []),
     // The time belongs to the message, so it goes when the message is shown in the summary instead.

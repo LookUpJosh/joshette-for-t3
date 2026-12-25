@@ -7,6 +7,7 @@ import type {
   T3Project,
   T3Thread,
 } from "../types.js";
+import { computerTimeZone, dayInZone } from "./dates.js";
 import { quoteHint } from "./quotes.js";
 
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
@@ -101,20 +102,39 @@ function formatThreadLine(t: T3Thread, compact: boolean): string {
   return `- [${t.status}] "${t.title}" (id: ${t.threadId}, project: ${t.projectTitle ?? t.projectId ?? "scratch"}${modelPart}${inputFlag}${prPart}${linkPart})`;
 }
 
-function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, channelId?: string): string[] {
+/** Due within these days, or late, a task comes before any that is only marked important. */
+const DUE_SOON_DAYS = 3;
+/** Open tasks in the order they matter: this channel's, then what is late or due soon, then by priority and date. */
+export function byUrgency(loops: DuetLoop[], channelId?: string, now = Date.now()): DuetLoop[] {
+  const prioRank = { high: 0, normal: 1, low: 2 }, soon = dayInZone(now + DUE_SOON_DAYS * 86_400_000, computerTimeZone());
+  // Only a real date sorts; "after the holidays" does not.
+  const day = (l: DuetLoop) => (/^\d{4}-\d\d-\d\d/.test(l.dueAt ?? "") ? l.dueAt!.slice(0, 10) : "9999");
+  return loops.filter((l) => l.status !== "done").sort((a, b) =>
+    (channelId ? Number(b.channelId === channelId) - Number(a.channelId === channelId) : 0) || Number(day(b) <= soon) - Number(day(a) <= soon) ||
+    (day(a) <= soon ? day(a).localeCompare(day(b)) : 0) || prioRank[a.priority] - prioRank[b.priority] || day(a).localeCompare(day(b)));
+}
+
+/** "2026-12-24, today": the model need not work out what day it is. */
+export function dueText(due: string, now = Date.now()): string {
+  const [today, tomorrow] = [0, 1].map((d) => dayInZone(now + d * 86_400_000, computerTimeZone())), day = due.slice(0, 10);
+  if (!/^\d{4}-\d\d-\d\d$/.test(day)) return due;
+  return day < today ? `${due} LATE` : day === today ? `${due} TODAY` : day === tomorrow ? `${due} tomorrow` : due;
+}
+
+/** So many more are named by title alone. */
+const MORE_TITLES = 50;
+
+export function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, channelId?: string): string[] {
   if (!loops || loops.length === 0) return [];
-  const prioRank = { high: 0, normal: 1, low: 2 };
-  const open = loops.filter((l) => l.status !== "done");
+  const open = byUrgency(loops, channelId), rest = open.slice(maxCount);
   const lines = open
-    // Tasks of the channel being talked in must never fall off the end.
-    .sort((a, b) => Number(b.channelId === channelId) - Number(a.channelId === channelId) || prioRank[a.priority] - prioRank[b.priority])
     .slice(0, maxCount)
     .map((l) => {
       const meta = [
         l.priority === "high" ? "HIGH" : l.priority,
         l.status,
         `owner:${l.owner}`,
-        l.dueAt ? `due:${l.dueAt}` : "",
+        l.dueAt ? `due:${dueText(l.dueAt)}` : "",
         l.threadId ? `thread:${l.threadId}` : "",
         `id:${l.id}`,
       ]
@@ -122,7 +142,10 @@ function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, ch
         .join(", ");
       return `- [${meta}] ${l.title}${l.notes ? ` — ${l.notes.slice(0, 120)}` : ""}`;
     });
-  if (open.length > maxCount) lines.push(`- (${open.length - maxCount} more open tasks are not listed here; the Tasks tab has them all.)`);
+  // Titles are enough to answer "what is left?" truthfully. From the first few alone Zeus would say there is nothing more.
+  if (rest.length) lines.push(`- ${rest.length} more open, by title only: ${rest.slice(0, MORE_TITLES).map((l) =>
+    `"${l.title.replace(/\s+/g, " ").slice(0, 70)}"${l.dueAt ? ` (due ${dueText(l.dueAt)})` : ""}`).join("; ")}${rest.length > MORE_TITLES ? `; and ${rest.length - MORE_TITLES} more in the Tasks tab` : ""}.`);
+  if (rest.length) lines.push(`- That is ${open.length} open tasks in all. Asked what is left or due, go by all of them: say how many, then the few that matter most.`);
   return lines;
 }
 
@@ -172,7 +195,7 @@ export function channelItems(channelId: string, memories: DuetMemoryItem[], loop
 const pictureNote = (folders: string[] | undefined) => folders?.length
   ? `To show a picture or GIF from this PC, put it in your reply by its full path: ![what it shows](C:/folder/file.gif). Zeus saves its own copy and shows it, so never copy files into Zeus's data folder yourself. PNG, JPEG, GIF, WebP and AVIF up to 20 MB, not in hidden folders, from: ${folders.join("; ")}. Pictures from the web don't load.`
   : "";
-const lookupNote = (command: string) => `You only see recent messages here, but older ones are kept too. When the user brings up something that isn't in this context, search before saying you don't know: run ${command} search "two or three key words". To read what was said around a result, run ${command} around <message id>. Use it only for that and for reading documents.`;
+const lookupNote = (command: string) => `You only see recent messages here, but older ones are kept too. When the user brings up something that isn't in this context, search before saying you don't know: run ${command} search "two or three key words". To read what was said around a result, run ${command} around <message id>. Every task with its notes and id, soonest due first: ${command} tasks. Use it only for these and for reading documents.`;
 
 /** How Zeus changes a document it made, instead of making a copy. */
 export const documentNote = (command?: string) =>
@@ -475,7 +498,7 @@ export class CoordinatorContextManager {
       ``,
       `Recent T3 Sessions (${otherCount} total):`,
       threadMap.size > 0 ? [...threadMap.values()].join("\n") : "- (none)",
-      loopLines.length > 0 ? `\nOpen Loops & Commitments (${loopLines.length}):\n${loopLines.join("\n")}` : "",
+      loopLines.length > 0 ? `\nOpen Loops & Commitments:\n${loopLines.join("\n")}` : "",
       input.documents?.length ? `\nDocuments you made (newest first):\n${input.documents.join("\n")}` : "",
       memoryLines.length > 0 ? `\nMemory:\n${memoryLines.join("\n")}` : "",
       ruleLines.length > 0 ? `\nStanding Rules:\n${ruleLines.join("\n")}` : "",

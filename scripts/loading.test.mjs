@@ -1,22 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import { build } from "esbuild";
-import { build as buildPage } from "vite";
 import { pickEncoding, startPage } from "../server/src/compress.ts";
-import { DuetStore } from "../server/src/store/db.ts";
+import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
 import { cameFrom, startLine } from "../web/src/startup.ts";
 
-const root = process.cwd();
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 test("a browser gets what it reads: brotli first, then gzip, else as it is", () => {
   assert.equal(pickEncoding("gzip, deflate, br, zstd"), "br");
@@ -58,29 +52,6 @@ test("the note about a start says where the time went, and whether the bundle wa
   assert.equal(cameFrom(undefined), "unknown");
 });
 
-/** The real server and the real page files, with nothing of T3 to find. */
-async function zeus(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-load-")), data = path.join(dir, "data"), web = path.join(dir, "dist", "web");
-  await buildPage({ configFile: path.join(root, "web/vite.config.ts"), logLevel: "silent", build: { outDir: web, emptyOutDir: true } });
-  const store = new DuetStore(data);
-  store.updateSettings({ onboarded: true, theme: "dark" });
-  for (let i = 0; i < 250; i++) store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Message ${i} about ${Math.sin(i).toString(36).slice(3)} and **more**.` });
-  store.setLastRead("everything", store.getState().messagesByChannel.everything.at(-1).id);
-  store.flush();
-  const port = await freePort(), site = `http://127.0.0.1:${port}`;
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3|NODE_TEST)/i.test(k)));
-  const proc = spawn(process.execPath, ["--import", pathToFileURL(path.join(root, "node_modules/tsx/dist/loader.mjs")).href, path.join(root, "server/src/index.ts")],
-    { cwd: dir, stdio: "ignore", env: { ...env, ZEUS_PORT: String(port), ZEUS_DATA_DIR: data, T3CODE_HOME: path.join(dir, "no-t3") } });
-  t.after(async () => {
-    const gone = new Promise((r) => proc.once("exit", r)); proc.kill("SIGKILL"); await gone;
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  });
-  for (let i = 0; ; i++) { try { if ((await fetch(`${site}/api/health`)).ok) break; } catch { if (i > 150) throw new Error("no server"); } await wait(100); }
-  const { accessToken } = JSON.parse(fs.readFileSync(path.join(data, "auth.json"), "utf8"));
-  const login = await fetch(`${site}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: accessToken, accessToken }) });
-  return { dir, data, web, site, port, cookie: login.headers.getSetCookie()[0].split(";")[0] };
-}
-
 /** One request without the unpacking that fetch does. */
 const raw = (z, url, encoding, onData) => new Promise((resolve) => {
   const req = http.get(z.site + url, { headers: { cookie: z.cookie, ...(encoding ? { "accept-encoding": encoding } : {}) } }, (res) => {
@@ -90,11 +61,12 @@ const raw = (z, url, encoding, onData) => new Promise((resolve) => {
   req.on("error", () => {});
 });
 
-const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p && fs.existsSync(p));
-
 test("what goes to the phone is packed, kept where that is safe, and shown before everything is in", { timeout: 180_000 }, async (t) => {
-  const z = await zeus(t);
+  const z = await zeus(t, (store) => {
+    store.updateSettings({ theme: "dark" });
+    for (let i = 0; i < 250; i++) store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Message ${i} about ${Math.sin(i).toString(36).slice(3)} and **more**.` });
+    store.setLastRead("everything", store.getState().messagesByChannel.everything.at(-1).id);
+  });
   const js = "/assets/" + fs.readdirSync(path.join(z.web, "assets")).find((f) => f.endsWith(".js")), plain = fs.readFileSync(path.join(z.web, js));
 
   await t.test("page files", async () => {
@@ -156,39 +128,7 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
   });
 
   await t.test("in the browser", { skip: !browser && "no Edge or Chrome" }, async (t) => {
-    const profile = path.join(z.dir, "browser");
-    const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "about:blank"], { stdio: "ignore" });
-    let port;
-    for (let i = 0; i < 100 && !port; i++) { await wait(150); try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { /* starting */ } }
-    let page;
-    for (let i = 0; i < 50 && !page; i++) { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page" && x.url === "about:blank"); if (!page) await wait(100); }
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((r) => { ws.onopen = r; });
-    let n = 0, asked = [], held = [], hold = null; const open = new Map();
-    const cdp = (method, params = {}) => new Promise((r) => { const id = ++n; open.set(id, (m) => r(m.result)); ws.send(JSON.stringify({ id, method, params })); });
-    ws.onmessage = (e) => {
-      const m = JSON.parse(e.data);
-      if (m.method === "Network.requestWillBeSent") asked.push(m.params.request.url.replace(z.site, "").split("?")[0]);
-      if (m.method === "Fetch.requestPaused") {
-        const { requestId, request } = m.params;
-        // The internet is not part of this test; fonts never answer in any of it.
-        if (!request.url.startsWith(z.site)) return;
-        const what = hold?.(request.url.slice(z.site.length));
-        if (what === "fail") void cdp("Fetch.failRequest", { requestId, errorReason: "ConnectionRefused" });
-        else if (what) held.push(requestId);
-        else void cdp("Fetch.continueRequest", { requestId });
-      }
-      open.get(m.id)?.(m);
-    };
-    t.after(async () => { const gone = new Promise((r) => proc.once("exit", r)); void cdp("Browser.close"); await Promise.race([gone, wait(3000)]); proc.kill(); });
-    const js = async (expression) => (await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }))?.result?.value;
-    const until = async (expression, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await js(expression)) return true; await wait(40); } return false; };
-    const go = async (h) => { hold = h; held = []; await cdp("Page.navigate", { url: "about:blank" }); await wait(100); asked = []; await cdp("Page.navigate", { url: z.site }); };
-    for (const d of ["Page", "Network", "Runtime"]) await cdp(`${d}.enable`);
-    await cdp("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
-    await cdp("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
-    await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
-    await cdp("Network.setCookie", { name: z.cookie.split("=")[0], value: z.cookie.slice(z.cookie.indexOf("=") + 1), url: z.site, httpOnly: true });
+    const { js, until, go, release, setHold, asked, forget } = await phone(t, z);
     const emblem = `(() => { const r = document.querySelector("#root svg").getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); })()`;
 
     // Neither the script nor the styles are in yet, and the fonts never will be.
@@ -201,12 +141,12 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
     const before = await js(emblem);
 
     // The app takes over while the state is still on its way: the same emblem in the same place.
-    hold = (url) => url.startsWith("/api/events") || url.startsWith("/api/snapshot");
-    for (const requestId of held.splice(0)) void cdp("Fetch.continueRequest", { requestId });
+    setHold((url) => url.startsWith("/api/events") || url.startsWith("/api/snapshot"));
+    release();
     assert.ok(await until(`document.body.innerText.includes("Connecting to Zeus")`));
     assert.equal(await js(emblem), before, "no jump");
-    hold = null;
-    for (const requestId of held.splice(0)) void cdp("Fetch.continueRequest", { requestId });
+    setHold(null);
+    release();
     assert.ok(await until(`Boolean(document.querySelector("[data-msg]"))`), "the chat is there though the fonts never answered");
     assert.ok(await until(`document.querySelectorAll("[data-msg]").length === 250`), "all messages follow the first few");
     assert.ok(await until(`(() => { let e = document.querySelector("[data-msg]"); while (getComputedStyle(e).overflowY !== "auto") e = e.parentElement; return e.scrollHeight - e.scrollTop - e.clientHeight < 3; })()`), "still at the newest");
@@ -214,14 +154,14 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
     // An ordinary open: the whole state comes once.
     await go(null);
     assert.ok(await until(`document.querySelectorAll("[data-msg]").length === 250`)); await wait(300);
-    assert.equal(asked.filter((u) => u === "/api/events").length, 1);
-    assert.equal(asked.filter((u) => u === "/api/snapshot").length, 0);
+    assert.equal(asked().filter((u) => u === "/api/events").length, 1);
+    assert.equal(asked().filter((u) => u === "/api/snapshot").length, 0);
     assert.ok(await until(`performance.getEntriesByType("resource").some((r) => r.name.endsWith("/api/voice/event"))`));
     assert.match(fs.readFileSync(path.join(z.data, "voice-events.log"), "utf8"), /app-open connected \d+ \/ html \d+-\d+ .* from (cache|network|unknown) .* chat \d+/);
     // Back from the background, as the phone does it: something happened meanwhile, and it is there.
     await fetch(`${z.site}/api/loops`, { method: "POST", headers: { cookie: z.cookie, origin: z.site, "content-type": "application/json" }, body: JSON.stringify({ title: "While away" }) });
-    asked = []; await js(`document.dispatchEvent(new Event("visibilitychange"))`); await wait(500);
-    assert.deepEqual([asked.filter((u) => u === "/api/events").length, asked.filter((u) => u === "/api/snapshot").length], [1, 0]);
+    forget(); await js(`document.dispatchEvent(new Event("visibilitychange"))`); await wait(500);
+    assert.deepEqual([asked().filter((u) => u === "/api/events").length, asked().filter((u) => u === "/api/snapshot").length], [1, 0]);
     assert.equal(await js(`document.querySelectorAll("[data-msg]").length`), 250);
 
     // The stream is refused, or never opens: the state comes on its own.

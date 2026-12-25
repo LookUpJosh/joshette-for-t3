@@ -90,7 +90,7 @@ export const DuetCardView: React.FC<Props> = ({
             className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
             style={{ background: "var(--bg-surface)", color: "var(--accent)" }}
           >
-            Morning Brief
+            {card.title.startsWith("EOD") ? "Wrap-Up" : "Morning Brief"}
           </span>
         </div>
       </div>
@@ -459,7 +459,7 @@ export const DuetCardView: React.FC<Props> = ({
           style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}
         >
           <span className="font-semibold" style={{ color: "var(--text-primary)" }}>
-            Duet recommends:{" "}
+            Zeus recommends:{" "}
           </span>
           {card.recommendation}
         </div>

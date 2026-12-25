@@ -1,0 +1,101 @@
+import React, { useState } from "react";
+import type { DuetLoop } from "../../../server/src/types";
+import { useKept } from "../drafts";
+
+export type TaskFields = { title: string; notes: string; priority: DuetLoop["priority"]; owner: DuetLoop["owner"]; dueAt: string };
+const fieldsOf = (t: DuetLoop): TaskFields => ({ title: t.title, notes: t.notes ?? "", priority: t.priority, owner: t.owner, dueAt: t.dueAt ?? "" });
+
+/** Only what the user changed, so a change Zeus made to the rest meanwhile stays. */
+export function changedFields(from: TaskFields, to: TaskFields): Partial<TaskFields> {
+  const out: Partial<TaskFields> = {};
+  if (to.title.trim() !== from.title.trim()) out.title = to.title.trim();
+  if (to.notes.trim() !== from.notes.trim()) out.notes = to.notes.trim();
+  if (to.dueAt.trim() !== from.dueAt.trim()) out.dueAt = to.dueAt.trim();
+  if (to.priority !== from.priority) out.priority = to.priority;
+  if (to.owner !== from.owner) out.owner = to.owner;
+  return out;
+}
+
+const box = { background: "var(--bg-elevated)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" };
+// Under 16 px iPhone zooms in on a field that is tapped.
+const field = "w-full rounded-xl border px-3 py-2 text-[16px] outline-none";
+const quiet = { color: "var(--text-secondary)" };
+
+export interface TaskEdit { from: TaskFields; now: TaskFields }
+/** An edit that is under way, also after a look at another screen. Null when there is none. */
+export const useTaskEdit = (id: string) => useKept<TaskEdit | null>(`task:${id}`, null);
+export const startTaskEdit = (task: DuetLoop): TaskEdit => ({ from: fieldsOf(task), now: fieldsOf(task) });
+
+export const TaskEditor: React.FC<{
+  edit: TaskEdit;
+  onChange: (edit: TaskEdit | null) => void;
+  onSave: (patch: Partial<TaskFields>) => Promise<void>;
+}> = ({ edit, onChange, onSave }) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { now } = edit;
+  const set = (patch: Partial<TaskFields>) => onChange({ ...edit, now: { ...now, ...patch } });
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!now.title.trim() || busy) return;
+    const patch = changedFields(edit.from, now);
+    setBusy(true);
+    setError(null);
+    try {
+      if (Object.keys(patch).length) await onSave(patch);
+      onChange(null);
+    } catch (err) {
+      setError(`Not saved. ${err instanceof Error ? err.message : String(err)}`);
+      setBusy(false);
+    }
+  };
+  return (
+    <form onSubmit={(e) => void save(e)} aria-label={`Edit ${edit.from.title}`} className="min-w-0 flex-1 space-y-2.5">
+      <label className="block text-xs" style={quiet}>Title
+        <input value={now.title} maxLength={200} onChange={(e) => set({ title: e.target.value })} className={`${field} mt-1`} style={box} />
+      </label>
+      <label className="block text-xs" style={quiet}>Notes
+        <textarea value={now.notes} maxLength={800} rows={3} onChange={(e) => set({ notes: e.target.value })} className={`${field} mt-1 resize-y`} style={box} />
+      </label>
+      <div>
+        <label className="block text-xs" style={quiet}>Due
+          <input value={now.dueAt} maxLength={80} placeholder="No due date. Try Friday, or 2027-01-15" onChange={(e) => set({ dueAt: e.target.value })} className={`${field} mt-1`} style={box} />
+        </label>
+        {now.dueAt && <button type="button" onClick={() => set({ dueAt: "" })} className="min-h-9 px-1 text-xs font-medium underline" style={quiet}>Clear due date</button>}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block text-xs" style={quiet}>Priority
+          <select value={now.priority} onChange={(e) => set({ priority: e.target.value as TaskFields["priority"] })} className={`${field} mt-1`} style={box}>
+            <option value="high">High</option>
+            <option value="normal">Normal</option>
+            <option value="low">Low</option>
+          </select>
+        </label>
+        <label className="block text-xs" style={quiet}>Owner
+          <select value={now.owner} onChange={(e) => set({ owner: e.target.value as TaskFields["owner"] })} className={`${field} mt-1`} style={box}>
+            <option value="user">You</option>
+            <option value="zeus">Zeus</option>
+            <option value="t3_session">T3 session</option>
+          </select>
+        </label>
+      </div>
+      {error && <p role="alert" className="text-[13px]" style={{ color: "var(--err)" }}>{error}</p>}
+      <div className="flex gap-2">
+        <button type="submit" disabled={busy || !now.title.trim()} className="min-h-10 rounded-full px-4 text-[13.5px] font-semibold disabled:opacity-50" style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}>{busy ? "Saving…" : "Save"}</button>
+        <button type="button" disabled={busy} onClick={() => onChange(null)} className="min-h-10 rounded-full px-3 text-[13.5px] font-medium" style={quiet}>Cancel</button>
+      </div>
+    </form>
+  );
+};
+
+/** Asks first: a deleted task cannot be brought back. */
+export const TaskDeleteCheck: React.FC<{ title: string; onDelete: () => Promise<void>; onKeep: () => void }> = ({ title, onDelete, onKeep }) => {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div role="alertdialog" aria-label={`Delete ${title}?`} className="flex w-full flex-wrap items-center gap-2 pt-1">
+      <span className="text-[13px]" style={{ color: "var(--text-primary)" }}>Delete this task?</span>
+      <button type="button" disabled={busy} onClick={() => { setBusy(true); void onDelete().finally(() => { setBusy(false); onKeep(); }); }} className="min-h-10 rounded-full px-3.5 text-[13px] font-semibold text-white disabled:opacity-60" style={{ background: "var(--err)" }}>{busy ? "Deleting…" : "Delete"}</button>
+      <button type="button" autoFocus disabled={busy} onClick={onKeep} className="min-h-10 rounded-full px-3 text-[13px] font-medium" style={quiet}>Keep it</button>
+    </div>
+  );
+};

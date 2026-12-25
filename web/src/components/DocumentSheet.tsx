@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CalendarDays, Check, Clock, FileText, Pencil, RotateCcw, X } from "lucide-react";
+import { useEscape } from "../useEscape";
 import type { MakeArtifact } from "../../../server/src/types";
 import { api, type DocumentVersionRow } from "../api";
+import { useDocDraft } from "../docDraft";
 import { useKeepPlace } from "../docPlace";
 import { DocMarkdown } from "./DocMarkdown";
 
@@ -24,9 +26,8 @@ const glass = "duet-glass flex h-10 w-10 shrink-0 items-center justify-center ro
  */
 export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRestore }) => {
   const [mode, setMode] = useState<"read" | "edit" | "history">("read");
-  const [title, setTitle] = useState("");
-  const [text, setText] = useState("");
-  const [base, setBase] = useState("");
+  // Kept until it is saved or cancelled, also when the sheet is closed by accident.
+  const [draft, setDraft] = useDocDraft(artifact?.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -42,10 +43,8 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
 
   useEffect(() => {
     closeRef.current?.focus({ preventScroll: true });
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
+  useEscape(true, onClose);
 
   // Zeus (or another device) changed the document while it is open: the text updates, the reader keeps their line.
   const updatedAt = artifact?.updatedAt;
@@ -77,11 +76,13 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
     );
   }
 
-  const changedUnderneath = mode === "edit" && artifact.updatedAt !== base;
+  const { title, content: text, base } = draft ?? { title: artifact.title, content: artifact.content, base: artifact.updatedAt };
+  const changedUnderneath = mode === "edit" && base !== null && artifact.updatedAt !== base;
+  const edit = (patch: { title?: string; content?: string }) => setDraft((cur) => {
+    const next = { title: artifact.title, content: artifact.content, base: artifact.updatedAt, ...cur, ...patch };
+    return next.title === artifact.title && next.content === artifact.content ? null : next;
+  });
   const startEdit = () => {
-    setTitle(artifact.title);
-    setText(artifact.content);
-    setBase(artifact.updatedAt);
     setError(null);
     setMode("edit");
   };
@@ -102,7 +103,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
   };
   const save = () => void act(
     () => onSave(artifact.id, { title: title.trim() || artifact.title, content: text }),
-    () => setMode("read"),
+    () => { setDraft(null); setMode("read"); },
   );
   const restore = (versionId: string) => void act(
     () => onRestore(artifact.id, versionId),
@@ -116,7 +117,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
       label={artifact.title}
       actions={mode === "edit" ? (
         <>
-          <button type="button" onClick={() => setMode("read")} disabled={busy} className="h-10 rounded-full px-3.5 text-[14px] font-medium" style={{ color: "var(--text-secondary)" }}>Cancel</button>
+          <button type="button" onClick={() => { setDraft(null); setMode("read"); }} disabled={busy} className="h-10 rounded-full px-3.5 text-[14px] font-medium" style={{ color: "var(--text-secondary)" }}>Cancel</button>
           <button type="button" onClick={save} disabled={busy} className="flex h-10 items-center gap-1.5 rounded-full px-4 text-[14px] font-semibold disabled:opacity-60" style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}>
             <Check className="h-4 w-4" />{busy ? "Saving…" : "Save"}
           </button>
@@ -137,7 +138,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
           {mode === "edit" ? (
             <input
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => edit({ title: e.target.value })}
               aria-label="Title"
               className="duet-doc-title w-full bg-transparent outline-none"
               style={{ color: "var(--text-primary)" }}
@@ -155,17 +156,25 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
 
           {error && <p role="alert" className="mb-4 rounded-xl px-3.5 py-2.5 text-[13.5px]" style={{ background: "var(--bg-subtle)", color: "var(--err)" }}>{error}</p>}
 
+          {mode === "read" && draft && (
+            <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-xl px-3.5 py-2.5 text-[13.5px]" style={{ background: "var(--accent-soft)", color: "var(--text-primary)" }}>
+              <span className="min-w-0 flex-1">You have changes here that are not saved.</span>
+              <button type="button" className="font-semibold underline" onClick={startEdit}>Keep editing</button>
+              <button type="button" className="font-semibold underline" onClick={() => setDraft(null)}>Drop them</button>
+            </div>
+          )}
+
           {mode === "edit" ? (
             <>
               {changedUnderneath && (
                 <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-[13.5px]" style={{ background: "var(--accent-soft)", color: "var(--text-primary)" }}>
                   <span>This changed while you were editing. Saving replaces it, and the changed text stays in the earlier versions.</span>
-                  <button type="button" className="shrink-0 font-semibold underline" onClick={() => { setTitle(artifact.title); setText(artifact.content); setBase(artifact.updatedAt); }}>Use the new text</button>
+                  <button type="button" className="shrink-0 font-semibold underline" onClick={() => setDraft(null)}>Use the new text</button>
                 </div>
               )}
               <textarea
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => edit({ content: e.target.value })}
                 aria-label="Document text"
                 className="duet-doc-edit rounded-2xl border p-4 outline-none"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}

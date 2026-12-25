@@ -24,6 +24,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { useEscape } from "../useEscape";
 import type { DuetWorkspaceSnapshot } from "../../../server/src/types";
 
 interface Props {
@@ -76,13 +77,7 @@ export const PluginsSheet: React.FC<Props> = ({
   const [shuffleSeed, setShuffleSeed] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(true, onClose);
 
   const plugins = useMemo<PluginEntry[]>(() => {
     const list: PluginEntry[] = [];
@@ -132,7 +127,11 @@ export const PluginsSheet: React.FC<Props> = ({
         icon: <Cpu className="h-5 w-5" />,
         meta: hasModels ? `Provider · ${cap.models.length} model${cap.models.length === 1 ? "" : "s"}` : "No models loaded",
         onAction: () => {
-          if (hasModels && primaryModel) {
+          // Tapping the one in use must not swap its model for the first in the list.
+          if (isBrain) {
+            onClose();
+            onOpenSettings("brain");
+          } else if (hasModels && primaryModel) {
             setBusyId(`prov-${cap.instanceId}`);
             void onSetCoordinatorModel(cap.instanceId, primaryModel).finally(() => setBusyId(null));
           } else {
@@ -148,7 +147,7 @@ export const PluginsSheet: React.FC<Props> = ({
       {
         id: "files-photos",
         name: "Photos & File Uploads",
-        description: "Attach images, PDFs, logs, and code directly to Duet & forward them to T3 Code threads",
+        description: "Attach images, PDFs, logs, and code directly to Zeus & forward them to T3 Code threads",
         category: "Files and documents",
         connected: true,
         actionLabel: "Connected",
@@ -222,7 +221,7 @@ export const PluginsSheet: React.FC<Props> = ({
       {
         id: "remote-tailscale",
         name: "Remote Environments & Tailscale",
-        description: "Pair Duet with remote T3 Code hosts or orchestrate linked SSH / VPS environments",
+        description: "Pair Zeus with remote T3 Code hosts or orchestrate linked SSH / VPS environments",
         category: "Tools & MCP",
         connected: snapshot.t3.linkedEnvironments.length > 0 || snapshot.connection?.mode === "remote",
         actionLabel: snapshot.t3.linkedEnvironments.length > 0 ? "Connected" : "Connect",

@@ -368,7 +368,8 @@ export class T3McpClient {
         const t = normalizeThread(raw, opts.environmentId);
         threads.set(t.threadId, t);
       }
-      if (!opts.activeWithSubagents || !page.nextCursor || cursors.has(page.nextCursor)) break;
+      // Newer T3 versions end a page early once it is large, so read on up to the number asked for.
+      if ((!opts.activeWithSubagents && threads.size >= Number(args.limit)) || !page.nextCursor || cursors.has(page.nextCursor)) break;
       cursors.add(page.nextCursor);
       args.cursor = page.nextCursor;
     }
@@ -407,7 +408,8 @@ export class T3McpClient {
     if (opts.runLimit !== undefined) args.runLimit = opts.runLimit;
     if (opts.environmentId) args.environmentId = opts.environmentId;
 
-    const raw = await this.callTool<Record<string, unknown>>("t3_thread_read", args);
+    let raw = await this.callTool<Record<string, unknown>>("t3_thread_read", args);
+    if (!opts.itemId && Number(args.limit) > 1) raw = await this.wholePage(args, raw);
     const threadObj = (raw.thread ?? raw) as Record<string, unknown>;
     const rawItems = (raw.items ?? raw.timeline ?? []) as Array<Record<string, unknown>>;
     const items = rawItems.map((it) => normalizeTimelineItem(it));
@@ -426,6 +428,26 @@ export class T3McpClient {
       runs,
       raw,
     };
+  }
+
+  /**
+   * Newer T3 versions give the newest items when no start is named, where older ones give the first, and end a
+   * page early once it is large. This makes the page what the caller asked for on both.
+   */
+  private async wholePage(args: Record<string, unknown>, first: Record<string, unknown>): Promise<Record<string, unknown>> {
+    let page = first;
+    // Only the newer versions send this, and only when something comes before the page.
+    if (args.afterPosition === undefined && typeof page.earlierPosition === "number") {
+      page = await this.callTool("t3_thread_read", { ...args, afterPosition: -1 });
+    }
+    const items = [...((page.items ?? []) as unknown[])];
+    let from = Number(args.afterPosition ?? -1);
+    while (page.hasMore === true && items.length < Number(args.limit) && Number(page.nextPosition ?? -1) > from) {
+      from = Number(page.nextPosition);
+      page = await this.callTool("t3_thread_read", { ...args, afterPosition: from, limit: Number(args.limit) - items.length });
+      items.push(...((page.items ?? []) as unknown[]));
+    }
+    return page === first ? first : { ...page, items };
   }
 
   /**
@@ -741,6 +763,14 @@ export class T3McpClient {
         ...(environmentId ? { environmentId } : {}),
       });
       const list = (res.tasks ?? res.scheduledTasks ?? []) as Array<Record<string, unknown>>;
+      // Newer T3 versions give the prompt only when one task is asked for. The list of all tasks is the one shown.
+      if (!projectId) await Promise.all(list.map(async (t) => {
+        if (t.prompt !== undefined) return;
+        const one = await this.callTool<{ tasks?: Array<Record<string, unknown>> }>("list_scheduled_tasks", {
+          scheduledTaskId: t.id ?? t.scheduledTaskId, ...(environmentId ? { environmentId } : {}),
+        }).catch(() => null);
+        t.prompt = one?.tasks?.[0]?.prompt;
+      }));
       return list.map((t) => ({
         id: String(t.id ?? t.scheduledTaskId ?? ""),
         title: typeof t.title === "string" ? t.title : undefined,

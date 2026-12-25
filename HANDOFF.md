@@ -110,6 +110,19 @@ Six things people asked of Claude Duet in reviews and issues, each in its own co
 - **Long sessions open from their end** (`readEnd` in `service.ts`, this PC too). Before, Zeus read from the first item, up to 40 pages: slow over a link, and the Activity tab of a session with over 4000 steps showed old steps as the newest.
 - **To try it:** `scripts/bench/zeus.mjs` takes `links`, and `BENCH_T3_ONLY=1` starts a second fake T3. Test: `scripts/computers.test.mjs`.
 
+## Instant alerts and the T3 update (branch `zeus/instant-alerts`, not released; T3 itself not updated)
+
+**Zeus must run this branch before T3 is updated.** It works with the installed T3 (0.1.9-nightly.20261110) and the newer ones (0.1.17, 0.1.18-nightly). The Zeus before it does not read the newer ones properly.
+
+- **Events** (`server/src/t3/events.ts`): newer T3 versions tell when a run ended, when a session needs the user and when that was answered. An event only makes Zeus check now (`checkSoon` in `service.ts`); the alert is still decided by `tick` and the saved `state.watch`, so repeated, late and out-of-order events can't repeat an alert. Every new connection asks for a check, so nothing that happened without one is lost. **Do not make alerts from an event's own content, and do not slow the regular checks:** T3 sends no event for a run that never started, for secret cards, or for what happened while T3 was restarting.
+- A T3 without events answers 400 and is asked again every 5 minutes, so an update is noticed without a restart. Lost or silent connections are retried after 1 s, doubling to 60 s.
+- **What newer T3 versions changed for Zeus** (`mcpClient.ts`): `t3_thread_read` without a start gives the newest items, not the first; pages of threads and items end at 30,000 bytes, so 80 sessions take several pages; the list of scheduled tasks has no prompts. `wholePage`, `listThreads` and `listScheduledTasks` hide all three.
+- **Known loss after the update:** thread lists hold only open pull requests, so the "PR merged" notice will stop.
+- As before, a run that ends and is followed by another before Zeus looks is not told on its own.
+- **Bench:** `{"newT3":true}` makes the fake T3 act like the newer versions, with controls to drop, silence, hold, repeat and reverse events. `BENCH_SOURCE=1` runs Zeus from source. Test: `scripts/instant-alerts.test.mjs`.
+- **Checked with real T3 programs on made-up data:** both versions, alerts about 4 s after the end with the old and under 1 s with the new, a killed and restarted T3, and the database upgrade from the old to the new with the same sign-in.
+- **Only the real update can show:** the upgrade of the real database, real Claude and Codex sessions carrying on after the restart, Zeus's own sign-in, calls and questions on it.
+
 ## New in 20.0: highlight, copy and cite (simulated only; not confirmed on the iPhone)
 
 - **Hold to react is gone.** A long press now selects text the phone's own way. `HoldDetector`, `data-hold` and "Select text" were removed. Each message has a small React control under it (`ReactButton`, `.duet-react`); session messages still have none.

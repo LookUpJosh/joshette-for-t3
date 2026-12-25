@@ -137,8 +137,12 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
   const { followingRef, away, onScroll, follow } = useFollowLatest(timelineRef, `${threadId}:${view}`);
 
+  const loadingSinceRef = useRef(0);
+  /** By the clock. On a slow line the answer to the last one is still coming, and asking again would throw it away. */
+  const refresh = () => { if (!loadingSinceRef.current || Date.now() - loadingSinceRef.current > 20_000) void load(true); };
   const load = async (silent = false) => {
     const reqId = ++loadReqIdRef.current;
+    loadingSinceRef.current = Date.now();
     if (!silent) setLoading(true);
     try {
       const data = await api.getThreadDetail(threadId, view);
@@ -161,6 +165,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       if (reqId !== loadReqIdRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      if (reqId === loadReqIdRef.current) loadingSinceRef.current = 0;
       if (!silent && reqId === loadReqIdRef.current) setLoading(false);
     }
   };
@@ -191,12 +196,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     const intervalMs = isThinking ? 2000 : 6000;
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      void load(true);
+      refresh();
     }, intervalMs);
     const onVisibility = () => {
-      if (!document.hidden) {
-        void load(true);
-      }
+      if (!document.hidden) refresh();
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {

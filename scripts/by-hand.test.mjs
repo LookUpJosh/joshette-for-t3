@@ -195,6 +195,13 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     const again = await api(`/api/loops/${loop.id}`, "PATCH", { status: "open" }); assert.equal(again.status, 400); assert.match(again.error, /already an open task/);
   });
 
+  await t.test("a session on a slow line still shows: a refresh does not throw the one before it away", async () => {
+    let asked = 0;
+    await open((url) => { if (!url.startsWith("/api/t3/threads/slow")) return null; asked++; return true; }, "/?session=slow");
+    await wait(13_500); assert.ok(asked <= 2, `asked ${asked} times without an answer`);
+    p.setHold(null); p.release();
+  });
+
   await t.test("the screen that says Zeus cannot be reached goes away by itself", async () => {
     await p.go((url) => (url.startsWith("/api/") ? "fail" : null)); await see(shows("Zeus Daemon Unreachable"), undefined, 15_000);
     p.setHold(null); await see(`document.querySelector("textarea")`, "back without a tap", 8000);

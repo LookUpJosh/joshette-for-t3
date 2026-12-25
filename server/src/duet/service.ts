@@ -268,7 +268,7 @@ export class DuetService {
 
   /** The same for two snapshots that show the same. Without `=` or `+`, to go in an address. */
   snapshotId(snap: DuetWorkspaceSnapshot): string {
-    const stable = JSON.stringify({ ...snap, t3: { ...snap.t3, lastSyncedAt: null } });
+    const stable = JSON.stringify({ ...snap, made: null, t3: { ...snap.t3, lastSyncedAt: null } });
     return crypto.createHash("sha1").update(stable).digest("base64url");
   }
 
@@ -403,6 +403,17 @@ export class DuetService {
       }
       await this.reconnectLocal(err).catch(() => {});
     }
+  }
+
+  /** Where a thread ends, after a restart. This one only grows, and only its last place counts here. */
+  private async readTail(client: T3McpClient, threadId: string) {
+    const { thread } = await client.readThread(threadId, { view: "activity", limit: 1, maxCharsPerItem: 1 }), from = (thread.itemCount ?? 0) - 100;
+    if (from > 0) {
+      const tail = await client.readThreadFromPosition(threadId, { view: "activity", afterPosition: from, pageLimit: 100 });
+      // Nothing there: T3 counts places in another way than thought. A place too far on would hide the reply.
+      if (tail.items.length) return tail;
+    }
+    return client.readThreadFromPosition(threadId, { view: "activity", pageLimit: 100 });
   }
 
   /** Once an hour. Else each one that was never tapped would stay in every update, and mark the app as waiting, for good. */
@@ -1957,11 +1968,9 @@ export class DuetService {
       // Page all the way to the true tail of the coordinator thread so threads with 50+ items
       // never compute a stale baseline or repeat an earlier assistant reply.
       const knownHighWater = this.coordinatorHighWaterPos.get(coordId) ?? 0;
-      const before = await this.client.readThreadFromPosition(coordId, {
-        view: "activity",
-        afterPosition: knownHighWater > 0 ? knownHighWater : undefined,
-        pageLimit: 100,
-      });
+      const before = knownHighWater > 0
+        ? await this.client.readThreadFromPosition(coordId, { view: "activity", afterPosition: knownHighWater, pageLimit: 100 })
+        : await this.readTail(this.client, coordId);
       const baselinePositions = new Set(before.items.map((i) => i.position ?? -1));
       const baselineMaxPos = Math.max(
         knownHighWater,
@@ -3794,6 +3803,9 @@ export class DuetService {
   // Snapshot for Frontend
   // ============================================================
 
+  private readonly run = uid("run");
+  private snapshotsMade = 0;
+
   getSnapshot(): DuetWorkspaceSnapshot {
     const state = this.store.getState();
     const conn = state.connection
@@ -3838,6 +3850,7 @@ export class DuetService {
       activeVoiceModelSlug;
 
     return {
+      made: { run: this.run, n: ++this.snapshotsMade },
       connected: Boolean(this.client && !this.connectionError),
       connection: conn,
       connectionError: this.connectionError,

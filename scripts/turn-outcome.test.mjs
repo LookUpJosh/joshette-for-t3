@@ -41,6 +41,28 @@ function chief(t, { status = "failed", items = [], keepError = status === "faile
 }
 const reply = text => ({ type: "assistant_message", text });
 
+test("the first message after a restart reads only the end of a long thread, wherever T3 says that is", async t => {
+  for (const [name, total, places] of [["long", 6500, 6500], ["short", 40, 40], ["empty", 0, 0], ["counts more than it has places", 6500, 900]]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-tail-")), store = new DuetStore(dir), service = new DuetService(store);
+    t.after(() => { store.flush(); fs.rmSync(dir, { recursive: true }); });
+    const client = new T3McpClient("http://127.0.0.1:1", "test"), all = Array.from({ length: places }, (_, i) => ({ position: i, itemId: "o" + i, runId: "old", type: "assistant_message", status: "completed", text: "Old words." }));
+    let reads = 0, before = null;
+    client.callTool = async (tool, args) => {
+      if (tool === "t3_thread_send") {
+        before = reads;
+        all.push({ position: places, itemId: "u", runId: "new", type: "user_message", role: "user", status: "completed", text: args.message }, { position: places + 1, itemId: "a", runId: "new", type: "assistant_message", status: "completed", text: "New words." });
+        return { threadId: id, runId: "new", delivery: "started" };
+      }
+      reads++;
+      const items = all.filter((i) => i.position > (args.afterPosition ?? -1)), page = items.slice(0, args.limit ?? 50);
+      return { thread: { threadId: id, status: "completed", itemCount: total, latestRunId: before === null ? "old" : "new" }, recentRuns: [{ runId: before === null ? "old" : "new", status: "completed" }], items: page, nextPosition: page.at(-1)?.position ?? args.afterPosition ?? 0, hasMore: items.length > page.length };
+    };
+    Object.assign(service, { client, ensureCoordinatorThread: async () => id, syncFromT3: async () => {}, collectReplies: async () => {}, capabilities: [] });
+    const m = await service.sendChatMessage({ channelId: "everything", content: "Hello", source: "chat" });
+    assert.equal(m.content, "New words.", name); assert.ok(before <= (name.startsWith("counts") ? 13 : 4), `${name}: ${before} reads`);
+  }
+});
+
 test("the recorded capped Chief of Staff turn explains itself", async t => {
   const m = await chief(t).ask();
   assert.equal(m.failed, true);

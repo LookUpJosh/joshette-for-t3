@@ -71,7 +71,7 @@ z.call = () => { z.tap("Talk to Zeus"); return z.need("listening", () => window.
 window.fetch = async (url, init) => {
   const at = String(url).split("?")[0], body = init?.body && JSON.parse(init.body);
   if (at === "/api/chat") { const how = await z.chat?.(body); if (how === "fail") throw new TypeError("Failed to fetch"); z.chats.push(body.content); return how ?? json({ accepted: true }); }
-  if (at.endsWith("/interrupt")) { z.stops++; z.busy(false); return json({ ok: true }); }
+  if (at.endsWith("/interrupt")) { z.stops++; if (!z.slowToStop) z.busy(false); return json({ ok: true }); }
   z.asked.push([at, body]);
   const own = await z.answer?.(at, body); if (own) return own;
   if (at === "/api/auth/status") return json({ authenticated: true, envManaged: false });

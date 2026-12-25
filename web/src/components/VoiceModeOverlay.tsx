@@ -2052,7 +2052,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
     // The interrupted turn needs a moment to close before the server takes the next one.
     for (let i = 0; busyRef.current && i < 30; i++) await new Promise((done) => window.setTimeout(done, 100));
-    if (!openRef.current) return;
+    if (!openRef.current) throw new Error("The call ended before this was sent, so it is back in the message box.");
     // Someone who muted the mic gets a written answer, so a finished reply never reopens it.
     if (from === "muted" || from === "recording") await onSendVoice(text);
     else void submitSpokenText([spoken, text].filter(Boolean).join("\n"));

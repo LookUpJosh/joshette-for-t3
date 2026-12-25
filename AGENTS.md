@@ -95,7 +95,7 @@ If the user asked you to set Zeus up **for their own repo** (e.g., `/path/to/the
 Give the user:
 1. **Desktop URL:** `http://127.0.0.1:4310`
 2. **Phone / Tailscale HTTPS URL** (if configured): `https://<machine>.<tailnet>.ts.net` (remind them they can tap **Share → Add to Home Screen** on iOS or **Install app** on Android).
-3. **One-Time Device Unlock:** Tell them where to copy their `accessToken` (`.duet-data/auth.json`), or explain they only need to enter it once per browser/phone (stored in an `HttpOnly; SameSite=Strict` cookie for 30 days).
+3. **One-Time Device Unlock:** Tell them where to copy their `accessToken` (`.duet-data/auth.json`), or explain they only need to enter it once per browser/phone (stored in an `HttpOnly; SameSite=Lax` cookie for 30 days).
 4. **Confirmation** of T3 Code attachment status and any project channel you created for their repo.
 
 ---

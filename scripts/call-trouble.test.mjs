@@ -37,6 +37,18 @@ test("a call gets through trouble", { skip: !browser && "no Edge or Chrome", tim
     await z.need("words in the box", () => z.box() === "Remember the milk"); return z.chats;`,
   (chats) => assert.deepEqual(chats, []));
 
+  await it("typed words wait for the reply to stop, the call is ended meanwhile: they are back in the box", `z.slowToStop = true; ${start} ${heard} z.busy(true);
+    const box = document.querySelector("textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "Also the beans"); box.dispatchEvent(new Event("input", { bubbles: true })); await wait(100);
+    z.tap("Send"); await z.need("taken from the box", () => z.box() === ""); await wait(300); z.tap("End call");
+    await z.need("words in the box", () => z.box() === "Also the beans"); return z.chats;`,
+  (chats) => assert.deepEqual(chats, ["What is new today"]));
+
+  await it("an answer overtaken by a newer state does not undo it", `z.show({ made: { run: "r1", n: 5 }, settings: { ...z.snap.settings, userInitials: "NW" } });
+    const shown = () => document.body.innerText.includes("NW"); await z.need("the newer one", shown);
+    const now = z.snap; z.show({ made: { run: "r1", n: 4 }, settings: { ...now.settings, userInitials: "OL" } }); await wait(300); const kept = shown();
+    z.show({ made: { run: "r2", n: 1 }, settings: { ...now.settings, userInitials: "RE" } }); await z.need("after a restart it counts from the start", () => document.body.innerText.includes("RE")); return kept;`,
+  (kept) => assert.equal(kept, true));
+
   await it("a mic that is refused from now on", `await z.call(); await z.words("Remember the bread", false); await wait(100); window.mic.onerror({ error: "not-allowed" });
     await z.need("words in the box", () => z.box() === "Remember the bread"); return z.alert();`,
   (alert) => assert.match(alert, /Allow the microphone.*message box/));

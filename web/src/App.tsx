@@ -51,7 +51,12 @@ export const App: React.FC = () => {
   } = useThemePreference();
   const [authState, setAuthState] = useState<"checking" | "locked" | "authenticated">("checking");
   const [authError, setAuthError] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
+  const [snapshot, showSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
+  /** The live stream can bring a newer state before the answer to a tap is in. The older one must not undo it. */
+  const setSnapshot = useCallback((next: React.SetStateAction<DuetWorkspaceSnapshot | null>) => showSnapshot((prev) => {
+    const to = typeof next === "function" ? next(prev) : next;
+    return to?.made && prev?.made && to.made.run === prev.made.run && to.made.n < prev.made.n ? prev : to;
+  }), []);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeNav, setActiveNav] = useState<ActiveNav>(() => {
     const threadId = new URLSearchParams(location.search).get("session");

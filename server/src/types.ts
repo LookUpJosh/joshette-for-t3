@@ -423,6 +423,8 @@ export interface DuetSettings {
 }
 
 export interface DuetWorkspaceSnapshot {
+  /** Which run of Zeus made it, and its number there. An answer that was overtaken by a newer state is not shown. */
+  made?: { run: string; n: number };
   connected: boolean;
   httpsUrl?: string | null;
   connection: Omit<T3ConnectionConfig, "accessToken"> | null;

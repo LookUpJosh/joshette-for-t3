@@ -440,7 +440,7 @@ export const FeedView: React.FC<Props> = ({
       try {
         await onSendInCall(text || "Take a look at this.");
       } catch (err) {
-        setInput((cur) => cur || text);
+        setInput((cur) => [text, cur].filter(Boolean).join("\n"));
         setDictationError(err instanceof Error ? err.message : String(err));
       } finally {
         setSending(false);

@@ -115,6 +115,8 @@ test("closed app, signed encrypted request, retry, preferences and expired endpo
     if (calls === 1) throw { statusCode: 503 };
     if (calls === 3) throw { statusCode: 410 };
   });
+  // Since 21.1 a try that did not get through is repeated after a wait; here without one.
+  service.push.retryMs = 0;
   const sub = { endpoint: "https://web.push.apple.com/example", keys: {
     p256dh: webpush.generateVAPIDKeys().publicKey, auth: Buffer.alloc(16).toString("base64url") } };
   assert.throws(() => service.push.subscribe({ ...sub, endpoint: "https://localhost/" }));
@@ -240,6 +242,8 @@ test("each device keeps its own alert history, and a question alert survives lat
   assert.doesNotMatch(JSON.stringify([a.history, b.history]), /color|Private|Open Zeus|push\.apple/);
 
   for (let i = 0; i < 30; i++) push.enqueue({ id: "n" + i, title: "t", body: "b", threadId: "", failed: true });
+  // Since 21.1 a line is written when an alert is sent, not when it is queued.
+  await push.drain();
   assert.equal(push.data.devices[0].history.length, 20);
 });
 

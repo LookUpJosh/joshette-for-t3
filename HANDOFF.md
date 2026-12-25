@@ -52,7 +52,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Candidate `zeus/next`: 20.1, every linked computer and instant alerts together (not released; simulated only)
 
-One build of three finished branches, for one release after 20.1. Each merge is its own commit, so one can still be dropped: 591d467 (20.1, `73656fa`), 4a2bfe8 (`zeus/all-computers`, `8c7cbc1`), 09fa8a0 (`zeus/instant-alerts`, `70ea7a4`). It also holds `zeus/better-than-duet`, on which this branch was built. Fixes come after the merges; 122a333 and 4427ccc need all three.
+One build of three finished branches, for one release after 20.1. Each merge is its own commit, so one can still be dropped: 591d467 (20.1, `73656fa`), b7814b7 (20.1's last three fixes, `ef7bffb`), 4a2bfe8 (`zeus/all-computers`, `8c7cbc1`), 09fa8a0 (`zeus/instant-alerts`, `70ea7a4`). It also holds `zeus/better-than-duet`, on which this branch was built. Fixes come after the merges; 122a333 and 4427ccc need all three.
 
 **What the merge broke, now fixed** (tests in `computers.test.mjs` and `together.test.mjs`):
 - **Short sessions on another computer were never told.** All computers shared one "newest seen" time. Each other computer now has its own, by its own clock, in `state.watch.computers`; an empty one means it had no sessions yet, so every later one is new. It is dropped once a link was gone for more than 10 minutes. **Do not compare times of two computers.** This PC's `watch.at` is only moved by this PC.
@@ -70,6 +70,11 @@ One build of three finished branches, for one release after 20.1. Each merge is 
 - **Folding:** only cards titled "Finished: …". One whose summary says plainly that the work was not done (`saysNotDone`) keeps its own card. It knows clear English phrases only.
 - **A T3 event during a slow refresh** made Zeus check every 0.1 s until it ended. Now one check follows.
 - Two suspicions did not hold: a mic warning is never hidden behind the live words (test in `call-words`), and T3 numbers a session's items without gaps.
+
+**With 20.1's last fixes (`ef7bffb`)**
+- Merged without conflicts; its gzip live stream, question detection and rule matching are unchanged.
+- **Which computer comes before the rules:** a card whose project or session is on two computers is refused before `ruleFor` looks at it, so an "Always allow" rule can't start work in the wrong place. A rule holds for every computer.
+- The loading times below were measured with the brotli stream. See "New in 20.1" for what gzip costs.
 
 **Measured**
 - What Zeus is sent with 78 open tasks and 80 sessions, then 80 more on a laptop: chat 15,659 to 18,550 characters, a call 11,020 to 12,725. An unchanged next turn adds nothing. A laptop going away costs 4,824 (chat) or 2,278 (call) once.

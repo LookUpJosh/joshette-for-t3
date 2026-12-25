@@ -48,6 +48,34 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Fixes after the check of round 2 (on `zeus/round3-fixes`, from cc651c2; simulated only; not released)
+
+An independent check of 038ebcf found these. The version number is unchanged.
+
+**Questions** (`waits.ts`, rules rewritten)
+- A question gets a card unless a rule says plainly that it is not for the user: quoted, settled by the next words, an extra on offer, an explainer, a report's own (20.1), or part of a letter, survey or list written for others (`passedOn`). Labels (question, decision, need) and work that is blocked or waiting always pass.
+- Requests without a question mark count too: `NEEDS`, `STILL`, `CANNOT`, `ON_YOU`, `YOURS`, `INSTRUCTION`, `ASKING_LABEL`. Once one question counts, all are shown (8 at most). "Your call." brings the sentence before it. A request for a password or code links to T3 also without a question mark.
+- Missed / false cards:
+
+| Replies | ef7bffb | cc651c2 | now |
+|---|---|---|---|
+| Checker's (68 real, 26 not) | 43 / 3 | 37 / 1 | 0 / 0 |
+| Builder's (40, 20) | 22 / 10 | 0 / 2 | 0 / 1 |
+| Own, written before the change (35, 32) | 21 / 4 | 18 / 2 | 0 / 0 |
+| Checker's 33 targeted | 13 | 29 | 0 |
+
+- **These zeros are not what new wording gives:** the rules were changed with the sets in view. Five more sets, each scored before anything was changed for it, missed 7 of 30, 5 of 25, 3 of 20, 7 of 25 and 7 of 20 (29 of 120; ef7bffb 88, cc651c2 83), with 6 false cards in 80. Expect roughly one in four unusual wordings to be missed still, mostly requests without a question mark. All sets are in `scripts/fixtures/replies-*.mjs`.
+
+**Dates** (`dueDate.ts`): a date without a year is the nearest one, so "Dec 20" on Dec 24 is late, and "Dec 28" on Jan 3 is last year's. Saved dates stay as they are, also when only repeated. "Today" goes by the computer's time zone, not the phone's. The same rule makes "Aug 1" typed on Jan 3 last August, because that is nearer: for the user to decide.
+
+**Sending without a connection** (`outbox.ts`): Send stays on. Messages of one chat go one after another, other chats have their own line. When one fails, those behind it are not sent; all come back in the box in order. All of them outlive a reload (`sending` in `drafts.ts` is a list). A T3 session's own message box still sends one at a time.
+
+**Smaller:** a stop of the user's own is remembered over a restart (`watch.stopped`); a launch keeps its repeat id when the form is closed or the app reloaded; tests cannot open a line to the voice service.
+
+**Checked:** type check, build and the full suite (526 of 526, two files at a time) with connections off this PC blocked and logged; none was tried. The new tests fail on cc651c2.
+
+**Left:** a list for others that is not named as a survey, quiz, FAQ or the like still gets a card (riddles, a checklist), as do a research report's open questions. After a reload the launch form has its words, but project and model are back at their defaults; launched with others, it counts as a new launch.
+
 ## Round 3 of five (on `zeus/five-rounds`; simulated only; not released)
 
 Three testers, on messages, calls and the rest of the app.

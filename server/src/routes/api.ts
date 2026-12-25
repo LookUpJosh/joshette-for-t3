@@ -647,6 +647,31 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  // One tap on a question card: held for a few seconds, then sent once.
+  router.post(
+    "/cards/:cardId/answer",
+    wrap(async (req, res) => {
+      const { id, answers, label } = (req.body ?? {}) as { id?: unknown; answers?: unknown; label?: unknown };
+      const card = duet.answerCard(String(req.params.cardId), id, answers && typeof answers === "object" ? stripDangerousKeys(answers) : answers, label);
+      res.json({ card, waitMs: card.answer?.state === "waiting" ? Math.max(0, Date.parse(card.answer.sendAt) - Date.now()) : 0 });
+    }),
+  );
+
+  router.post(
+    "/cards/:cardId/answer/undo",
+    wrap(async (req, res) => {
+      const { id, again } = (req.body ?? {}) as { id?: unknown; again?: unknown };
+      res.json(duet.undoCardAnswer(String(req.params.cardId), id, again === true));
+    }),
+  );
+
+  router.post(
+    "/cards/:cardId/later",
+    wrap(async (req, res) => {
+      res.json({ card: duet.setCardLater(String(req.params.cardId), (req.body as { later?: unknown } | undefined)?.later !== false) });
+    }),
+  );
+
   router.post(
     "/messages/:messageId/reactions",
     wrap(async (req, res) => {

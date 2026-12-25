@@ -26,6 +26,7 @@ import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
 import { excerpt, normalizeEmoji, notAnAnswer, openAnswer, thumbAnswer } from "./reactions.js";
 import { withQuotes } from "./quotes.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
+import { splitQuestions, type QuestionSplit } from "./questionParts.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
   DuetApprovalAction,
@@ -41,6 +42,7 @@ import type {
   MakeArtifact,
   MakeArtifactType,
   ReactionAnswer,
+  CardAnswer,
   T3ConnectionConfig,
   T3PendingRequest,
   T3Project,
@@ -129,6 +131,10 @@ export class DuetService {
   private answering = new Set<string>();
   /** How long "Answering Yes" can be undone. */
   answerDelayMs = 5000;
+  /** Answers taken back before they arrived here. */
+  private undone = new Set<string>();
+  /** What was answered on a card, until it is sent. Never written to disk: a restart sends nothing. */
+  private heldAnswers = new Map<string, Record<string, unknown>>();
   /** Secret and approval cards open in T3, and how far each session's timeline has been read. */
   private waits = new Map<string, { sig: string; seen: number; open: T3Wait[]; ended: Map<string, string> }>();
   private hasInitialSync = false;
@@ -1193,7 +1199,7 @@ export class DuetService {
           }
         }
         const asked = mayAsk && reply ? askedInReply(reply) : null;
-        if (enabled() || asked) this.postThreadOutcomeEvent(done, failed, snippet, asked, run);
+        if (enabled() || asked) this.postThreadOutcomeEvent(done, failed, snippet, asked, run, reply);
         if (this.callWork.delete(t.threadId)) {
           this.emit({ type: "call_notice", payload: { id: `${t.threadId}/${run}`,
             text: prepareTextForSpeech(finishedLine(t.title, failed ? "failed" : asked ? "asks" : "done", snippet)) } });
@@ -1245,6 +1251,7 @@ export class DuetService {
     snippet: string | null,
     asked: ReturnType<typeof askedInReply> = null,
     latestRun: string | null = t.latestRunId ?? null,
+    reply: string | null = null,
   ): void {
     const action = snippet?.match(/(?:^|\n|\. )\s*(?:[-\u2022]\s*)?(?:next(?: steps?| action)?|first step(?: for [^:\n]+)?)\s*[:\u2014-]\s*([^\n]+)/i);
     const summary = (action ? snippet?.replace(action[0], action[0].startsWith(".") ? "." : "") : snippet)
@@ -1288,7 +1295,8 @@ export class DuetService {
         prUrl: primaryPr?.url,
         prNumber: primaryPr?.number,
         questions: asked.secret ? undefined : [{ id: "reply", question: asked.text, allowCustomAnswer: true, required: true }],
-        metadata: { run: latestRun, question: asked.text, summary },
+        // Each question by itself for the card, or the session's own words when they can't be told apart.
+        metadata: { run: latestRun, question: asked.text, summary, ...(asked.secret || !reply ? {} : { asked: redactAsked(splitQuestions(reply, asked.found)) }) },
       }, `**${t.title}** finished${on} and asks: ${asked.text}`);
       this.emitSnapshot(true);
       return;
@@ -3417,6 +3425,114 @@ export class DuetService {
     return card;
   }
 
+  /**
+   * An answer tapped on a question card. Nothing goes to the session yet: it waits `answerDelayMs` so it can be undone,
+   * and the wait is held here, so it does not matter whether the phone stays open or connected. Safe to repeat.
+   */
+  answerCard(cardId: string, id: unknown, answers: unknown, label: unknown): DuetCard {
+    const card = this.store.findCard(cardId)?.card;
+    if (!card) throw new Error("This question is no longer here.");
+    if (typeof id !== "string" || !/^[\w-]{6,64}$/.test(id)) throw new Error("This answer has no id.");
+    // The same tap again, from a retry or a second phone showing the same card.
+    if (card.answer?.id === id) return card;
+    if (this.undone.has(id)) throw new Error("This answer was undone, so it was not sent.");
+    if (card.kind !== "t3_question" || card.status !== "pending") throw new Error("This question is already closed.");
+    if (card.wait === "secret" || card.wait === "approval") throw new Error("Answer this one in T3. Zeus never takes secrets or approvals for a session.");
+    if (!card.threadId || !card.requestId || !card.questions?.length) throw new Error("This question can't be answered here. Open the session.");
+    if (card.answer?.state === "waiting" || card.answer?.state === "sending") throw new Error("Another answer is already on its way. Undo it first.");
+    if (card.answer?.state === "unsure" ) throw new Error("The last answer may have arrived. Check the session, then choose Answer again.");
+    if (!answers || typeof answers !== "object" || Array.isArray(answers)) throw new Error("Choose an answer first.");
+    const given = answers as Record<string, unknown>;
+    const texts = Object.values(given).flat();
+    if (!texts.length || texts.some((v) => typeof v !== "string" || !v.trim())) throw new Error("Choose an answer first.");
+    if (texts.some((v) => looksLikeSecret(v as string))) throw new Error("Not sent: enter secrets in T3, never here.");
+    if (card.wait === "reply" ? typeof given.reply !== "string" : Object.keys(given).some((k) => !card.questions!.some((q) => q.id === k))) {
+      throw new Error("That answer does not fit this question.");
+    }
+    const before = card.answer;
+    // What the user typed is held in memory only, like every answer; the card keeps the name of a chosen option at most.
+    const offered = new Set(["Yes", "No", ...card.questions.flatMap((q) => (q.options ?? []).flatMap((o) => [o.label, o.value ?? o.label]))]);
+    const typed = (texts as string[]).some((v) => !offered.has(v));
+    card.answer = {
+      id, state: "waiting", sendAt: new Date(Date.now() + this.answerDelayMs).toISOString(),
+      label: typed ? "Your reply" : (typeof label === "string" && label.trim() ? label.trim() : (texts as string[]).join(", ")).slice(0, 300),
+    };
+    this.heldAnswers.set(id, given);
+    try {
+      // On disk before the phone is told: a restart then says plainly that nothing went out.
+      this.store.flush();
+    } catch {
+      card.answer = before;
+      this.heldAnswers.delete(id);
+      throw new Error("Could not save this, so nothing was sent.");
+    }
+    setTimeout(() => void this.sendCardAnswer(cardId, id), this.answerDelayMs).unref();
+    this.emitSnapshot(true);
+    return card;
+  }
+
+  /** Takes back an answer that is still waiting. False when it had already started on its way. */
+  undoCardAnswer(cardId: string, id: unknown, again = false): { undone: boolean; card: DuetCard | null } {
+    const card = this.store.findCard(cardId)?.card ?? null;
+    if (typeof id === "string" && id) {
+      // The tap itself may still be on its way here.
+      this.undone.add(id);
+      if (this.undone.size > 500) this.undone.delete(this.undone.values().next().value!);
+    }
+    if (!card?.answer || card.answer.id !== id) return { undone: !card?.answer, card };
+    const { state } = card.answer;
+    // "Answer again" after the user has checked the session clears an answer nobody could confirm.
+    if (state === "waiting" || state === "failed" || (state === "unsure" && again)) {
+      delete card.answer;
+      this.heldAnswers.delete(String(id));
+      this.store.flush();
+      this.emitSnapshot(true);
+      return { undone: true, card };
+    }
+    return { undone: false, card };
+  }
+
+  /** Puts a question aside without answering it, or brings it back. It stays open and stays under Needs you. */
+  setCardLater(cardId: string, later: boolean): DuetCard {
+    const card = this.store.findCard(cardId)?.card;
+    if (!card || card.kind !== "t3_question") throw new Error("This question is no longer here.");
+    const { later: _was, ...rest } = card.metadata ?? {};
+    this.store.updateCard(card.id, { metadata: later ? { ...rest, later: new Date().toISOString() } : rest });
+    this.emitSnapshot(true);
+    return card;
+  }
+
+  /** Runs once the time to undo is over. Whatever happens, one tap sends at most one answer. */
+  private async sendCardAnswer(cardId: string, answerId: string): Promise<void> {
+    const card = this.store.findCard(cardId)?.card, answer = card?.answer, given = this.heldAnswers.get(answerId);
+    this.heldAnswers.delete(answerId);
+    if (!card || !answer || answer.id !== answerId || answer.state !== "waiting") return;
+    const finish = (state: CardAnswer["state"], note?: string) => {
+      Object.assign(answer, { state, note });
+      this.store.scheduleSave();
+      this.emitSnapshot(true);
+    };
+    if (card.status !== "pending") return finish("failed", "Not sent: this question had already closed.");
+    if (!given) return finish("failed", "Not sent. Answer again.");
+    try {
+      // On disk first, so a restart from here on cannot send it again.
+      answer.state = "sending";
+      try {
+        this.store.flush();
+      } catch {
+        throw new Error("Could not save this, so nothing was sent.");
+      }
+      this.emitSnapshot(true);
+      if (card.wait === "reply") await this.answerReply(card, given.reply);
+      else await this.respondToPendingRequest(card.threadId!, card.requestId!, given);
+      finish("sent");
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      finish(/did not confirm|check the (?:thread|session)|may have arrived/i.test(why) ? "unsure" : "failed", why);
+    }
+    this.store.flush();
+  }
+
   // ============================================================
   // Morning Brief & Proactive Check-In
   // ============================================================
@@ -4074,6 +4190,12 @@ export function plainSummary(reply: string): string | null {
   for (let next; (next = text.replace(OPENER, "")) !== text && next.trim();) text = next;
   return text.replace(/```[\s\S]*?```/g, " ")
     .replace(/!(?=\[[^\]]*\]\()/g, "").replace(/\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/[*#`]/g, "").trim() || null;
+}
+
+/** A question card never shows a credential a session happened to quote. */
+function redactAsked(split: QuestionSplit): QuestionSplit {
+  return { ...split, words: redactSecrets(split.words),
+    parts: split.parts?.map((p) => ({ question: redactSecrets(p.question), ...(p.context ? { context: redactSecrets(p.context) } : {}) })) ?? null };
 }
 
 function sleep(ms: number): Promise<void> {

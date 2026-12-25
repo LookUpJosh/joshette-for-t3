@@ -1,5 +1,6 @@
 import type {
   DuetAttachment,
+  DuetCard,
   DuetQuote,
   DuetMessage,
   DuetSettings,
@@ -206,6 +207,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ decision, answers, ruleName }),
     }),
+
+  /** A tapped answer. The server holds it for a few seconds before the session hears of it; the same id is never sent twice. */
+  answerCard: (cardId: string, id: string, answers: Record<string, unknown>, label: string) =>
+    req<{ card: DuetCard; waitMs: number }>(`/api/cards/${encodeURIComponent(cardId)}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ id, answers, label }),
+      signal: AbortSignal.timeout?.(8_000),
+    }),
+  undoCardAnswer: (cardId: string, id: string, again = false) =>
+    req<{ undone: boolean; card: DuetCard | null }>(`/api/cards/${encodeURIComponent(cardId)}/answer/undo`, {
+      method: "POST",
+      body: JSON.stringify({ id, again }),
+      signal: AbortSignal.timeout?.(8_000),
+    }),
+  setCardLater: (cardId: string, later: boolean) =>
+    req<{ card: DuetCard }>(`/api/cards/${encodeURIComponent(cardId)}/later`, { method: "POST", body: JSON.stringify({ later }) }),
 
   createGroup: (name: string) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>("/api/groups", {

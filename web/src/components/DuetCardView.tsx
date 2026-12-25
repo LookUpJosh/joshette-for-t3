@@ -1,4 +1,4 @@
-import { QuestionForm } from "./QuestionForm";
+import { QuestionCard } from "./QuestionCard";
 import React, { useState } from "react";
 import {
   AlertTriangle,
@@ -9,8 +9,6 @@ import {
   Clock,
   ExternalLink,
   FileText,
-  HelpCircle,
-  KeyRound,
   Pin,
   ShieldCheck,
   Sparkles,
@@ -32,6 +30,8 @@ interface Props {
   onOpenArtifact: (artifactId: string) => void;
   onPinArtifact?: (artifactId: string) => void;
   onAskAboutSession?: (threadId: string, title: string) => void;
+  /** This question is shown in full elsewhere on the screen; here it is one line that leads there. */
+  onShowQuestion?: () => void;
 }
 
 export const DuetCardView: React.FC<Props> = ({
@@ -41,6 +41,7 @@ export const DuetCardView: React.FC<Props> = ({
   onOpenArtifact,
   onPinArtifact,
   onAskAboutSession,
+  onShowQuestion,
 }) => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -304,84 +305,7 @@ export const DuetCardView: React.FC<Props> = ({
     );
   }
 
-  if (card.kind === "t3_question") {
-    const isPending = card.status === "pending";
-    const questions = card.questions ?? [];
-    const inT3 = card.wait === "secret" || card.wait === "approval" || (card.wait === "reply" && !questions.length);
-
-    return (
-      <div
-        className="rounded-xl border p-4 shadow-xs"
-        style={{
-          background: "var(--bg-surface)",
-          borderColor: isPending ? "var(--warn)" : "var(--border-subtle)",
-        }}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-start gap-2.5">
-            <div
-              className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-              style={{
-                background: isPending ? "var(--warn-soft)" : "var(--ok-soft)",
-                color: isPending ? "var(--warn)" : "var(--ok)",
-              }}
-            >
-              {card.wait === "secret" ? <KeyRound className="h-4 w-4" /> : card.wait === "approval"
-                ? <ShieldCheck className="h-4 w-4" /> : <HelpCircle className="h-4 w-4" />}
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold break-words">{card.title}</div>
-              {card.subtitle && (
-                <div className="text-xs break-words" style={{ color: "var(--text-muted)" }}>
-                  {card.subtitle}
-                </div>
-              )}
-            </div>
-          </div>
-          <span
-            className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-            style={{
-              background: isPending ? "var(--warn-soft)" : "var(--ok-soft)",
-              color: isPending ? "var(--warn)" : "var(--ok)",
-            }}
-          >
-            {isPending ? "Needs Input" : "Closed"}
-          </span>
-        </div>
-
-        {typeof card.metadata?.summary === "string" && (
-          <p className="mt-2 line-clamp-6 text-[13px] leading-relaxed break-words" style={{ color: "var(--text-secondary)" }}>
-            {card.metadata.summary}
-          </p>
-        )}
-        {isPending && inT3 ? (
-          <p className="mt-2 text-sm leading-relaxed whitespace-pre-line break-words">{card.body}</p>
-        ) : isPending ? (
-          <QuestionForm key={card.id} questions={questions} onSend={answers => onResolveCard(card.id, "respond", answers)} />
-        ) : <p className="mt-2 text-xs">{card.body}</p>}
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {card.threadLink && (
-            <a href={card.threadLink} target="_blank" rel="noreferrer"
-              className="flex items-center gap-1 rounded-lg border px-3 py-2 text-xs font-medium"
-              style={isPending && inT3 ? { background: "var(--accent)", borderColor: "var(--accent)", color: "#fff" }
-                : { borderColor: "var(--border-subtle)" }}>
-              {isPending && inT3 ? "Go answer in T3" : "Open in T3"}
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
-          {card.threadId && (
-            <button type="button" className="rounded-lg border px-3 py-2 text-xs"
-              onClick={() => onOpenSession(card.threadId!)}>Open session</button>
-          )}
-          {isPending && card.wait === "reply" && (
-            <button type="button" disabled={busy} className="rounded-lg px-3 py-2 text-xs disabled:opacity-50"
-              style={{ color: "var(--text-muted)" }} onClick={() => void runAction("deny")}>Dismiss</button>
-          )}
-        </div>
-        {err && <p role="alert" className="mt-2 text-xs" style={{ color: "var(--err)" }}>{err}</p>}
-      </div>
-    );
-  }
+  if (card.kind === "t3_question") return <QuestionCard key={card.id} card={card} onOpenSession={onOpenSession} onShow={onShowQuestion} />;
 
   // Default: Duet Recommendation / Approval Card
   const isPending = card.status === "pending";

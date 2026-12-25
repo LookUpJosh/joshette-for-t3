@@ -228,6 +228,19 @@ export interface DuetApprovalAction {
   payload: Record<string, unknown>;
 }
 
+/** An answer tapped on a question card. It waits a few seconds, so it can be undone, before the session hears of it. */
+export interface CardAnswer {
+  /** Made by the phone, so a tap that is sent twice is one answer. */
+  id: string;
+  /** The option that was chosen, in the words on the card. Typed words are not kept: this then says "Your reply". */
+  label: string;
+  /** "waiting" can still be undone. "unsure" may have arrived, so it is never sent again by itself. */
+  state: "waiting" | "sending" | "sent" | "failed" | "unsure";
+  /** When it goes out. */
+  sendAt: string;
+  note?: string;
+}
+
 export interface DuetCard {
   id: string;
   kind: DuetCardKind;
@@ -247,6 +260,8 @@ export interface DuetCard {
   questions?: T3PendingQuestion[];
   /** A t3_question card T3 has no request for. Only "reply" (asked in plain text) can be answered here. */
   wait?: T3Wait["kind"] | "reply";
+  /** The answer on its way from this card, or the last one that went. */
+  answer?: CardAnswer;
   action?: DuetApprovalAction;
   rulePattern?: string;
   metadata?: Record<string, unknown>;

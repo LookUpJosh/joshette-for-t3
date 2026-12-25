@@ -1,0 +1,83 @@
+/**
+ * A session's closing questions, one at a time. `askedInReply` decides whether a reply asks the user anything; this
+ * only decides how to show it. Also bundled for the web: no Node APIs, no newer regex syntax.
+ *
+ * Missing a question is worse than showing one too many, so every question-mark sentence from the first found
+ * question to the end of the reply is a step. If those cannot be told apart cleanly, there are no steps: the card
+ * shows the session's own words and one box.
+ */
+
+export interface QuestionPart {
+  question: string;
+  /** What the session said right before it, in the same paragraph or list item. */
+  context?: string;
+}
+
+export interface QuestionSplit {
+  /** Null when the reply could not be split with confidence. */
+  parts: QuestionPart[] | null;
+  /** The session's own words from its first question on, line breaks kept. */
+  words: string;
+  /** `words` is the start of something longer. */
+  cut?: boolean;
+}
+
+const MAX_PARTS = 6, MAX_QUESTION = 320, MAX_CONTEXT = 400, MAX_WORDS = 1800;
+const LIST = /^\s*(?:[-*+•]|\d+[.)])\s+/;
+const key = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const plain = (line: string) => line.replace(LIST, "").replace(/!?\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\*\*|__|`/g, "").trim();
+const sentences = (text: string) =>
+  (text.match(/[^.!?]+(?:[.!?]+(?=\s|$|[)"'”])|[.!?](?=\S)[^.!?]*)*[.!?]*[)"'”]*/g) ?? []).map((s) => s.trim()).filter(Boolean);
+const asks = (s: string) => /\?[)"'*_”]*$/.test(s);
+
+export function splitQuestions(reply: string, found: string[]): QuestionSplit {
+  // Code is never a question, and its lines must not be taken for paragraphs.
+  const lines = reply.replace(/(^|\n)[ \t]*(```|~~~)[\s\S]*?(?:\n[ \t]*\2[^\n]*|$)/g, "$1").split("\n");
+  const wanted = found.map(key).filter(Boolean);
+  const has = (text: string) => { const k = key(text); return wanted.some((w) => k.includes(w) || (k.length > 12 && w.includes(k))); };
+
+  // A unit is a list item or a paragraph: the lines up to the next blank line or list marker.
+  const units: { from: number; text: string; item: boolean }[] = [];
+  let open = false;
+  lines.forEach((line, i) => {
+    // Headings, quotes and tables are not questions, and they end a paragraph.
+    if (!line.trim() || /^\s*(?:>|#|\|)/.test(line)) { open = false; return; }
+    if (!open || LIST.test(line)) units.push({ from: i, text: plain(line), item: LIST.test(line) });
+    else units[units.length - 1].text += " " + plain(line);
+    open = true;
+  });
+  const real = units.filter((u) => u.text);
+  const first = real.findIndex((u) => has(u.text));
+  let start = first < 0 ? Math.max(0, real.length - 1) : first;
+  // A question right before the first one found belongs with it, whether or not it was found: the rest of a list, or
+  // the paragraphs that ask something, back to the first that does not.
+  const asking = (u: { text: string }) => sentences(u.text).some(asks);
+  while (first >= 0 && start > 0 && (asking(real[start - 1]) || (real[start].item && real[start - 1].item))) start--;
+  const fromLine = real[start]?.from ?? 0;
+  const raw = lines.slice(fromLine).join("\n").trim() || reply.trim();
+  const words = raw.length > MAX_WORDS ? raw.slice(0, MAX_WORDS).replace(/\s+\S*$/, "") + "…" : raw;
+  const whole: QuestionSplit = { parts: null, words, ...(raw.length > MAX_WORDS ? { cut: true } : {}) };
+  if (first < 0) return whole;
+
+  const parts: QuestionPart[] = [];
+  const matched = new Set<string>();
+  for (const unit of real.slice(start)) {
+    const all = sentences(unit.text);
+    const asked = all.flatMap((s, i) => (asks(s) || has(s) ? [i] : []));
+    for (const w of wanted) if (key(unit.text).includes(w)) matched.add(w);
+    if (!asked.length) continue;
+    // Two questions in one breath, or words after the question that may belong to it: not ours to pull apart.
+    if (asked.length > 1 || asked[0] !== all.length - 1) return whole;
+    const question = all[asked[0]], context = all.slice(0, asked[0]).join(" ");
+    if (question.length > MAX_QUESTION || context.length > MAX_CONTEXT) return whole;
+    parts.push({ question, ...(context ? { context } : {}) });
+  }
+  if (!parts.length || parts.length > MAX_PARTS || matched.size < wanted.length) return whole;
+  return { ...whole, parts };
+}
+
+/** The one message a session gets for the answers to its questions. A single answer goes as it is. */
+export function composeAnswers(parts: QuestionPart[], answers: string[]): string {
+  if (parts.length <= 1) return (answers[0] ?? "").trim();
+  return parts.map((p, i) => `${i + 1}. ${p.question}\nAnswer: ${(answers[i] ?? "").trim() || "(no answer)"}`).join("\n\n");
+}

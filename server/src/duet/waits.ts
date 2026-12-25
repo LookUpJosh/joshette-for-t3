@@ -69,7 +69,7 @@ const SECRET_ASK = /\b(?:paste|enter|send|give|provide|share|type|reply with|tel
  * What the session needs answered, taken from its final reply, or null. Only reports a question
  * put to the user: not one the reply answers itself, not an optional offer.
  */
-export function askedInReply(reply: string): { text: string; secret: boolean } | null {
+export function askedInReply(reply: string): { text: string; secret: boolean; found: string[] } | null {
   const raws = reply
     .replace(/(^|\n)\s*(```|~~~)[\s\S]*?(?:\n\s*\2|$)/g, "\n\n")
     .split("\n")
@@ -127,5 +127,5 @@ export function askedInReply(reply: string): { text: string; secret: boolean } |
   });
   if (!found.length) return null;
   const text = [...new Set(found)].slice(-4).join(" ").replace(/\s+/g, " ").slice(0, 700);
-  return { text: redactSecrets(text), secret: found.some(s => SECRET_ASK.test(s)) };
+  return { text: redactSecrets(text), secret: found.some(s => SECRET_ASK.test(s)), found: [...new Set(found)] };
 }

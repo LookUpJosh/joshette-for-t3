@@ -64,7 +64,9 @@ export const App: React.FC = () => {
   activeNavRef.current = activeNav;
 
   const [questionId, setQuestionId] = useState(() => new URLSearchParams(location.search).get("question"));
-  const questionCard = snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId);
+  // Once answered it is no longer pending, and the window says how it went.
+  const questionCard = !questionId ? undefined : snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId)
+    ?? Object.values(snapshot?.messagesByChannel ?? {}).flat().flatMap(m => m.cards ?? []).find(card => card.kind === "t3_question" && card.id === questionId);
   const closeQuestion = () => {
     setQuestionId(null);
     const url = new URL(location.href);

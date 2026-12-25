@@ -93,10 +93,11 @@ test("authenticated Everything to MCP round trip across pages, persisted dedup a
   assert.match(card.subtitle, /Project Alpha.*Private thread/);
   assert.equal(card.questions.length, 3);
   const markup = renderToStaticMarkup(React.createElement(DuetCardView, { card }));
-  for (const label of ["Project Alpha", "Private thread", "Pick a mode", "Fast", "Quick", "Where?", "Mobile", "What else?", "Send answer to T3"]) {
+  // One question at a time: the first is the headline with its options, and the count says how many follow.
+  for (const label of ["Project Alpha", "Private thread", "Pick a mode", "Fast", "Quick", "1 of 3"]) {
     assert.ok(markup.includes(label), label);
   }
-  assert.equal(markup.match(/<textarea/g)?.length, 2);
+  for (const later of ["Where?", "What else?", "Send answer to T3"]) assert.ok(!markup.includes(later), later);
   assert.doesNotMatch(markup, /Always allow|Allow once/);
   assert.equal(card.questions[0].options[0].value, "fast");
   assert.equal(alerts.length, 1);

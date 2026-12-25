@@ -208,7 +208,7 @@ test("a question in the final reply is answered from Zeus, in the right session,
   const html = markup(card);
   assert.match(html, /Did you make it private\?/);
   assert.match(html, /<textarea/);
-  assert.match(html, /Dismiss/);
+  assert.match(html, /Not now/);
   const answer = text => f.service.resolveCard({ cardId: card.id, decision: "respond", answers: { reply: text } });
   await assert.rejects(answer("  "), /Type an answer/);
   await assert.rejects(answer("ghp_abcdefghijklmnop1234"), /never here/);

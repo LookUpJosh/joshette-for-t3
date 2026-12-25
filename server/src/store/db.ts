@@ -72,6 +72,11 @@ function loadMessages(channels: Record<string, DuetMessage[]>, replies: Persiste
           activities: msg.activities?.map((a) => a.status === "running" ? { ...a, status: "error" as const } : a) });
       }
       if (msg.reactions) msg.reactions = loadReactions(msg.reactions, msg.updatedAt ?? msg.createdAt);
+      for (const card of msg.cards ?? []) {
+        // An answer that was still waiting out its undo time is not sent after a restart, and one on its way is not sent again.
+        if (card.answer?.state === "waiting") Object.assign(card.answer, { state: "failed", note: "Zeus restarted before this was sent, so nothing went out. Answer again." });
+        else if (card.answer?.state === "sending") Object.assign(card.answer, { state: "unsure", note: "Zeus restarted while sending this. Check the session before answering again." });
+      }
       const answer = msg.reactionAnswer;
       if (answer?.state === "waiting") {
         Object.assign(answer, { state: "failed", note: "Zeus restarted first, so no answer was sent." });

@@ -813,7 +813,9 @@ export class DuetService {
 
   /** Says so when something failed because the session's computer can't be reached. */
   private computerAway(id: string, err: unknown): string | null {
-    const { environmentId } = whereIs(id), why = environmentId && this.computers.failed(environmentId, err);
+    const { environmentId } = whereIs(id);
+    if (environmentId && !this.computers.get(environmentId)) return "The computer it is on is no longer linked in T3.";
+    const why = environmentId && this.computers.failed(environmentId, err);
     return why ? `${this.computers.name(this.computers.get(environmentId)!)}: ${why.charAt(0).toLowerCase()}${why.slice(1)}.` : null;
   }
 
@@ -822,9 +824,9 @@ export class DuetService {
     try {
       return await work;
     } catch (err) {
-      const c = this.computers.of(threadId);
-      if (!c) throw err;
-      const name = this.computers.name(c), away = this.computerAway(threadId, err), text = err instanceof Error ? err.message : String(err);
+      const c = this.computers.of(threadId), away = this.computerAway(threadId, err);
+      if (!c) throw away ? new Error(away) : err;
+      const name = this.computers.name(c), text = err instanceof Error ? err.message : String(err);
       if (/through a linked environment, so/i.test(text)) {
         throw new Error(`${name} only lets this PC change sessions it started there. To change the others, link it again in T3 with full access.`);
       }

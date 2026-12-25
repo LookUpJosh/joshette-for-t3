@@ -234,6 +234,7 @@ test("an expired link says how to mend it, and an unlinked computer goes away wi
   await until("gone", () => !w.linked());
   assert.equal(w.service.getSnapshot().t3.projects.length, 1);
   assert.equal(w.service.getSnapshot().pendingCards.length, 0);
+  await assert.rejects(w.service.sendToSession(there("t1"), "x"), /^Error: Not sent\. The computer it is on is no longer linked in T3\.$/);
 });
 
 test("a slow computer holds up neither this PC nor the others", async t => {

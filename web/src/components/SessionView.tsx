@@ -184,6 +184,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   );
   const needsUser = pending.length > 0 || Boolean(summaryThread?.hasPendingRequest);
   const isThinking = isRunning || sending || awaitingReply;
+  // The strip under the header says why, so the messages below do not say it again.
+  const computerGone = Boolean(computer?.problem && computer.problem !== "Checking");
   const showThinking = isThinking && !needsUser && !error;
   const stoppedBadly = !isThinking && ["failed", "error", "errored"].includes((thread?.status || summaryThread?.status || "").toLowerCase());
 
@@ -407,7 +409,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       // It was sent, whatever happens to this refresh.
       await onAfterMutation().catch(() => undefined);
     } catch (err) {
-      setActionError(`Not sent. ${err instanceof Error ? err.message : String(err)}`);
+      setActionError(`Not sent. ${(err instanceof Error ? err.message : String(err)).replace(/^Not sent[.:]\s*/, "").replace(/^./, (c) => c.toUpperCase())}`);
       setOptimisticTurn(null);
       setAwaitingReply(false);
       // Not sent, so give the words and files back, ahead of anything typed since.
@@ -628,7 +630,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         </div>
       </header>
 
-      {computer?.problem && computer.problem !== "Checking" && (
+      {computerGone && computer && (
         <div role="status" className="shrink-0 border-b px-4 py-2 text-xs sm:px-5" style={{ background: "var(--warn-soft)", borderColor: "var(--border-subtle)", color: "var(--warn)" }}>
           {computer.label}: {computer.problem}. {howOld(computer)}.
         </div>
@@ -683,6 +685,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               Loading live T3 Code transcript…
             </div>
+          ) : error && computerGone && items.length === 0 ? (
+            <p className="py-6 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>Its messages show again when Zeus can reach {computer?.label}.</p>
           ) : error && items.length === 0 ? (
             <div
               className="rounded-xl border p-4 text-xs break-words"
@@ -856,7 +860,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         <div data-composer className="relative mx-auto max-w-3xl">
           {(actionError || (error && items.length > 0)) && (
             <p role="alert" className="mb-2 rounded-xl px-3.5 py-2 text-[13px] break-words" style={{ background: "var(--err-soft)", color: "var(--err)" }}>
-              {actionError ?? `${error} These are the last messages Zeus could load.`}
+              {actionError ?? `${computerGone ? "" : `${error} `}These are the last messages Zeus could load.`}
             </p>
           )}
 

@@ -46,6 +46,17 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Not released: every linked computer (branch `zeus/all-computers`; tested with two fake T3s, never with a real second computer)
+
+- **T3 does the reaching.** Its `t3_environment_links` lists the linked computers, and nearly every tool takes an `environmentId` and is forwarded there. Zeus needs no sign-in of its own on the other computer. That Zeus's own connection may do this was read in T3's code (0.1.9 nightly 20261110) and not yet seen with a real link.
+- **What the user needs:** Linked environments on in T3 Settings, Labs, on both computers, a recent T3 on both, and a link **with full access**. With less, T3 refuses changes to sessions that were not started through the link. Links expire and must then be made again.
+- **Ids** (`server/src/t3/computerIds.ts`, also bundled for the web): an id on another computer is `pc~<environmentId>~<id>` everywhere in Zeus. Ids on this PC are unchanged. `T3McpClient.callTool` takes them apart in one place (`routed`). **Never cut the prefix off or compare the bare id**: both computers can have the same one.
+- **Reading** (`server/src/duet/computers.ts`): each computer by itself, never waited for. What was last seen is kept in `computers.json` in the data folder. `service.projects`, `threads` and `pendingRequests` are this PC only; `everywhere()` adds the others. `watchSessions` runs once per computer. Zeus's own threads on the other computer are left out.
+- **Away or expired:** the heading says why and since when, rows are dimmed and say "last known", and a running session has no known state. Nothing is sent, and the words stay in the box. A forwarded call that gets lost may have arrived, so it is never sent again by itself.
+- **Not on other computers:** files and pictures (T3 cannot carry them over a link), schedules, automatic account switching, and a channel's own thread.
+- With no other computer linked there are no headings or labels.
+- **To try it:** `scripts/bench/zeus.mjs` takes `links`, and `BENCH_T3_ONLY=1` starts a second fake T3. Test: `scripts/computers.test.mjs`.
+
 ## New in 20.0: highlight, copy and cite (simulated only; not confirmed on the iPhone)
 
 - **Hold to react is gone.** A long press now selects text the phone's own way. `HoldDetector`, `data-hold` and "Select text" were removed. Each message has a small React control under it (`ReactButton`, `.duet-react`); session messages still have none.

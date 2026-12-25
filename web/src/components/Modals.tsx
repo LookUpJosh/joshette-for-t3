@@ -1,3 +1,5 @@
+import { capabilitiesFor, isHere, otherComputer } from "../computers";
+import { isHelperThread } from "../../../server/src/t3/computerIds";
 import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -140,13 +142,15 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [projectId, setProjectId] = useState<string>(
     defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__",
   );
+  const computer = otherComputer(snapshot, projectId);
+  const capabilities = capabilitiesFor(snapshot, projectId);
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const [providerKey, setProviderKey] = useState<string>(
-    snapshot.t3.capabilities[0]?.instanceId ?? "",
+    capabilities[0]?.instanceId ?? "",
   );
   const [modelSlug, setModelSlug] = useState<string>(
-    snapshot.t3.capabilities[0]?.models[0]?.slug ?? "",
+    capabilities[0]?.models[0]?.slug ?? "",
   );
   const [workspaceType, setWorkspaceType] = useState<"root" | "worktree">("root");
   const [baseRef, setBaseRef] = useState("origin/main");
@@ -158,7 +162,12 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const selectedProvider = snapshot.t3.capabilities.find((c) => c.instanceId === providerKey);
+  const selectedProvider = capabilities.find((c) => c.instanceId === providerKey);
+
+  // Another computer has its own accounts.
+  useEffect(() => {
+    if (!selectedProvider && capabilities.length) setProviderKey(capabilities[0].instanceId);
+  }, [capabilities, selectedProvider]);
 
   useEffect(() => {
     if (selectedProvider && !selectedProvider.models.some((m) => m.slug === modelSlug)) {
@@ -246,12 +255,17 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             }}
           >
             {snapshot.t3.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title} — {p.workspaceRoot}
+              <option key={p.id} value={p.id} disabled={p.outOfDate}>
+                {p.computer ? `${p.computer}: ` : ""}{p.title} — {p.workspaceRoot}
               </option>
             ))}
             <option value="__scratch__">Scratchpad (No project directory)</option>
           </select>
+          {computer?.access && computer.access !== "full-access" && (
+            <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+              The link to {computer.label} allows {computer.access} at most, so the session starts with no more than that.
+            </p>
+          )}
         </div>
 
         <div>
@@ -306,8 +320,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 color: "var(--text-primary)",
               }}
             >
-              {snapshot.t3.capabilities.length === 0 && <option value="">Default T3 provider</option>}
-              {snapshot.t3.capabilities.map((cap) => (
+              {capabilities.length === 0 && <option value="">Default T3 provider</option>}
+              {capabilities.map((cap) => (
                 <option key={cap.instanceId} value={cap.instanceId}>
                   {cap.label || cap.provider} ({cap.provider})
                 </option>
@@ -449,7 +463,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
           </div>
         )}
 
-        <LimitNotice accountId={selectedProvider?.instanceId} model={modelSlug} />
+        {!computer && <LimitNotice accountId={selectedProvider?.instanceId} model={modelSlug} />}
 
         <div className="flex items-center justify-end gap-2 pt-2">
           <button
@@ -681,7 +695,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
               <option value="">None (Cross-project)</option>
               {snapshot.t3.projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.title}
+                  {p.computer ? `${p.computer}: ` : ""}{p.title}
                 </option>
               ))}
             </select>
@@ -1150,11 +1164,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span
                           className="rounded-full px-2 py-0.5 text-[11px]"
                           style={{
-                            background: env.reachable ? "var(--ok-soft)" : "var(--err-soft)",
-                            color: env.reachable ? "var(--ok)" : "var(--err)",
+                            background: env.problem ? "var(--err-soft)" : "var(--ok-soft)",
+                            color: env.problem ? "var(--err)" : "var(--ok)",
                           }}
                         >
-                          {env.reachable ? "Reachable" : env.lastError || "Offline"}
+                          {env.problem || "Reachable"}
                         </span>
                       </div>
                     ))}
@@ -1397,7 +1411,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                   >
                     <option value="">Auto-create fresh &ldquo;Zeus Chief of Staff&rdquo; thread</option>
-                    {snapshot.t3.threads.map((t) => (
+                    {snapshot.t3.threads.filter((t) => isHere(t.threadId)).map((t) => (
                       <option key={t.threadId} value={t.threadId}>
                         {t.title} {t.projectTitle ? `(${t.projectTitle})` : ""}
                       </option>
@@ -2242,8 +2256,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       (th) =>
         th.threadId !== coordId &&
         th.threadId !== voiceCoordId &&
-        !th.threadId.startsWith("thread:delegated-task:") &&
-        !th.threadId.startsWith("thread:provider:") &&
+        !isHelperThread(th.threadId) &&
         ![
           "Zeus Chief of Staff",
           "Joshette Chief of Staff",
@@ -2257,7 +2270,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         id: `th-${th.threadId}`,
         section: "T3 Code Sessions",
         label: th.title,
-        meta: [th.projectTitle, th.model, th.status].filter(Boolean).join(" · "),
+        meta: [th.projectTitle, th.computer, th.model, th.status].filter(Boolean).join(" · "),
         icon: <FolderGit2 className="h-4 w-4" />,
         run: () => {
           onSelectNav({ kind: "session", threadId: th.threadId });

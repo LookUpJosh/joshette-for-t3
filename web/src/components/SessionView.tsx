@@ -1,3 +1,5 @@
+import { capabilitiesFor, howOld, otherComputer, placeOf } from "../computers";
+import { idForModel } from "../../../server/src/t3/computerIds";
 import { JumpToLatest } from "./JumpToLatest";
 import { DuetCardView } from "./DuetCardView";
 import { QuestionForm } from "./QuestionForm";
@@ -104,7 +106,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const [error, setError] = useState<string | null>(null);
   /** Why the last thing the user did here failed. It stays until they do something else. */
   const [actionError, setActionError] = useState<string | null>(null);
-  const [earlier, setEarlier] = useState(0);
+  const [earlier, setEarlier] = useState("");
   const [input, setInput] = useDraft(`session:${threadId}`);
   const [freshSession, setFreshSession] = useState(false);
   const [sending, setSending] = useState(false);
@@ -129,6 +131,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const justSent = () => Date.now() - sentAtRef.current < 1000;
   const goneRef = useRef(false);
   useEffect(() => { goneRef.current = false; return () => { goneRef.current = true; }; }, []);
+  /** Loads still under way. A slow computer can take longer than the time between two of them. */
+  const loadsRef = useRef(0);
 
   const SpeechRecognitionCtor =
     typeof window !== "undefined"
@@ -139,13 +143,15 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
   const load = async (silent = false) => {
     const reqId = ++loadReqIdRef.current;
+    loadsRef.current++;
     if (!silent) setLoading(true);
     try {
       const data = await api.getThreadDetail(threadId, view);
       if (reqId !== loadReqIdRef.current) return;
       setThread(data.thread);
       setItems(data.items);
-      setEarlier(Math.max(0, (data.totalItems ?? 0) - data.items.length));
+      const before = (data.totalItems ?? 0) - data.items.length, what = view === "messages" ? "messages" : "steps";
+      setEarlier(data.moreBefore ? `Earlier ${what} are not shown here.` : before > 0 ? `${before} earlier ${what} not shown here.` : "");
       setPending(data.pendingRequests);
       setError(null);
       setOptimisticTurn((prev) => {
@@ -161,6 +167,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       if (reqId !== loadReqIdRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      loadsRef.current--;
       if (!silent && reqId === loadReqIdRef.current) setLoading(false);
     }
   };
@@ -178,11 +185,15 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   }, [threadId, view]);
 
   const summaryThread = snapshot.t3.threads.find((t) => t.threadId === threadId) ?? thread;
+  const computer = otherComputer(snapshot, threadId);
+  const capabilities = capabilitiesFor(snapshot, threadId);
   const isRunning = ["running", "working", "in_progress", "streaming"].includes(
     (summaryThread?.status || "").toLowerCase(),
   );
   const needsUser = pending.length > 0 || Boolean(summaryThread?.hasPendingRequest);
   const isThinking = isRunning || sending || awaitingReply;
+  // The strip under the header says why, so the messages below do not say it again.
+  const computerGone = Boolean(computer?.problem && computer.problem !== "Checking");
   const showThinking = isThinking && !needsUser && !error;
   const stoppedBadly = !isThinking && ["failed", "error", "errored"].includes((thread?.status || summaryThread?.status || "").toLowerCase());
 
@@ -191,6 +202,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     const intervalMs = isThinking ? 2000 : 6000;
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
+      if (loadsRef.current > 0) return;
       void load(true);
     }, intervalMs);
     const onVisibility = () => {
@@ -408,7 +420,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       await onAfterMutation().catch(() => undefined);
     } catch (err) {
       if (goneRef.current) onSendFailed(thread?.title || "a session");
-      setActionError(`Not sent. ${err instanceof Error ? err.message : String(err)}`);
+      setActionError(`Not sent. ${(err instanceof Error ? err.message : String(err)).replace(/^Not sent[.:]\s*/, "").replace(/^./, (c) => c.toUpperCase())}`);
       setOptimisticTurn(null);
       setAwaitingReply(false);
       // Not sent, so give the words and files back, ahead of anything typed since.
@@ -504,7 +516,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       >
         <div className="flex min-w-0 items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
           <span className="truncate font-medium" style={{ color: "var(--text-secondary)" }}>
-            {summaryThread?.projectTitle || "No project"}
+            {placeOf(summaryThread, "No project")}
           </span>
           {summaryThread?.branch && (
             <>
@@ -525,7 +537,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:gap-2 sm:overflow-visible sm:pb-0">
           {/* Live Provider/Model Switcher */}
-          {snapshot.t3.capabilities.length > 0 && (
+          {capabilities.length > 0 && (
             <div
               className="flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs"
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
@@ -547,7 +559,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                     ? `${summaryThread.providerInstanceId || "t3"} · ${summaryThread.model}`
                     : "Default model"}
                 </option>
-                {snapshot.t3.capabilities
+                {capabilities
                   .filter((c) => c.models.length > 0)
                   .map((cap) => (
                     <optgroup key={cap.instanceId} label={cap.label || cap.instanceId}>
@@ -597,7 +609,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             type="button"
             onClick={() =>
               onAskDuet(
-                `Inspect T3 session "${summaryThread?.title || threadId}" (${threadId}) and give me a concise summary + recommended next step.`,
+                `Inspect T3 session "${summaryThread?.title || threadId}" (id: ${idForModel(threadId)}) and give me a concise summary + recommended next step.`,
               )
             }
             className="flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
@@ -631,6 +643,12 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
           )}
         </div>
       </header>
+
+      {computerGone && computer && (
+        <div role="status" className="shrink-0 border-b px-4 py-2 text-xs sm:px-5" style={{ background: "var(--warn-soft)", borderColor: "var(--border-subtle)", color: "var(--warn)" }}>
+          {computer.label}: {computer.problem}. {howOld(computer)}.
+        </div>
+      )}
 
       {/* Pending Question Banner */}
       {pending.length > 0 && (
@@ -681,6 +699,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               Loading live T3 Code transcript…
             </div>
+          ) : error && computerGone && items.length === 0 ? (
+            <p className="py-6 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>Its messages show again when Zeus can reach {computer?.label}.</p>
           ) : error && items.length === 0 ? (
             <div
               className="rounded-xl border p-4 text-xs break-words"
@@ -697,9 +717,9 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             </div>
           ) : (
             <>
-              {earlier > 0 && (
+              {earlier && (
                 <p className="text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  {earlier} earlier {view === "messages" ? "messages" : "steps"} not shown here. Open the session in T3 to see them.
+                  {earlier} Open the session in T3 to see them.
                 </p>
               )}
               {items.map((it, idx) => {
@@ -854,7 +874,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         <div data-composer className="relative mx-auto max-w-3xl">
           {(actionError || (error && items.length > 0)) && (
             <p role="alert" className="mb-2 rounded-xl px-3.5 py-2 text-[13px] break-words" style={{ background: "var(--err-soft)", color: "var(--err)" }}>
-              {actionError ?? `${error} These are the last messages Zeus could load.`}
+              {actionError ?? `${computerGone ? "" : `${error} `}These are the last messages Zeus could load.`}
             </p>
           )}
 

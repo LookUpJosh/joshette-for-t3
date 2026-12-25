@@ -21,8 +21,10 @@ import {
   Terminal,
   Ticket,
 } from "lucide-react";
-import type { DuetWorkspaceSnapshot, T3Thread } from "../../../server/src/types";
+import type { DuetWorkspaceSnapshot, T3LinkedEnvironment, T3Thread } from "../../../server/src/types";
 import type { ThemePreference } from "../theme";
+import { howOld, placeOf } from "../computers";
+import { isHelperThread, whereIs } from "../../../server/src/t3/computerIds";
 import { AppearanceControl } from "./AppearanceControl";
 import { DuetEmblem, TreeBranch } from "./DuetEmblem";
 
@@ -63,10 +65,6 @@ function isInternalCoordinatorThread(
   return INTERNAL_COORDINATOR_TITLES.has(thread.title.trim());
 }
 
-function isSubAgentChildThread(threadId: string): boolean {
-  return threadId.startsWith("thread:delegated-task:") || threadId.startsWith("thread:provider:");
-}
-
 const PASTEL_PALETTES = [
   { bg: "var(--tint-plum-bg)", fg: "var(--tint-plum-fg)" }, // plum crazy lavender
   { bg: "var(--tint-rose-bg)", fg: "var(--tint-rose-fg)" }, // berry rose
@@ -103,7 +101,20 @@ function projectIconNode(idx: number) {
 
 /** The user's own sessions: not Zeus's threads, nor the helpers other sessions start. */
 export const userSessions = (snapshot: DuetWorkspaceSnapshot): T3Thread[] => snapshot.t3.threads.filter((t) =>
-  !isInternalCoordinatorThread(t, snapshot.coordinator.threadId, snapshot.voiceCoordinator?.threadId ?? null) && !isSubAgentChildThread(t.threadId));
+  !isInternalCoordinatorThread(t, snapshot.coordinator.threadId, snapshot.voiceCoordinator?.threadId ?? null) && !isHelperThread(t.threadId));
+
+/** Names the computer the projects below are on, and says when they may have changed since. */
+const ComputerHeading: React.FC<{ name: string; computer?: T3LinkedEnvironment }> = ({ name, computer }) => (
+  <div className="px-2.5 pt-2.5 pb-1 text-[11.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
+    <div className="truncate font-semibold" style={{ color: "var(--text-secondary)" }}>{name}</div>
+    {computer?.problem && (
+      <div role="status">
+        {computer.problem !== "Checking" && <span style={{ color: "var(--warn)" }}>{computer.problem}. </span>}
+        {howOld(computer)}
+      </div>
+    )}
+  </div>
+);
 
 export const Sidebar: React.FC<Props> = ({
   snapshot,
@@ -159,7 +170,11 @@ export const Sidebar: React.FC<Props> = ({
       };
     });
 
+    // Each computer's projects stay together, this PC first.
+    const order = (id: string) => snapshot.t3.linkedEnvironments.findIndex((c) => c.environmentId === whereIs(id).environmentId);
     return rows.sort((a, b) => {
+      const byComputer = order(a.project.id) - order(b.project.id);
+      if (byComputer) return byComputer;
       // Projects with running/needs-input sessions first
       const aUrgent = a.runningCount > 0 || a.needsInput ? 1 : 0;
       const bUrgent = b.runningCount > 0 || b.needsInput ? 1 : 0;
@@ -171,11 +186,15 @@ export const Sidebar: React.FC<Props> = ({
       if (aHas && bHas && a.latestRank !== b.latestRank) return a.latestRank - b.latestRank;
       return a.project.title.localeCompare(b.project.title);
     });
-  }, [snapshot.t3.projects, activeThreads, subChannels]);
+  }, [snapshot.t3.projects, snapshot.t3.linkedEnvironments, activeThreads, subChannels]);
 
   const toggleProject = (projectId: string) => {
     setExpandedProjects((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
   };
+
+  const others = snapshot.t3.linkedEnvironments;
+  const computerOf = (projectId: string) => others.find((c) => c.environmentId === whereIs(projectId).environmentId);
+  const withoutProjects = others.filter((c) => !projectRows.some((r) => computerOf(r.project.id) === c));
 
   const pinnedArtifacts = snapshot.artifacts.filter((a) => a.pinnedToSidebar);
   const openLoopCount = (snapshot.loops ?? []).filter((l) => l.status !== "done").length;
@@ -357,7 +376,7 @@ export const Sidebar: React.FC<Props> = ({
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[13.5px] font-medium leading-snug">{th.title}</div>
                         <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                          {th.projectTitle || "No project"}
+                          {placeOf(th, "No project")}
                         </div>
                       </div>
                     </button>
@@ -408,7 +427,7 @@ export const Sidebar: React.FC<Props> = ({
 
           {projectsExpanded && (
             <div className="mt-1 space-y-1 pl-2">
-              {projectRows.length === 0 ? (
+              {projectRows.length === 0 && !others.length ? (
                 <div className="px-4 py-2 text-xs" style={{ color: "var(--text-muted)" }}>
                   {snapshot.connected ? "No T3 projects found yet." : "Connect to T3 Code to see projects."}
                 </div>
@@ -434,14 +453,19 @@ export const Sidebar: React.FC<Props> = ({
                         ? `${row.threads.length} session${row.threads.length === 1 ? "" : "s"} · ${row.latest?.title || ""}`
                         : row.project.workspaceRoot.split(/[\\/]/).slice(-2).join("/");
 
+                  const computer = computerOf(row.project.id);
+                  const firstOfComputer = others.length > 0 && (idx === 0 || computerOf(projectRows[idx - 1].project.id) !== computer);
+
                   return (
                     <div key={row.project.id}>
+                      {firstOfComputer && <ComputerHeading name={row.project.computer ?? "This PC"} computer={computer} />}
                       <button
                         type="button"
                         onClick={() => toggleProject(row.project.id)}
                         className="flex w-full items-center gap-2 rounded-2xl px-2 py-2 text-left transition"
                         style={{
                           background: active && !isExpanded ? "var(--bg-drawer-active)" : "transparent",
+                          opacity: row.project.outOfDate ? 0.6 : undefined,
                         }}
                       >
                         <TreeBranch className="h-7 w-4 shrink-0 self-start" />
@@ -557,7 +581,7 @@ export const Sidebar: React.FC<Props> = ({
                             </>
                           )}
 
-                          <button
+                          {!row.project.outOfDate && <button
                             type="button"
                             onClick={() => onOpenNewSession(row.project.id)}
                             className="flex w-full items-center gap-1.5 rounded-xl px-2 py-1.5 text-left text-[12px] font-medium transition hover:opacity-80"
@@ -565,13 +589,14 @@ export const Sidebar: React.FC<Props> = ({
                           >
                             <Plus className="h-3.5 w-3.5 shrink-0" />
                             <span>New session in {row.project.title}</span>
-                          </button>
+                          </button>}
                         </div>
                       )}
                     </div>
                   );
                 })
               )}
+              {withoutProjects.map((c) => <ComputerHeading key={c.environmentId} name={c.label} computer={c} />)}
             </div>
           )}
         </div>

@@ -1,3 +1,4 @@
+import { onComputer } from "../t3/computerIds.js";
 import type { T3TimelineItem } from "../types.js";
 
 /**
@@ -35,11 +36,12 @@ const HANDS_ON = /"toolName":\s*"[^"]*(?:t3_thread_launch|create_threads|t3_thre
 export const handedOn = (it: T3TimelineItem) => isWork(it) && it.status === "completed" && HANDS_ON.test((it.text ?? "").slice(0, 200));
 /** The sessions it went to: the one a message was sent to, or those the answer says were started. */
 export function threadIdsIn(text: string): string[] {
-  let call: { toolName?: string; input?: { threadId?: unknown }; output?: unknown };
+  let call: { toolName?: string; input?: { threadId?: unknown; environmentId?: unknown }; output?: unknown };
   try { call = JSON.parse(text); } catch { return []; }
-  if (/t3_thread_send$/.test(call.toolName ?? "")) return typeof call.input?.threadId === "string" ? [call.input.threadId] : [];
+  const computer = typeof call.input?.environmentId === "string" ? call.input.environmentId : undefined;
+  if (/t3_thread_send$/.test(call.toolName ?? "")) return typeof call.input?.threadId === "string" ? [onComputer(computer, call.input.threadId)] : [];
   // The answer may be an object or JSON kept as text.
-  return [...new Set([...JSON.stringify(call.output ?? "").matchAll(/"threadId\\*":\s*\\*"([^"\\]{8,200})/g)].map((m) => m[1]))];
+  return [...new Set([...JSON.stringify(call.output ?? "").matchAll(/"threadId\\*":\s*\\*"([^"\\]{8,200})/g)].map((m) => onComputer(computer, m[1])))];
 }
 
 const firstSentence = (text: string) => text.replace(/\s+/g, " ").trim().match(/^.{8,170}?[.!?](?=\s|$)/)?.[0] ?? "";

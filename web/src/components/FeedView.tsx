@@ -1,3 +1,4 @@
+import { idForModel } from "../../../server/src/t3/computerIds";
 import { NewLine } from "./NewLine";
 import { onReturn, useNewLine } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
@@ -803,8 +804,8 @@ export const FeedView: React.FC<Props> = ({
                       onAskAboutSession={(tid, title) =>
                         sendOrSay(onSend(
                           card.status === "failed"
-                            ? `Diagnose why "${title}" (${tid}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
-                            : `Summarize what happened in "${title}" (${tid}) and recommend next steps.`,
+                            ? `Diagnose why "${title}" (id: ${idForModel(tid)}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
+                            : `Summarize what happened in "${title}" (id: ${idForModel(tid)}) and recommend next steps.`,
                         ))
                       }
                     />

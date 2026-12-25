@@ -320,6 +320,7 @@ export const api = {
       thread: T3Thread;
       items: T3TimelineItem[];
       totalItems?: number;
+      moreBefore?: boolean;
       runs: Array<Record<string, unknown>>;
       pendingRequests: T3PendingRequest[];
     }>(`/api/t3/threads/${encodeURIComponent(threadId)}?view=${view}`),

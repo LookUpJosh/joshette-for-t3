@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DuetStore, uid } from "../store/db.js";
 import { T3McpClient, T3McpError } from "../t3/mcpClient.js";
+import { T3Events } from "../t3/events.js";
 import { asksAboutUsage, dueWarnings, readUsage, usageText, warningText, type UsageReport } from "./usage.js";
 import { autoConnectLocalT3, connectRemoteT3, discoverLocalT3Server, getT3HomeDir, type T3McpAccessLevel } from "../t3/oauth.js";
 import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoiceTts } from "../voice.js";
@@ -87,6 +88,12 @@ export class DuetService {
   private watchTimer: NodeJS.Timeout | null = null;
   private watchStopped = false;
   private syncInFlight = false;
+  private lastSyncStartMs = 0;
+  private ticking = false;
+  /** T3's news of changes, from versions that send it. */
+  private t3Events: T3Events | null = null;
+  /** T3 told of a change that no check has looked at yet. */
+  private changeWaiting = false;
   private coordinatorBusy = false;
   private voiceCoordinatorBusy = false;
   /** The chat turn the user stopped last, by number. */
@@ -234,6 +241,7 @@ export class DuetService {
 
   stop(): void {
     this.watchStopped = this.stopped = true;
+    this.t3Events?.close();
     if (this.watchTimer) {
       clearTimeout(this.watchTimer);
       this.watchTimer = null;
@@ -281,6 +289,11 @@ export class DuetService {
     void this.client?.close();
     this.client = new T3McpClient(conn.origin, conn.accessToken);
     this.connectionError = null;
+    this.t3Events?.close();
+    this.changeWaiting = false;
+    if (this.stopped) return;
+    this.t3Events = new T3Events(conn.origin, conn.accessToken, () => this.checkSoon());
+    this.t3Events.start();
   }
 
   async tryAutoConnectLocal(): Promise<boolean> {
@@ -309,6 +322,9 @@ export class DuetService {
   }
 
   async disconnect(): Promise<void> {
+    this.t3Events?.close();
+    this.t3Events = null;
+    this.changeWaiting = false;
     await this.client?.close();
     this.client = null;
     this.store.setConnection(null);
@@ -355,13 +371,29 @@ export class DuetService {
       clearTimeout(this.watchTimer);
       this.watchTimer = null;
     }
-    const delayMs = overrideMs ?? this.computeNextWatchIntervalMs();
+    const delayMs = overrideMs ?? (this.changeWaiting ? this.changeDelayMs() : this.computeNextWatchIntervalMs());
     this.watchTimer = setTimeout(() => {
       this.watchTimer = null;
+      // The check under way plans the next one when it ends.
+      if (this.ticking) return;
+      this.ticking = true;
       void this.tick().finally(() => {
+        this.ticking = false;
         this.scheduleNextTick();
       });
     }, delayMs);
+  }
+
+  /** Long enough for changes that come together, and never more than one check a second. */
+  private changeDelayMs(): number {
+    return Math.max(100, this.lastSyncStartMs + 1000 - Date.now());
+  }
+
+  /** T3 told of a change. A check that has begun may have missed it, so another follows that one. */
+  private checkSoon(): void {
+    if (this.changeWaiting || !this.client) return;
+    this.changeWaiting = true;
+    if (!this.ticking && !this.syncInFlight) this.scheduleNextTick();
   }
 
   private startWatchLoop(): void {
@@ -491,6 +523,8 @@ export class DuetService {
   async syncFromT3(includeStaticMetadata = false): Promise<void> {
     if (!this.client || this.syncInFlight) return;
     this.syncInFlight = true;
+    this.lastSyncStartMs = Date.now();
+    this.changeWaiting = false;
     try {
       const client = this.client;
       const nowMs = Date.now();
@@ -644,6 +678,7 @@ export class DuetService {
       this.emitSnapshot(false);
     } finally {
       this.syncInFlight = false;
+      if (this.changeWaiting && !this.ticking) this.scheduleNextTick();
     }
   }
 

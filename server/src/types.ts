@@ -402,6 +402,8 @@ export interface DuetSettings {
   lastMorningBriefDate: string | null; // YYYY-MM-DD
   eodWrapEnabled?: boolean;
   eodWrapTime?: string; // "18:00" (24h HH:MM)
+  /** A morning brief was asked for and its turn has not begun. A restart meanwhile starts it again. */
+  briefAskedAt?: string | null;
   lastEodWrapDate?: string | null; // YYYY-MM-DD
   proactiveCheckInEnabled: boolean;
   proactiveCheckInIntervalMin: number; // e.g., 30

@@ -15,7 +15,7 @@ interface Props {
   waiting?: string;
   onClose: () => void;
   /** `base` is the version on screen. The server refuses when there is a newer one. */
-  onSave: (id: string, patch: { title: string; content: string }, base: string) => Promise<unknown>;
+  onSave: (id: string, patch: { title: string; content: string }, base: string, began?: string) => Promise<unknown>;
   onRestore: (id: string, versionId: string) => Promise<void>;
 }
 
@@ -54,6 +54,8 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, waiting, onClose, onS
   const updatedAt = artifact?.updatedAt;
   useEffect(() => {
     if (!updatedAt || updatedAt === seen.current) return;
+    // The text has only just loaded: nothing was updated.
+    if (!seen.current) { seen.current = updatedAt; return; }
     seen.current = updatedAt;
     if (ours.current) return;
     setNotice("Updated");
@@ -106,7 +108,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, waiting, onClose, onS
     }
   };
   const save = () => void act(
-    () => onSave(artifact.id, { title: title.trim() || artifact.title, content: text }, artifact.updatedAt),
+    () => onSave(artifact.id, { title: title.trim() || artifact.title, content: text }, artifact.updatedAt, base ?? undefined),
     () => { setDraft(null); setMode("read"); },
   );
   const restore = (versionId: string) => void act(

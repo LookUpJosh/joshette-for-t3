@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { DuetQuote } from "../../server/src/types";
 import { MAX_QUOTES, MAX_QUOTE_CHARS, cutQuote } from "../../server/src/duet/quotes";
-import { dropArrived, holdSending, useDraft } from "./drafts";
+import { filesKey, takeFilesForCall } from "./files";
+import { draftNow, dropArrived, giveBack, holdSending, setDraft, useDraft } from "./drafts";
 
 /**
  * Highlighting part of a message, then copying or citing it. Whatever can be cited sits in an element with
@@ -113,7 +114,24 @@ const isSame = (a: DuetQuote, b: DuetQuote) => a.messageId === b.messageId && a.
 /** Quotes that are on their way, for a page that closes meanwhile. Call the result once that is settled. */
 export const holdQuotes = (key: string, quotes: DuetQuote[], id?: string) => holdSending(draftKey(key), pack(quotes), id);
 /** Words and quotes that came back after a reload, although Zeus had them. */
-export const dropArrivedDraft = (key: string, arrived: (id: string) => boolean) => { dropArrived(key, arrived); dropArrived(draftKey(key), arrived); };
+export const dropArrivedDraft = (key: string, arrived: (id: string) => boolean) => { for (const k of [key, draftKey(key), filesKey(key)]) dropArrived(k, arrived); };
+
+/** What waits in a message box that is not on screen, for the next thing said in a call. */
+export async function takeForCall(key: string, waitMs: number) {
+  const files = await takeFilesForCall(key, waitMs), quotes = readQuotesDraft(draftNow(draftKey(key)));
+  const cited = quotes.slice(0, MAX_QUOTES);
+  if (cited.length) setDraft(draftKey(key), pack(quotes.slice(MAX_QUOTES)));
+  if (!files.files.length && !cited.length && !files.missed.length) return null;
+  return {
+    attachments: files.files, quotes: cited, missed: files.missed,
+    settle: (ok: boolean) => {
+      files.settled();
+      if (ok) return;
+      if (cited.length) giveBack(draftKey(key), pack(cited));
+      files.giveBack();
+    },
+  };
+}
 
 /** The quotes waiting above the message box of one chat or session. They are kept like the text typed in it. */
 export function useQuotes(boxRef: RefObject<HTMLTextAreaElement | null>, key: string) {

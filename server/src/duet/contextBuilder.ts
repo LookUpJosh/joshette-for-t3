@@ -486,6 +486,7 @@ export class CoordinatorContextManager {
       `- For "always_ask" rules, emit an approval block instead of executing:`,
       "```duet-approval",
       '{"title":"Short title","recommendation":"Why","actionType":"launch_session|send_message|interrupt_session|schedule_task","summary":"What happens","payload":{"threadId":"...","projectId":"...","title":"...","message":"..."}}',
+      "A schedule_task payload needs `prompt` (what to do at that time) and `schedule`: {\"type\":\"fixed_time\",\"timeOfDay\":\"09:00\",\"weekdays\":[1]} (0 is Sunday; leave weekdays out for every day), {\"type\":\"interval\",\"everyMs\":3600000} or {\"type\":\"once\",\"runAt\":\"2027-01-15T09:00:00-06:00\"}.",
       "```",
       `- Track or close commitments / follow-ups (never drop a ball):`,
       "```duet-loop",

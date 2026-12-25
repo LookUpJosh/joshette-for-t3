@@ -565,7 +565,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         for (const item of attachments.slice(0, 8)) {
           if (!item || typeof item.id !== "string") continue;
           const stored = duet.findUpload(item.id);
-          if (!stored) continue;
+          if (!stored) throw new Error("Zeus no longer has one of the files. Remove it and attach it again.");
           verifiedAttachments.push({
             id: item.id,
             type: stored.type,
@@ -685,6 +685,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         systemInstructions?: string;
       };
       if (typeof name !== "string" || !name.trim()) throw new Error("Channel name is required");
+      if (duet.store.getState().channels.some((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase())) throw new Error(`There is already a channel called “${name.trim().slice(0, 80)}”.`);
       const channel = duet.store.createChannel({
         name: name.trim().slice(0, 80),
         icon: typeof icon === "string" ? icon.slice(0, 40) : undefined,
@@ -753,13 +754,13 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.patch(
     "/artifacts/:id",
     wrap(async (req, res) => {
-      const patch = pickArtifactPatch(req.body), base: unknown = req.body?.base;
+      const patch = pickArtifactPatch(req.body), base: unknown = req.body?.base, began: unknown = req.body?.began;
       const current = duet.store.getState().artifacts.find((a) => a.id === req.params.id);
       // A phone that was away does not know yet that the text is no longer the one it shows.
       if (current && typeof base === "string" && base !== current.updatedAt && (patch.content !== undefined || patch.title !== undefined)) {
         throw new Error("This document has changed since. Look at the new text first, then save again.");
       }
-      const artifact = duet.store.updateArtifact(String(req.params.id), patch);
+      const artifact = duet.store.updateArtifact(String(req.params.id), patch, "user", typeof began === "string" && began !== current?.updatedAt);
       if (!artifact) throw new Error("Artifact not found");
       res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
     }),
@@ -874,6 +875,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       const body = stripDangerousKeys<Record<string, unknown>>(req.body);
       const title = typeof body.title === "string" ? body.title.trim() : "";
       if (!title) throw new Error("Loop title is required");
+      if (title.length > 200) throw new Error("A title can have up to 200 characters. Put the rest in the notes.");
       const status =
         typeof body.status === "string" && VALID_LOOP_STATUSES.has(body.status)
           ? (body.status as "open" | "waiting" | "done")
@@ -891,7 +893,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         throw new Error(`“${title.slice(0, 80)}” is already on your list.`);
       }
       const loop = duet.store.addLoop({
-        title: title.slice(0, 200),
+        title,
         notes: typeof body.notes === "string" ? body.notes.slice(0, 800) : undefined,
         status,
         priority,
@@ -911,6 +913,13 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     wrap(async (req, res) => {
       const body = stripDangerousKeys<Record<string, unknown>>(req.body);
       const patch: Record<string, unknown> = {};
+      // What the form showed when it was filled in. Something newer is not written over unseen.
+      const was = (body.was ?? {}) as Record<string, unknown>, before = duet.store.getState().loops.find((l) => l.id === req.params.id);
+      for (const [k, name] of [["title", "title"], ["notes", "notes"], ["dueAt", "due date"]] as const) {
+        if (before && typeof was[k] === "string" && was[k] !== (before[k] ?? "") && typeof body[k] === "string" && body[k] !== (before[k] ?? "")) {
+          throw new Error(`The ${name} changed meanwhile${before[k] ? ` to “${before[k]!.slice(0, 200)}”` : ""}. Save again to use yours.`);
+        }
+      }
       if (typeof body.title === "string" && body.title.trim()) {
         const title = body.title.trim().slice(0, 200), { loops } = duet.store.getState(), self = loops.find((l) => l.id === req.params.id);
         if (self && self.status !== "done" && loops.some((l) => l !== self && l.status !== "done" && l.channelId === self.channelId && l.title.trim().toLowerCase() === title.toLowerCase())) {
@@ -966,7 +975,9 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/t3/threads/:threadId/send",
     wrap(async (req, res) => {
-      const { message, freshSession, attachments, quotes } = (req.body ?? {}) as {
+      const { message, freshSession, attachments, quotes, id, again } = (req.body ?? {}) as {
+        id?: unknown;
+        again?: unknown;
         quotes?: unknown;
         message?: string;
         freshSession?: boolean;
@@ -981,7 +992,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         for (const item of attachments.slice(0, 8)) {
           if (!item || typeof item.id !== "string") continue;
           const stored = duet.findUpload(item.id);
-          if (!stored) continue;
+          if (!stored) throw new Error("Zeus no longer has one of the files. Remove it and attach it again.");
           verifiedAttachments.push({
             id: item.id,
             type: stored.type,
@@ -1002,6 +1013,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         cleanMessage,
         Boolean(freshSession),
         verifiedAttachments.length > 0 ? verifiedAttachments : undefined,
+        typeof id === "string" && /^[\w.-]{8,64}$/.test(id) ? id : undefined,
+        again === true,
       );
       res.json({ result });
     }),

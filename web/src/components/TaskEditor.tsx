@@ -35,7 +35,7 @@ export const TaskEditor: React.FC<{
   /** The task as it is now. Zeus can have changed it since the edit began. */
   task: DuetLoop;
   onChange: (edit: TaskEdit | null) => void;
-  onSave: (patch: Partial<TaskFields>) => Promise<void>;
+  onSave: (patch: Partial<TaskFields>, was: Partial<TaskFields>) => Promise<void>;
 }> = ({ edit, task, onChange, onSave }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +55,7 @@ export const TaskEditor: React.FC<{
     setBusy(true);
     setError(null);
     try {
-      if (Object.keys(patch).length) await onSave(patch);
+      if (Object.keys(patch).length) await onSave(patch, Object.fromEntries((Object.keys(patch) as Array<keyof TaskFields>).map((k) => [k, edit.from[k]])));
       onChange(null);
     } catch (err) {
       setError(`Not saved. ${err instanceof Error ? err.message : String(err)}`);
@@ -101,6 +101,36 @@ export const TaskEditor: React.FC<{
       </div>
       </fieldset>
     </form>
+  );
+};
+
+/** An edit whose task was deleted meanwhile, by Zeus or on another device. What was typed is not thrown away unseen. */
+export const EditWithoutTask: React.FC<{ id: string; onAdd: (task: TaskFields) => Promise<void> }> = ({ id, onAdd }) => {
+  const [edit, setEdit] = useTaskEdit(id);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!edit || !Object.keys(changedFields(edit.from, edit.now)).length) return null;
+  const add = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onAdd({ ...edit.now, title: edit.now.title.trim() || edit.from.title });
+      setEdit(null);
+    } catch (err) {
+      setError(`Not saved. ${err instanceof Error ? err.message : String(err)}`);
+      setBusy(false);
+    }
+  };
+  return (
+    <div role="alert" className="space-y-1.5 rounded-xl border px-3.5 py-2.5 text-[13px] [overflow-wrap:anywhere]" style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
+      <p>“{edit.from.title}” was deleted while you were changing it. You had:</p>
+      <p className="whitespace-pre-line" style={quiet}>{[edit.now.title, edit.now.notes, edit.now.dueAt && `Due ${edit.now.dueAt}`].filter(Boolean).join("\n")}</p>
+      {error && <p style={{ color: "var(--err)" }}>{error}</p>}
+      <div className="flex gap-2">
+        <button type="button" disabled={busy} onClick={() => void add()} className="min-h-10 rounded-full px-4 text-[13.5px] font-semibold disabled:opacity-50" style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}>Add it again</button>
+        <button type="button" disabled={busy} onClick={() => setEdit(null)} className="min-h-10 rounded-full px-3 text-[13.5px] font-medium" style={quiet}>Drop it</button>
+      </div>
+    </div>
   );
 };
 

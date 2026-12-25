@@ -2,6 +2,7 @@ import { currentOutput, loadVoiceToggle, selectVoiceOutput, type OutputMode } fr
 import { api } from "./api";
 import { analyseClip, EchoPath, hopFor } from "./echoModel";
 import type { EchoReference } from "./bargeIn";
+import { pointInside } from "../../server/src/duet/sentences";
 
 /**
  * Split replies sentence-by-sentence so sentence 1 starts playing almost
@@ -19,9 +20,14 @@ export function splitIntoSpeechChunks(raw: string): string[] {
 
   if (!cleaned) return [];
 
-  const rawSentences = (cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [cleaned])
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const rawSentences: string[] = [];
+  let from = 0;
+  for (const end of cleaned.matchAll(/[.!?]+["')\]]*(?=\s|$)/g)) {
+    if (end[0][0] === "." && end.index + 1 < cleaned.length && pointInside(cleaned, end.index)) continue;
+    rawSentences.push(cleaned.slice(from, end.index + end[0].length).trim());
+    from = end.index + end[0].length;
+  }
+  if (cleaned.slice(from).trim()) rawSentences.push(cleaned.slice(from).trim());
 
   if (rawSentences.length <= 1) return rawSentences;
 

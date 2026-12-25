@@ -34,26 +34,16 @@ import type {
   T3Thread,
   T3TimelineItem,
 } from "../../../server/src/types";
-import { api } from "../api";
+import { api, newId } from "../api";
 import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { holdSending, useDraft, useKept } from "../drafts";
+import { giveBack, holdSending, keptNow, setKept, useDraft, withoutSent } from "../drafts";
+import { addFiles, dropFile, readyFiles, takeFiles, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { splitQuotes } from "../../../server/src/duet/quotes";
 import { holdQuotes, showMessage, useQuotes, useSteadyWords } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
-interface PendingAttachment {
-  localId: string;
-  name: string;
-  type: "image" | "file";
-  sizeBytes: number;
-  previewUrl?: string;
-  uploading: boolean;
-  uploaded?: DuetAttachment;
-  error?: string;
-}
-const NO_FILES: PendingAttachment[] = [];
 
 interface OptimisticTurn {
   id: string;
@@ -69,6 +59,8 @@ const lastPosition = (items: T3TimelineItem[]) => items.reduce((max, it, i) => M
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
   threadId: string;
+  /** A call is live, and has the mic. */
+  onCall: boolean;
   onAskDuet: (prompt: string) => void;
   onAfterMutation: () => Promise<void>;
   /** A message could not be sent, and this session is no longer on screen to say so. */
@@ -93,13 +85,15 @@ const Reply: React.FC<{ id?: string; text: string; status?: string }> = ({ id, t
   );
 };
 
-export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, onAfterMutation, onSendFailed }) => {
+export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAskDuet, onAfterMutation, onSendFailed }) => {
   const [view, setView] = useState<"messages" | "activity">("messages");
   const [thread, setThread] = useState<T3Thread | null>(
     snapshot.t3.threads.find((t) => t.threadId === threadId) ?? null,
   );
   const [items, setItems] = useState<T3TimelineItem[]>([]);
   const [pending, setPending] = useState<T3PendingRequest[]>([]);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   /** Why the last thing the user did here failed. It stays until they do something else. */
@@ -113,7 +107,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
   // Attachment & "+" popover state
   const [menuOpen, setMenuOpen] = useState(false);
-  const [pendingAttachments, setPendingAttachments] = useKept(`files:session:${threadId}`, NO_FILES);
+  const box = `session:${threadId}`;
+  const [pendingAttachments] = useFiles(box);
+  /** The same words tried again carry the same id, so an answer that got lost cannot send them twice. */
+  const lastTry = useRef({ what: "", id: "" });
   const [listening, setListening] = useState(false);
 
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -150,6 +147,13 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       setThread(data.thread);
       setItems(data.items);
       setEarlier(Math.max(0, (data.totalItems ?? 0) - data.items.length));
+      // Answered elsewhere: an answer typed here and not sent goes to the message box.
+      for (const { requestId } of pendingRef.current) {
+        if (data.pendingRequests.some((r) => r.requestId === requestId)) continue;
+        const key = `answer:${threadId}/${requestId}`, typed = Object.values(keptNow<Record<string, string>>(key, {})).filter((x) => x.trim()).join("\n");
+        setKept(key, {}, {});
+        if (typed) giveBack(`session:${threadId}`, typed);
+      }
       setPending(data.pendingRequests);
       setError(null);
       setOptimisticTurn((prev) => {
@@ -251,55 +255,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     };
   }, []);
 
-  const queueFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
-    if (files.length === 0) return;
-
-    for (const file of files) {
-      const localId = `sess_att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const isImg = file.type.startsWith("image/");
-      const previewUrl = isImg ? URL.createObjectURL(file) : undefined;
-
-      setPendingAttachments((prev) => [
-        ...prev,
-        {
-          localId,
-          name: file.name || (isImg ? "photo.png" : "file"),
-          type: isImg ? "image" : "file",
-          sizeBytes: file.size,
-          previewUrl,
-          uploading: true,
-        },
-      ]);
-
-      try {
-        const uploaded = await api.uploadFile(file);
-        setPendingAttachments((prev) =>
-          prev.map((p) => (p.localId === localId ? { ...p, uploading: false, uploaded } : p)),
-        );
-      } catch (err) {
-        setPendingAttachments((prev) =>
-          prev.map((p) =>
-            p.localId === localId
-              ? {
-                  ...p,
-                  uploading: false,
-                  error: err instanceof Error ? err.message : "Upload failed",
-                }
-              : p,
-          ),
-        );
-      }
-    }
-  };
-
-  const removePending = (localId: string) => {
-    setPendingAttachments((prev) => {
-      const target = prev.find((p) => p.localId === localId);
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((p) => p.localId !== localId);
-    });
-  };
+  const queueFiles = (list: FileList | File[]) => addFiles(box, list);
+  const removePending = (localId: string) => dropFile(box, localId);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const clipItems = e.clipboardData?.items;
@@ -352,9 +309,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     rec.start();
   };
 
-  const readyAttachments = pendingAttachments.filter((p) => p.uploaded && !p.error);
   const hasUploading = pendingAttachments.some((p) => p.uploading);
-  const hasDraft = Boolean(input.trim() || readyAttachments.length > 0 || quotes.length > 0);
+  const hasDraft = Boolean(input.trim() || pendingAttachments.length > 0 || quotes.length > 0);
   const canSend = !sending && !hasUploading && hasDraft;
 
   const handleSend = async (e?: React.FormEvent) => {
@@ -372,16 +328,18 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     }
 
     const trimmed = input.trim();
-    const attachmentsToSend = readyAttachments.map((p) => p.uploaded!);
-    const previewSnapshots = readyAttachments.map((p) => ({
-      name: p.name,
-      type: p.type,
-      previewUrl: p.uploaded?.url || p.previewUrl,
-    }));
-
     setActionError(null);
-    const cited = takeQuotes();
     setSending(true);
+    const missing = await readyFiles(box);
+    if (missing) {
+      setSending(false);
+      setActionError(missing);
+      return;
+    }
+    const taken = takeFiles(box), attachmentsToSend = taken.files, cited = takeQuotes();
+    const previewSnapshots = attachmentsToSend.map((p) => ({ name: p.name, type: p.type, previewUrl: p.url }));
+    const what = JSON.stringify([trimmed, freshSession, attachmentsToSend.map((p) => p.id), cited]), again = lastTry.current.what === what;
+    if (!again) lastTry.current = { what, id: newId() };
     setAwaitingReply(true);
     follow();
     setOptimisticTurn({
@@ -391,11 +349,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       attachments: previewSnapshots,
       after: lastPosition(items),
     });
-    setInput("");
+    setInput((cur) => withoutSent(cur, trimmed));
     setFreshSession(false);
-    const sent = pendingAttachments;
-    setPendingAttachments([]);
-
     const settled = holdSending(`session:${threadId}`, trimmed), quotesSettled = holdQuotes(`session:${threadId}`, cited);
     try {
       await api.sendToThread(
@@ -404,8 +359,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         freshSession,
         attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
         cited,
+        lastTry.current.id,
+        again,
       );
-      sent.forEach((p) => p.previewUrl && URL.revokeObjectURL(p.previewUrl));
+      lastTry.current = { what: "", id: "" };
       await load(true);
       // It was sent, whatever happens to this refresh.
       await onAfterMutation().catch(() => undefined);
@@ -416,12 +373,13 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       setAwaitingReply(false);
       // Not sent, so give the words and files back, ahead of anything typed since.
       setInput(prev => [trimmed, prev].filter(Boolean).join("\n"));
-      setPendingAttachments((prev) => [...sent, ...prev]);
+      taken.giveBack();
       giveQuotesBack(cited);
       setFreshSession(freshSession);
     } finally {
       settled();
       quotesSettled();
+      taken.settled();
       sentAtRef.current = Date.now();
       setSending(false);
     }
@@ -646,7 +604,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               <div className="text-xs font-semibold" style={{ color: "var(--warn)" }}>
                 Session is waiting for your answer: {req.title}
               </div>
-              <QuestionForm key={JSON.stringify([threadId, req.requestId])} questions={req.questions ?? []}
+              <QuestionForm key={JSON.stringify([threadId, req.requestId])} id={`${threadId}/${req.requestId}`} questions={req.questions ?? []}
                 onSend={async answers => {
                   await api.respondPendingRequest(threadId, req.requestId, answers);
                   setPending(prev => prev.filter(r => r.requestId !== req.requestId));
@@ -1052,7 +1010,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             />
 
             {/* Right Voice Dictation Button. Typed text gets the room instead. */}
-            {(listening || !input.trim()) && <button
+            {!onCall && (listening || !input.trim()) && <button
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}

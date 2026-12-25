@@ -25,10 +25,11 @@ function keep(art: MakeArtifact, at: string, by: MakeArtifactVersion["by"], id: 
  * Called just before `art` is changed to `next`. Keeps what it looks like now when the change is real.
  * Returns whether anything was kept.
  */
-export function recordVersion(art: MakeArtifact, next: Change, by: "zeus" | "user", at: string, id: string): boolean {
+export function recordVersion(art: MakeArtifact, next: Change, by: "zeus" | "user", at: string, id: string, overOther = false): boolean {
   if (!differs(art, next)) return false;
   const last = art.versions?.[0];
-  if (by === "user" && last?.by === "user" && Date.parse(at) - Date.parse(last.at) < COALESCE_MS) return false;
+  // `overOther`: written over a text the reader had not begun from. That one is not part of their own row of saves.
+  if (!overOther && by === "user" && last?.by === "user" && Date.parse(at) - Date.parse(last.at) < COALESCE_MS) return false;
   keep(art, at, by, id);
   return true;
 }

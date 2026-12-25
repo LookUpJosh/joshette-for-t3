@@ -94,7 +94,7 @@ test("reads that keep failing, or that T3 refuses, still end the turn with the r
   t.after(() => { Date.now = real; });
   const lost = await zeus(t, { failRead: () => { skew += 40_000; return new TypeError("fetch failed"); } }).ask();
   assert.equal(lost.failed, true);
-  assert.match(lost.content, /fetch failed/);
+  assert.match(lost.content, /lost touch with T3 Code/);
   assert.ok(skew < 5 * 60_000);
   let refusals = 0;
   const refused = await zeus(t, { failRead: () => { refusals++; return Object.assign(new T3McpError("Thread not found"), { refused: true }); } }).ask();

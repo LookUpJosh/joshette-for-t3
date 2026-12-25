@@ -119,7 +119,7 @@ export const RightPanel: React.FC<Props> = ({
                 <div className="mt-0.5 font-serif-duet text-2xl font-semibold">
                   {activeThreads.length}
                   <span className="ml-1 font-sans text-xs font-normal" style={{ color: "var(--text-muted)" }}>
-                    / {snapshot.t3.threads.length}
+                    / {snapshot.t3.threads.filter((t) => t.threadId !== snapshot.settings.coordinatorThreadId && t.threadId !== snapshot.settings.voiceCoordinatorThreadId).length}
                   </span>
                 </div>
               </div>

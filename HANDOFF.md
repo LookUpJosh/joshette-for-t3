@@ -48,6 +48,39 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Round 3 of five (on `zeus/five-rounds`; simulated only; not released)
+
+Three testers, on messages, calls and the rest of the app.
+
+**Sent and allowed once** (`service.ts`)
+- What goes to a session has an id from the phone (`id`, `again` in `POST /t3/threads/:id/send`; `sendOnce`). After a lost answer Zeus looks in the thread before it says "not sent" or sends again. T3 takes no id with files, so there the words decide; a file without words can still go twice.
+- Approval cards keep their id over a restart, and T3 gets `zeus-<card>` as the request id. `metadata.tried` is on disk before the action runs. Allowed again, Zeus looks first. An automatic action cut off by a crash comes back as a card that says so.
+- A schedule without a task or a readable time makes no card, and the chat says why; it used to run hourly with an empty task. Cards and rows say when it runs (`schedules.ts`, `sayWhen`). A yes to a kind of action Zeus cannot do by itself goes to the model.
+- A brief asked for just before a restart is made after it (`briefAskedAt`). An end-of-day wrap-up gets its card after a restart too.
+- A thumb while T3 is away or Zeus is busy is not kept for later: it says so and can be tapped again.
+
+**Files and typed words** (`web/src/files.ts`, `drafts.ts`)
+- One place holds the files of every message box, also over a reload. A failed upload is tried again at Send; if it fails again nothing is sent. When T3 is away a chat message waits together with its files.
+- One slow message no longer blocks Send in other chats. An answer typed on a question that was answered elsewhere stays on the card, or goes to the session's box.
+- Saving a document over a text not begun from always keeps that text as a version (`began`). Task fields are also compared on the server (`was`). An edit whose task was deleted meanwhile can be added again.
+
+**Calls** (`VoiceModeOverlay.tsx`)
+- A send belongs to its call: one that fails later no longer mutes the next call. Cancel works at once. Mute and the sound tests put unsent words in the message box.
+- When the voice cannot be made the call says so until the user speaks. One sentence has 12 s per try. The small bar on other screens shows errors.
+- The sound of a voice holds the message for 0.9 s so the words can follow. The longer pause after talking over Zeus also holds after a breath.
+- A tap on the circle within 0.5 s of the last does not close the mic. Typing as an update begins is sent, and the update waits.
+- During a call other chats have no Listen and no dictation button. The waiting photo goes along from every screen.
+- Speech does not pause inside "20.1", "9 a.m.", "app.tsx" or "1." (`sentences.ts`). Code after "Run this:" is mentioned.
+
+**App:** long words in memories wrap; "Launch" says why it is grey; the session list shows 8 and "Show all"; Plugins no longer says "Connected" for things that are only possible.
+
+**Checked:** type check, build and the full suite (517 of 517) on this code. The new tests fail on the code before it (`once`, `call-hold`, `typed-kept`, and additions to `late-replies` and `by-hand`).
+
+**Left**
+- HTML documents cannot run scripts: the page's `script-src 'self'` counts inside the frame. Allowing it loosens a security header, so it is for the user.
+- Settings: "Auto-approve read-only inspection" does nothing since the safety fix. Remove it? Also for the user: undo or a question for deleting schedules, documents, rules and memories, and before "Rotate Access Token".
+- Without a test: the longer pause after talking over, the Plugins words, the quotes on a message that waits for the connection.
+
 ## Round 2 of five (on `zeus/five-rounds`, after 20.1; simulated only; not released)
 
 **Saved data** (`store/db.ts`)

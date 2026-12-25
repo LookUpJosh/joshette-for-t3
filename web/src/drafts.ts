@@ -28,11 +28,14 @@ export function setKept<T>(key: string, initial: T, next: T | ((cur: T) => T)): 
   for (const w of watchers) w();
 }
 
+export const keptNow = <T>(key: string, initial: T): T => (kept.has(key) ? kept.get(key) : initial) as T;
+
 const watch = (w: () => void) => { watchers.add(w); return () => void watchers.delete(w); };
 
 /** Like useState, but one value per key. The setter belongs to its key, also after the screen has moved on. */
 export function useKept<T>(key: string, initial: T): [T, (next: T | ((cur: T) => T)) => void] {
-  const value = useSyncExternalStore(watch, () => (kept.has(key) ? kept.get(key) : initial) as T);
+  const now = () => (kept.has(key) ? kept.get(key) : initial) as T;
+  const value = useSyncExternalStore(watch, now, now);
   // `initial` must be a constant.
   return [value, useCallback((next) => setKept(key, initial, next), [key, initial])];
 }
@@ -58,6 +61,14 @@ export function useDraft(key: string): [string, (next: string | ((cur: string) =
   }, [key, set])];
 }
 
+export const draftNow = (key: string): string => { wake(key); return kept.get(textKey(key)) as string; };
+export function setDraft(key: string, text: string): void {
+  wake(key);
+  if (kept.get(textKey(key)) === text) return;
+  setKept(textKey(key), "", text);
+  write(key, { text });
+}
+
 /** Keeps words that are being sent until the server has them. Call the result when that is settled, either way. */
 export function holdSending(key: string, text: string, id?: string): () => void {
   write(key, { sending: text, id });
@@ -77,6 +88,13 @@ export function dropArrived(key: string, arrived: (id: string) => boolean): void
   setKept(textKey(key), "", rest);
   write(key, { text: rest });
 }
+
+/** The keys that begin with `prefix` and have words waiting. */
+export const draftKeys = (prefix: string): string[] => Object.entries(read()).filter(([key, d]) => key.startsWith(prefix) && d.text).map(([key]) => key.slice(prefix.length));
+
+/** What stays in the box when `sent` leaves it: words typed while a photo was still uploading. */
+export const withoutSent = (now: string, sent: string): string =>
+  now.trim().startsWith(sent) ? now.trim().slice(sent.length).trimStart() : now;
 
 /** On sign-out: nothing typed stays behind. */
 export function forgetDrafts(): void {

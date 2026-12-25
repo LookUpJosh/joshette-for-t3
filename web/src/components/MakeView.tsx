@@ -33,7 +33,7 @@ interface Props {
     generatePrompt?: string;
   }) => Promise<MakeArtifact>;
   /** Gives the saved document. `base` is the version on screen; the server refuses when there is a newer one. */
-  onUpdate: (id: string, patch: Partial<MakeArtifact>, base?: string) => Promise<MakeArtifact>;
+  onUpdate: (id: string, patch: Partial<MakeArtifact>, base?: string, began?: string) => Promise<MakeArtifact>;
   onDelete: (id: string) => Promise<void>;
 }
 
@@ -87,7 +87,7 @@ export const MakeView: React.FC<Props> = ({
     if (!active || !draft || (changedUnderneath && !over)) return;
     const { title, content } = draft;
     await attempt("Not saved. Your text is still here.", async () => {
-      const saved = await onUpdate(active.id, { title: title.trim() || active.title, content }, active.updatedAt);
+      const saved = await onUpdate(active.id, { title: title.trim() || active.title, content }, active.updatedAt, draft.base ?? undefined);
       // What was typed meanwhile goes on from the version just saved.
       setDraft((cur) => (!cur || (cur.title === title && cur.content === content) ? null : { ...cur, base: saved.updatedAt }));
     });

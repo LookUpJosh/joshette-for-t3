@@ -3,13 +3,14 @@ import { DuetCardView } from "./components/DuetCardView";
 import { checkPush, configurePush, pushEnabled } from "./api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
-import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
+import type { DuetMessage, DuetQuote, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { emitCallNotice, type CallNotice } from "./callNews";
 import { api, ApiAuthError, newId, type ToastNotice } from "./api";
 import { forgetDrafts } from "./drafts";
+import { takeForCall } from "./cite";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
-import { type CallAttachments, FeedView } from "./components/FeedView";
+import { CALL_UPLOAD_WAIT_MS, type CallAttachments, FeedView } from "./components/FeedView";
 import { useEscape } from "./useEscape";
 import { markStart, reportStart } from "./startup";
 import { ListedDocumentSheet } from "./components/DocumentSheet";
@@ -93,7 +94,7 @@ export const App: React.FC = () => {
   const [callMiniSlot, setCallMiniSlot] = useState<HTMLElement | null>(null);
   const lastChannelIdRef = useRef<string | null>(null);
   /** Messages Zeus has not taken yet, shown in their chat so that they do not vanish while the phone is offline. */
-  const [notTaken, setNotTaken] = useState<Array<{ id: string; channelId: string; content: string; files: number }>>([]);
+  const [notTaken, setNotTaken] = useState<Array<{ id: string; channelId: string; content: string; files: number; quotes?: DuetQuote[] }>>([]);
   const callSendRef = useRef<((text: string) => Promise<void>) | null>(null);
   const callAttachmentsRef = useRef<(() => Promise<CallAttachments | null>) | null>(null);
 
@@ -525,7 +526,7 @@ export const App: React.FC = () => {
           const url = new URL(location.href);
           url.searchParams.delete("question");
           history.replaceState(null, "", url);
-          pushToast({ title: "Answer sent to T3", tone: "success", session: true });
+          pushToast({ title: "Answer sent", tone: "success", session: true });
         }
       } catch (err) {
         if (decision === "respond") throw err;
@@ -769,7 +770,7 @@ export const App: React.FC = () => {
               (activeNav.kind === "channel" && activeNav.channelId !== "everything");
 
             if (voiceModeOpen && !chatInCall) {
-              return <div ref={setCallMiniSlot} className="duet-glass pointer-events-auto flex h-14 items-center gap-1.5 rounded-full pr-1.5 pl-1" role="group" aria-label="Call in progress" />;
+              return <div ref={setCallMiniSlot} className="duet-glass pointer-events-auto relative flex h-14 items-center gap-1.5 rounded-full pr-1.5 pl-1" role="group" aria-label="Call in progress" />;
             }
 
             if (chatInCall) {
@@ -948,7 +949,7 @@ export const App: React.FC = () => {
               onSend={async (content, source = "chat", attachments, quotes, id = newId()) => {
                 const from = activeChannel;
                 // Most are taken at once, and those need no second bubble.
-                const slow = window.setTimeout(() => setNotTaken((list) => [...list, { id, channelId: from.id, content, files: attachments?.length ?? 0 }]), 600);
+                const slow = window.setTimeout(() => setNotTaken((list) => [...list, { id, channelId: from.id, content, files: attachments?.length ?? 0, quotes }]), 600);
                 try {
                   await api.sendChat(from.id, content, source, attachments, quotes, undefined, id);
                 } catch (err) {
@@ -979,6 +980,7 @@ export const App: React.FC = () => {
                 setVoiceModeOpen(true);
               }}
               inCall={chatInCall}
+              onCall={voiceModeOpen}
               callIndicatorRef={setCallIndicatorSlot}
               callControlsRef={setCallControlsSlot}
               callAttachmentsRef={callAttachmentsRef}
@@ -1019,8 +1021,8 @@ export const App: React.FC = () => {
                   const res = await api.updateLoop(id, patch);
                   setSnapshot(res.snapshot);
                 })}
-                onEditLoop={async (id, patch) => {
-                  const res = await api.updateLoop(id, patch);
+                onEditLoop={async (id, patch, was) => {
+                  const res = await api.updateLoop(id, patch, was);
                   setSnapshot(res.snapshot);
                 }}
                 onDeleteLoop={(id) => orTell(async () => {
@@ -1069,8 +1071,8 @@ export const App: React.FC = () => {
                   setRightArtifactId(res.artifact.id);
                   return res.artifact;
                 }}
-                onUpdate={async (id, patch, base) => {
-                  const res = await api.updateArtifact(id, patch, base);
+                onUpdate={async (id, patch, base, began) => {
+                  const res = await api.updateArtifact(id, patch, base, began);
                   rememberDocument(res.artifact);
                   setSnapshot(res.snapshot);
                   return res.artifact;
@@ -1093,6 +1095,7 @@ export const App: React.FC = () => {
                 key={activeNav.threadId}
                 snapshot={snapshot}
                 threadId={activeNav.threadId}
+                onCall={voiceModeOpen}
                 onAskDuet={(prompt) => {
                   setActiveNav({ kind: "channel", channelId: "everything" });
                   void orTell(() => api.sendChat("everything", prompt, "chat"));
@@ -1115,7 +1118,7 @@ export const App: React.FC = () => {
             onSelect={(tab) =>
               handleSelectNav(tab === "tasks" ? { kind: "tasks" } : tab === "cards" ? { kind: "make" }
                 : { kind: "channel", channelId: voiceModeOpen ? "everything" : lastChannelIdRef.current ?? "everything" })}
-            onComputer={() => setRightPanelOpen((v) => !v)}
+            onComputer={() => { setRightArtifactId(null); setRightPanelOpen((v) => !v); }}
           />
         )}
       </main>
@@ -1143,8 +1146,8 @@ export const App: React.FC = () => {
         <ListedDocumentSheet
           listed={snapshot.artifacts.find((a) => a.id === documentId)}
           onClose={() => setDocumentId(null)}
-          onSave={async (id, patch, base) => {
-            const res = await api.updateArtifact(id, patch, base);
+          onSave={async (id, patch, base, began) => {
+            const res = await api.updateArtifact(id, patch, base, began);
             rememberDocument(res.artifact);
             setSnapshot(res.snapshot);
           }}
@@ -1353,7 +1356,9 @@ export const App: React.FC = () => {
           onClose={() => setVoiceModeOpen(false)}
           onSnapshot={setSnapshot}
           onSendVoice={async (text, signal) => {
-            const taken = await callAttachmentsRef.current?.();
+            // The main chat may not be on screen; what waits in its message box goes along all the same.
+            const taken = await (callAttachmentsRef.current?.() ?? takeForCall(callChannel.id, CALL_UPLOAD_WAIT_MS));
+            if (taken?.missed.length) pushToast({ title: `${taken.missed.map((n) => `“${n}”`).join(" and ")} did not go along`, body: "It could not be uploaded in time. It is still in the message box.", tone: "warning" });
             try {
               await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes, signal);
               taken?.settle(true);

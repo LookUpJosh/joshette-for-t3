@@ -489,7 +489,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             style={{ background: "var(--accent)" }}
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Terminal className="h-3.5 w-3.5" />}
-            Launch Session
+            {snapshot.connected ? "Launch Session" : "T3 Code is not connected"}
           </button>
         </div>
       </form>
@@ -1645,9 +1645,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
                     value={ruleActionType}
-                    onChange={(e) =>
-                      setRuleActionType(e.target.value as DuetApprovalAction["type"] | "any")
-                    }
+                    onChange={(e) => {
+                      setRuleActionType(e.target.value as DuetApprovalAction["type"] | "any");
+                      // Nothing is allowed by a rule for just any action.
+                      if (e.target.value === "any") setRuleMode("always_ask");
+                    }}
                     className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
                     style={{
                       background: "var(--bg-surface)",
@@ -1671,7 +1673,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       color: "var(--text-primary)",
                     }}
                   >
-                    <option value="auto_allow">Auto-Allow</option>
+                    <option value="auto_allow" disabled={ruleActionType === "any"}>Auto-Allow{ruleActionType === "any" ? " (pick one action)" : ""}</option>
                     <option value="always_ask">Always Ask First</option>
                   </select>
                 </div>
@@ -1693,7 +1695,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       if (!ruleName.trim()) return;
                       await onAddRule({
                         name: ruleName.trim(),
-                        description: ruleDesc.trim() || `${ruleMode} for ${ruleActionType}`,
+                        description: ruleDesc.trim() || `${ruleMode === "auto_allow" ? "Runs without asking" : "Always asks first"}: ${ruleActionType === "any" ? "any action" : ruleActionType.replace(/_/g, " ")}`,
                         actionType: ruleActionType,
                         matchPattern: rulePattern.trim() || undefined,
                         mode: ruleMode,
@@ -2020,7 +2022,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
                       style={{ borderColor: "var(--border-subtle)" }}
                     >
-                      <div>
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
                         <span
                           className="mr-2 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
                           style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
@@ -2032,7 +2034,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         onClick={() => runAction(`del-mem-${m.id}`, () => onDeleteMemory(m.id))}
                         aria-label={`Delete memory: ${m.content.slice(0, 60)}`}
-                        className="rounded p-1 transition hover:opacity-75"
+                        className="shrink-0 rounded p-1 transition hover:opacity-75"
                         style={{ color: "var(--text-muted)" }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />

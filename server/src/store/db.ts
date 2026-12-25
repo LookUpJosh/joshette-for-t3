@@ -722,11 +722,11 @@ export class DuetStore {
   }
 
   /** A change to the text, title or summary keeps the version it replaces. `by` says who made it. */
-  updateArtifact(id: string, patch: Partial<MakeArtifact>, by: "zeus" | "user" = "user"): MakeArtifact | null {
+  updateArtifact(id: string, patch: Partial<MakeArtifact>, by: "zeus" | "user" = "user", overOther = false): MakeArtifact | null {
     const art = this.state.artifacts.find((a) => a.id === id);
     if (!art) return null;
     const now = nowIso();
-    recordVersion(art, patch, by, now, uid("ver"));
+    recordVersion(art, patch, by, now, uid("ver"), overOther);
     Object.assign(art, patch, { updatedAt: now });
     this.scheduleSave();
     return art;

@@ -21,6 +21,7 @@ import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoic
 import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
 import { excerpt, normalizeEmoji, notAnAnswer, openAnswer, thumbAnswer } from "./reactions.js";
 import { withQuotes } from "./quotes.js";
+import { pointInside } from "./sentences.js";
 import { canAlwaysAllow, ruleFor } from "./standingRules.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
@@ -52,11 +53,15 @@ import { dealtWith, DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedI
 import { Pictures } from "./pictures.js";
 import { applyLoopBlocks } from "./loopBlocks.js";
 import { replaceBlocks } from "./fences.js";
+import { readSchedule, sayWhen } from "./schedules.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { summaryOf, versionList, withoutVersions } from "./documents.js";
 
 /** T3 takes no place below 0. Without one it reads from the start. */
 const after = (position: number) => position < 0 ? undefined : position;
+/** What fetch says when nobody answers: no words for a user. */
+const isOutOfReach = (err: unknown): boolean => err instanceof Error && (err.name === "TimeoutError" || (err.name === "TypeError" && /fetch|network/i.test(err.message)));
+const reasonOf = (err: unknown): string => (isOutOfReach(err) ? "it cannot be reached" : err instanceof Error ? err.message : String(err));
 const TERMINAL_STATUSES = new Set(["idle", "completed", "failed", "cancelled", "interrupted", "error"]);
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
 
@@ -120,6 +125,10 @@ export class DuetService {
   readonly push: SessionPush;
   private prevPrStates = new Map<string, { state: string; checksState: string }>();
   private answering = new Set<string>();
+  /** Messages to sessions, by the phone's id for them. */
+  private sessionSends = new Map<string, Promise<Record<string, unknown>>>();
+  /** How often a file could not be handed to T3, by its id. */
+  private uploadTries = new Map<string, number>();
   /** Runs the user stopped from here, by session. That is no trouble to report. */
   private stoppedHere = new Map<string, string | null>();
   /** How long "Answering Yes" can be undone. */
@@ -213,7 +222,7 @@ export class DuetService {
         if (saved.mode === "local") {
           await this.tryAutoConnectLocal();
         } else {
-          this.connectionError = err instanceof Error ? err.message : String(err);
+          this.connectionError = reasonOf(err);
         }
       }
     } else {
@@ -311,7 +320,7 @@ export class DuetService {
       this.emitSnapshot();
       return true;
     } catch (err) {
-      this.connectionError = err instanceof Error ? err.message : String(err);
+      this.connectionError = reasonOf(err);
       this.emitSnapshot();
       return false;
     }
@@ -831,7 +840,8 @@ export class DuetService {
       if (TERMINAL_STATUSES.has(thread.status.toLowerCase())) return;
       await this.readWaits(client, threadId, thread);
       open = this.waits.get(threadId)?.open ?? [];
-    } catch {
+    } catch (err) {
+      if (err instanceof T3McpError && err.refused) throw new Error("T3 Code does not know this session, so nothing was sent. It may have been deleted.");
       throw new Error("Could not check this session for open cards, so nothing was sent. Try again in a moment.");
     }
     if (open.some(w => w.kind === "secret")) {
@@ -1346,6 +1356,14 @@ export class DuetService {
   /** True when it started the brief. */
   private checkMorningBrief(settings: DuetSettings, today: string, nowMin: number, nowMs: number): boolean {
     const tries = this.briefTries;
+    const asked = Date.parse(settings.briefAskedAt ?? "");
+    if (asked && !this.briefRunning && !this.coordinatorBusy) {
+      this.store.updateSettings({ briefAskedAt: null });
+      if (nowMs - asked < 30 * 60_000 && !this.openTurns().some((t) => t.brief)) {
+        void this.runMorningBrief().catch((err) => console.warn("[Zeus] The brief asked for before the restart failed:", err instanceof Error ? err.message : err));
+        return true;
+      }
+    }
     if (tries.day !== today) Object.assign(tries, { day: today, count: 0, at: 0, missedSaid: false, waitSaid: false });
     const action = morningBriefAction({
       enabled: settings.morningBriefEnabled, time: settings.morningBriefTime, lastDate: settings.lastMorningBriefDate, today, nowMin, nowMs,
@@ -1878,6 +1896,8 @@ export class DuetService {
     source?: DuetMessage["source"];
     extraDirective?: string;
     skipUserEcho?: boolean;
+    /** The end-of-day wrap-up. */
+    wrap?: boolean;
     clientId?: string;
     /** Already in the chat: messages that waited for this turn. */
     waited?: DuetMessage[];
@@ -1998,7 +2018,7 @@ export class DuetService {
         mimeType: string;
         sizeBytes: number;
       }> = [];
-      const uploadNotes: string[] = [];
+      const uploadNotes: string[] = [], leftOut: string[] = [];
 
       if (userAttachments && userAttachments.length > 0) {
         const uploadingMsg = this.store.updateMessage(
@@ -2035,7 +2055,12 @@ export class DuetService {
           } catch (uploadErr) {
             const reason = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
             console.warn(`[Zeus for T3] Failed to upload attachment "${att.name}" to T3 Code: ${reason}`);
+            const tries = (this.uploadTries.get(att.id) ?? 0) + 1;
+            this.uploadTries.set(att.id, tries);
+            // T3 is out of reach: the whole message waits, as it does without a file. A file T3 never takes must not hold it for good.
+            if (params.source === "chat" && tries < 4 && uploadErr instanceof TypeError) throw uploadErr;
             uploadNotes.push(`Could not upload "${att.name}" to T3 Code (${reason}).`);
+            leftOut.push(att.name);
           }
         }
       }
@@ -2092,11 +2117,13 @@ export class DuetService {
         hasAttachments: uploadedForT3.length > 0,
       });
 
+      if (leftOut.length) this.store.addMessage({ channelId, role: "assistant", source: "chat",
+        content: `**${leftOut.map((name) => `“${name}”`).join(" and ")} could not be handed to T3 Code, so I have not seen ${leftOut.length === 1 ? "it" : "them"}.** Send ${leftOut.length === 1 ? "it" : "them"} again if it matters.` }, true);
       let sendRes: Record<string, unknown>;
       turn = {
         // A new thread begins at place 0.
         key: "", base: before.items.length || baselineMaxPos ? baselineMaxPos : -1, channelId, messageId: assistantMsg.id, userMessageId: userMsg?.id ?? "", source: params.source, at: Date.now(),
-        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}),
+        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}), ...(params.wrap ? { wrap: true } : {}),
       };
       this.liveTurns.add(turn);
       this.followTurn(coordId, turn, before);
@@ -2510,6 +2537,7 @@ export class DuetService {
       // Unless T3 said no, it may have the message, and its reply can still come.
       if (turn && err instanceof T3McpError && err.refused) turn.done = true;
       unreachable = !isVoice && err instanceof Error && (err.name === "TimeoutError" || (err.name === "TypeError" && /fetch|network/i.test(err.message)));
+      const unreached = isOutOfReach(err);
       const own = params.source === "chat" && !params.skipUserEcho ? userMsg : null;
       if ((params.waited || own) && unreachable && !reachedT3) {
         // T3 is away and never got them: they go on waiting, and the first tick that reaches T3 sends them.
@@ -2531,7 +2559,7 @@ export class DuetService {
         });
       }
       const updated = this.store.updateMessage(channelId, assistantMsg.id, {
-        content: turn?.done || !reachedT3 ? `**This was not sent.** T3 Code gave this reason: ${errMsg}` : `**I lost touch with T3 Code while sending this, so it may or may not have arrived.** If it did, the reply will appear here.\n\n${errMsg}`,
+        content: turn?.done || !reachedT3 ? (unreached ? "**This was not sent.** T3 Code cannot be reached." : `**This was not sent.** T3 Code gave this reason: ${errMsg}`) : `**I lost touch with T3 Code while sending this, so it may or may not have arrived.** If it did, the reply will appear here.${unreached ? "" : `\n\n${errMsg}`}`,
         failed: true,
         ...(turn && !turn.done ? { late: true } : {}),
         streaming: false,
@@ -2752,9 +2780,9 @@ export class DuetService {
     if (content && turn.source !== "voice") this.store.addUnread(channelId);
     const waiter = this.lateWaiters.get(id);
     if (waiter) waiter();
-    else if (turn.brief && !problem) {
+    else if ((turn.brief || turn.wrap) && !problem) {
       const brief = this.store.getState().messagesByChannel[channelId]?.find((m) => m.id === id);
-      if (brief) this.presentBrief(brief);
+      if (brief) this.presentBrief(brief, turn.wrap);
     }
     this.emitSnapshot();
   }
@@ -2815,7 +2843,7 @@ export class DuetService {
       this.store.updateMessage(turn.channelId, msg.id, {
         late: undefined,
         ...(arrived ? { content: "**The turn ended without a reply.** Check the Zeus thread in T3 Code." }
-          : restarted ? { content: "**Zeus restarted before this reached T3, so it was not sent.** Send it again if you still need an answer." } : {}),
+          : { content: `**${restarted ? "Zeus restarted before this reached T3, so it" : "This did not reach T3 Code, so it"} was not sent.** Send it again if you still need an answer.` }),
       });
     }
     this.store.scheduleSave();
@@ -3000,14 +3028,23 @@ export class DuetService {
       return "";
     });
 
-    for (const block of approvalBlocks) {
+    for (const [n, block] of approvalBlocks.entries()) {
       const actionType = (String(block.actionType || "custom") as DuetApprovalAction["type"]);
       const summary = String(block.summary || block.title || "Execute T3 action");
       const payload = (block.payload && typeof block.payload === "object"
         ? (block.payload as Record<string, unknown>)
         : {}) as Record<string, unknown>;
 
+      const missing = this.missingFrom(actionType, payload);
+      if (missing) {
+        problems.push(`“${summary.slice(0, 120)}”: ${missing}`);
+        continue;
+      }
       const action: DuetApprovalAction = { type: actionType, summary, payload };
+      /** The same after a restart, so that T3 can tell a second try from a second action. */
+      const cardId = turn ? `card_${crypto.createHash("sha256").update(`${turn.key || turn.runId}/${turn.base}/${n}`).digest("hex").slice(0, 16)}` : uid("card");
+      const mayHaveRun = again && ruleFor(action, this.store.getState().rules)?.mode === "auto_allow";
+      const when = actionType === "schedule_task" ? `\n${sayWhen(readSchedule(payload.schedule)!)}` : "";
       const autoRule = again ? undefined : ruleFor(action, this.store.getState().rules);
 
       if (autoRule && autoRule.mode === "auto_allow") {
@@ -3018,13 +3055,13 @@ export class DuetService {
           this.saveNow();
         }
         try {
-          execResult = await this.executeApprovalAction(action, uid("auto"));
+          execResult = await this.executeApprovalAction(action, cardId);
         } catch (err) {
           status = "failed";
           execResult = err instanceof Error ? err.message : String(err);
         }
         cards.push({
-          id: uid("card"),
+          id: cardId,
           kind: "approval",
           title: String(block.title || summary),
           subtitle: `Auto-allowed by rule: ${autoRule.name}`,
@@ -3037,11 +3074,12 @@ export class DuetService {
         });
       } else {
         cards.push({
-          id: uid("card"),
+          id: cardId,
           kind: "approval",
           title: String(block.title || summary),
           subtitle: `Recommendation · ${actionType.replace(/_/g, " ")}`,
-          body: summary,
+          body: summary + when + (mayHaveRun ? "\n\nZeus stopped in the middle of this, so it may already have been done. If you allow it, Zeus looks first and does not do it twice." : ""),
+          ...(mayHaveRun ? { metadata: { tried: new Date().toISOString() } } : {}),
           recommendation: typeof block.recommendation === "string" ? block.recommendation : undefined,
           status: "pending",
           action,
@@ -3065,13 +3103,49 @@ export class DuetService {
     return { cleanText: cleanText.trim(), cards, reactions, saved };
   }
 
-  private async executeApprovalAction(action: DuetApprovalAction, cardId?: string): Promise<string> {
+  /** What an action lacks to be carried out, in words, or null. */
+  private missingFrom(type: string, p: Record<string, unknown>): string | null {
+    const has = (k: string) => typeof p[k] === "string" && Boolean((p[k] as string).trim());
+    if (type === "schedule_task") return !has("prompt") ? "the schedule did not say what to do" : !readSchedule(p.schedule) ? "the schedule had no time I could use" : null;
+    if (type === "send_message") return has("threadId") && has("message") ? null : "the message had no session or no text";
+    if (type === "interrupt_session") return has("threadId") ? null : "it did not say which session to stop";
+    return null;
+  }
+
+  /** Whether a message got into a thread, by the id it was sent with, or by its words when T3 takes no id. */
+  private async arrived(threadId: string, key: string, text?: string, since = Date.now() - 600_000): Promise<boolean> {
+    const { items } = await this.readTail(this.requireClient(), threadId);
+    return items.some((it) => sentAs(it, key) || (text !== undefined && it.role === "user" && it.text?.trim() === text.trim() && Date.parse(it.createdAt ?? "") >= since - 5000));
+  }
+
+  /**
+   * Sends once, also when the answer gets lost on the way: then the thread says whether it arrived. `again` is for a
+   * second try of something an earlier one may already have done.
+   */
+  private async sendOnce(threadId: string, key: string, again: boolean, text: string | undefined, send: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    if (again && await this.arrived(threadId, key, text)) return {};
+    const since = Date.now();
+    try {
+      return await send();
+    } catch (err) {
+      if (err instanceof T3McpError && err.refused) throw err;
+      for (const pause of [0, 700, 2000]) {
+        await sleep(pause);
+        const there = await this.arrived(threadId, key, text, since).catch(() => null);
+        if (there) return {};
+        if (there === false && pause) break;
+      }
+      throw err;
+    }
+  }
+
+  private async executeApprovalAction(action: DuetApprovalAction, cardId = uid("card"), again = false): Promise<string> {
     if (!this.client) throw new Error("Not connected to T3 Code");
     const p = action.payload;
     switch (action.type) {
       case "launch_session": {
         const res = await this.client.launchThread({
-          ...(cardId ? { clientRequestId: `zeus-${cardId}` } : {}),
+          clientRequestId: `zeus-${cardId}`,
           title: String(p.title || "Duet Session"),
           projectId: typeof p.projectId === "string" ? p.projectId : undefined,
           scratch: Boolean(p.scratch),
@@ -3086,29 +3160,37 @@ export class DuetService {
         const message = String(p.message || "");
         if (!threadId || !message) throw new Error("Missing threadId or message");
         await this.assertNoOpenCard(threadId);
-        await this.client.sendMessage(threadId, message);
+        const key = `zeus-${cardId}`, client = this.client;
+        await this.sendOnce(threadId, key, again, undefined, () => client.sendMessage(threadId, message, { clientRequestId: key }));
         await this.refreshAfterChange();
-        return `Sent message to session ${threadId}.`;
+        const to = this.threads.find((t) => t.threadId === threadId)?.title;
+        return to ? `Sent to “${to}”.` : "Sent to the session.";
       }
       case "interrupt_session": {
         const threadId = String(p.threadId || "");
         if (!threadId) throw new Error("Missing threadId");
         await this.client.interruptThread(threadId, String(p.reason || "Approved interrupt from Duet"));
         await this.refreshAfterChange();
-        return `Stopped running turn on session ${threadId}.`;
+        const which = this.threads.find((t) => t.threadId === threadId)?.title;
+        return which ? `Stopped “${which}”.` : "Stopped the session.";
       }
       case "schedule_task": {
-        await this.client.scheduleTask({
-          title: typeof p.title === "string" ? p.title : undefined,
-          prompt: String(p.prompt || ""),
+        const lacks = this.missingFrom(action.type, p), schedule = readSchedule(p.schedule);
+        if (lacks || !schedule) throw new Error(`Not scheduled: ${lacks}. Ask Zeus for it again.`);
+        const prompt = String(p.prompt), title = typeof p.title === "string" ? p.title : undefined;
+        const made = again && (await this.client.listScheduledTasks()).some((t) => t.prompt === prompt && t.title === title && sayWhen(t.schedule) === sayWhen(schedule));
+        if (!made) await this.client.scheduleTask({
+          title, prompt, schedule, clientRequestId: `zeus-${cardId}`,
           projectId: typeof p.projectId === "string" ? p.projectId : undefined,
-          schedule: (p.schedule as Record<string, unknown>) || { type: "interval", everyMs: 3600_000 },
         });
         await this.refreshAfterChange(true);
-        return `Scheduled T3 Code task.`;
+        return `Scheduled${title ? ` “${title}”` : ""}: ${sayWhen(schedule)}.`;
       }
-      default:
-        return `Approved: ${action.summary}`;
+      default: {
+        // Nothing Zeus can do by itself, so the yes goes to whoever asked: the model.
+        await this.postChatMessage({ channelId: this.homeChannel(this.store.findCard(cardId)?.channelId ?? "everything"), content: `Approved: ${action.summary}`, clientId: `zeus-${cardId}` });
+        return "Zeus knows you said yes.";
+      }
     }
   }
 
@@ -3190,6 +3272,8 @@ export class DuetService {
       } else {
         // The turn itself says what was answered, so the reaction is not reported again.
         if (reaction) reaction.toldAt = new Date().toISOString();
+        // A thumb is not kept for later: by then it could answer something else. So it does not look answered either.
+        if (!this.client || this.connectionError) throw new Error("T3 Code cannot be reached, so your answer was not sent. Tap the thumb again later.");
         const turn = this.sendChatMessage({
           channelId, content: answer.answer, clientId: answer.id,
           extraDirective: `The user answered by reacting ${answer.emoji} to your question: "${redactSecrets(target.question).slice(0, 300)}"`,
@@ -3314,7 +3398,11 @@ export class DuetService {
         if (asks) still = ` Your rule “${asks.name}” still asks first. You can turn it off in Settings, under Rules.`;
       }
       this.answering.add(card.id);
-      const resultText = (await this.executeApprovalAction(card.action, card.id).finally(() => this.answering.delete(card.id))) + still;
+      // On disk first: tapped again after a restart or a lost answer, it looks whether this one worked.
+      const again = Boolean(card.metadata?.tried);
+      this.store.updateCard(card.id, { metadata: { ...card.metadata, tried: new Date().toISOString() } });
+      this.saveNow();
+      const resultText = (await this.executeApprovalAction(card.action, card.id, again).finally(() => this.answering.delete(card.id))) + still;
       // Only now: an action that failed must not leave a rule behind that lets the next ones run.
       if (params.decision === "always_allow" && canAlwaysAllow(type) &&
           !this.store.getState().rules.some((r) => r.enabled && r.mode === "auto_allow" && r.actionType === type && !r.matchPattern?.trim())) this.store.addRule({
@@ -3353,7 +3441,7 @@ export class DuetService {
     try {
       return await work();
     } catch (err) {
-      this.emitToast(`${what} failed`, err instanceof Error ? err.message : String(err), "error");
+      this.emitToast(`${what} failed`, isOutOfReach(err) ? "T3 Code cannot be reached." : err instanceof Error ? err.message : String(err), "error");
       throw err;
     }
   }
@@ -3361,10 +3449,14 @@ export class DuetService {
   async runMorningBrief(): Promise<DuetMessage> {
     if (this.briefRunning) throw new Error("The morning brief is already being written.");
     this.briefRunning = true;
+    // The calendar is read first, which can take half a minute. Until the turn itself is on record, this is.
+    this.store.updateSettings({ briefAskedAt: new Date().toISOString() });
+    this.saveNow();
     try {
       return await this.orSay("Morning Brief", () => this.composeMorningBrief());
     } finally {
       this.briefRunning = false;
+      if (!this.stopped) this.store.updateSettings({ briefAskedAt: null });
       this.briefPlan = null;
     }
   }
@@ -3377,7 +3469,6 @@ export class DuetService {
       month: "long",
       day: "numeric",
     });
-    const openLoopsCount = this.store.getState().loops.filter((l) => l.status !== "done").length;
 
     const prompt = `Prepare my **Morning Brief for ${today}**.
 1. Inspect my active, recently updated, and waiting T3 Code sessions across all projects, plus any linked PRs/CI checks, scheduled tasks, and my open loops/commitments.
@@ -3422,13 +3513,13 @@ export class DuetService {
   }
 
   /** Gives a finished brief its card and its copy in #morning-brief, also when Zeus restarted while it was written. */
-  private presentBrief(msg: DuetMessage): void {
+  private presentBrief(msg: DuetMessage, wrap = false): void {
     const today = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
     const openLoopsCount = this.store.getState().loops.filter((l) => l.status !== "done").length;
     const briefCard: DuetCard = {
       id: uid("card"),
       kind: "morning_brief",
-      title: `Morning Brief — ${today}`,
+      title: `${wrap ? "EOD Wrap-Up" : "Morning Brief"} — ${today}`,
       subtitle: `${this.threads.length} sessions · ${openLoopsCount} open loops · ${this.pendingRequests.length} waiting`,
       status: "info",
       createdAt: new Date().toISOString(),
@@ -3437,7 +3528,7 @@ export class DuetService {
     this.store.updateMessage(msg.channelId, msg.id, {
       cards: [briefCard, ...existingCards],
     });
-    this.store.updateSettings({ lastMorningBriefDate: formatLocalDate(new Date()) });
+    this.store.updateSettings({ [wrap ? "lastEodWrapDate" : "lastMorningBriefDate"]: formatLocalDate(new Date()) });
 
     // Also mirror into #morning-brief if it exists
     if (this.store.getState().channels.some((c) => c.id === "ch_morning_brief")) {
@@ -3467,7 +3558,6 @@ export class DuetService {
       month: "long",
       day: "numeric",
     });
-    const openLoopsCount = this.store.getState().loops.filter((l) => l.status !== "done").length;
 
     const prompt = `Prepare my **End-of-Day Executive Wrap-Up for ${today}**.
 1. Review what shipped or progressed across my T3 Code sessions and PRs today, what is still running overnight, and my remaining open loops.
@@ -3482,6 +3572,7 @@ export class DuetService {
       content: prompt,
       source: "morning_brief",
       skipUserEcho: true,
+      wrap: true,
     }));
 
     if (msg.failed) {
@@ -3489,33 +3580,7 @@ export class DuetService {
       return msg;
     }
 
-    const wrapCard: DuetCard = {
-      id: uid("card"),
-      kind: "morning_brief",
-      title: `EOD Wrap-Up — ${today}`,
-      subtitle: `${this.threads.length} sessions · ${openLoopsCount} open loops · ${this.pendingRequests.length} waiting`,
-      status: "info",
-      createdAt: new Date().toISOString(),
-    };
-    const existingCards = msg.cards ?? [];
-    this.store.updateMessage("everything", msg.id, {
-      cards: [wrapCard, ...existingCards],
-    });
-    this.store.updateSettings({ lastEodWrapDate: formatLocalDate(new Date()) });
-
-    if (this.store.getState().channels.some((c) => c.id === "ch_morning_brief")) {
-      this.store.addMessage(
-        {
-          channelId: "ch_morning_brief",
-          role: "assistant",
-          source: "morning_brief",
-          content: msg.content,
-          cards: [wrapCard, ...existingCards],
-        },
-        true,
-      );
-    }
-
+    this.presentBrief(msg, true);
     this.emitToast("EOD Wrap-Up Ready", today, "success");
     this.emitSnapshot();
     return msg;
@@ -3601,7 +3666,20 @@ export class DuetService {
     message: string,
     freshSession = false,
     attachments?: DuetAttachment[],
-  ) {
+    /** The phone's id for this message, the same at every try, and whether an earlier try may have arrived. */
+    id = uid("send"),
+    again = false,
+  ): Promise<Record<string, unknown>> {
+    const under = this.sessionSends.get(id);
+    if (under) return under;
+    const work = this.sendToSessionOnce(threadId, message, freshSession, attachments, id, again);
+    this.sessionSends.set(id, work);
+    // Kept for a while: the phone may ask again because the answer got lost.
+    work.then(() => setTimeout(() => this.sessionSends.delete(id), 600_000).unref(), () => this.sessionSends.delete(id));
+    return work;
+  }
+
+  private async sendToSessionOnce(threadId: string, message: string, freshSession: boolean, attachments: DuetAttachment[] | undefined, id: string, again: boolean) {
     const client = this.requireClient();
     await this.assertNoOpenCard(threadId);
     const uploadedForT3: Array<{
@@ -3611,15 +3689,12 @@ export class DuetService {
       mimeType: string;
       sizeBytes: number;
     }> = [];
-    const uploadNotes: string[] = [];
 
     if (attachments && attachments.length > 0) {
       for (const att of attachments.slice(0, 8)) {
         const stored = this.store.findUpload(att.id);
-        if (!stored) {
-          uploadNotes.push(`Attachment "${att.name}" could not be found on disk.`);
-          continue;
-        }
+        // All or nothing: the user gets the words and files back, and is told why.
+        if (!stored) throw new Error(`Zeus no longer has “${att.name}”. Attach it again.`);
         try {
           const buf = fs.readFileSync(stored.filePath);
           const t3Att = await client.uploadAttachmentToT3(buf, {
@@ -3631,22 +3706,21 @@ export class DuetService {
         } catch (uploadErr) {
           const reason = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
           console.warn(`[Zeus for T3] Failed to upload session attachment "${att.name}": ${reason}`);
-          uploadNotes.push(`Could not upload "${att.name}" (${reason}).`);
+          throw new Error(`“${att.name}” could not be handed to T3 Code. Try again.`);
         }
-      }
-      if (uploadedForT3.length === 0 && !message.trim()) {
-        throw new Error(uploadNotes[0] || "Failed to upload attachments to T3 Code");
       }
     }
 
+    const key = `${DIRECT_PREFIX}${id}`;
     let res: Record<string, unknown>;
     if (uploadedForT3.length > 0) {
       // Uploads take a while, and a card can open meanwhile.
       await this.assertNoOpenCard(threadId);
-      const combinedMessage = [message.trim(), ...uploadNotes].filter(Boolean).join("\n\n");
-      res = await client.sendThreadAttachments(threadId, uploadedForT3, combinedMessage || undefined);
+      const words = message.trim();
+      // T3 takes no id with files, so only the words can tell whether they arrived.
+      res = await this.sendOnce(threadId, key, again, words || undefined, () => client.sendThreadAttachments(threadId, uploadedForT3, words || undefined));
     } else {
-      res = await client.sendMessage(threadId, message, { freshSession, clientRequestId: uid(DIRECT_PREFIX.slice(0, -1)) });
+      res = await this.sendOnce(threadId, key, again, undefined, () => client.sendMessage(threadId, message, { freshSession, clientRequestId: key }));
     }
     await this.refreshAfterChange();
     return res;
@@ -4028,29 +4102,14 @@ function stripStructuredBlocksForPreview(text: string): string {
   return out.trim();
 }
 
-const STREAM_ABBREVIATIONS = new Set([
-  "mr",
-  "mrs",
-  "ms",
-  "dr",
-  "prof",
-  "sr",
-  "jr",
-  "st",
-  "vs",
-  "etc",
-  "e.g",
-  "i.e",
-  "fig",
-  "no",
-]);
-
 /**
  * Remove completed fenced/structured blocks and stop before any unclosed ``` fence
  * so raw JSON or code is never emitted into live spoken TTS.
  */
 function getStreamableVoicePrefix(raw: string): string {
-  let text = beforeDetail(raw).replace(/```[\s\S]*?```/g, " ");
+  // Code is not read out. After "Run this:" that is said, or nothing would follow.
+  let text = beforeDetail(raw).replace(/```[\s\S]*?```/g, (block, at: number, all: string) =>
+    !block.startsWith("```duet-") && /:\s*$/.test(all.slice(Math.max(0, at - 20), at)) ? "\nI put it in the chat.\n" : " ");
   const unclosedFence = text.indexOf("```");
   if (unclosedFence >= 0) {
     text = text.slice(0, unclosedFence);
@@ -4097,10 +4156,7 @@ export function extractNextStreamableVoiceChunk(
         if (/\d/.test(prevCh) && nextCh && /\d/.test(nextCh)) continue;
         if (prevCh === "." || nextCh === ".") continue;
 
-        // Avoid splitting on common abbreviations (Mr., Dr., e.g., etc.)
-        const before = remaining.slice(Math.max(0, i - 6), i);
-        const wordMatch = before.match(/([a-zA-Z.]+)$/);
-        if (wordMatch && STREAM_ABBREVIATIONS.has(wordMatch[1].toLowerCase())) continue;
+        if (pointInside(remaining, i)) continue;
       }
 
       // Consume any closing quote/paren right after punctuation

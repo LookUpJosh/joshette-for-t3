@@ -1,4 +1,4 @@
-import { QuestionForm } from "./QuestionForm";
+import { QuestionForm, useTypedAnswer } from "./QuestionForm";
 import React, { useState } from "react";
 import {
   AlertTriangle,
@@ -45,6 +45,7 @@ export const DuetCardView: React.FC<Props> = ({
 }) => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [typed] = useTypedAnswer(card.id);
 
   const runAction = async (
     decision: "allow_once" | "always_allow" | "deny" | "respond",
@@ -358,8 +359,11 @@ export const DuetCardView: React.FC<Props> = ({
         {isPending && inT3 ? (
           <p className="mt-2 text-sm leading-relaxed whitespace-pre-line break-words">{card.body}</p>
         ) : isPending ? (
-          <QuestionForm key={card.id} questions={questions} onSend={answers => onResolveCard(card.id, "respond", answers)} />
+          <QuestionForm key={card.id} id={card.id} questions={questions} onSend={answers => onResolveCard(card.id, "respond", answers)} />
         ) : <p className="mt-2 text-xs leading-relaxed whitespace-pre-line break-words">{card.body}</p>}
+        {!isPending && Object.values(typed).some((x) => x.trim()) && (
+          <p className="mt-2 text-xs leading-relaxed whitespace-pre-line break-words">Your answer was not sent: {Object.values(typed).filter((x) => x.trim()).join("\n")}</p>
+        )}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {card.threadLink && (
             <a href={card.threadLink} target="_blank" rel="noreferrer"

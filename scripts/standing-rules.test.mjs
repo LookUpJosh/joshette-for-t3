@@ -15,13 +15,14 @@ function desk(t, rules) {
   const store = new DuetStore(dir), service = new DuetService(store), ran = [];
   t.after(() => { store.flush(); fs.rmSync(dir, { recursive: true, force: true }); });
   const did = (name) => async (...args) => { ran.push([name, ...args]); return { threadId: "new" }; };
-  Object.assign(service, { client: { launchThread: did("launch"), sendMessage: did("send"), interruptThread: did("interrupt"), scheduleTask: did("schedule") },
+  Object.assign(service, { client: { launchThread: did("launch"), sendMessage: did("send"), interruptThread: did("interrupt"), scheduleTask: did("schedule"),
+      listScheduledTasks: async () => [], readThread: async () => ({ thread: {}, items: [] }), readThreadFromPosition: async () => ({ items: [] }) },
     refreshAfterChange: async () => {}, assertNoOpenCard: async () => {} });
   if (rules) store.getState().rules = rules.map((r, i) => ({ id: "r" + i, name: "Rule " + i, description: "", enabled: true, createdAt: "x", ...r }));
   return {
     dir, store, service, ran,
     /** What becomes of a card Zeus writes: "pending" waits for the user. */
-    card: async (actionType, summary, payload = { threadId: "garden", message: "Go on", title: "Garden", prompt: "Water" }) => {
+    card: async (actionType, summary, payload = { threadId: "garden", message: "Go on", title: "Garden", prompt: "Water", schedule: { type: "interval", everyMs: 3_600_000 } }) => {
       const before = ran.length;
       const { cards: [card] } = await service.processStructuredOutputs("everything", "Here.\n\n```duet-approval\n" + JSON.stringify({ actionType, title: "Garden", summary, payload }) + "\n```");
       if (card.status === "pending") assert.equal(ran.length, before, "a waiting card has run");

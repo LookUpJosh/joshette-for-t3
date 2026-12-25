@@ -39,29 +39,18 @@ import { KeptRows, useOlderMessages } from "../olderMessages";
 import { ChannelItems } from "./ChannelItems";
 import { ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
-import { holdSending, useDraft, useKept } from "../drafts";
+import { holdSending, useDraft, withoutSent } from "../drafts";
+import { addFiles as addTo, dropFile, readyFiles, takeFiles, takeFilesForCall, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 import { dropArrivedDraft, holdQuotes, showMessage, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
-interface PendingAttachment {
-  localId: string;
-  name: string;
-  type: "image" | "file";
-  sizeBytes: number;
-  previewUrl?: string;
-  uploading: boolean;
-  uploaded?: DuetAttachment;
-  error?: string;
-}
-
-const NO_FILES: PendingAttachment[] = [];
 
 /** Attachments and quotes leaving the composer with a call turn. `settle(false)` puts them back. */
-export interface CallAttachments { attachments: DuetAttachment[]; quotes: DuetQuote[]; settle: (sent: boolean) => void }
+export interface CallAttachments { attachments: DuetAttachment[]; quotes: DuetQuote[]; missed: string[]; settle: (sent: boolean) => void }
 /** The longest a spoken turn waits for a photo that is still uploading. */
-const CALL_UPLOAD_WAIT_MS = 10_000;
+export const CALL_UPLOAD_WAIT_MS = 10_000;
 
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
@@ -94,13 +83,15 @@ interface Props {
   onOpenVoiceMode: () => void;
   /** A call is live in this channel. */
   inCall: boolean;
+  /** A call is live, here or from another chat. It has the mic and the loudspeaker, so nothing else may take them. */
+  onCall: boolean;
   /** Where the call puts its indicator and its mic and end buttons. */
   callIndicatorRef: (el: HTMLElement | null) => void;
   callControlsRef: (el: HTMLElement | null) => void;
   /** Sends text through the live call, so the answer comes from the same conversation. */
   onSendInCall: (content: string) => Promise<void>;
   /** Sent from here, but not with Zeus yet. */
-  notTaken?: Array<{ id: string; content: string; files: number }>;
+  notTaken?: Array<{ id: string; content: string; files: number; quotes?: DuetQuote[] }>;
   /** Lets the call take what is waiting in the composer, so a pasted picture goes with the next thing said. */
   callAttachmentsRef: React.MutableRefObject<(() => Promise<CallAttachments | null>) | null>;
 }
@@ -137,6 +128,7 @@ export const FeedView: React.FC<Props> = ({
   onOpenMake,
   onOpenVoiceMode,
   inCall,
+  onCall,
   callIndicatorRef,
   callControlsRef,
   onSendInCall,
@@ -152,17 +144,17 @@ export const FeedView: React.FC<Props> = ({
   /** Fetching the older message a quote came from. */
   const [looking, setLooking] = useState(false);
   useEffect(() => { setDictationError(null); setLooking(false); }, [channel.id]);
-  const [sending, setSending] = useState(false);
+  const [callSending, setSending] = useState(false);
+  /** One chat that waits for the connection does not hold up the others. */
+  const [sendingIn, setSendingIn] = useState<string[]>([]);
+  const sending = callSending || sendingIn.includes(channel.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const listenTurnRef = useRef(0);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [pendingAttachments, setPendingAttachments] = useKept(`files:${channel.id}`, NO_FILES);
-  const pendingRef = useRef(pendingAttachments);
-  pendingRef.current = pendingAttachments;
-  const uploadsRef = useRef(new Map<string, Promise<DuetAttachment | null>>());
+  const [pendingAttachments] = useFiles(channel.id);
   const [dragging, setDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
@@ -332,93 +324,33 @@ export const FeedView: React.FC<Props> = ({
   useEffect(() => {
     if (!inCall) return;
     const take = async (): Promise<CallAttachments | null> => {
-      const items = pendingRef.current.filter((p) => !p.error);
-      if (!items.length && !quotesRef.current.length) return null;
-      const late = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), CALL_UPLOAD_WAIT_MS));
-      const uploaded = await Promise.all(items.map((p) => p.uploaded ?? Promise.race([uploadsRef.current.get(p.localId) ?? null, late])));
-      // Removed while uploading, failed or too slow: leave those out.
-      const sent = items.flatMap((p, i) => uploaded[i] && pendingRef.current.some((x) => x.localId === p.localId)
-        ? [{ ...p, uploading: false, uploaded: uploaded[i]! }] : []);
-      const cited = takeQuotes();
-      if (!sent.length && !cited.length) return null;
-      const ids = new Set(sent.map((p) => p.localId));
-      setPendingAttachments((prev) => prev.filter((p) => !ids.has(p.localId)));
+      const files = await takeFilesForCall(channel.id, CALL_UPLOAD_WAIT_MS), cited = takeQuotes();
+      if (!files.files.length && !cited.length && !files.missed.length) return null;
       return {
-        attachments: sent.map((p) => p.uploaded),
+        attachments: files.files,
         quotes: cited,
+        missed: files.missed,
         settle: (ok) => {
-          if (!ok) {
-            giveQuotesBack(cited);
-            return setPendingAttachments((prev) => [...sent, ...prev]);
-          }
-          for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+          files.settled();
+          if (ok) return;
+          giveQuotesBack(cited);
+          files.giveBack();
         },
       };
     };
     callAttachmentsRef.current = take;
     return () => { if (callAttachmentsRef.current === take) callAttachmentsRef.current = null; };
-  }, [inCall, callAttachmentsRef, takeQuotes, giveQuotesBack]);
+  }, [inCall, callAttachmentsRef, takeQuotes, giveQuotesBack, channel.id]);
 
-  const addFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
-    if (files.length === 0) return;
-
-    const newEntries: PendingAttachment[] = files.map((file) => {
-      const isImg = file.type.startsWith("image/");
-      return {
-        localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        name: file.name || (isImg ? "photo.png" : "file"),
-        type: isImg ? "image" : "file",
-        sizeBytes: file.size,
-        previewUrl: isImg ? URL.createObjectURL(file) : undefined,
-        uploading: true,
-      };
-    });
-
-    setPendingAttachments((prev) => [...prev, ...newEntries]);
-
-    await Promise.all(
-      files.map(async (file, idx) => {
-        const localId = newEntries[idx].localId;
-        try {
-          const upload = api.uploadFile(file);
-          uploadsRef.current.set(localId, upload.catch(() => null));
-          const uploaded = await upload;
-          setPendingAttachments((prev) =>
-            prev.map((item) =>
-              item.localId === localId ? { ...item, uploading: false, uploaded } : item,
-            ),
-          );
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setPendingAttachments((prev) =>
-            prev.map((item) =>
-              item.localId === localId ? { ...item, uploading: false, error: msg } : item,
-            ),
-          );
-        }
-      }),
-    );
-  };
-
-  const removePending = (localId: string) => {
-    setPendingAttachments((prev) => {
-      const target = prev.find((p) => p.localId === localId);
-      if (target?.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((p) => p.localId !== localId);
-    });
-  };
-
+  const addFiles = (list: FileList | File[]) => addTo(channel.id, list);
+  const removePending = (localId: string) => dropFile(channel.id, localId);
   const hasUploading = pendingAttachments.some((p) => p.uploading);
-  const readyAttachments = pendingAttachments
-    .map((p) => p.uploaded)
-    .filter((a): a is DuetAttachment => Boolean(a));
   const canSend =
     // With T3 away the message waits in Zeus. A call has nowhere to keep it.
     (snapshot.connected || !inCall) &&
     !sending &&
     !hasUploading &&
-    (Boolean(input.trim()) || readyAttachments.length > 0 || quotes.length > 0);
+    (Boolean(input.trim()) || pendingAttachments.length > 0 || quotes.length > 0);
 
   /** For messages sent by a button, which have no text to give back. */
   const sendOrSay = (work: Promise<void>) => void work.catch((err) =>
@@ -436,8 +368,7 @@ export const FeedView: React.FC<Props> = ({
       }
       setListening(false);
     }
-    const text = input.trim();
-    const atts = readyAttachments.length > 0 ? [...readyAttachments] : undefined;
+    const text = input.trim(), here = channel.id;
 
     if (inCall) {
       setSending(true);
@@ -454,27 +385,32 @@ export const FeedView: React.FC<Props> = ({
       return;
     }
 
-    follow();
-    setInput("");
-    const sent = pendingAttachments;
-    setPendingAttachments([]);
-    const cited = takeQuotes();
-    setSending(true);
+    setSendingIn((list) => [...list, here]);
     setDictationError(null);
-    const id = newId(), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
+    // A photo that did not get through is never left out: it is tried again, or nothing goes.
+    const missing = await readyFiles(here);
+    if (missing) {
+      setSendingIn((list) => list.filter((c) => c !== here));
+      if (openRef.current === here) setDictationError(missing);
+      return;
+    }
+    follow();
+    setInput((cur) => withoutSent(cur, text));
+    const cited = takeQuotes();
+    const id = newId(), sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
     try {
-      await onSend(text, source, atts, cited, id);
-      for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+      await onSend(text, source, sent.files.length ? sent.files : undefined, cited, id);
     } catch (err) {
       // Not sent, so give the words and files back, ahead of anything typed since.
       setInput((cur) => [text, cur].filter(Boolean).join("\n"));
-      setPendingAttachments((prev) => [...sent, ...prev]);
+      sent.giveBack();
       giveQuotesBack(cited);
       if (openRef.current === channel.id) setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
       settled();
       quotesSettled();
-      setSending(false);
+      sent.settled();
+      setSendingIn((list) => list.filter((c) => c !== here));
     }
   };
 
@@ -568,7 +504,7 @@ export const FeedView: React.FC<Props> = ({
     ? channel.id === "everything"
       ? inCall ? "Message" : "Message Zeus"
       : `Message #${channel.name}`
-    : "Connect to T3 Code in Plugins…";
+    : "T3 Code is not connected";
 
   return (
     <div
@@ -876,7 +812,7 @@ export const FeedView: React.FC<Props> = ({
                     showActions={!inCall}
                     speaking={speakingMsgId === msg.id}
                     copied={copiedMsgId === msg.id}
-                    onSpeak={() => handleSpeakMessage(msg)}
+                    onSpeak={onCall ? undefined : () => handleSpeakMessage(msg)}
                     onCopy={() => handleCopyMessage(msg)}
                     onOpenSession={onOpenSession}
                     onSuggest={snapshot.connected && !sending ? (text) => {
@@ -919,11 +855,12 @@ export const FeedView: React.FC<Props> = ({
               </div>
             );
           }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
-            channel.id, inCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
+            channel.id, inCall, onCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
             speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
           ])))}
           {notTaken.filter((m) => !messages.some((had) => had.clientId === m.id)).map((m) => (
             <div key={m.id} className="flex flex-col items-end space-y-2">
+              <SentQuotes quotes={m.quotes} other="Zeus" />
               <div className="duet-bubble duet-user-bubble w-fit max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%]" style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}>
                 {[m.content, m.files ? `${m.files} file${m.files === 1 ? "" : "s"}` : ""].filter(Boolean).join("\n")}
               </div>
@@ -1203,7 +1140,7 @@ export const FeedView: React.FC<Props> = ({
             />
 
             {/* Dictation. In a call the call's own mic button replaces it; typed text gets the room instead. */}
-            {!inCall && (listening || !typing) && <button
+            {!onCall && (listening || !typing) && <button
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}
@@ -1224,7 +1161,7 @@ export const FeedView: React.FC<Props> = ({
               {listening ? <MicOff className="h-[20px] w-[20px]" /> : <Mic className="h-[20px] w-[20px]" strokeWidth={1.8} />}
             </button>}
 
-            {(input.trim() || readyAttachments.length > 0 || hasUploading || quotes.length > 0) && (
+            {(input.trim() || pendingAttachments.length > 0 || quotes.length > 0) && (
               <button
                 type="submit"
                 disabled={!canSend}

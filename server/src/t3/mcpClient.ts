@@ -740,6 +740,7 @@ export class T3McpClient {
     schedule: Record<string, unknown>;
     enabled?: boolean;
     scheduledTaskId?: string;
+    clientRequestId?: string;
     freshSession?: boolean;
     bindToCurrentThread?: boolean;
     environmentId?: string;

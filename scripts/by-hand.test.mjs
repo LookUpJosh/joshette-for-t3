@@ -253,6 +253,15 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     await see(shows("Mine\nin two lines"), "the lines stay apart");
   });
 
+  await t.test("a photo in the message box is still there after a reload", async () => {
+    await open(null);
+    await js(`(() => { const d = new DataTransfer(); d.items.add(new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0))], "shed.png", { type: "image/png" }));
+      const i = [...document.querySelectorAll("input[type=file]")].find((i) => !i.capture); i.files = d.files; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await see(`JSON.parse(localStorage.getItem("zeus-drafts") ?? "{}")["files:everything"]`, "Zeus has it");
+    await open(null); await see(`document.querySelector('img[alt="shed.png"]')?.naturalWidth`, "after a reload");
+    assert.ok(await js(tap("Remove shed.png")));
+  });
+
   await t.test("Add T3 Schedule shows its form", async () => {
     await open(null); await js(tap("Tasks")); await see(tap("Add T3 Schedule")); await wait(400);
     const box = await js(`(() => { const f = [...document.querySelectorAll("form")].find((f) => /schedule/i.test(f.innerText) || f.querySelector("textarea")), r = f.getBoundingClientRect(); return [r.top, r.bottom]; })()`);

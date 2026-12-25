@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { DuetMessage } from "../../server/src/types";
 import { api } from "./api";
+import { onComeBack, present } from "./presence";
 
 /**
  * The "New" line: where the reader left off. It is placed once, when a chat opens, before the first message from
@@ -50,11 +51,26 @@ export function lineScrollTop({ lineTop, height, view, padTop, padBottom }: Line
 export function lastSeenId(rows: { id: string; bottom: number; streaming?: boolean }[], visibleBottom: number, atEnd: boolean): string | null {
   const done = rows.filter((r) => !r.streaming);
   if (atEnd) return done.at(-1)?.id ?? null;
-  return done.filter((r) => r.bottom <= visibleBottom + 2).at(-1)?.id ?? null;
+  // Up to the first one not yet seen. The rows are in the order the messages came, which is not always the order on
+  // screen: what the summary shows stands above older messages.
+  const unseen = done.findIndex((r) => r.bottom > visibleBottom + 2);
+  return (unseen < 0 ? done.at(-1) : done[unseen - 1])?.id ?? null;
 }
 
 /** Coming back after this long counts as opening the chat again. */
 const AWAY_MS = 60_000;
+/** Coming back to the app after a while is opening it again. */
+export function onReturn(back: () => void): () => void {
+  let hiddenAt = 0;
+  const onVisible = () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (!hiddenAt || Date.now() - hiddenAt < AWAY_MS) return;
+    hiddenAt = 0;
+    back();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  return () => document.removeEventListener("visibilitychange", onVisible);
+}
 /** Pictures and cards above the line keep growing for a moment. Until then the line is put back where it belongs. */
 const SETTLE_MS = 2500;
 const REPORT_MS = 600;
@@ -69,6 +85,8 @@ export function useNewLine(
   channelId: string,
   live: DuetMessage[],
   marker: string | undefined,
+  /** True while the chat is being opened at a message the reader asked for, so the line must not take them elsewhere. */
+  jumpingRef?: RefObject<boolean>,
 ) {
   const [opened, setOpened] = useState(() => openChat(channelId, live, marker));
   const latest = useRef({ live, marker, channelId });
@@ -78,20 +96,11 @@ export function useNewLine(
   if (!cleared && opened.lineId && lineCleared(opened, live)) setCleared(opened);
   const lineId = opened.lineId && cleared !== opened ? opened.lineId : null;
 
-  // Coming back to the app after a while is opening it again.
-  useEffect(() => {
-    let hiddenAt = 0;
-    const onVisible = () => {
-      if (document.hidden) { hiddenAt = Date.now(); return; }
-      if (!hiddenAt || Date.now() - hiddenAt < AWAY_MS) return;
-      hiddenAt = 0;
-      const now = latest.current;
-      setOpened(openChat(now.channelId, now.live, now.marker));
-      setCleared(null);
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, []);
+  useEffect(() => onReturn(() => {
+    const now = latest.current;
+    setOpened(openChat(now.channelId, now.live, now.marker));
+    setCleared(null);
+  }), []);
 
   // With a lot to read, the line goes near the top. Runs after useFollowLatest's own jump to the end.
   useEffect(() => {
@@ -99,7 +108,7 @@ export function useNewLine(
     if (!list || !opened.lineId) return;
     const place = (): boolean => {
       const line = list.querySelector<HTMLElement>("[data-new-line]");
-      if (!line) return false;
+      if (!line || jumpingRef?.current) return false;
       const box = list.getBoundingClientRect(), style = getComputedStyle(list);
       const top = lineScrollTop({
         lineTop: line.getBoundingClientRect().top - box.top + list.scrollTop,
@@ -115,7 +124,7 @@ export function useNewLine(
     let settled = false;
     const stop = () => { settled = true; };
     const timer = window.setTimeout(stop, SETTLE_MS);
-    const keep = () => { if (!settled) place(); };
+    const keep = () => { if (jumpingRef?.current) stop(); if (!settled) place(); };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
     if (list.firstElementChild) observer?.observe(list.firstElementChild);
     const events = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
@@ -125,16 +134,25 @@ export function useNewLine(
       observer?.disconnect();
       for (const e of events) list.removeEventListener(e, stop);
     };
-  }, [opened, listRef, followingRef]);
+  }, [opened, listRef, followingRef, jumpingRef]);
 
   // Save how far the reader has got, without moving the line.
   const reported = useRef({ channelId: "", id: "" });
+  // Zeus had saved what was reported and now has something else: a reply took the place of a message that was
+  // seen, or another device is further on. What is on screen here is told again; Zeus ignores what is not newer.
+  const confirmed = useRef(false);
+  if (reported.current.channelId === channelId && marker === reported.current.id) confirmed.current = true;
+  else if (confirmed.current) {
+    confirmed.current = false;
+    reported.current = { channelId: "", id: "" };
+  }
   const timer = useRef(0);
   const report = useCallback(() => {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       const list = listRef.current;
-      if (!list || document.hidden) return;
+      // A screen nobody is at has shown nothing to anybody: see presence.ts.
+      if (!list || document.hidden || !present()) return;
       const box = list.getBoundingClientRect();
       const visibleBottom = box.bottom - (parseFloat(getComputedStyle(list).paddingBottom) || 0) + 12;
       const byId = new Map(latest.current.live.map((m) => [m.id, m]));
@@ -142,6 +160,8 @@ export function useNewLine(
         const id = el.dataset.msg!, m = byId.get(id);
         return m ? [{ id, bottom: el.getBoundingClientRect().bottom, streaming: m.streaming }] : [];
       });
+      const place = new Map(latest.current.live.map((m, i) => [m.id, i]));
+      rows.sort((a, b) => place.get(a.id)! - place.get(b.id)!);
       const id = lastSeenId(rows, visibleBottom, Boolean(followingRef.current));
       const was = reported.current;
       if (!id || (was.channelId === latest.current.channelId && was.id === id)) return;
@@ -157,14 +177,17 @@ export function useNewLine(
     const list = listRef.current;
     list?.addEventListener("scroll", report, { passive: true });
     document.addEventListener("visibilitychange", report);
+    // Back at the screen: what is on it counts as read at once.
+    const stop = onComeBack(report);
     return () => {
+      stop();
       list?.removeEventListener("scroll", report);
       document.removeEventListener("visibilitychange", report);
       window.clearTimeout(timer.current);
     };
   }, [listRef, report]);
   // New messages, a new chat, or the line placed: look again.
-  useEffect(report, [report, channelId, live.length, live.at(-1)?.id, live.at(-1)?.streaming, opened]);
+  useEffect(report, [report, channelId, live.length, live.at(-1)?.id, live.at(-1)?.streaming, opened, marker]);
 
   return { lineId };
 }

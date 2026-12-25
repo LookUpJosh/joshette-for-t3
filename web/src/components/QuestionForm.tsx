@@ -89,7 +89,7 @@ export function QuestionForm({ id, questions, onSend }: {
       {error && <p role="alert" style={{ color: "var(--err)" }}>{error}</p>}
       <button type="submit" disabled={busy || !complete || !Object.keys(answers).length}
         className="rounded-lg bg-[var(--accent)] px-4 py-2 text-white disabled:opacity-50">
-        {busy ? "Sending..." : "Send answer to T3"}
+        {busy ? "Sending..." : "Send"}
       </button>
     </form>
   );

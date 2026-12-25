@@ -34,16 +34,33 @@ function desk(t, rules) {
 const TYPES = ["launch_session", "send_message", "interrupt_session", "schedule_task", "respond_t3_question", "custom", "any", "delete_project"];
 const WORDS = ["Start a thread about the garden", "Already agreed: carry on", "Ready to go", "Spread the work over two sessions", "Read the notes", "Only read, read-only"];
 
-test("the read-only rule in every data folder lets nothing run by itself, and stays as it was saved", async (t) => {
-  // As it is saved on disk today, and without the default rules that ask about launching and stopping.
-  const saved = { id: "rule_read_only", name: "Auto-allow read-only inspections", actionType: "any", matchPattern: "read", mode: "auto_allow" };
-  for (const rules of [undefined, [saved], [{ ...saved, matchPattern: undefined }]]) {
-    const z = desk(t, rules), before = JSON.stringify(z.store.getState().rules);
+const DEAD = { id: "rule_read_only", name: "Auto-allow read-only inspections", description: "x", actionType: "any", matchPattern: "read", mode: "auto_allow", enabled: true, createdAt: "x" };
+const saved = (dir) => JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8"));
+
+test("a rule for any action lets nothing run by itself", async (t) => {
+  for (const rules of [undefined, [DEAD], [{ ...DEAD, matchPattern: undefined }]]) {
+    const z = desk(t, rules);
     for (const type of TYPES) for (const words of WORDS) assert.equal((await z.card(type, words)).status, "pending", `${type}: ${words}`);
     assert.deepEqual(z.ran, []);
-    z.store.flush();
-    assert.equal(JSON.stringify(new DuetStore(z.dir).getState().rules), before);
   }
+});
+
+test("the built-in read-only rule goes when saved data is loaded, and every rule of the user stays as it is", (t) => {
+  const mine = [
+    { ...DEAD, id: "rule_mine", name: "Mine" }, { ...DEAD, id: "rule_same_words" }, { ...DEAD, name: "Changed by hand" }, { ...DEAD, mode: "always_ask" }, { ...DEAD, matchPattern: "garden" },
+    { ...DEAD, id: "rule_send", name: "Send", actionType: "send_message", matchPattern: "read" },
+  ];
+  const z = desk(t);
+  for (const enabled of [true, false]) {
+    z.store.getState().rules = [mine[0], { ...DEAD, enabled }, ...mine.slice(1)];
+    z.store.flush();
+    fs.writeFileSync(path.join(z.dir, "state.json"), JSON.stringify({ ...saved(z.dir), settings: { ...saved(z.dir).settings, autoApproveReadOnly: false } }));
+    const next = new DuetStore(z.dir);
+    assert.deepEqual(next.getState().rules, mine);
+    next.flush();
+    assert.deepEqual(saved(z.dir).rules, mine);
+  }
+  assert.deepEqual(desk(t).store.getState().rules.map((r) => r.id), ["rule_launch_ask", "rule_interrupt_ask"], "a new start has none either");
 });
 
 test("a rule for one kind of action still works, and only for that kind", async (t) => {

@@ -1,5 +1,6 @@
 import type {
   DuetAttachment,
+  DuetCard,
   DuetQuote,
   DuetMessage,
   DuetSettings,
@@ -13,6 +14,8 @@ import type {
 } from "../../server/src/types";
 
 import { tryDone, tryId } from "./drafts";
+import type { AnswerState } from "./answerFlow";
+import type { ChatHit } from "../../server/src/store/history";
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
 
@@ -31,6 +34,8 @@ export interface ToastNotice {
   id: string;
   title: string;
   body?: string;
+  /** Shown only in the app's own toast, never in a system notification. */
+  says?: string;
   tone: "info" | "success" | "warning" | "error";
 }
 
@@ -138,6 +143,10 @@ export const api = {
   getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),
   olderMessages: (channelId: string, before?: string) =>
     req<{ messages: DuetMessage[]; more: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older${before ? `?before=${encodeURIComponent(before)}` : ""}`),
+  /** The messages around one that is not on the phone, or the ones that come after it. A connection that hangs counts as lost. */
+  messagesNear: (channelId: string, id: string, onlyAfter = false) =>
+    req<{ messages: DuetMessage[]; more: boolean; newer: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older?${onlyAfter ? "after" : "around"}=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(12_000) }),
+  search: (q: string, signal?: AbortSignal) => req<{ hits: ChatHit[] }>(`/api/search?q=${encodeURIComponent(q)}`, { signal }),
   /** Totals come from the server. It only needs to know when the day began here. */
   usage: () => req<UsageReport>(`/api/usage?dayStart=${new Date().setHours(0, 0, 0, 0)}`),
   calendarStatus: () => req<CalendarStatus & CalendarExtras>("/api/calendar/status"),
@@ -232,6 +241,26 @@ export const api = {
       body: JSON.stringify({ decision, answers, ruleName }),
     }),
 
+  /** A tapped answer. The server holds it for a few seconds before the session hears of it; the same id is never sent twice. */
+  answerCard: (cardId: string, id: string, answers: Record<string, unknown>, label: string) =>
+    req<{ card: DuetCard; waitMs: number }>(`/api/cards/${encodeURIComponent(cardId)}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ id, answers, label }),
+      signal: AbortSignal.timeout?.(8_000),
+    }),
+  undoCardAnswer: (cardId: string, id: string, again = false) =>
+    req<{ undone: boolean; card: DuetCard | null }>(`/api/cards/${encodeURIComponent(cardId)}/answer/undo`, {
+      method: "POST",
+      body: JSON.stringify({ id, again }),
+      signal: AbortSignal.timeout?.(8_000),
+    }),
+  /** What became of one tap, by its id: asked when the tap's own request got no reply. */
+  cardAnswerState: (cardId: string, id: string) =>
+    req<{ state: AnswerState; waitMs: number; note?: string }>(`/api/cards/${encodeURIComponent(cardId)}/answer/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout?.(8_000) }),
+  cardReply: (cardId: string) => req<{ reply: string }>(`/api/cards/${encodeURIComponent(cardId)}/reply`),
+  setCardLater: (cardId: string, later: boolean) =>
+    req<{ card: DuetCard }>(`/api/cards/${encodeURIComponent(cardId)}/later`, { method: "POST", body: JSON.stringify({ later }) }),
+
   createGroup: (name: string) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>("/api/groups", {
       method: "POST",
@@ -253,6 +282,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   /** With a message id it also saves how far the user has read, for every device. */
+  /** Which chat this page shows, or null. Sent even as the page is being left. */
+  viewing: (client: string, channelId: string | null) =>
+    void req("/api/viewing", { method: "POST", body: JSON.stringify({ client, channelId }), keepalive: true }).catch(() => {}),
+
   markChannelRead: (channelId: string, messageId?: string) =>
     req<{ ok: true }>(`/api/channels/${encodeURIComponent(channelId)}/read`, {
       method: "POST",
@@ -340,6 +373,7 @@ export const api = {
       thread: T3Thread;
       items: T3TimelineItem[];
       totalItems?: number;
+      moreBefore?: boolean;
       runs: Array<Record<string, unknown>>;
       pendingRequests: T3PendingRequest[];
     }>(`/api/t3/threads/${encodeURIComponent(threadId)}?view=${view}`),

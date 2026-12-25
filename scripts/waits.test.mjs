@@ -11,6 +11,10 @@ import { SessionPush } from "../server/src/duet/push.ts";
 import { DuetService, plainSummary } from "../server/src/duet/service.ts";
 import { askedInReply, openWaits, redactSecrets, runThatWorked } from "../server/src/duet/waits.ts";
 import { DuetStore } from "../server/src/store/db.ts";
+import { BUILDER } from "./fixtures/replies-builder.mjs";
+import { CHECKER, TARGETED } from "./fixtures/replies-checker.mjs";
+import { LATER_1, LATER_2, LATER_3, LATER_4, LATER_5 } from "./fixtures/replies-later.mjs";
+import { OWN as OWN_SET } from "./fixtures/replies-own.mjs";
 
 const LINK = "https://app.t3.codes/threads/example/work";
 const ASK = "The push didn't go through. The repo looks private now, and that kind of token only works on public ones.\n\n" +
@@ -145,7 +149,10 @@ test("an approval shows its command without credentials and can only be answered
   const card = f.world.add({ type: "approval_request", status: "waiting",
     text: "curl -H 'Authorization: Bearer abcdef123456' https://example.test\nThis command requires approval" });
   await f.service.syncFromT3();
-  assert.match(f.posts()[0].content, /waiting for your approval: curl/);
+  // The chat line names the session, never the command: that is on the card, folded (approval-card.test.mjs).
+  assert.match(f.posts()[0].content, /waiting for your approval\. Go allow or deny it in T3/);
+  assert.doesNotMatch(f.posts()[0].content, /curl/);
+  assert.match(markup(f.pending()[0]), /Show command<\/summary><pre[^>]*>curl -H &#x27;Authorization: Bearer \[hidden\]&#x27; https:\/\/example\.test<\/pre>/);
   assert.doesNotMatch(JSON.stringify(f.service.getSnapshot()), /abcdef123456/);
   assert.match(markup(f.pending()[0]), /Go answer in T3/);
   assert.doesNotMatch(markup(f.pending()[0]), /Allow once|Always allow/);
@@ -208,7 +215,7 @@ test("a question in the final reply is answered from Zeus, in the right session,
   const html = markup(card);
   assert.match(html, /Did you make it private\?/);
   assert.match(html, /<textarea/);
-  assert.match(html, /Dismiss/);
+  assert.match(html, /Not now/);
   const answer = text => f.service.resolveCard({ cardId: card.id, decision: "respond", answers: { reply: text } });
   await assert.rejects(answer("  "), /Type an answer/);
   await assert.rejects(answer("ghp_abcdefghijklmnop1234"), /never here/);
@@ -457,4 +464,49 @@ test("a question is found however it is worded, and one written for someone else
   ];
   for (const text of asks) assert.ok(askedInReply(text), "missed: " + text);
   for (const text of quiet) assert.equal(askedInReply(text), null, "false card: " + text);
+});
+
+test("none of the replies aimed at the rules loses its card to a greeting, a list or a remark", async t => {
+  for (const text of TARGETED) assert.ok(askedInReply(text), "missed: " + text);
+  // The whole way, for the ones an independent check saw end as a plain "finished".
+  for (const text of [TARGETED[2], TARGETED[0], TARGETED[12], TARGETED[13]]) {
+    const f = fixture(t);
+    await f.service.syncFromT3();
+    f.world.finish(text);
+    await f.service.syncFromT3();
+    assert.equal(f.pending().length, 1, text);
+    assert.equal(f.pending()[0].title, "Finished, with a question for you");
+  }
+});
+
+test("in every set of replies the questions are found and shown whole, and few others get a card", () => {
+  const sets = { checker: CHECKER, builder: BUILDER.map(([asks, id, text]) => [id, asks, text]), own: OWN_SET, later1: LATER_1, later2: LATER_2, later3: LATER_3, later4: LATER_4, later5: LATER_5 };
+  for (const [name, cases] of Object.entries(sets)) {
+    const wrong = [];
+    for (const [id, asks, text, words = []] of cases) {
+      const got = askedInReply(text)?.text;
+      if (!asks) { if (got) wrong.push(id); continue; }
+      assert.ok(got, `${name}, missed ${id}: ${text}`);
+      for (const word of words) assert.ok(got.toLowerCase().includes(word.toLowerCase()), `${name}, ${id} lacks "${word}": ${got}`);
+    }
+    assert.ok(wrong.length <= 2, `${name}, false cards: ${wrong}`);
+  }
+});
+
+test("a label, or work that is blocked, reaches the user whatever stands around it", () => {
+  const lines = ["Question: which lake first?", "Decision needed: north or south.", "Need from you: the key to the shed.", "I'm blocked: the gate is locked.", "I'm waiting for your answer about the boat."];
+  const around = [l => l, l => `Hi Sam,\n\n${l}\n\nBest,\nClaude`, l => `Hello,\n\nThe count is done. ${l}\n\nThanks`, l => `${l} I kept a backup.`, l => `${l} I used the small boat.`,
+    l => `Here are the notes for the page:\n\n- The count is done.\n- ${l}`, l => `The survey is ready. It asks:\n\n1. How old are you?\n2. ${l}`, l => `Here is the mail for the warden:\n\nDear Ms Weber,\n\n${l}\n\nBest regards`];
+  for (const line of lines) for (const [i, wrap] of around.entries()) assert.ok(askedInReply(wrap(line)), `${i}: ${wrap(line)}`);
+});
+
+test("a request for a password or a code goes to T3 also without a question mark", () => {
+  for (const text of ["I need your API key for the weather service to continue.", "Need from you: the database password.", "The bank sent a six-digit code to your phone. I need it to finish.", "I can't open the file.\n\nWhat's the password?"]) assert.equal(askedInReply(text)?.secret, true, text);
+  for (const text of ["I need your decision on the token lifetime.", "Should the password be longer than 8 characters?"]) assert.equal(askedInReply(text)?.secret, false, text);
+});
+
+test("a very long reply is read quickly", () => {
+  const began = performance.now();
+  for (const piece of ["Hi\n", "- item\n", "I can't ", "if you have to need ", "here is the mail:\n", "a ? "]) askedInReply(piece.repeat(Math.ceil(20_000 / piece.length)));
+  assert.ok(performance.now() - began < 1500);
 });

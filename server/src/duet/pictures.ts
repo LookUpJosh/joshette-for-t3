@@ -39,6 +39,14 @@ export class PictureRefused extends Error {
 }
 const refuse = (code: Refusal): never => { throw new PictureRefused(code); };
 
+function notShown(alt: string, why: string): string {
+  const label = alt.replace(/[^\p{L}\p{N}\p{M} .,:'-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return `*Picture${label ? ` “${label}”` : ""} not shown: ${why}.*`;
+}
+/** A message from another computer. Its paths mean files there, and the same path here may be a different picture. */
+export const picturesElsewhere = (md: string, computer: string) =>
+  rewriteImages(md, ({ alt }) => notShown(alt, `it's on ${computer.replace(/[*_`[\]<>\\]/g, " ")}, and Zeus only reads pictures on this PC`));
+
 const WINDOWS = process.platform === "win32";
 const RESERVED = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:\.|$)/i;
 
@@ -314,8 +322,7 @@ export class Pictures {
       if (!got) return null;
       if (got.url) return `![${alt}](${got.url})`;
       if (keepOthers) return null;
-      const label = alt.replace(/[^\p{L}\p{N}\p{M} .,:'-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-      return `*Picture${label ? ` “${label}”` : ""} not shown: ${REASONS[got.why!]}.*`;
+      return notShown(alt, REASONS[got.why!]);
     });
     return { done, rewrite };
   }

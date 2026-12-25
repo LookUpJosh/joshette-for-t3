@@ -242,7 +242,7 @@ test("an answer T3 got but never confirmed is not called unsent, and goes once",
   await assert.rejects(z.service.resolveCard({ cardId: two.id, decision: "respond", answers: { reply: "Red door" } }), /did not confirm/);
   assert.equal(two.metadata.unsure, true);
   z.service.readTail = read;
-  await z.service.closeMovedOnReplies(z.service.client, [{ threadId: "garden", latestRunId: "r2" }]);
+  await z.service.closeMovedOnReplies(z.service.client, [{ threadId: "garden", latestRunId: "r2" }], () => true);
   assert.match(two.body, /Answered from Zeus/);
   assert.equal(two.metadata.arrived, true);
   assert.equal(z.t3.items.length, 2);
@@ -308,7 +308,7 @@ test("what came back into the box but had arrived is known after a reload too, a
     const old = JSON.stringify({ messageId: "a", text: "Beans" }), fresh = JSON.stringify({ messageId: "b", text: "Peas" });
     let page = await open();
     const send = { chat: "Water the beans", "quotes:chat": `[${old}]` };
-    for (const [key, text] of Object.entries(send)) { page.setDraft(key, text); page.markUnsure(key, "send-1", text); }
+    for (const [key, text] of Object.entries(send)) page.giveBack(key, text, "send-1");
     page = await open();
     for (const [key, text] of Object.entries(send)) assert.equal(page.draftNow(key), text);
     // Another quote was cited meanwhile. The box keeps them in one list.

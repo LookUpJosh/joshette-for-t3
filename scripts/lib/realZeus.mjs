@@ -21,7 +21,7 @@ export async function zeus(t, seed) {
   const port = await freePort(), site = `http://127.0.0.1:${port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3|NODE_TEST)/i.test(k)));
   const proc = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), path.join(root, "server/src/index.ts")],
-    { cwd: dir, stdio: "ignore", env: { ...env, ZEUS_PORT: String(port), ZEUS_DATA_DIR: data, T3CODE_HOME: path.join(dir, "no-t3") } });
+    { cwd: dir, stdio: "ignore", env: { ...env, ZEUS_PORT: String(port), ZEUS_DATA_DIR: data, T3CODE_HOME: path.join(dir, "no-t3"), ZEUS_PUSH_FAKE: "1" } });
   // The browser goes first: deleting a folder it still uses blocks this process for as long as it retries.
   const closing = [];
   t.after(async () => {

@@ -1,3 +1,4 @@
+import { placeOf } from "../computers";
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
@@ -8,7 +9,7 @@ import {
   ExternalLink,
   FileText,
   Pin,
-  Radar,
+  Laptop,
   ShieldCheck,
   Terminal,
   X,
@@ -69,8 +70,8 @@ export const RightPanel: React.FC<Props> = ({
               color: tab === "radar" ? "var(--text-primary)" : "var(--text-muted)",
             }}
           >
-            <Radar className="h-3.5 w-3.5" />
-            Radar
+            <Laptop className="h-3.5 w-3.5" />
+            Sessions
           </button>
           <button
             onClick={() => setTab("artifact")}
@@ -81,7 +82,7 @@ export const RightPanel: React.FC<Props> = ({
             }}
           >
             <FileText className="h-3.5 w-3.5" />
-            Artifact
+            Document
           </button>
           <button
             onClick={() => setTab("memory")}
@@ -92,7 +93,7 @@ export const RightPanel: React.FC<Props> = ({
             }}
           >
             <Brain className="h-3.5 w-3.5" />
-            Memory
+            What Zeus knows
           </button>
         </div>
         <button
@@ -114,7 +115,7 @@ export const RightPanel: React.FC<Props> = ({
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               >
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Live Sessions
+                  Working now
                 </div>
                 <div className="mt-0.5 font-serif-duet text-2xl font-semibold">
                   {activeThreads.length}
@@ -141,7 +142,7 @@ export const RightPanel: React.FC<Props> = ({
 
             <div>
               <div className="mb-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                Active T3 Sessions
+                Sessions working now
               </div>
               {activeThreads.length === 0 ? (
                 <div
@@ -168,7 +169,7 @@ export const RightPanel: React.FC<Props> = ({
                       </div>
                       <div className="mt-1 flex items-center gap-1.5 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
                         <Terminal className="h-3 w-3 shrink-0" />
-                        <span className="truncate">{t.projectTitle || "Scratch"}</span>
+                        <span className="truncate">{placeOf(t, "Scratch")}</span>
                         {t.model && (
                           <>
                             <span>·</span>
@@ -185,7 +186,7 @@ export const RightPanel: React.FC<Props> = ({
             {snapshot.t3.projects.length > 0 && (
               <div>
                 <div className="mb-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                  Connected T3 Projects ({snapshot.t3.projects.length})
+                  Projects ({snapshot.t3.projects.length})
                 </div>
                 <div className="space-y-1">
                   {snapshot.t3.projects.slice(0, 8).map((p) => (
@@ -196,7 +197,7 @@ export const RightPanel: React.FC<Props> = ({
                     >
                       <div className="truncate font-medium">{p.title}</div>
                       <div className="truncate font-mono-duet text-[10px]" style={{ color: "var(--text-muted)" }}>
-                        {p.workspaceRoot || "Workspace"}
+                        {[p.computer, p.workspaceRoot || "Workspace"].filter(Boolean).join(" · ")}
                       </div>
                     </div>
                   ))}
@@ -213,7 +214,7 @@ export const RightPanel: React.FC<Props> = ({
                 <div>
                   <div className="font-serif-duet text-base font-semibold">{artifact.title}</div>
                   <div className="text-[11px] uppercase" style={{ color: "var(--text-muted)" }}>
-                    Make · {artifact.type}
+                    Document · {artifact.type}
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
@@ -232,7 +233,7 @@ export const RightPanel: React.FC<Props> = ({
                     onClick={() => onOpenMake(artifact.id)}
                     className="rounded-lg border p-1.5"
                     style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                    title="Open in Make Studio"
+                    title="Open in Documents"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                   </button>
@@ -267,7 +268,7 @@ export const RightPanel: React.FC<Props> = ({
             <div>
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                  Standing Rules ({snapshot.rules.filter((r) => r.enabled).length} active)
+                  Rules ({snapshot.rules.filter((r) => r.enabled).length} active)
                 </span>
                 <button
                   onClick={onOpenRulesSettings}
@@ -298,7 +299,7 @@ export const RightPanel: React.FC<Props> = ({
 
             <div>
               <div className="mb-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                Shared Memory ({snapshot.memories.length})
+                What Zeus knows ({snapshot.memories.length})
               </div>
               <div className="space-y-1.5">
                 {snapshot.memories.map((m) => (

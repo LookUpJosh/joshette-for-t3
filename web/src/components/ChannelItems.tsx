@@ -3,6 +3,7 @@ import { Circle, X } from "lucide-react";
 import type { DuetChannel, DuetWorkspaceSnapshot } from "../../../server/src/types";
 import { api } from "../api";
 import { tryDone } from "../drafts";
+import { AskFirst } from "./AskFirst";
 
 /** The tasks and notes that belong to one channel. */
 export const ChannelItems: React.FC<{ channel: DuetChannel; snapshot: DuetWorkspaceSnapshot; onSnapshot: (s: DuetWorkspaceSnapshot) => void }> = ({ channel, snapshot, onSnapshot }) => {
@@ -10,6 +11,7 @@ export const ChannelItems: React.FC<{ channel: DuetChannel; snapshot: DuetWorksp
   const [kind, setKind] = useState<"task" | "note">("task");
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const [dropping, setDropping] = useState<string | null>(null);
   const tasks = (snapshot.loops ?? []).filter((l) => l.channelId === channel.id && l.status !== "done");
   const notes = snapshot.memories.filter((m) => m.channelId === channel.id);
 
@@ -38,10 +40,12 @@ export const ChannelItems: React.FC<{ channel: DuetChannel; snapshot: DuetWorksp
             </div>
           ))}
           {notes.map((m) => (
-            <div key={m.id} className="flex items-start gap-1 pl-3">
+            <div key={m.id} className="flex flex-wrap items-start gap-1 pl-3">
               <span className="min-w-0 flex-1 py-2 break-words" style={{ color: "var(--text-secondary)" }}>{m.content}</span>
               <button type="button" aria-label={`Delete note: ${m.content.slice(0, 60)}`} className="flex h-9 w-9 shrink-0 items-center justify-center" style={muted}
-                onClick={() => void run(() => api.deleteMemory(m.id))}><X className="h-4 w-4" /></button>
+                onClick={() => setDropping(m.id)}><X className="h-4 w-4" /></button>
+              {dropping === m.id && <AskFirst label={`Delete note: ${m.content.slice(0, 60)}?`} ask="Delete this note?"
+                onYes={async () => onSnapshot(await api.deleteMemory(m.id))} onKeep={() => setDropping(null)} />}
             </div>
           ))}
           {!tasks.length && !notes.length && <p className="px-1 py-2 text-xs" style={muted}>Tasks and notes made in this channel appear here. Ask Zeus to add one, or type it below.</p>}

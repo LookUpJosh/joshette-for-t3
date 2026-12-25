@@ -33,6 +33,7 @@ window.fetch = async (url, init) => {
     if (w.fail) return new Response('{"error":"No"}', { status: 400, headers: { "content-type": "application/json" } });
     w.posts.push({ at, ...JSON.parse(init.body) }); return say({ accepted: true });
   }
+  if (at.startsWith("/api/channels/") && at.endsWith("/older")) return say({ messages: [], more: false, newer: false }); // nothing older is kept
   if (at.startsWith("/api/t3/threads/s1")) return say(w.thread);
   return say({});
 };
@@ -169,7 +170,7 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
   await wait(1200);
 
   await t.test("with a mouse: drag, click Cite, and the typed text and the highlight's words are kept", async () => {
-    await run(`${box}.focus()`); await type("Draft");
+    await run(`${box}.focus()`); await type("Draft"); await wait(600); // The chat settles first: a single jump right after a change of size is not taken for the reader's.
     await show("rich");
     const from = await run("edge('rich', 'Here')"), to = await run("edge('rich', 'link', true)");
     await mouse("mousePressed", from); await mouse("mouseMoved", { x: from.x + 40, y: from.y }); await mouse("mouseMoved", to);

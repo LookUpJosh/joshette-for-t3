@@ -21,7 +21,11 @@ export function settleDueDate(text: string, today: string): string {
   }
   const ahead = word === "tomorrow" ? 1 : DAYS.includes(word) ? (DAYS.indexOf(word) - weekdayOf(today) + 7) % 7 : 0;
   // "Friday the 8th" or "Friday, Jan 8" already says which one.
-  if (DAYS.includes(word) && /\d(?:st|nd|rd|th)\b|\d{4}-|\/\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(rest)) return text.trim();
+  if (DAYS.includes(word) && /\d(?:st|nd|rd|th)\b|\d{4}-|\/\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(rest)) {
+    // One that has passed gets its year, or it would be read as the next one to come.
+    const day = countedDay(rest, today);
+    return day && day.slice(0, 10) < today ? day : text.trim();
+  }
   return [addDays(today, ahead), word === "tonight" && !rest ? "tonight" : rest].filter(Boolean).join(" ");
 }
 
@@ -42,12 +46,26 @@ function countedDay(text: string, today: string): string | null {
   m = new RegExp(`^(?:on |by )?(?:(${MONTHS})\\.? (\\d{1,2})(?:st|nd|rd|th)?|(\\d{1,2})(?:st|nd|rd|th)?(?: of)? (${MONTHS}))(?:,? (\\d{4}))?${TIME}$`, "i").exec(text);
   if (m) {
     const month = "janfebmaraprmayjunjulaugsepoctnovdec".indexOf((m[1] ?? m[4]).slice(0, 3).toLowerCase()) / 3 + 1, day = Number(m[2] ?? m[3]);
-    const year = m[5] ? Number(m[5]) : Number(today.slice(0, 4));
-    if (!validDay(year, month, day)) return null;
-    // Without a year it is the next one to come.
-    const found = ymdOf(year, month, day);
-    return with_(!m[5] && found < today && validDay(year + 1, month, day) ? ymdOf(year + 1, month, day) : found, m[6]);
+    const found = m[5] ? (validDay(Number(m[5]), month, day) ? ymdOf(Number(m[5]), month, day) : null) : dayWithoutYear(month, day, today);
+    return found && with_(found, m[6]);
   }
+  return null;
+}
+
+/**
+ * A day without a year has passed only when it is at most 3 calendar months back, also over New Year. Otherwise it is
+ * the next one to come: a February 29 can be years away.
+ */
+function dayWithoutYear(month: number, day: number, today: string): string | null {
+  const [year, thisMonth, thisDay] = today.split("-").map(Number);
+  // Three months before May 31 is the last day of February.
+  let from = "";
+  for (let d = thisDay; !from; d--) {
+    const [y, m] = thisMonth > 3 ? [year, thisMonth - 3] : [year - 1, thisMonth + 9];
+    if (validDay(y, m, d)) from = ymdOf(y, m, d);
+  }
+  // Leap years are at most 8 apart.
+  for (let y = year - 1; y <= year + 8; y++) if (validDay(y, month, day) && ymdOf(y, month, day) >= from) return ymdOf(y, month, day);
   return null;
 }
 

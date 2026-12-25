@@ -17,8 +17,7 @@ function saysIn(text: string, { matchPattern: pattern = "", mode }: StandingRule
  * The rule that decides about an action, or null when none does and the user is asked. Asking wins over allowing.
  *
  * The model writes the summary, so words in it can narrow a rule but never say what kind of action this is. A rule for
- * "any" action therefore allows nothing by itself: there is no action that only reads. That also holds for the
- * "read-only" rule saved in every data folder, which used to match "read" in "thread".
+ * "any" action therefore allows nothing by itself: there is no action that only reads.
  */
 export function ruleFor(action: DuetApprovalAction, all: StandingRule[]): StandingRule | null {
   const rules = all.filter((r) => r.enabled && (!r.matchPattern?.trim() || saysIn(action.summary, r)));

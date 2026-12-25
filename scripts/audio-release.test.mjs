@@ -165,6 +165,28 @@ test("Listen plays to its end, then lets go; so does stopping or a refusal", asy
   silent(player);
 });
 
+test("after a phone call or Siri, a tap on Listen plays; when the phone keeps the sound, it says so", async () => {
+  const player = fresh();
+  player.inCall = true;
+  player.unlock();
+  await wait(20);
+  contexts[0].state = "interrupted"; // iOS's own word for it; its audio is back a moment after resume()
+  wake = () => wait(60);
+  let ended = false, blocked = false;
+  player.unlock();
+  await player.speak("Hello there.", { onEnd: () => { ended = true; }, onBlocked: () => { blocked = true; } });
+  assert.deepEqual([ended, blocked], [true, false]);
+
+  contexts[0].state = "interrupted";
+  wake = () => new Promise(() => {});
+  ended = false;
+  await Promise.race([player.speak("Hello there.", { onEnd: () => { ended = true; }, onBlocked: () => { blocked = true; } }), wait(6000)]);
+  assert.deepEqual([ended, blocked], [false, true], "not silent for ever");
+  assert.equal(player.isSpeaking(), false);
+  player.inCall = false;
+  player.stop();
+});
+
 test("audio made ready by a tap that led nowhere is given back", async () => {
   const player = fresh();
   player.unlock();

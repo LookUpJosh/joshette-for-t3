@@ -1,6 +1,7 @@
 // Every task change in a reply is saved, field by field, or the chat says it was not.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +10,8 @@ import { DuetService } from "../server/src/duet/service.ts";
 import { replaceBlocks } from "../server/src/duet/fences.ts";
 import { settleDueDate } from "../server/src/duet/dueDate.ts";
 import { loopCandidates } from "../server/src/duet/reminderRules.ts";
-import { CoordinatorContextManager } from "../server/src/duet/contextBuilder.ts";
+import { byUrgency, CoordinatorContextManager } from "../server/src/duet/contextBuilder.ts";
+import { computerTimeZone, dayInZone } from "../server/src/duet/dates.ts";
 
 function desk(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-tasks-"));
@@ -100,7 +102,36 @@ test("Zeus is shown each task's id, and told when some are left out", () => {
   const { message } = new CoordinatorContextManager().buildEnvelope({ mode: "chat", threadId: "t", userMessage: "Hi", channel: { id: "everything", name: "everything" },
     channelMessages: [], projects: [], threads: [], memories: [], rules: [], loops });
   assert.match(message, /id:loop_3\] Task 3/);
-  assert.match(message, /2 more open tasks are not listed/);
+  assert.match(message, /2 more open, by title only: "Task 12"; "Task 13"\./);
+  assert.match(message, /14 open tasks in all/);
+});
+
+const day = (n) => dayInZone(Date.now() + n * 86_400_000, computerTimeZone());
+const task = (title, more = {}) => ({ id: `loop_${title}`, title, status: "open", priority: "normal", owner: "user", createdAt: "", updatedAt: "", ...more });
+
+test("late and nearly due tasks come first, whatever their priority, and a finished one never comes", () => {
+  const loops = [task("someday", { priority: "high" }), task("far", { dueAt: day(30) }), task("vague", { dueAt: "after the holidays" }), task("done", { status: "done", dueAt: day(0) }),
+    task("soon", { priority: "low", dueAt: day(2) }), task("late", { priority: "low", dueAt: day(-1) }), task("garden", { channelId: "ch_g", dueAt: day(0) })];
+  assert.deepEqual(byUrgency(loops).map((l) => l.title), ["late", "garden", "soon", "someday", "far", "vague"]);
+  assert.deepEqual(byUrgency(loops, "ch_g").map((l) => l.title)[0], "garden");
+});
+
+test("on a call Zeus knows every open task, so it never says nothing is left", () => {
+  const loops = [...Array.from({ length: 39 }, (_, i) => task(`Task ${i}`, { priority: "high" })), task("File the taxes", { priority: "low", dueAt: day(0) })];
+  const { message } = new CoordinatorContextManager().buildEnvelope({ mode: "voice", coordId: "t", userMessage: "What's left?", channel: { id: "everything", name: "everything" },
+    channelMessages: [], projects: [], threads: [], memories: [], rules: [], loops, lookup: 'node "lookup.js" "data"' });
+  assert.match(message, new RegExp(`Open Loops:\n- \\[low, open, owner:user, due:${day(0)} TODAY, id:loop_File the taxes\\]`));
+  for (const l of loops) assert.ok(message.includes(l.title), l.title);
+  assert.match(message, /40 open tasks in all/);
+  assert.match(message, /lookup\.js" "data" tasks/);
+});
+
+test("Zeus can read every task with its notes", async t => {
+  const d = desk(t);
+  await d.say({ action: "add", title: "Pay the plumber", notes: "Invoice is on the fridge", dueAt: day(1) });
+  d.store.flush();
+  const out = execFileSync(process.execPath, ["--import", "tsx", "server/src/lookup.ts", d.store.dataDir, "tasks"], { encoding: "utf8" });
+  assert.match(out, new RegExp(`due:${day(1)} tomorrow.*Pay the plumber \\(Invoice is on the fridge\\)`));
 });
 
 test("a save that fails is tried again by itself, and steady changes do not hold it back", async t => {
@@ -201,4 +232,56 @@ test("what a task change could not keep is said", async t => {
   const { cleanText } = await d.say({ action: "add", title: "Rent", priority: "someday", owner: "the cat", dueAt: "2027-02-30", notes: "x".repeat(900) });
   for (const said of [/priority “someday”/, /owner “the cat”/, /2027-02-30.*not in the calendar/, /up to 800 characters/]) assert.match(cleanText, said);
   assert.deepEqual([d.task("Rent")[0].dueAt, d.task("Rent")[0].notes.length], [undefined, 800]);
+});
+
+test("a date without a year has passed when it is at most 3 months back, over New Year too; otherwise it is the next one", () => {
+  for (const [today, text, want] of [
+    ["2026-12-24", "Dec 20", "2026-12-20"], ["2026-12-25", "20 December at 5pm", "2026-12-20 5pm"], ["2026-12-24", "Dec 24", "2026-12-24"], ["2026-12-24", "Jan 5", "2027-01-05"],
+    ["2027-01-03", "Dec 28", "2026-12-28"], ["2027-01-03", "Jan 2", "2027-01-02"], ["2026-12-31", "Jan 1", "2027-01-01"], ["2027-01-01", "Dec 31", "2026-12-31"],
+    ["2027-01-03", "Oct 10", "2026-10-10"], ["2027-01-03", "Aug 1", "2027-08-01"], ["2026-12-24", "July 1", "2027-07-01"], ["2026-06-15", "Dec 10", "2026-12-10"],
+    // The edge, on both sides. A month too short for the day ends on its last one.
+    ["2027-01-03", "Oct 3", "2026-10-03"], ["2027-01-03", "Oct 2", "2027-10-02"], ["2026-12-24", "Sep 24", "2026-09-24"], ["2026-12-24", "Sep 23", "2027-09-23"],
+    ["2027-05-31", "Feb 28", "2027-02-28"], ["2027-05-31", "Feb 27", "2028-02-27"], ["2028-05-31", "Feb 29", "2028-02-29"], ["2028-05-31", "Feb 28", "2029-02-28"],
+    ["2026-12-31", "Sep 30", "2026-09-30"], ["2026-12-31", "Sep 29", "2027-09-29"], ["2027-03-31", "Dec 31", "2026-12-31"], ["2027-03-31", "Dec 30", "2027-12-30"],
+    ["2028-05-29", "Feb 29", "2028-02-29"], ["2028-06-01", "Feb 29", "2032-02-29"],
+    ["2027-12-24", "Feb 29", "2028-02-29"], ["2028-03-05", "Feb 29", "2028-02-29"], ["2028-02-29", "Feb 29", "2028-02-29"], ["2026-12-24", "Feb 29", "2028-02-29"], ["2028-12-24", "Feb 29", "2032-02-29"], ["2026-12-24", "last August", "last August"], ["2026-12-24", "next March", "next March"],
+    ["2026-12-24", "Dec 20, 2027", "2027-12-20"], ["2026-12-24", "Sunday, Dec 20", "2026-12-20"], ["2026-12-24", "Friday, Jan 8", "Friday, Jan 8"],
+  ]) assert.equal(settleDueDate(text, today), want, `${text} on ${today}`);
+});
+
+test("a date just passed is saved as this year's, in the time zone of the user, and saved ones are left alone", async t => {
+  const zone = process.env.TZ;
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+  // One moment, two calendars: still December 31 in Chicago, already January 1 in Auckland.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01T02:00:00Z") });
+  for (const [tz, today] of [["America/Chicago", "2026-12-31"], ["Pacific/Auckland", "2027-01-01"]]) {
+    process.env.TZ = tz;
+    const d = desk(t);
+    await d.say({ action: "add", title: "Rent", dueAt: "Dec 29" });
+    await d.say({ action: "add", title: "Call Ben", dueAt: "today" });
+    assert.equal(d.task("Rent")[0].dueAt, "2026-12-29", tz);
+    assert.equal(d.task("Call Ben")[0].dueAt, today, tz);
+    assert.equal(loopCandidates(d.task("Rent"), today)[0].dueDate, "2026-12-29", "late, not a year away");
+    // Written before dates got their year.
+    d.store.getState().loops.push({ ...d.task("Rent")[0], id: "old", title: "Old one", dueAt: "Dec 20" });
+    d.restart();
+    assert.equal(d.task("Old one")[0].dueAt, "Dec 20");
+    await d.say({ action: "update", id: "old", title: "Old one", dueAt: "Dec 20", priority: "high" });
+    assert.deepEqual([d.task("Old one")[0].dueAt, d.task("Old one")[0].priority], ["Dec 20", "high"]);
+  }
+});
+
+test("on January 3 a day in December is late, and one in August is to come and gets its reminder", async t => {
+  const zone = process.env.TZ;
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+  // Still January 3 in Chicago, already January 4 in UTC: October 3 is just inside there, and just outside in UTC.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-04T02:00:00Z") });
+  for (const [tz, today, edge] of [["America/Chicago", "2027-01-03", "2026-10-03"], ["UTC", "2027-01-04", "2027-10-03"]]) {
+    process.env.TZ = tz;
+    const d = desk(t);
+    for (const [title, dueAt] of [["Rent", "Dec 28"], ["Tax", "Oct 10"], ["Boat", "Aug 1"], ["Edge", "Oct 3"]]) await d.say({ action: "add", title, dueAt });
+    assert.deepEqual(["Rent", "Tax", "Boat", "Edge"].map((x) => d.task(x)[0].dueAt), ["2026-12-28", "2026-10-10", "2027-08-01", edge], tz);
+    assert.equal(loopCandidates(d.task("Rent"), today)[0].dueDate, "2026-12-28");
+    assert.equal(loopCandidates(d.task("Boat"), "2027-08-01")[0].dueDate, "2027-08-01");
+  }
 });

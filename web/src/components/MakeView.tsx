@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { draftKeys, unless, useField } from "../drafts";
+import { AskFirst } from "./AskFirst";
 import { useDocDraft } from "../docDraft";
 import { useDocument } from "../documentText";
 import { LostEdit } from "./LostEdit";
@@ -58,6 +59,7 @@ export const MakeView: React.FC<Props> = ({
   const [problem, setProblem] = useState<string | null>(null);
   const [copied, copy] = useCopy();
   const [creatingOpen, setCreatingOpen] = useState(false);
+  const [dropping, setDropping] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useField<string>("/api/artifacts", "title", "");
   const [newType, setNewType] = useField<MakeArtifactType>("/api/artifacts", "type", "doc");
   const [newPrompt, setNewPrompt] = useField<string>("/api/artifacts", "prompt", "");
@@ -140,7 +142,7 @@ export const MakeView: React.FC<Props> = ({
         >
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
-            <h1 className="font-serif-duet text-lg font-semibold">Make</h1>
+            <h1 className="font-serif-duet text-lg font-semibold">Documents</h1>
           </div>
           <button
             onClick={() => setCreatingOpen((v) => !v)}
@@ -182,7 +184,7 @@ export const MakeView: React.FC<Props> = ({
               rows={2}
               value={newPrompt}
               onChange={(e) => setNewPrompt(e.target.value)}
-              placeholder="Optional: ask Zeus to generate this from your T3 sessions…"
+              placeholder="Optional: ask Zeus to write this from your sessions…"
               className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
               style={{ background: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
             />
@@ -316,7 +318,7 @@ export const MakeView: React.FC<Props> = ({
                 <Download className="h-3.5 w-3.5" />
               </button>
               <button
-                onClick={() => void attempt("Not deleted.", async () => { await onDelete(active.id); setDraft(null); })}
+                onClick={() => setDropping(active.id)}
                 className="rounded-lg border p-1.5 transition hover:opacity-80"
                 style={{ borderColor: "var(--border-subtle)", color: "var(--err)" }}
                 title="Delete artifact"
@@ -327,6 +329,12 @@ export const MakeView: React.FC<Props> = ({
             </div>
           </header>
 
+          {dropping === active.id && (
+            <div className="px-6 pt-3">
+              <AskFirst label={`Delete ${active.title}?`} ask="Delete this document and its earlier versions?" onKeep={() => setDropping(null)}
+                onYes={async () => { await onDelete(active.id); setDraft(null); }} />
+            </div>
+          )}
           {copied && copied !== "Copied" && <p role="alert" className="px-6 pt-3 text-[13px]" style={{ color: "var(--err)" }}>{copied}</p>}
           {problem && !creatingOpen && <p role="alert" className="px-6 pt-3 text-[13px]" style={{ color: "var(--err)" }}>{problem}</p>}
           {changedUnderneath && (
@@ -380,7 +388,7 @@ export const MakeView: React.FC<Props> = ({
           <FileText className="mb-3 h-8 w-8" style={{ color: "var(--text-muted)" }} />
           <div className="font-serif-duet text-lg font-semibold">No artifacts yet</div>
           <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
-            Create a living brief, plan, or HTML dashboard—or ask Zeus to build one for you.
+            Write a brief, a plan or a dashboard, or ask Zeus to write one for you.
           </p>
         </div>
       )}

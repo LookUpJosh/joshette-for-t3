@@ -122,6 +122,24 @@ test("a session the user stopped from Zeus is no trouble; the next one that stop
   assert.equal(alerts.length, 1);
 });
 
+test("a stop of the user's own stays one when Zeus restarts before it is reported", async t => {
+  const { service, store, poll, dir } = setup(t);
+  await poll({ latestRunId: "2", status: "running" });
+  service.threads = [{ ...thread, latestRunId: "2", status: "running" }];
+  service.client.interruptThread = async () => ({});
+  service.refreshAfterChange = async () => {};
+  await service.interruptSession("app");
+  store.flush();
+  const again = new DuetService(new DuetStore(dir)), alerts = [];
+  again.client = service.client;
+  again.push.enqueue = a => alerts.push(a);
+  await again.detectProactiveEvents([{ ...thread, latestRunId: "2", status: "interrupted" }], []);
+  assert.match(again.getSnapshot().messagesByChannel.everything.at(-1).content, /You stopped \*\*Build app\*\*/);
+  assert.equal(alerts.length, 0);
+  assert.deepEqual(again.store.getState().watch.stopped, {});
+  again.store.flush();
+});
+
 test("closed app, signed encrypted request, retry, preferences and expired endpoint", async t => {
   const { store, service, poll, feed } = setup(t);
   let calls = 0;
@@ -147,7 +165,8 @@ test("closed app, signed encrypted request, retry, preferences and expired endpo
   assert.equal(store.getState().push.queue.length, 1);
   await service.push.drain();
   assert.equal(calls, 1, "not again within the same moment");
-  store.getState().push.queue[0].next = 0;
+  // A try that did not get through is repeated after a wait; here without one.
+  store.getState().push.queue[0].retryAt = 0;
   await service.push.drain();
   assert.equal(calls, 2);
   assert.equal(store.getState().push.queue.length, 0);
@@ -264,6 +283,8 @@ test("each device keeps its own alert history, and a question alert survives lat
   assert.doesNotMatch(JSON.stringify([a.history, b.history]), /color|Private|Open Zeus|push\.apple/);
 
   for (let i = 0; i < 30; i++) push.enqueue({ id: "n" + i, title: "t", body: "b", threadId: "", failed: true });
+  // Since 21.1 a line is written when an alert is sent, not when it is queued.
+  await push.drain();
   assert.equal(push.data.devices[0].history.length, 20);
 });
 

@@ -9,6 +9,8 @@ const typeInto = (sel, text) => `(() => { const el = document.querySelector(${JS
   el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true })); return true; })()`;
 const tap = (label, within = "document") => `(() => { const b = [...${within}.querySelectorAll("button")].find((b) => b.getClientRects().length && (b.getAttribute("aria-label") === ${JSON.stringify(label)} || b.textContent.trim() === ${JSON.stringify(label)})); b?.click(); return Boolean(b); })()`;
 const shows = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
+/** A task's row opens to its details, where Edit and Delete are. */
+const openTask = (title) => `(() => { const b = [...document.querySelectorAll(".zt-main")].find((b) => b.textContent.includes(${JSON.stringify(title)})); if (b && b.getAttribute("aria-expanded") !== "true") b.click(); return Boolean(b); })()`;
 const alertSays = (text) => `[...document.querySelectorAll('[role="alert"]')].some((a) => a.textContent.includes(${JSON.stringify(text)}))`;
 
 test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", timeout: 240_000 }, async (t) => {
@@ -45,7 +47,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
   await t.test("a task: every field, a failed save, clearing the date, and a question before it goes", async () => {
     await open(null);
-    assert.ok(await js(tap("Tasks"))); await see(tap("Edit Send the invoice"));
+    assert.ok(await js(tap("Tasks"))); await see(openTask("Send the invoice")); await see(tap("Edit Send the invoice"));
     await see(`document.querySelector('form[aria-label="Edit Send the invoice"]')`);
     const f = `form[aria-label="Edit Send the invoice"]`;
     assert.equal(await js(`Math.min(...[...document.querySelectorAll('${f} input, ${f} textarea, ${f} select')].map((e) => parseFloat(getComputedStyle(e).fontSize)))`), 16, "iPhone zooms in on anything smaller");
@@ -68,6 +70,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     const now = await task();
     assert.deepEqual([now.title, now.notes, now.priority, now.owner, now.dueAt], ["Send the final invoice", "To the accountant", "high", "user", undefined]);
 
+    await see(openTask("Send the final invoice"));
     assert.ok(await js(tap("Delete Send the final invoice"))); await see(shows("Delete this task?"));
     assert.ok(await task(), "not gone at the first tap");
     assert.ok(await js(tap("Keep it"))); await see(`!${shows("Delete this task?")}`); assert.ok(await task());
@@ -77,7 +80,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
   await t.test("a document in Make: a look saves nothing, a failed save keeps the text, a change by Zeus is not written over", async () => {
     await open(null);
-    assert.ok(await js(tap("Make")));
+    assert.ok(await js(tap("Documents")));
     await see(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
     await see(tap("Edit")); const box = 'textarea[aria-label="Document text"]'; await see(`document.querySelector('${box}')`);
     const before = (await doc()).updatedAt;
@@ -89,7 +92,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     await see(alertSays("Not saved. Your text is still here. The disk is full."));
     p.setHold(null);
     await open(null); // a reload
-    await js(tap("Make"));
+    await js(tap("Documents"));
     await see(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
     await see(tap("Edit")); await see(`document.querySelector('${box}')?.value === "Leave at ten."`, "the text is still there after a reload");
 
@@ -147,7 +150,9 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     // The finger does not know that the button under it has changed.
     const place = `(() => { const r = [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Send").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`;
     const [x, y] = await js(place), press = `document.elementFromPoint(${x}, ${y})?.closest("button")?.click()`;
-    await js(press); for (const gap of [80, 150, 200, 200]) { await wait(gap); await js(press); }
+    // By the page's own clock: on a busy PC a tap could else come more than the guarded second later, which is a real Stop.
+    const taps = await js(`(async () => { const from = Date.now(); let n = 1; ${press}; for (const gap of [80, 150, 200, 200]) { await new Promise((r) => setTimeout(r, gap)); if (Date.now() - from < 900) { ${press}; n++; } } return n; })()`);
+    assert.ok(taps > 1);
     await wait(300); assert.deepEqual([sent, stops], [["Go on"], 0]);
 
     const long = await api("/api/t3/threads/abc/send", "POST", { message: "x".repeat(64_001) });
@@ -184,7 +189,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
     const long = "https://example.com/" + "a".repeat(170);
     const { loop } = await api("/api/loops", "POST", { title: long }); await api(`/api/loops/${loop.id}`, "PATCH", { notes: "n".repeat(700), dueAt: "d".repeat(80) });
-    await open(null); await js(tap("Tasks")); await see(tap(`Edit ${long}`));
+    await open(null); await js(tap("Tasks")); await see(openTask(long)); await see(tap(`Edit ${long}`));
     let wide = `Math.max(...[...document.querySelectorAll("main *")].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect().right))`;
     p.setHold((url, r) => r.method === "PATCH"); await js(typeInto("form textarea", "Short"));
     await js(tap("Save")); await see(tap("Saving…")); assert.ok(await js(`document.querySelector("form textarea").matches(":disabled")`));
@@ -240,17 +245,55 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     p.setHold(null);
   });
 
+  await t.test("without a connection messages wait in line: Send works in the same chat and in others, and the order holds", async () => {
+    const box = `document.querySelector("textarea").value`, chat = `(() => { const l = document.querySelectorAll(".duet-user-bubble"); return JSON.stringify([...l].slice(-3).map((e) => e.textContent)); })()`;
+    const go = (name) => `(() => { const b = [...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith(${JSON.stringify(name)})); b?.click(); return Boolean(b); })()`;
+    const say = async (words) => { await js(typeInto("textarea", words)); await see(`[...document.querySelectorAll('button[aria-label="Send"]')].some((b) => !b.disabled)`, `Send is on for ${words}`, 2000); await js(tap("Send")); await see(`${box} === ""`, "taken", 1000); };
+    const isChat = (url, r) => r.method === "POST" && url === "/api/chat", ok = { status: 200, body: { accepted: true } };
+    let tried = [], taken = [], lost = 0;
+    const offline = (url, r) => (isChat(url, r) && tried.push(JSON.parse(r.postData).content) ? "fail" : null);
+    const online = (url, r) => { if (!isChat(url, r)) return null; const m = JSON.parse(r.postData);
+      // The answer to one of them gets lost: it is asked again, under the same id.
+      taken.push(m); return m.content === "Second" && !lost++ ? "fail" : ok; };
+    const back = `window.dispatchEvent(new Event("online"))`;
+    await open(offline); await see(shows("Hello."));
+    await say("First"); await say("Second"); await say("Third");
+    await see(`${chat} === '["First","Second","Third"]'`, "all three in view, in order", 3000);
+    await js(go("pr-watch")); await see(`${box} === ""`); await say("Elsewhere"); await wait(600);
+    assert.deepEqual([...new Set(tried)].sort(), ["Elsewhere", "First"], "what is behind another one is not tried before it");
+    p.setHold(online); await js(back); await wait(1500);
+    const here = taken.filter((m) => m.channelId === "everything");
+    assert.deepEqual(here.map((m) => m.content), ["First", "Second", "Second", "Third"]); assert.equal(here[1].clientId, here[2].clientId);
+    assert.equal(taken.filter((m) => m.content === "Elsewhere").length, 1);
+    await js(go("Everything")); await see(`!${shows("Waiting for the connection")}`); assert.equal(await js(box), "");
+
+    // The page closes meanwhile: all of it is in the box again, in order. What Zeus has got does not come back.
+    await open(offline); await see(shows("Hello.")); await say("One"); await say("Two"); await js(typeInto("textarea", "Typed since")); await wait(200);
+    await open(null); await see(`${box} === "One\\nTwo\\nTyped since"`, "after a reload"); await js(typeInto("textarea", "")); await wait(200);
+
+    // The first is refused: those behind it would arrive without it, so all come back, ahead of what was typed since.
+    tried = []; p.setHold(offline); await say("One"); await say("Two"); await js(typeInto("textarea", "Typed since")); await wait(200);
+    taken = []; p.setHold((url, r) => (isChat(url, r) && taken.push(1) ? { status: 400, body: { error: "The disk is full." } } : null)); await js(back);
+    await see(`${box} === "One\\nTwo\\nTyped since"`, "back in order", 3000); assert.equal(taken.length, 1, "the second was not sent alone"); assert.ok(await js(shows("The disk is full.")));
+    await see(`!${shows("Waiting for the connection")}`); await wait(200);
+    assert.equal(await js(`JSON.parse(localStorage.getItem("zeus-drafts")).everything.sending?.length ?? 0`), 0);
+    // And the line is free again.
+    taken = []; p.setHold(online); await js(typeInto("textarea", "")); await say("After that"); await wait(300); assert.deepEqual(taken.map((m) => m.content), ["After that"]);
+    p.setHold(null);
+  });
+
   await t.test("half-filled forms outlive a reload, and notes Zeus changed meanwhile are not written over unseen", async () => {
     const { loop } = await api("/api/loops", "POST", { title: "Clean the gutters", notes: "Ladder first" });
     const f = `form[aria-label="Edit Clean the gutters"]`;
-    await open(null); await js(tap("Tasks")); await see(tap("Edit Clean the gutters")); await see(`document.querySelector('${f}')`);
+    // A task opens on a tap; Edit is inside it.
+    await open(null); await js(tap("Tasks")); await see(tap("Clean the gutters")); await see(tap("Edit Clean the gutters")); await see(`document.querySelector('${f}')`);
     await js(typeInto(`${f} textarea`, "Mine\nin two lines")); await wait(200);
     await open(null); await js(tap("Tasks")); await see(`document.querySelector('${f} textarea')?.value === "Mine\\nin two lines"`, "after a reload");
     await api(`/api/loops/${loop.id}`, "PATCH", { notes: "Zeus was here" });
     await open(null); await js(tap("Tasks")); await see(`document.querySelector('${f}')`);
     await js(tap("Save")); await see(alertSays("changed meanwhile to “Zeus was here”")); assert.equal((await task(loop.id)).notes, "Zeus was here");
     await js(tap("Save")); await see(`!document.querySelector('${f}')`); assert.equal((await task(loop.id)).notes, "Mine\nin two lines");
-    await see(shows("Mine\nin two lines"), "the lines stay apart");
+    await see(tap("Clean the gutters")); await see(shows("Mine\nin two lines"), "the lines stay apart");
   });
 
   await t.test("a photo in the message box is still there after a reload", async () => {
@@ -262,8 +305,10 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     assert.ok(await js(tap("Remove shed.png")));
   });
 
-  await t.test("Add T3 Schedule shows its form", async () => {
-    await open(null); await js(tap("Tasks")); await see(tap("Add T3 Schedule")); await wait(400);
+  await t.test("Add a routine shows its form", async () => {
+    // Routines stand behind their own row of the Tasks page.
+    await open(null); await js(tap("Tasks")); await see(`(() => { const b = [...document.querySelectorAll("button.zt-link")].find((b) => b.innerText.includes("routine")); b?.click(); return Boolean(b); })()`);
+    await see(tap("Add a routine")); await wait(400);
     const box = await js(`(() => { const f = [...document.querySelectorAll("form")].find((f) => /schedule/i.test(f.innerText) || f.querySelector("textarea")), r = f.getBoundingClientRect(); return [r.top, r.bottom]; })()`);
     assert.ok(box[0] >= 0 && box[0] < 500, JSON.stringify(box));
   });
@@ -271,6 +316,23 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
   await t.test("the screen that says Zeus cannot be reached goes away by itself", async () => {
     await p.go((url) => (url.startsWith("/api/") ? "fail" : null)); await see(shows("Zeus Daemon Unreachable"), undefined, 15_000);
     p.setHold(null); await see(`document.querySelector("textarea")`, "back without a tap", 8000);
+  });
+
+  await t.test("no field anywhere is small enough for an iPhone to zoom in on", async () => {
+    await p.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await open(null); assert.ok(await js(`matchMedia("(pointer: coarse)").matches`), "a touch screen");
+    const small = `[...document.querySelectorAll("input:not([type=checkbox]):not([type=file]), textarea, select")].filter((e) => e.getClientRects().length && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => (e.placeholder || e.type) + " " + getComputedStyle(e).fontSize)`;
+    const look = async (where) => assert.deepEqual(await js(small), [], where);
+    await look("the chat");
+    assert.ok(await js(tap("Tasks"))); await see(`document.querySelector('button[aria-label="Add a task"]')`); await js(`document.querySelector('button[aria-label="Add a task"]').click()`); await see(`document.querySelector('form[aria-label="Add a task"] input')`); await look("tasks, with the form for a new one");
+    assert.ok(await js(`(() => { const row = document.querySelector(".zt-main"); row?.click(); return Boolean(row); })()`), "a task to open"); await see(`document.querySelector('button[aria-label^="Edit "]')`);
+    assert.ok(await js(`(() => { const b = document.querySelector('button[aria-label^="Edit "]'); b?.click(); return Boolean(b); })()`)); await see(`document.querySelector("form textarea")`); await look("a task being edited"); await js(tap("Cancel"));
+    assert.ok(await js(tap("Open settings")));
+    for (const tab of ["Connection", "Calendar", "Zeus's model", "Rules", "Alerts & briefs", "What Zeus knows"]) { await see(tap(tab), tab); await wait(200); await look(tab); }
+    await open(null); await js(`document.querySelector('[aria-label="Toggle navigation"]')?.click()`); await see(tap("Search")); await see(`document.querySelector('input[type="search"]')`); await look("search");
+    await js(typeInto('input[type="search"]', "Trip plan"));
+    await see(`[...document.querySelectorAll('[aria-label="Search"] button')].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
+    await see(tap("Edit")); await see(`document.querySelector(".duet-doc-edit")`); await look("a document being edited");
   });
 
   await t.test("Escape closes the panel on top, and only that one", async () => {

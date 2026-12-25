@@ -87,8 +87,8 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
   if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
   if (typeof clean.notifyOnPrChecks === "boolean") out.notifyOnPrChecks = clean.notifyOnPrChecks;
+  if (typeof clean.notifyOnReply === "boolean") out.notifyOnReply = clean.notifyOnReply;
   if (typeof clean.browserNotifications === "boolean") out.browserNotifications = clean.browserNotifications;
-  if (typeof clean.autoApproveReadOnly === "boolean") out.autoApproveReadOnly = clean.autoApproveReadOnly;
   const voiceId = resolveVoiceId(clean.voiceId);
   if (voiceId) out.voiceId = voiceId;
   if (typeof clean.voiceRate === "number" && Number.isFinite(clean.voiceRate)) {
@@ -320,6 +320,14 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       res.status(400).json({ error: "Could not register this push subscription." });
     }
   });
+  // Which chat a device has on screen right now, so that a reply read as it arrives sends no alert.
+  router.post("/viewing", (req, res) => {
+    const { client, channelId } = (req.body ?? {}) as { client?: unknown; channelId?: unknown };
+    if (typeof client === "string" && /^[\w-]{6,40}$/.test(client)) {
+      duet.setViewing(client, typeof channelId === "string" && channelId.length <= 100 ? channelId : null);
+    }
+    res.json({ ok: true });
+  });
   router.delete("/push", (req, res) => {
     if (!req.body?.endpoint || typeof req.body.endpoint !== "string") return res.sendStatus(400);
     duet.push.remove(req.body.endpoint);
@@ -385,9 +393,22 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.get(
     "/channels/:id/older",
     wrap(async (req, res) => {
-      const before = typeof req.query.before === "string" ? req.query.before.slice(0, 80) : undefined;
+      const id = (name: string) => { const v = req.query[name]; return typeof v === "string" ? v.slice(0, 80) : undefined; };
+      const channel = String(req.params.id), around = id("around"), after = id("after");
       res.setHeader("Cache-Control", "no-store");
-      res.json(duet.olderMessages(String(req.params.id), before));
+      res.json(around ? duet.messagesNear(channel, around) : after ? duet.messagesNear(channel, after, true) : duet.olderMessages(channel, id("before")));
+    }),
+  );
+
+  router.get(
+    "/search",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      // Whoever types on has no use for the results of the words before.
+      let gone = false;
+      res.once("close", () => { gone = true; });
+      const hits = await duet.searchChats(String(req.query.q ?? "").slice(0, 200), () => gone);
+      if (!gone) res.json({ hits });
     }),
   );
 
@@ -652,6 +673,48 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  // One tap on a question card: held for a few seconds, then sent once.
+  router.post(
+    "/cards/:cardId/answer",
+    wrap(async (req, res) => {
+      const { id, answers, label } = (req.body ?? {}) as { id?: unknown; answers?: unknown; label?: unknown };
+      const card = duet.answerCard(String(req.params.cardId), id, answers && typeof answers === "object" ? stripDangerousKeys(answers) : answers, label);
+      res.json({ card, waitMs: card.answer?.state === "waiting" ? Math.max(0, Date.parse(card.answer.sendAt) - Date.now()) : 0 });
+    }),
+  );
+
+  router.post(
+    "/cards/:cardId/answer/undo",
+    wrap(async (req, res) => {
+      const { id, again } = (req.body ?? {}) as { id?: unknown; again?: unknown };
+      res.json(duet.undoCardAnswer(String(req.params.cardId), id, again === true));
+    }),
+  );
+
+  // What became of a tap whose reply never reached the phone.
+  router.get(
+    "/cards/:cardId/answer/:answerId",
+    wrap(async (req, res) => {
+      res.json(duet.answerState(String(req.params.cardId), String(req.params.answerId)));
+    }),
+  );
+
+  router.get(
+    "/cards/:cardId/reply",
+    wrap(async (req, res) => {
+      const reply = duet.cardReply(String(req.params.cardId));
+      if (reply === null) return void res.status(404).json({ error: "The full reply was not kept. See the session." });
+      res.json({ reply });
+    }),
+  );
+
+  router.post(
+    "/cards/:cardId/later",
+    wrap(async (req, res) => {
+      res.json({ card: duet.setCardLater(String(req.params.cardId), (req.body as { later?: unknown } | undefined)?.later !== false) });
+    }),
+  );
+
   router.post(
     "/messages/:messageId/reactions",
     wrap(async (req, res) => {
@@ -910,8 +973,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
           priority,
           owner,
           dueAt: typeof body.dueAt === "string" ? fits(realDay(body.dueAt), 80, "A due date") : undefined,
-          threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 120) : undefined,
-          projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 120) : undefined,
+          threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 240) : undefined,
+          projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 240) : undefined,
           ...inChannel,
           source: "manual",
         });

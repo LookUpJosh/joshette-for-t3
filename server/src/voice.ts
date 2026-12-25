@@ -1,6 +1,8 @@
 import { prepareTextForSpeech } from "./duet/spoken.js";
 export { prepareTextForSpeech };
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import { spellCodes } from "./spokenCodes.js";
+import { sayArrows, sayWords } from "./spokenWords.js";
 
 export interface VoiceOption {
   id: string;
@@ -139,6 +141,7 @@ function evictWarmClient(key: string, expected?: MsEdgeTTS): void {
 }
 
 async function getWarmEdgeClient(voice: string, lane = 0): Promise<MsEdgeTTS> {
+  if (process.env.NODE_TEST_CONTEXT) throw new Error("Tests do not use the voice service.");
   const key = socketKey(voice, lane);
   const now = Date.now();
   const existing = warmEdgeClients.get(key);
@@ -237,7 +240,7 @@ export async function synthesizeSpeech(params: {
   /** The first sentence of a spoken reply. */
   opening?: boolean;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
-  const cleanText = prepareTextForSpeech(params.text);
+  const cleanText = spellCodes(sayWords(prepareTextForSpeech(sayArrows(params.text))));
   if (!cleanText) {
     throw new Error("Nothing speakable in text.");
   }

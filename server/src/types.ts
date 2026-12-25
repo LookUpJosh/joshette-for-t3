@@ -15,6 +15,10 @@ export interface T3Project {
   id: string;
   title: string;
   workspaceRoot: string;
+  /** The computer it is on. Only set when T3 is linked to others. */
+  computer?: string;
+  /** Its computer can't be reached now, so this is how it was last seen. */
+  outOfDate?: boolean;
   defaultModelSelection?: {
     provider?: string;
     instanceId?: string;
@@ -36,6 +40,9 @@ export interface T3Thread {
   threadId: string;
   projectId: string | null;
   projectTitle?: string;
+  /** As in T3Project. */
+  computer?: string;
+  outOfDate?: boolean;
   title: string;
   link?: string;
   status: string; // running | idle | completed | failed | waiting | needs_input | etc.
@@ -65,6 +72,10 @@ export interface T3Wait {
   id: string;
   position: number;
   label: string;
+  /** Approvals only: everything T3 gave for the command, the reason it asked, and whether part is missing. */
+  command?: string;
+  reason?: string;
+  cut?: boolean;
 }
 
 export interface T3TimelineItem {
@@ -106,6 +117,7 @@ export interface T3PendingRequest {
   threadId: string;
   threadTitle?: string;
   projectTitle?: string;
+  computer?: string;
   kind?: string;
   title?: string;
   message?: string;
@@ -150,11 +162,26 @@ export interface T3ScheduledTask {
   webhookUrl?: string | null;
 }
 
+/** Another computer, as T3 lists it. */
+export interface T3Link {
+  environmentId: string;
+  label: string;
+  status: "reachable" | "unreachable" | "expired";
+  /** What T3 there lets this one do. Below "full-access" it may change only sessions started from here. */
+  access?: string;
+  expiresAt?: string;
+}
+
+/** Another computer, as Zeus shows it. */
 export interface T3LinkedEnvironment {
   environmentId: string;
   label: string;
-  reachable?: boolean;
-  lastError?: string | null;
+  access?: string;
+  /** Why its projects are out of date, in plain words. Not set while it answers. */
+  problem?: string;
+  /** When it last answered. Only set together with `problem`. */
+  lastSeenAt?: string;
+  capabilities: T3ProviderCapability[];
 }
 
 // ============================================================
@@ -181,6 +208,8 @@ export interface DuetChannel {
   unreadCount: number;
   /** The newest message the user really had on screen. Kept here so the phone and the computer agree. */
   lastReadMessageId?: string;
+  /** When that message was written, for when it is no longer in the list. */
+  lastReadAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -205,6 +234,19 @@ export interface DuetApprovalAction {
   payload: Record<string, unknown>;
 }
 
+/** An answer tapped on a question card. It waits a few seconds, so it can be undone, before the session hears of it. */
+export interface CardAnswer {
+  /** Made by the phone, so a tap that is sent twice is one answer. */
+  id: string;
+  /** The option that was chosen, in the words on the card. Typed words are not kept: this then says "Your reply". */
+  label: string;
+  /** "waiting" can still be undone. "unsure" may have arrived, so it is never sent again by itself. */
+  state: "waiting" | "sending" | "sent" | "failed" | "unsure";
+  /** When it goes out. */
+  sendAt: string;
+  note?: string;
+}
+
 export interface DuetCard {
   id: string;
   kind: DuetCardKind;
@@ -224,6 +266,8 @@ export interface DuetCard {
   questions?: T3PendingQuestion[];
   /** A t3_question card T3 has no request for. Only "reply" (asked in plain text) can be answered here. */
   wait?: T3Wait["kind"] | "reply";
+  /** The answer on its way from this card, or the last one that went. */
+  answer?: CardAnswer;
   action?: DuetApprovalAction;
   rulePattern?: string;
   metadata?: Record<string, unknown>;
@@ -309,6 +353,8 @@ export interface DuetMessage {
   /** Short replies the user can send with one tap. */
   suggestions?: string[];
   source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
+  /** One event posted to several chats: its copies share this. Seen in one chat, it is seen in all. */
+  sameAs?: string;
   activities?: DuetToolActivity[];
   cards?: DuetCard[];
   createdAt: string;
@@ -414,8 +460,9 @@ export interface DuetSettings {
   notifyOnSessionError: boolean;
   notifyOnNeedsInput: boolean;
   notifyOnPrChecks?: boolean;
+  /** A phone alert for each finished reply in a chat that no device has open. On unless the user turns it off. */
+  notifyOnReply?: boolean;
   browserNotifications?: boolean;
-  autoApproveReadOnly: boolean;
   voiceId?: string;
   voiceRate?: number;
   voiceAutoListen?: boolean;
@@ -424,9 +471,16 @@ export interface DuetSettings {
   /** Voice the sentences after the first in groups of up to three. */
   voiceGrouping?: boolean;
   voiceCoordinatorThreadId?: string | null;
+  /** The hidden session that puts a command into one plain sentence for an approval card. */
+  commandReaderThreadId?: string | null;
+  /** The hidden session that reads a finished reply the rules called clean. */
+  outcomeReaderThreadId?: string | null;
   voiceCoordinatorProviderInstanceId?: string | null;
   voiceCoordinatorModel?: string | null;
 }
+
+/** How many messages from Zeus the user has not seen. `rev` grows each time the number changes, so an older one is told apart. */
+export interface IconBadge { count: number; rev: number }
 
 export interface DuetWorkspaceSnapshot {
   /** Which run of Zeus made it, and its number there. An answer that was overtaken by a newer state is not shown. */
@@ -454,6 +508,8 @@ export interface DuetWorkspaceSnapshot {
     busy: boolean;
   };
   settings: DuetSettings;
+  /** The number for the app's icon. See `DuetStore.badge`. */
+  badge?: IconBadge;
   groups: DuetChannelGroup[];
   channels: DuetChannel[];
   messagesByChannel: Record<string, DuetMessage[]>;

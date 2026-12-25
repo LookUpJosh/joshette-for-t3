@@ -7,6 +7,8 @@ import { DuetStore } from "../../server/src/store/db.ts";
 import { DuetService } from "../../server/src/duet/service.ts";
 import { browser } from "./realZeus.mjs";
 
+export { onACall } from "./onACall.mjs";
+
 // The iPhone as far as a call depends on it: the mic opens and closes with a delay, and speech recognition ends at every breath.
 const phone = `
 Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/27.0 Mobile Safari/604.1" });
@@ -14,7 +16,7 @@ Object.defineProperty(navigator, "audioSession", { value: { type: "auto", state:
 Object.defineProperty(document, "hidden", { get: () => false });
 window.requestAnimationFrame = f => setTimeout(() => f(performance.now()), 16);
 window.cancelAnimationFrame = id => clearTimeout(id);
-localStorage.clear();
+if (location.hash !== "#reload") localStorage.clear();
 const add = AudioWorklet.prototype.addModule;
 AudioWorklet.prototype.addModule = function () { return add.call(this, URL.createObjectURL(new Blob([METER], { type: "text/javascript" }))); };
 navigator.mediaDevices.getUserMedia = async () => {
@@ -86,7 +88,7 @@ createRoot(document.getElementById("root")).render(<App />);
 z.until(() => [...document.querySelectorAll("button")].some(b => (b.ariaLabel || b.title) === "Talk to Zeus")).then(() => { window.ready = true; });
 `;
 
-/** The real app in a phone-like browser with a made-up Zeus behind it. `run(code)` starts afresh each time. */
+/** The real app in a phone-like browser with a made-up Zeus behind it. `run(code)` starts afresh each time; with `reload` what the phone had kept is still there. */
 export async function callPage(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-call-"));
   const store = new DuetStore(path.join(dir, "data")), service = new DuetService(store);
@@ -119,9 +121,9 @@ export async function callPage(t) {
   ws.onmessage = e => { const m = JSON.parse(e.data); open.get(m.id)?.(m.result); };
   await send("Page.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
-  return async code => {
+  return async (code, { reload = false } = {}) => {
     await send("Page.navigate", { url: "about:blank" });
-    await send("Page.navigate", { url: "file:///" + path.join(dir, "p.html").replaceAll("\\", "/") });
+    await send("Page.navigate", { url: "file:///" + path.join(dir, "p.html").replaceAll("\\", "/") + (reload ? "#reload" : "") });
     const answer = await send("Runtime.evaluate", { expression: `(async () => { while (!window.ready) await new Promise(r => setTimeout(r, 50)); ${code} })()`, awaitPromise: true, returnByValue: true });
     if (!answer || answer.exceptionDetails) throw new Error(answer?.exceptionDetails?.exception?.description ?? "the page went away");
     return answer.result.value;

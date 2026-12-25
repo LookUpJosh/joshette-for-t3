@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import type { DuetLoop } from "../../../server/src/types";
 import { useDraft } from "../drafts";
+import { AskFirst } from "./AskFirst";
 
 export type TaskFields = { title: string; notes: string; priority: DuetLoop["priority"]; owner: DuetLoop["owner"]; dueAt: string };
 const fieldsOf = (t: DuetLoop): TaskFields => ({ title: t.title, notes: t.notes ?? "", priority: t.priority, owner: t.owner, dueAt: t.dueAt ?? "" });
@@ -90,7 +91,7 @@ export const TaskEditor: React.FC<{
           <select value={now.owner} onChange={(e) => set({ owner: e.target.value as TaskFields["owner"] })} className={`${field} mt-1`} style={box}>
             <option value="user">You</option>
             <option value="zeus">Zeus</option>
-            <option value="t3_session">T3 session</option>
+            <option value="t3_session">A session</option>
           </select>
         </label>
       </div>
@@ -135,13 +136,5 @@ export const EditWithoutTask: React.FC<{ id: string; onAdd: (task: TaskFields) =
 };
 
 /** Asks first: a deleted task cannot be brought back. */
-export const TaskDeleteCheck: React.FC<{ title: string; onDelete: () => Promise<void>; onKeep: () => void }> = ({ title, onDelete, onKeep }) => {
-  const [busy, setBusy] = useState(false);
-  return (
-    <div role="alertdialog" aria-label={`Delete ${title}?`} className="flex w-full flex-wrap items-center gap-2 pt-1">
-      <span className="text-[13px]" style={{ color: "var(--text-primary)" }}>Delete this task?</span>
-      <button type="button" disabled={busy} onClick={() => { setBusy(true); void onDelete().finally(() => { setBusy(false); onKeep(); }); }} className="min-h-10 rounded-full px-3.5 text-[13px] font-semibold text-white disabled:opacity-60" style={{ background: "var(--err)" }}>{busy ? "Deleting…" : "Delete"}</button>
-      <button type="button" autoFocus disabled={busy} onClick={onKeep} className="min-h-10 rounded-full px-3 text-[13px] font-medium" style={quiet}>Keep it</button>
-    </div>
-  );
-};
+export const TaskDeleteCheck: React.FC<{ title: string; onDelete: () => Promise<void>; onKeep: () => void }> = ({ title, onDelete, onKeep }) =>
+  <AskFirst label={`Delete ${title}?`} ask="Delete this task?" onYes={onDelete} onKeep={onKeep} />;

@@ -29,12 +29,12 @@ if (cmd !== "keep") {
   process.exit(r.ok ? 0 : 1);
 }
 fs.rmSync(portFile, { force: true });
-spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required",
+spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required",
   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "about:blank"], { stdio: "ignore", detached: true }).unref();
 for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(150);
 await sleep(300);
 const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
-const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page");
+const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page" && !x.url.startsWith("chrome-extension:"));
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 let n = 0, said = []; const open = new Map(), say = (...x) => said.push(x.join(" "));
@@ -47,7 +47,8 @@ const run = async (expression) => {
 };
 const touch = (type, x, y) => cdp("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
 await cdp("Page.enable");
-await cdp("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 3, mobile: true });
+// BENCH_WIDTH=320 tries a narrower phone.
+await cdp("Emulation.setDeviceMetricsOverride", { width: Number(process.env.BENCH_WIDTH ?? 375), height: 812, deviceScaleFactor: 3, mobile: true });
 await cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
 await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
 await cdp("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1", platform: "iPhone" });
@@ -83,7 +84,7 @@ else if (cmd === "tap") {
   await touch("touchEnd"); await sleep(500);
 } else if (cmd === "type") await cdp("Input.insertText", { text: rest[0] });
 else if (cmd === "key") for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: rest[0], code: rest[0], windowsVirtualKeyCode: { Enter: 13, Backspace: 8, Escape: 27, Tab: 9 }[rest[0]], ...(rest[0] === "Enter" && type === "keyDown" ? { text: "\r" } : {}) });
-else if (cmd === "shot") fs.writeFileSync(path.resolve(rest[0]), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" })).data, "base64"));
+else if (cmd === "shot") { await sleep(450); /* the theme is set again on connecting; let colour fades end before the picture */ fs.writeFileSync(path.resolve(rest[0]), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" })).data, "base64")); }
 else if (cmd === "offline" || cmd === "online") { cmd === "offline" ? fs.writeFileSync(offlineFile, "") : fs.rmSync(offlineFile, { force: true }); await net(); }
 else if (cmd === "dark" || cmd === "light") { fs.writeFileSync(themeFile, cmd); await theme(); }
 else if (cmd === "reload") { await cdp("Page.reload"); await sleep(2000); }

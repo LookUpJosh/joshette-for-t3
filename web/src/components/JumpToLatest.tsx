@@ -1,5 +1,6 @@
-import type { CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ArrowDown } from "lucide-react";
+import { KEEP_CLEAR, coversAny } from "../keepClear";
 
 const fadeMs = 200;
 /** Arrow (40px) plus the gap below it (8px): how far the cloud rises above the composer. */
@@ -21,6 +22,26 @@ export function JumpToLatest({ visible, onJump, padTop, solid, maxWidth, cloud =
   /** Off where the container already fades the text itself. */
   cloud?: boolean;
 }) {
+  // The arrow steps aside while it would lie over an answer to a question: a tap meant for the answer must not scroll instead.
+  const arrow = useRef<HTMLButtonElement>(null);
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    if (!visible) { setOver(false); return; }
+    let frame = 0;
+    const look = () => {
+      frame = 0;
+      const el = arrow.current;
+      if (!el) return;
+      setOver(coversAny(el.getBoundingClientRect(), [...document.querySelectorAll(KEEP_CLEAR)].map((o) => o.getBoundingClientRect())));
+    };
+    const soon = () => { if (!frame) frame = requestAnimationFrame(look); };
+    look();
+    window.addEventListener("scroll", soon, true);
+    window.addEventListener("resize", soon);
+    return () => { if (frame) cancelAnimationFrame(frame); window.removeEventListener("scroll", soon, true); window.removeEventListener("resize", soon); };
+  }, [visible]);
+  const shown = visible;
+  visible = visible && !over;
   // Visibility only flips once a fade-out ends, and immediately on fade-in.
   const fade: CSSProperties = {
     opacity: visible ? 1 : 0,
@@ -39,7 +60,9 @@ export function JumpToLatest({ visible, onJump, padTop, solid, maxWidth, cloud =
         <div className={`mx-auto flex justify-end ${maxWidth}`}>
           {/* The fade is on the glass itself: a translucent parent would switch its blur off until opacity reached 1. */}
           <button
+            ref={arrow}
             type="button"
+            data-jump-aside={shown && over ? "" : undefined}
             disabled={!visible}
             onClick={onJump}
             className="duet-glass flex h-10 w-10 items-center justify-center rounded-full active:scale-95"

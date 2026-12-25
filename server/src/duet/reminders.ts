@@ -2,7 +2,7 @@
  * Morning reminders: what Zeus brings up unasked, and what it remembers about having done so.
  *
  * The server does the finding and the dating. It reads the stored calendar copy, open loops and saved notes, picks
- * at most three, works out each date and any clash with a holiday, day off or busy day, and hands the model only
+ * every task due today and at most three others, works out each date and any clash with a holiday, day off or busy day, and hands the model only
  * those few, as data, to put into words. Each card is built from the server's facts; a model sentence that names a
  * date or a day count no fact explains is replaced by a plain one.
  *
@@ -28,6 +28,9 @@ const KEEP_AFTER_DUE_DAYS = 30;
 
 export type ReminderAction = "done" | "later" | "start";
 export const isReminderAction = (v: unknown): v is ReminderAction => v === "done" || v === "later" || v === "start";
+
+/** The task a reminder is about, if it is about one. */
+export const loopOf = (key: string, loops: DuetLoop[]): DuetLoop | undefined => loops.find((l) => key.startsWith(`loop:${l.id}:`));
 
 interface LedgerFile { version: 1; entries: LedgerEntry[] }
 
@@ -89,7 +92,7 @@ export class Reminders {
     for (const c of open) if (c.createdAt > (newest.get(keyOf(c)) ?? "")) newest.set(keyOf(c), c.createdAt);
     for (const c of open) {
       const key = keyOf(c), entry = this.entries.get(key), due = entry?.dueDate ?? String(c.metadata?.dueDate ?? "");
-      const loop = key.startsWith("loop:") ? loops.find((l) => key.startsWith(`loop:${l.id}:`)) : undefined;
+      const loop = loopOf(key, loops);
       const past = /^\d{4}-\d{2}-\d{2}$/.test(due) ? daysBetween(due, today) : 0;
       const why = c.createdAt < newest.get(key)! ? "I brought this up again later, so I closed this one."
         : key.startsWith("loop:") && loop?.status === "done" ? "The task is done, so I closed this."
@@ -269,6 +272,7 @@ export class BriefPlan {
       source: i.sourceLabel,
       whyNow: i.reason === "moved" && i.movedFrom ? `it moved here from ${dayLabel(i.movedFrom)}`
         : i.reason === "close" ? "it was mentioned before and is now close"
+        : i.reason === "today" ? "it was mentioned before and is due today"
         : i.reason === "changed" ? "the best day to do it changed"
         : i.reason === "snooze-over" ? "the user asked to be reminded about it again"
         : i.reason === "back" ? "it is back on the calendar" : "it has come within its usual lead time",

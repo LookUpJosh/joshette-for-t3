@@ -195,8 +195,8 @@ export interface LedgerEntry {
   status: LedgerStatus;
   raisedAt?: string;
   raisedCount: number;
-  /** "early" until the date is close, then "close". Each is said once. */
-  phase?: "early" | "close";
+  /** "early" until the date is close, then "close", and for a task "today" on the day itself. Each is said once. */
+  phase?: "early" | "close" | "today";
   suggested?: string | null;
   snoozeUntil?: string;
   goneAt?: string;
@@ -204,7 +204,7 @@ export interface LedgerEntry {
   lastAction?: { type: "done" | "later" | "start"; at: string };
 }
 
-export type RaiseReason = "new" | "close" | "changed" | "snooze-over" | "back" | "moved";
+export type RaiseReason = "new" | "close" | "today" | "changed" | "snooze-over" | "back" | "moved";
 
 export interface Evaluated extends Candidate {
   daysUntil: number;
@@ -215,7 +215,7 @@ export interface Evaluated extends Candidate {
   /** The day the reminder aims at: the earlier day when the date is a bad one. */
   target: string;
   eligible: boolean;
-  phase: "early" | "close";
+  phase: "early" | "close" | "today";
   reason: RaiseReason | null;
   movedFrom?: string;
 }
@@ -226,13 +226,13 @@ export function evaluate(c: Candidate, today: string, events: CalendarEvent[] | 
   const suggested = events && isBad(fact) ? suggestEarlier(c.dueDate, today, (d) => dayFacts(events, d)) : null;
   const target = suggested ?? c.dueDate;
   const daysUntil = daysBetween(today, c.dueDate);
-  const phase: "early" | "close" = daysUntil <= rule.close ? "close" : "early";
+  const phase = isTaskToday({ source: c.source, daysUntil }) ? "today" : daysUntil <= rule.close ? "close" : "early";
   const targetDays = daysBetween(today, target);
   const eligible = targetDays <= rule.lead && daysUntil >= -OVERDUE_DAYS;
   return { ...c, daysUntil, targetDays, fact, suggested, target, eligible, phase, reason: eligible ? reasonFor(entry, phase, suggested, today) : null };
 }
 
-function reasonFor(entry: LedgerEntry | undefined, phase: "early" | "close", suggested: string | null, today: string): RaiseReason | null {
+function reasonFor(entry: LedgerEntry | undefined, phase: Evaluated["phase"], suggested: string | null, today: string): RaiseReason | null {
   if (!entry) return "new";
   switch (entry.status) {
     case "done":
@@ -244,23 +244,27 @@ function reasonFor(entry: LedgerEntry | undefined, phase: "early" | "close", sug
       return entry.snoozeUntil && today >= entry.snoozeUntil ? "snooze-over" : null;
     case "open":
       if (!entry.raisedAt) return "new";
+      if (phase === "today" && entry.phase !== "today") return "today";
       if (phase === "close" && entry.phase === "early") return "close";
       if (suggested && suggested !== (entry.suggested ?? null)) return "changed";
       return null;
   }
 }
 
-/** The few that matter now: soonest for what a miss would cost, one per series, at most three. */
+/** A task due today has a card whatever else there is. */
+const isTaskToday = (i: Pick<Evaluated, "source" | "daysUntil">) => i.source === "loop" && i.daysUntil === 0;
+
+/** The few that matter now: soonest for what a miss would cost, one per series. Every task due today, and at most three others. */
 export function pick(items: Evaluated[]): Evaluated[] {
   const score = (i: Evaluated) => i.targetDays - KIND_RULES[i.kind].weight * 3;
   const ranked = items.filter((i) => i.reason).sort((a, b) => score(a) - score(b) || a.dueDate.localeCompare(b.dueDate) || a.key.localeCompare(b.key));
   const seen = new Set<string>();
   const out: Evaluated[] = [];
+  let others = 0;
   for (const item of ranked) {
-    if (seen.has(item.seriesKey)) continue;
+    if (seen.has(item.seriesKey) || (!isTaskToday(item) && ++others > MAX_ITEMS)) continue;
     seen.add(item.seriesKey);
     out.push(item);
-    if (out.length === MAX_ITEMS) break;
   }
   return out;
 }

@@ -1,7 +1,10 @@
+import { idForModel } from "../../../server/src/t3/computerIds";
+import { otherComputer } from "../computers";
 import { NewLine } from "./NewLine";
-import { useNewLine } from "../newLine";
+import { onReturn, useNewLine } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowUp,
   Copy,
@@ -22,11 +25,12 @@ import {
 import type {
   DuetAttachment,
   DuetChannel,
+  DuetCard,
   DuetMessage,
   DuetQuote,
   DuetWorkspaceSnapshot,
 } from "../../../server/src/types";
-import { api, newId } from "../api";
+import { api, ApiAuthError, newId } from "../api";
 import { heardSome, sharedVoicePlayer } from "../voiceAudio";
 import { isIOSDevice } from "../voiceOutput";
 import { mentionedThread } from "../spokenReply";
@@ -39,11 +43,15 @@ import { KeptRows, useOlderMessages } from "../olderMessages";
 import { ChannelItems } from "./ChannelItems";
 import { ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
-import { holdSending, tryDone, tryId, useDraft, withoutSent } from "../drafts";
-import { addFiles as addTo, dropFile, readyFiles, takenIds, takeFiles, takeFilesForCall, useFiles } from "../files";
+import { draftNow, giveBack, holdSending, useDraft, withoutSent } from "../drafts";
+import { addFiles as addTo, dropFile, readyFiles, takeFiles, takeFilesForCall, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { dropArrivedDraft, holdQuotes, maybeArrived, showMessage, useQuotes } from "../cite";
+import { askingCard, foldRuns } from "../sessionRuns";
+import { returnSummary, timeLine } from "../returnSummary";
+import { ReturnSummary, TimeLine } from "./ReturnSummary";
+import { RunHeader, SessionRun } from "./SessionRun";
+import { dropArrivedDraft, holdInPlace, holdQuotes, mayHaveArrived, nothingAttached, showMessage, triedBefore, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 
@@ -63,6 +71,8 @@ interface Props {
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
     id?: string,
+    /** Puts it back in the box when it was not sent. Of several, the last one first. */
+    back?: (err: Error) => void,
   ) => Promise<void>;
   onReact: (messageId: string, emoji: string, on: boolean) => Promise<{ note?: string; message?: DuetMessage }>;
   onRunMorningBrief: () => Promise<void>;
@@ -81,6 +91,9 @@ interface Props {
   onOpenBrainSettings: () => void;
   onToggleRightPanel: () => void;
   onOpenVoiceMode: () => void;
+  /** A message to open the chat at, from the search. */
+  jump?: { channelId: string; messageId: string } | null;
+  onJumped?: () => void;
   /** A call is live in this channel. */
   inCall: boolean;
   /** A call is live, here or from another chat. It has the mic and the loudspeaker, so nothing else may take them. */
@@ -89,11 +102,11 @@ interface Props {
   callIndicatorRef: (el: HTMLElement | null) => void;
   callControlsRef: (el: HTMLElement | null) => void;
   /** Sends text through the live call, so the answer comes from the same conversation. */
-  onSendInCall: (content: string) => Promise<void>;
+  onSendInCall: (content: string, id?: string) => Promise<void>;
   /** Sent from here, but not with Zeus yet. */
   notTaken?: Array<{ id: string; content: string; files: number; quotes?: DuetQuote[] }>;
   /** Lets the call take what is waiting in the composer, so a pasted picture goes with the next thing said. */
-  callAttachmentsRef: React.MutableRefObject<(() => Promise<CallAttachments | null>) | null>;
+  callAttachmentsRef: React.MutableRefObject<((id: string) => Promise<CallAttachments | null>) | null>;
 }
 
 /** Posts whose text only repeats the card below it. */
@@ -127,6 +140,8 @@ export const FeedView: React.FC<Props> = ({
   onOpenNewSession,
   onOpenMake,
   onOpenVoiceMode,
+  jump,
+  onJumped,
   inCall,
   onCall,
   callIndicatorRef,
@@ -145,9 +160,10 @@ export const FeedView: React.FC<Props> = ({
   const [looking, setLooking] = useState(false);
   useEffect(() => { setDictationError(null); setLooking(false); }, [channel.id]);
   const [callSending, setSending] = useState(false);
-  /** One chat that waits for the connection does not hold up the others. */
-  const [sendingIn, setSendingIn] = useState<string[]>([]);
-  const sending = callSending || sendingIn.includes(channel.id);
+  /** The chats whose message still waits for its files. Once it is on its way, the next one can follow: see outbox.ts. */
+  const [preparing, setPreparing] = useState<string[]>([]);
+  const preparingRef = useRef(new Set<string>());
+  const sending = callSending || preparing.includes(channel.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
@@ -171,22 +187,80 @@ export const FeedView: React.FC<Props> = ({
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
-  const { followingRef, away, onScroll, follow, leave } = useFollowLatest(scrollRef, channel.id);
-  const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
+  const elsewhereRef = useRef(false);
+  const { followingRef, away, onScroll, follow: followEnd, leave } = useFollowLatest(scrollRef, channel.id, elsewhereRef);
+  const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId, elsewhereRef);
   const { messages, olderIds } = history;
   // The page closed right after a send, and Zeus had the message: it must not stand in the box as well.
+  // While an old stretch is open, or while the rows still fill in, the newest are not all in the list.
   const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-  /** A message in the chat was sent, whatever the phone was told about it. */
-  const settleArrived = (key: string) => {
-    if (openRef.current === key && dropArrivedDraft(key, (id) => messagesRef.current.some((m) => m.clientId === id))) setDictationError(null);
-  };
-  useEffect(() => settleArrived(channel.id), [channel.id, messages]);
+  messagesRef.current = [...messages, ...live];
+  /** What came back as not sent, but is in the chat after all, leaves the box again, and so does the word that it failed. */
+  const dropArrived = useCallback((all = messagesRef.current) => {
+    if (dropArrivedDraft(channel.id, (id) => all.some((m) => m.clientId === id))) setDictationError(null);
+  }, [channel.id]);
+  useEffect(() => dropArrived(), [dropArrived, messages, live]);
   // News about a session does not make the last reply an old one: its suggestions stay.
-  const newestOwn = messages.findLastIndex((m) => m.source !== "proactive");
+  const newestOwn = history.elsewhere ? -1 : messages.findLastIndex((m) => m.source !== "proactive");
+  const follow = () => { history.toNewest(); followEnd(); };
+  /** Where the newest message is, or would be. */
+  const end = history.elsewhere ? Infinity : messages.length;
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
-  const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId);
-  const withLine = (id: string, row: React.ReactElement) => (id === lineId ? [<NewLine key="new-line" />, row] : [row]);
+  const jumpHere = jump?.channelId === channel.id ? jump : null;
+  const jumpingRef = useRef(false);
+  jumpingRef.current = Boolean(jumpHere);
+  const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId, jumpingRef);
+  // What was here when the chat was opened, or came back into view after a while, is folded.
+  const upToNow = () => {
+    // The phone's clock may be behind the computer's.
+    const now = new Date().toISOString(), last = live.at(-1)?.createdAt ?? "";
+    return { channelId: channel.id, at: last > now ? last : now };
+  };
+  const [foldBefore, setFoldBefore] = useState(upToNow);
+  if (foldBefore.channelId !== channel.id) setFoldBefore(upToNow());
+  const upToNowRef = useRef(upToNow);
+  upToNowRef.current = upToNow;
+  useEffect(() => onReturn(() => setFoldBefore(upToNowRef.current())), []);
+  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const openRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o, ...run.map((m) => m.id)]));
+  const closeRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o].filter((id) => !run.some((m) => m.id === id))));
+  // On return after a while, what needs the reader stands first under the line. It is worked out from what was there then.
+  // Counted again when a card that waits is answered, so a session that asked something moves on with it.
+  const pendingCards = snapshot.pendingCards, pendingKey = pendingCards.map((c) => c.id).join(" ");
+  const summary = useMemo(() => returnSummary(messages, lineId, foldBefore.at, Date.now(), pendingCards), [lineId, foldBefore.at, messages.length, pendingKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // What the summary shows is not shown again below it. Without a summary the history has everything, in its place.
+  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId, pendingCards, summary?.shown), [messages, foldBefore.at, lineId, pendingKey, summary]); // eslint-disable-line react-hooks/exhaustive-deps
+  const askAbout = (card: DuetCard) => (tid: string, title: string) => sendOrSay(onSend(
+    card.status === "failed"
+      ? `Diagnose why "${title}" (id: ${idForModel(tid)}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
+      : `Summarize what happened in "${title}" (id: ${idForModel(tid)}) and recommend next steps.`,
+  ));
+  const summaryCards = useMemo(() => new Set(summary?.waiting.map((c) => c.id)), [summary]);
+  const liveCard = (id: string) => { for (const m of messages) { const c = m.cards?.find((x) => x.id === id); if (c) return c; } return null; };
+  const showSummary = () => scrollRef.current?.querySelector("[data-return-summary]")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  const times = useMemo(() => {
+    const lines = new Map<string, string>();
+    messages.forEach((m, i) => { const label = timeLine(messages[i - 1]?.createdAt, m.createdAt); if (label) lines.set(m.id, label); });
+    return lines;
+  }, [messages]);
+  // The time goes under the line and the summary: it belongs to the history that starts there.
+  const timeOf = (id: string) => {
+    const label = times.get(id) ?? (id === lineId && summary ? timeLine(undefined, messages.find((m) => m.id === id)?.createdAt ?? "") : null);
+    return label ? [<TimeLine key={`time-${id}`} label={label} />] : [];
+  };
+  const withLine = (id: string, row: React.ReactElement | null) => [
+    ...(id === lineId ? [] : timeOf(id)),
+    ...(id === lineId ? [<NewLine key="new-line" />] : []),
+    ...(id === lineId && summary ? [
+      <ReturnSummary key="return-summary" summary={summary} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label}
+        // A question from a session that ended in a project's channel is in the main chat: its live state comes from what waits.
+        renderCard={(c) => { const card = liveCard(c.id) ?? pendingCards.find((p) => p.id === c.id) ?? c; return <DuetCardView card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact}
+          onAskAboutSession={askAbout(card)} asking={Boolean(askingCard(card, pendingCards))} />; }} />,
+    ] : []),
+    // The time belongs to the message, so it goes when the message is shown in the summary instead.
+    ...(id === lineId && row ? timeOf(id) : []),
+    ...(row ? [row] : []),
+  ];
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
 
@@ -242,22 +316,45 @@ export const FeedView: React.FC<Props> = ({
   const quotesRef = useRef(quotes);
   quotesRef.current = quotes;
 
-  /** Jumps to the message a quote came from, fetching older ones if it is not on screen any more. */
-  const showQuoted = async ({ messageId, at }: DuetQuote) => {
+  /** A jump that failed on the way, and what the notice says about it. */
+  const [lostJump, setLostJump] = useState<{ said: string; again: () => void } | null>(null);
+  /** Goes to a message, fetching older ones if it is not on screen any more. */
+  const goTo = async (messageId: string, missing: string) => {
     const list = scrollRef.current, was = followingRef.current;
     if (!list || !messageId) return;
+    if (lostJump) setDictationError((e) => (e === lostJump.said ? null : e));
+    setLostJump(null);
     const arrived = leave(), slow = window.setTimeout(() => setLooking(true), 250);
-    const known = await history.find(messageId, at);
+    let failed: unknown;
+    const known = await history.find(messageId).catch((err: unknown) => { failed = err; return false; });
     window.clearTimeout(slow);
+    // The reader went to another chat meanwhile.
+    if (openRef.current !== channel.id) return arrived();
     setLooking(false);
+    // It may be folded away among others.
+    if (known) flushSync(() => setOpenRuns((o) => new Set([...o, messageId])));
     const el = known && list.querySelector<HTMLElement>(`[data-msg="${CSS.escape(messageId)}"]`);
-    if (el) showMessage(list, el);
-    else followingRef.current = was;
+    if (el) {
+      showMessage(list, el);
+      holdInPlace(list, el);
+    } else followingRef.current = was;
     // Once the scroll events of that have come.
     window.setTimeout(arrived, 200);
-    if (el) return;
-    setDictationError("The original message could not be found.");
+    if (failed) {
+      // The server's own refusals carry a status.
+      const answered = failed instanceof ApiAuthError || Boolean((failed as { status?: number }).status);
+      const said = answered ? "That message could not be opened." : "The connection was lost.";
+      setLostJump({ said, again: () => void goToRef.current(messageId, missing) });
+      setDictationError(said);
+    } else if (!el) setDictationError(missing);
   };
+  const goToRef = useRef(goTo);
+  goToRef.current = goTo;
+  const showQuoted = ({ messageId }: DuetQuote) => goTo(messageId ?? "", "The original message could not be found.");
+  // After the chat's own effects, which open it at its end or at the "New" line.
+  useEffect(() => {
+    if (jumpHere) void goTo(jumpHere.messageId, "That message could not be found.").finally(() => onJumped?.());
+  }, [jumpHere]);
 
   /** A tap on a message shows its buttons. */
   const onTap = (e: React.MouseEvent, id: string) => {
@@ -329,8 +426,8 @@ export const FeedView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!inCall) return;
-    const take = async (): Promise<CallAttachments | null> => {
-      const files = await takeFilesForCall(channel.id, CALL_UPLOAD_WAIT_MS), cited = takeQuotes();
+    const take = async (id: string): Promise<CallAttachments | null> => {
+      const files = await takeFilesForCall(channel.id, CALL_UPLOAD_WAIT_MS, id), cited = takeQuotes();
       if (!files.files.length && !cited.length && !files.missed.length) return null;
       return {
         attachments: files.files,
@@ -339,7 +436,7 @@ export const FeedView: React.FC<Props> = ({
         settle: (ok) => {
           files.settled();
           if (ok) return;
-          giveQuotesBack(cited);
+          giveQuotesBack(cited, id);
           files.giveBack();
         },
       };
@@ -364,7 +461,7 @@ export const FeedView: React.FC<Props> = ({
 
   const handleSubmit = async (e?: React.FormEvent, source: "chat" | "voice" = "chat") => {
     e?.preventDefault();
-    if (!canSend) return;
+    if (!canSend || preparingRef.current.has(channel.id)) return;
     sentAtRef.current = Date.now();
     if (listening) {
       try {
@@ -374,16 +471,18 @@ export const FeedView: React.FC<Props> = ({
       }
       setListening(false);
     }
-    const text = input.trim(), here = channel.id;
+    const here = channel.id;
+    let text = input.trim();
 
     if (inCall) {
       setSending(true);
       setDictationError(null);
       setInput("");
+      const id = newId();
       try {
-        await onSendInCall(text || "Take a look at this.");
+        await onSendInCall(text || "Take a look at this.", id);
       } catch (err) {
-        setInput((cur) => [text, cur].filter(Boolean).join("\n"));
+        giveBack(here, text, id);
         setDictationError(err instanceof Error ? err.message : String(err));
       } finally {
         setSending(false);
@@ -391,36 +490,56 @@ export const FeedView: React.FC<Props> = ({
       return;
     }
 
-    setSendingIn((list) => [...list, here]);
+    const prepared = () => { preparingRef.current.delete(here); setPreparing((list) => list.filter((c) => c !== here)); };
+    preparingRef.current.add(here);
+    setPreparing((list) => [...list, here]);
     setDictationError(null);
     // A photo that did not get through is never left out: it is tried again, or nothing goes.
     const missing = await readyFiles(here);
     if (missing) {
-      setSendingIn((list) => list.filter((c) => c !== here));
+      prepared();
       if (openRef.current === here) setDictationError(missing);
       return;
+    }
+    // The very message that came back goes under its old id, so it cannot be there twice. If something was added to it, ask first.
+    let id = triedBefore(here, text) ?? "";
+    if (!id && mayHaveArrived(here)) {
+      const now = await Promise.race([api.getSnapshot().catch(() => null), new Promise<null>((done) => window.setTimeout(done, 4000, null))]);
+      const all = now?.messagesByChannel[here] ?? [];
+      if (dropArrivedDraft(here, (one) => all.some((m) => m.clientId === one))) {
+        // The quotes above the box are what is on screen: let that catch up.
+        await new Promise((done) => window.setTimeout(done));
+        text = draftNow(here).trim();
+        if (!text && nothingAttached(here)) return prepared();
+      }
     }
     follow();
     setInput((cur) => withoutSent(cur, text));
     const cited = takeQuotes();
-    const files = takenIds(here), { id } = tryId(here, JSON.stringify([text, files, cited])), sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
-    try {
-      await onSend(text, source, sent.files.length ? sent.files : undefined, cited, id);
-      tryDone(here);
-    } catch (err) {
-      // Not sent, so give the words and files back, ahead of anything typed since.
-      setInput((cur) => [text, cur].filter(Boolean).join("\n"));
+    id ||= newId();
+    const sent = takeFiles(here, id), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
+    // Not sent, so give the words and files back, ahead of anything typed since.
+    let isBack = false;
+    const back = () => {
+      if (isBack) return;
+      isBack = true;
+      giveBack(here, text, id);
       sent.giveBack();
-      giveQuotesBack(cited);
-      if (openRef.current === channel.id) setDictationError(err instanceof Error ? err.message : String(err));
-      if ((err as { unsure?: boolean }).unsure) maybeArrived(here, id, text, cited, sent.packed);
-      else tryDone(here);
+      giveQuotesBack(cited, id);
+      // The page may know by now that it did arrive.
+      if (openRef.current === here) dropArrived();
+    };
+    try {
+      const going = onSend(text, source, sent.files.length ? sent.files : undefined, cited, id, back);
+      prepared();
+      await going;
+    } catch (err) {
+      back();
+      if (openRef.current === here && !messagesRef.current.some((m) => m.clientId === id)) setDictationError(err instanceof Error ? err.message : String(err));
     } finally {
       settled();
       quotesSettled();
       sent.settled();
-      settleArrived(here);
-      setSendingIn((list) => list.filter((c) => c !== here));
     }
   };
 
@@ -500,10 +619,10 @@ export const FeedView: React.FC<Props> = ({
   };
 
   const quickPrompts = [
-    "Give me a Morning Brief across all my active T3 Code sessions.",
-    "Which T3 Code sessions are currently running or waiting for my input?",
-    "Launch a T3 Code session in a new worktree to audit tests.",
-    "Create a Make dashboard summarizing my active T3 Code projects.",
+    "Give me a morning brief across all my active sessions.",
+    "Which sessions are running or waiting on me?",
+    "Start a session in a new worktree to audit the tests.",
+    "Make a document that sums up my active projects.",
   ];
 
   const pickerMsg = picker && messages.find((m) => m.id === picker.id);
@@ -514,130 +633,11 @@ export const FeedView: React.FC<Props> = ({
     ? channel.id === "everything"
       ? inCall ? "Message" : "Message Zeus"
       : `Message #${channel.name}`
-    : "T3 Code is not connected";
+    : "Can't reach your computer…";
 
-  return (
-    <div
-      className="relative flex h-full flex-col"
-      style={{ background: "var(--bg-canvas)" }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!dragging) setDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false);
-      }}
-      onDrop={handleDrop}
-    >
-      {/* Drag & Drop Overlay */}
-      {dragging && (
-        <div
-          className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed"
-          style={{
-            background: "rgba(250, 243, 230, 0.92)",
-            borderColor: "var(--accent)",
-          }}
-        >
-          <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
-          <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
-          <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Sent directly to Zeus &amp; your T3 Code coordinator thread
-          </div>
-        </div>
-      )}
-
-      {/* Hidden File Inputs */}
-      <input
-        ref={photoInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files?.length) void addFiles(e.target.files);
-          e.target.value = "";
-        }}
-      />
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files?.length) void addFiles(e.target.files);
-          e.target.value = "";
-        }}
-      />
-
-      {/* Scrollable Main Feed Canvas */}
-      <div
-        ref={scrollRef}
-        onScroll={() => { onScroll(); history.onScroll(); }}
-        className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
-        style={{
-          paddingTop: "calc(var(--bar-top) + 4.75rem)",
-          paddingBottom: `calc(var(--composer-height, ${inCall ? 170 : 80}px + var(--nav-bottom) + var(--nav-space)) + 12px)`,
-        }}
-      >
-        <div
-          className="mx-auto max-w-2xl space-y-[18px]"
-        >
-          {/* Subtle Channel Banner when in a sub-channel */}
-          {channel.id !== "everything" && (
-            <div className="pb-1 text-center">
-              <div className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
-                <span className="min-w-0 [overflow-wrap:anywhere]">#{channel.name}</span>
-              </div>
-              {channel.description && (
-                <p className="mt-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
-                  {channel.description}
-                </p>
-              )}
-              <ChannelItems key={channel.id} channel={channel} snapshot={snapshot} onSnapshot={onSnapshot} />
-            </div>
-          )}
-
-          {/* Empty State */}
-          {messages.length === 0 && (
-            <div className="pt-6 text-center">
-              <h2 className="font-serif-duet text-2xl font-medium tracking-tight [overflow-wrap:anywhere]">
-                {channel.id === "everything" ? "What can I orchestrate?" : `Start in #${channel.name}`}
-              </h2>
-              <p
-                className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
-                style={{ color: "var(--text-muted)" }}
-              >
-                Message Zeus, attach photos or files, or spin up parallel T3 Code sessions across any provider.
-              </p>
-              <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {quickPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    onClick={() => sendOrSay(onSend(prompt))}
-                    className="rounded-2xl border p-3.5 text-left text-[13px] transition hover:shadow-xs"
-                    style={{
-                      background: "var(--bg-surface)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-primary)",
-                    }}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {history.top && (
-            <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
-              {history.top === "more" ? <span role="status">Loading older messages…</span>
-                : history.top === "start" ? <span>This is the oldest message Zeus has kept.</span>
-                  : <button type="button" onClick={history.retry} className="min-h-8 underline">Couldn't load older messages. Try again</button>}
-            </div>
-          )}
-
-          {/* Messages */}
-          {messages.flatMap((msg, index) => withLine(msg.id, keptRows.row(msg, () => {
+  /** One message. */
+  const drawRow = (msg: DuetMessage, index: number, inRun = false): React.ReactElement[] => {
+    const row = keptRows.row(msg, () => {
             const latest = index === newestOwn;
             const mine = msg.role === "user";
             const badgeRow = (
@@ -753,7 +753,7 @@ export const FeedView: React.FC<Props> = ({
                   </div>
 
                   {/* Subtle right-aligned delivery status */}
-                  {!inCall && index >= messages.length - 2 && !messages.slice(index + 1).some((m) => m.role === "user" || m.content) && (
+                  {!inCall && index >= end - 2 && !messages.slice(index + 1).some((m) => m.role === "user" || m.content) && (
                     <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                       {msg.deliveryStatus === "waiting" ? "Waiting" : msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
                     </div>
@@ -815,7 +815,7 @@ export const FeedView: React.FC<Props> = ({
                     onReact={reactTo}
                     msg={msg}
                     latest={latest}
-                    thread={index >= messages.length - 12 && !msg.streaming && (msg.source === "chat" || msg.source === "voice")
+                    thread={index >= end - 12 && !msg.streaming && (msg.source === "chat" || msg.source === "voice")
                       ? mentionedThread(`${msg.content}\n${msg.detail ?? ""}`, snapshot.t3.threads,
                           [snapshot.settings.coordinatorThreadId, snapshot.settings.voiceCoordinatorThreadId])
                       : null}
@@ -843,13 +843,9 @@ export const FeedView: React.FC<Props> = ({
                       onOpenSession={onOpenSession}
                       onOpenArtifact={onOpenArtifact}
                       onPinArtifact={onPinArtifact}
-                      onAskAboutSession={(tid, title) =>
-                        sendOrSay(onSend(
-                          card.status === "failed"
-                            ? `Diagnose why "${title}" (${tid}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
-                            : `Summarize what happened in "${title}" (${tid}) and recommend next steps.`,
-                        ))
-                      }
+                      onShowQuestion={summaryCards.has(card.id) ? showSummary : undefined}
+                      asking={Boolean(askingCard(card, pendingCards))}
+                      onAskAboutSession={askAbout(card)}
                     />
                     </div>
                   ))}
@@ -867,8 +863,140 @@ export const FeedView: React.FC<Props> = ({
           }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
             channel.id, inCall, onCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
             speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
-          ])))}
-          {notTaken.filter((m) => !messages.some((had) => had.clientId === m.id)).map((m) => (
+          ]);
+    return inRun ? [row] : withLine(msg.id, row);
+  };
+
+  return (
+    <div
+      className="relative flex h-full flex-col"
+      style={{ background: "var(--bg-canvas)" }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {/* Drag & Drop Overlay */}
+      {dragging && (
+        <div
+          className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed"
+          style={{
+            background: "rgba(250, 243, 230, 0.92)",
+            borderColor: "var(--accent)",
+          }}
+        >
+          <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
+          <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
+          <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+            Sent to Zeus
+          </div>
+        </div>
+      )}
+
+      {/* Hidden File Inputs */}
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) void addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) void addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      {/* Scrollable Main Feed Canvas */}
+      <div
+        ref={scrollRef}
+        onScroll={() => { onScroll(); history.onScroll(); }}
+        className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
+        style={{
+          paddingTop: "calc(var(--bar-top) + 4.75rem)",
+          paddingBottom: `calc(var(--composer-height, ${inCall ? 170 : 80}px + var(--nav-bottom) + var(--nav-space)) + 12px)`,
+        }}
+      >
+        <div
+          className="mx-auto max-w-2xl space-y-[18px]"
+        >
+          {/* Subtle Channel Banner when in a sub-channel */}
+          {channel.id !== "everything" && (
+            <div className="pb-1 text-center">
+              <div className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
+                <span className="min-w-0 [overflow-wrap:anywhere]">#{channel.name}</span>
+              </div>
+              {channel.description && (
+                <p className="mt-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                  {channel.description}
+                </p>
+              )}
+              <ChannelItems key={channel.id} channel={channel} snapshot={snapshot} onSnapshot={onSnapshot} />
+            </div>
+          )}
+
+          {/* Empty State */}
+          {messages.length === 0 && (
+            <div className="pt-6 text-center">
+              <h2 className="font-serif-duet text-2xl font-medium tracking-tight [overflow-wrap:anywhere]">
+                {channel.id === "everything" ? "What can I orchestrate?" : `Start in #${channel.name}`}
+              </h2>
+              <p
+                className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
+                style={{ color: "var(--text-muted)" }}
+              >
+                Message Zeus, attach photos or files, or ask for work to be started on your computer.
+              </p>
+              <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {quickPrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    onClick={() => sendOrSay(onSend(prompt))}
+                    className="rounded-2xl border p-3.5 text-left text-[13px] transition hover:shadow-xs"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {history.top && (
+            <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
+              {history.top === "more" ? <span role="status">Loading older messages…</span>
+                : history.top === "start" ? <span>This is the oldest message Zeus has kept.</span>
+                  : <button type="button" onClick={history.retry} className="min-h-8 underline">Couldn't load older messages. Try again</button>}
+            </div>
+          )}
+
+          {/* Messages */}
+          {feed.flatMap((item) => {
+            if ("line" in item) return withLine(item.line, null);
+            if (!("run" in item)) return drawRow(item.msg, item.index);
+            const { run } = item, opened = run.some((m) => openRuns.has(m.id));
+            if (!opened) return withLine(run[0].id, <SessionRun key={`run-${run[0].id}`} run={run} onOpen={() => openRun(run)} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label} />);
+            return [...withLine(run[0].id, <RunHeader key={`run-${run[0].id}`} count={run.length} onClose={() => closeRun(run)} />), ...run.flatMap((m) => drawRow(m, messages.indexOf(m), true))];
+          })}
+
+          {!history.elsewhere && notTaken.filter((m) => !live.some((had) => had.clientId === m.id)).map((m) => (
             <div key={m.id} className="flex flex-col items-end space-y-2">
               <SentQuotes quotes={m.quotes} other="Zeus" />
               {(m.content || Boolean(m.files)) && <div className="duet-bubble duet-user-bubble w-fit max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%]" style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}>
@@ -877,6 +1005,13 @@ export const FeedView: React.FC<Props> = ({
               <div role="status" className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>Waiting for the connection</div>
             </div>
           ))}
+
+          {history.bottom && (
+            <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
+              {history.bottom === "more" ? <span role="status">Loading newer messages…</span>
+                : <button type="button" onClick={history.retryBelow} className="min-h-8 underline">Couldn't load newer messages. Try again</button>}
+            </div>
+          )}
         </div>
       </div>
 
@@ -923,7 +1058,8 @@ export const FeedView: React.FC<Props> = ({
               <div
                 className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-xs"
                 style={{
-                  background: dictationError ? "var(--err-soft)" : "var(--bg-surface)",
+                  // Solid underneath: the chat scrolls behind it.
+                  background: dictationError ? "linear-gradient(var(--err-soft), var(--err-soft)), var(--bg-canvas)" : "var(--bg-surface)",
                   borderColor: dictationError ? "var(--err)" : "var(--accent)",
                   color: dictationError ? "var(--err)" : "var(--accent)",
                 }}
@@ -935,9 +1071,13 @@ export const FeedView: React.FC<Props> = ({
                   />
                 )}
                 <span>{dictationError || (looking ? "Looking for the original message…" : "Dictating… tap mic to finish")}</span>
+                {dictationError && dictationError === lostJump?.said && (
+                  <button type="button" onClick={lostJump.again} className="min-h-8 shrink-0 font-semibold underline">Try again</button>
+                )}
                 {dictationError && (
                   <button
                     type="button"
+                    aria-label="Close this notice"
                     onClick={() => setDictationError(null)}
                     className="ml-1 opacity-75 hover:opacity-100"
                   >
@@ -1094,7 +1234,7 @@ export const FeedView: React.FC<Props> = ({
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Moon className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  <span>Run EOD Wrap-Up</span>
+                  <span>Evening summary</span>
                 </button>
 
                 <button
@@ -1107,7 +1247,7 @@ export const FeedView: React.FC<Props> = ({
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  <span>Open Make Studio</span>
+                  <span>Documents</span>
                 </button>
               </div>
             )}

@@ -1,3 +1,4 @@
+import { whereIs } from "../../server/src/t3/computerIds";
 import type { DuetMessage, T3Thread } from "../../server/src/types";
 
 const LONG = 280;
@@ -23,7 +24,8 @@ export function splitSpoken(msg: Pick<DuetMessage, "content" | "detail">): { lea
 
 const WORKING = new Set(["running", "working", "in_progress", "streaming", "starting", "queued"]);
 
-export function threadStatusLabel(t: Pick<T3Thread, "status" | "hasPendingRequest">): string {
+export function threadStatusLabel(t: Pick<T3Thread, "status" | "hasPendingRequest" | "outOfDate">): string {
+  if (t.outOfDate) return "Can't be reached";
   const s = t.status.toLowerCase();
   if (t.hasPendingRequest || s === "waiting" || s === "needs_input") return "Needs input";
   if (WORKING.has(s)) return "Working";
@@ -33,13 +35,19 @@ export function threadStatusLabel(t: Pick<T3Thread, "status" | "hasPendingReques
 /** The session a reply is about: linked, given by id, or named by its full title. */
 export function mentionedThread(text: string, threads: T3Thread[], skip: (string | null | undefined)[] = []): T3Thread | null {
   let best: T3Thread | null = null;
-  let at = Infinity;
+  let at = Infinity, unsure = false;
   for (const t of threads) {
     if (skip.includes(t.threadId)) continue;
-    const spots = [t.link ? text.indexOf(t.link) : -1, text.indexOf(t.threadId), t.title.length >= 10 ? text.indexOf(t.title) : -1]
+    const spots = [t.link ? text.indexOf(t.link) : -1, text.indexOf(whereIs(t.threadId).id), t.title.length >= 10 ? text.indexOf(t.title) : -1]
       .filter((i) => i >= 0);
     const first = Math.min(...spots, Infinity);
-    if (first < at) { at = first; best = t; }
+    if (first < at) { at = first; best = t; unsure = false; }
+    else if (best && first === at && first < Infinity && whereIs(t.threadId).environmentId !== whereIs(best.threadId).environmentId) {
+      // The same id or title on two computers: only its link or its computer's name says which one is meant.
+      const named = (x: T3Thread) => Boolean((x.link && text.includes(x.link)) || (x.computer && text.includes(x.computer)));
+      if (named(t) !== named(best)) { if (named(t)) best = t; unsure = false; }
+      else unsure = true;
+    }
   }
-  return best;
+  return unsure ? null : best;
 }

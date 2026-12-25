@@ -9,6 +9,7 @@ import "./index.css";
 import "./components/docSheet.css";
 import "./components/mdTable.css";
 import "./components/quotes.css";
+import "./components/cards.css";
 
 initTheme();
 

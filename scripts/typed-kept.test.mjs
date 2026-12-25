@@ -51,7 +51,7 @@ test("messages, files, answers and edits on the phone", { skip: !browser && "no 
 
   await it("a task deleted while it is being changed: the text stays, and can be added again", `
     const task = { id: "t1", title: "Paint the shed", notes: "", priority: "normal", owner: "user", status: "open", channelId: "everything", createdAt: "x", updatedAt: "x" };
-    z.show({ loops: [task] }); await nav("Tasks"); z.tap("Edit Paint the shed"); await wait(150); await type("Blue, two coats", document.querySelector('form[aria-label="Edit Paint the shed"] textarea'));
+    z.show({ loops: [task] }); await nav("Tasks"); document.querySelector('[data-task="t1"] .zt-main').click(); await wait(150); z.tap("Edit Paint the shed"); await wait(150); await type("Blue, two coats", document.querySelector('form[aria-label="Edit Paint the shed"] textarea'));
     z.show({ loops: [] }); await wait(200); const kept = has("“Paint the shed” was deleted while you were changing it") && has("Blue, two coats");
     let added; const real = z.answer; z.answer = (at, body) => { if (at === "/api/loops") { added = body; return reply({ snapshot: z.snap }); } return real(at); };
     [...document.querySelectorAll("button")].find(b => b.innerText === "Add it again").click(); await wait(300); return { kept, title: added.title, notes: added.notes, gone: !has("Blue, two coats") };`,
@@ -59,7 +59,10 @@ test("messages, files, answers and edits on the phone", { skip: !browser && "no 
 
   await it("Tasks: a schedule says when it runs, and a long list of sessions can be opened out", `
     z.show({ t3: { ...z.snap.t3, threads: Array.from({ length: 12 }, (_, i) => thread("s" + i, "Session number " + i + ".")), scheduledTasks: [{ id: "x", title: "Watering", prompt: "Water", schedule: { type: "fixed_time", timeOfDay: "09:05", weekdays: [1, 2, 3, 4, 5] } }] } });
-    await nav("Tasks"); const main = () => (document.body.innerText.match(/Session number 11\\./g) ?? []).length; const before = main(), when = has("Every weekday at 09:05"); [...document.querySelectorAll("button")].find(b => b.innerText === "Show all 12").click(); await wait(200);
+    // Routines and sessions each stand behind their own row of the Tasks page.
+    const row = word => [...document.querySelectorAll("button.zt-link")].find(b => b.innerText.includes(word)), back = () => document.querySelector("button.zt-back").click();
+    await nav("Tasks"); row("routine").click(); await wait(200); const when = has("Every weekday at 09:05"); back(); await wait(200); row("session").click(); await wait(200);
+    const main = () => (document.body.innerText.match(/Session number 11\\./g) ?? []).length; const before = main(); [...document.querySelectorAll("button")].find(b => b.innerText === "Show all 12").click(); await wait(200);
     return { when, more: main() > before };`,
   (r) => assert.deepEqual(r, { when: true, more: true }));
 
@@ -88,16 +91,16 @@ test("messages, files, answers and edits on the phone", { skip: !browser && "no 
 
   await it("a choice that lost to another phone is named as not sent", `
     const card = { id: "q2", kind: "t3_question", title: "Garden asks", body: "", status: "pending", threadId: "garden", requestId: "r2", createdAt: new Date().toISOString(), questions: [{ id: "a", question: "Which bed first?", options: [{ label: "By the door" }, { label: "By the shed" }] }] };
-    z.answer = at => at.endsWith("/resolve") ? reply({ error: "This question is already closed." }, 400) : null;
-    z.put({ id: "m2", role: "assistant", source: "chat", content: "", cards: [card] }); await wait(200); await go("By the shed"); await go("Send answer to T3");
+    z.answer = at => at.endsWith("/answer") ? reply({ error: "This question is already closed." }, 400) : null;
+    z.put({ id: "m2", role: "assistant", source: "chat", content: "", cards: [card] }); await wait(200); await go("By the shed");
     z.put({ id: "m2", cards: [{ ...card, status: "resolved", body: "Answered from Zeus.", questions: undefined }] }); await wait(200); return has("Your answer was not sent: By the shed");`,
   (r) => assert.equal(r, true));
 
   await it("an answer changed after the first one had arrived is named as not sent", `
     const card = { id: "q3", kind: "t3_question", title: "Garden asks", body: "", status: "pending", threadId: "garden", requestId: "r3", createdAt: new Date().toISOString(), questions: [{ id: "a", question: "Which bed first?" }] };
-    z.answer = at => at.endsWith("/resolve") ? reply({ error: "Your earlier answer had arrived, so this one was not sent." }, 400) : null;
+    z.answer = at => at.endsWith("/answer") ? reply({ error: "Your earlier answer had arrived, so this one was not sent." }, 400) : null;
     z.put({ id: "m3", role: "assistant", source: "chat", content: "", cards: [card] }); await wait(200);
-    await type("The shed", document.querySelector('textarea[aria-label="Which bed first?"]')); await go("Send answer to T3");
+    await type("The shed", document.querySelector('textarea[aria-label="Which bed first?"]')); await go("Send");
     z.put({ id: "m3", cards: [{ ...card, status: "resolved", body: "Your earlier answer from Zeus had arrived.", questions: undefined, metadata: { unsure: true, arrived: true, other: true } }] }); await wait(200); return has("Your answer was not sent: The shed");`,
   (r) => assert.equal(r, true));
 

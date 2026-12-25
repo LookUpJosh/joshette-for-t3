@@ -26,3 +26,6 @@ auth.json
 npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# WebKit for the optional bench run (scripts/bench/webkit.mjs)
+.webkit/

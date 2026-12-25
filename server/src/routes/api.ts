@@ -337,8 +337,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       stream.write(`${id}event: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`);
     };
 
-    const now = duet.getSnapshot(), have = req.query.have;
-    if (typeof have === "string" && have === duet.snapshotId(now)) stream.write("event: snapshot_same\ndata: {}\n\n");
+    // A browser that retries by itself asks for the same address again, whatever the screen has shown since. It does
+    // send the last id it got, so every answer carries one.
+    const now = duet.getSnapshot(), have = req.headers["last-event-id"] ? undefined : req.query.have;
+    if (typeof have === "string" && have === duet.snapshotId(now)) stream.write(`id: ${have}\nevent: snapshot_same\ndata: {}\n\n`);
     else writeEvent({ type: "snapshot", payload: now });
 
     const onEvent = (event: SseEvent) => writeEvent(event);

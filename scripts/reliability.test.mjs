@@ -50,7 +50,7 @@ function zeus(t, { failRead = () => false, sync = async () => {} } = {}) {
   Object.assign(service, { client, ensureCoordinatorThread: async () => CHIEF, ensureVoiceCoordinatorThread: async () => CHIEF,
     syncFromT3: sync });
   const ask = (content = "Hello?", source = "chat") => service.sendChatMessage({ channelId: "everything", content, source });
-  return { store, service, client, runs, calls, ask, count: name => calls.filter(c => c.name === name).length };
+  return { dir, store, service, client, runs, calls, ask, count: name => calls.filter(c => c.name === name).length };
 }
 
 test("a reply is kept when only the refresh after it fails", async t => {
@@ -212,4 +212,38 @@ test("an expired sign-in or a moved T3 reconnects without a restart", async t =>
     await z.service.tick();
     assert.equal(connects, expected, name);
   }
+});
+
+test("a message that was accepted just before Zeus stopped is sent after the restart, once", async t => {
+  const stopped = async (start) => {
+    const z = zeus(t); start(z);
+    // What is on disk at the moment it is killed.
+    const dir = tempDir(t); fs.cpSync(z.dir, dir, { recursive: true });
+    return new DuetStore(dir);
+  };
+  const never = () => new Promise(() => {});
+  const list = (s) => s.getState().messagesByChannel.everything.slice(-2).map((m) => [m.role, m.content, m.deliveryStatus]);
+
+  const chat = await stopped((z) => { z.service.ensureCoordinatorThread = never; void z.ask("Buy milk"); });
+  assert.deepEqual(list(chat).at(-1), ["user", "Buy milk", "waiting"]);
+  assert.ok(!chat.getState().messagesByChannel.everything.some((m) => m.streaming || /restarted/.test(m.content)));
+  const z = zeus(t), service = new DuetService(chat);
+  Object.assign(service, { client: z.client, ensureCoordinatorThread: async () => CHIEF, syncFromT3: async () => {} });
+  service.sendWaiting(); await until(() => z.runs.length); z.runs[0].status = "completed";
+  await until(() => list(chat).at(-1)[1] === "Reply 1");
+  assert.equal(z.count("t3_thread_send"), 1);
+  assert.equal(chat.getState().messagesByChannel.everything.filter((m) => m.content === "Buy milk").length, 1);
+
+  // Nothing of the user's to send again: it says plainly that nothing happened.
+  const asked = await stopped((z) => { z.service.ensureCoordinatorThread = never;
+    void z.service.sendChatMessage({ channelId: "everything", content: "Make it", source: "chat", skipUserEcho: true }); z.store.flush(); });
+  assert.match(list(asked).at(-1)[1], /before this was sent to T3, so nothing was done/);
+});
+
+test("a message T3 may already have is never sent again after a restart", async t => {
+  const z = zeus(t); void z.ask("Buy milk"); await until(() => z.runs.length);
+  const dir = tempDir(t); fs.cpSync(z.dir, dir, { recursive: true });
+  const last = new DuetStore(dir).getState().messagesByChannel.everything.slice(-2);
+  assert.equal(last[0].deliveryStatus, "seen"); assert.match(last[1].content, /If T3 finished it, it will appear here/);
+  z.runs[0].status = "completed";
 });

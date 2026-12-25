@@ -24,6 +24,9 @@ function closingLine(lines: string[], from: number, mark: string, nests: boolean
       bare.push(i);
     }
   }
+  // Code in the chat text after the block looks like an opening: words or a blank line before it, code right after.
+  const opens = (i: number) => /^\s*$|:\s*$/.test(lines[i - 1]) && Boolean(lines[i + 1]?.trim());
+  for (let k = 0; k + 1 < bare.length; k += 2) if (bare[k] > from && !opens(bare[k]) && opens(bare[k + 1])) return bare[k];
   // Fences without a language come in pairs inside a document, so an odd number of them ends with the block's own.
   return bare.length === 0 ? -1 : bare.length % 2 ? bare.at(-1)! : bare[0];
 }

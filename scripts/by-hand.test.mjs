@@ -17,7 +17,8 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     ids.task = store.addLoop({ title: "Send the invoice", notes: "To the printer", priority: "normal", owner: "zeus", dueAt: "Friday", status: "open", channelId: "everything" }).id;
     store.addLoop({ title: "Water the plants", priority: "normal", owner: "user", status: "open", channelId: "everything" });
     ids.doc = store.createArtifact({ title: "Trip plan", type: "doc", content: "Leave at nine.", pinnedToSidebar: false }).id;
-    for (let i = 0; i < 700; i++) { const m = store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Older ${i}. ${"Some words here. ".repeat(i % 7)}`, createdAt: new Date(Date.now() - (800 - i) * 60_000).toISOString() }); if (i === 80) ids.old = m.id, ids.at = m.createdAt; }
+    store.getState().messagesByChannel.everything = []; // the welcome is newer than what follows
+    for (let i = 0; i < 700; i++) { const m = store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Older ${i}. ${"Some words here, enough for a line or two on a phone. ".repeat(i % 7)}`, createdAt: new Date(Date.now() - (800 - i) * 60_000).toISOString() }); if (i === 80) ids.old = m.id, ids.at = m.createdAt; }
     store.addMessage({ channelId: "everything", role: "user", source: "chat", content: "About this", quotes: [{ text: "Older 80.", by: "user", messageId: ids.old, at: ids.at }] });
     const last = store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Hello." });
     store.setLastRead("everything", last.id);
@@ -167,9 +168,12 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
   await t.test("a quote of a much older message is found, and the chat stays there", async () => {
     await open(null); await see(`document.querySelector(".duet-sent-quotes button")`);
-    await wait(1200); await js(`document.querySelector(".duet-sent-quotes button").click()`);
+    await wait(1200);
+    // Pages of history take a moment each, and the chat may scroll while they come in.
+    p.setHold((url) => { if (url.includes("/older")) setTimeout(p.release, 1700); return url.includes("/older"); });
+    await js(`document.querySelector(".duet-sent-quotes button").click()`);
     const there = `(() => { const el = document.querySelector('[data-msg="${ids.old}"]'), r = el?.getBoundingClientRect(); return Boolean(r && r.bottom > 0 && r.top < innerHeight); })()`;
-    await see(there, "at the old message", 15_000); await wait(2500); assert.ok(await js(there), "and it stays");
+    await see(there, "at the old message", 25_000); await wait(2500); assert.ok(await js(there), "and it stays"); p.setHold(null);
   });
 
   await t.test("a save from a phone that missed a change is refused; words typed during a save are not lost", async () => {

@@ -51,14 +51,22 @@ function nowIso(): string {
 /** Brings saved reactions up to date. An answer cut off by a restart is never sent later, unseen. */
 function loadMessages(channels: Record<string, DuetMessage[]>, replies: PersistedDuetState["replies"]): Record<string, DuetMessage[]> {
   const coming = new Set(Object.values(replies ?? {}).flatMap((r) => r.turns.filter((t) => !t.done).map((t) => t.messageId)));
-  for (const list of Object.values(channels)) {
-    for (const msg of Array.isArray(list) ? list : []) {
+  for (const [channelId, list] of Object.entries(channels)) {
+    if (!Array.isArray(list)) continue;
+    const again = new Set(list.flatMap((m) => (m.streaming && !coming.has(m.id) && m.unsent) || []));
+    if (again.size) {
+      // Zeus stopped before T3 heard of these, so they wait to be sent, as if it had been busy.
+      channels[channelId] = list.filter((m) => !(m.streaming && m.unsent?.length));
+      for (const m of list) if (again.has(m.id)) m.deliveryStatus = "waiting";
+    }
+    for (const msg of channels[channelId]) {
       if (msg.streaming) {
         // Nothing is left waiting for this reply, so it would show as thinking forever.
         const late = coming.has(msg.id);
-        const note = late ? "**Zeus restarted before this reply finished.** If T3 finished it, it will appear here."
+        const note = msg.unsent && !late ? "**Zeus restarted before this was sent to T3, so nothing was done.** Ask again if you still want it."
+          : late ? "**Zeus restarted before this reply finished.** If T3 finished it, it will appear here."
           : "**Zeus restarted before this reply finished.** The work may have carried on in T3.";
-        Object.assign(msg, { streaming: false, failed: true, ...(late ? { late } : {}), content: [msg.content, note].filter(Boolean).join("\n\n"),
+        Object.assign(msg, { streaming: false, failed: true, unsent: undefined, ...(late ? { late } : {}), content: [msg.content, note].filter(Boolean).join("\n\n"),
           activities: msg.activities?.map((a) => a.status === "running" ? { ...a, status: "error" as const } : a) });
       }
       if (msg.reactions) msg.reactions = loadReactions(msg.reactions, msg.updatedAt ?? msg.createdAt);

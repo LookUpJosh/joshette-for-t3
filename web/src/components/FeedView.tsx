@@ -311,9 +311,7 @@ export const FeedView: React.FC<Props> = ({
       } catch {
         // ignore
       }
-      for (const p of pendingAttachments) {
-        if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
-      }
+      // The previews of files not sent yet are kept with them.
     };
   }, []);
 

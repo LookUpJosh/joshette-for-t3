@@ -288,6 +288,8 @@ export interface DuetMessage {
   quotes?: DuetQuote[];
   /** "waiting": sent while Zeus was busy, and not handed to it yet. */
   deliveryStatus?: "waiting" | "delivered" | "seen";
+  /** On an unfinished reply: the user's messages it answers, while T3 has not been told of them. Empty when there are none to send again. */
+  unsent?: string[];
   /** Sender's id, so a retried send is stored once. */
   clientId?: string;
   reactions?: DuetReaction[];

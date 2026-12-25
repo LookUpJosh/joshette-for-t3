@@ -67,14 +67,14 @@ createRoot(document.getElementById("root")).render(<App />);
 window.run = async () => { await wait(900); RUN };`;
 
 /** Runs `script` (the body of an async function) inside the real app on a pretend iPhone and gives what it returns. */
-export async function onACall(t, script) {
+export async function onACall(t, script, before = "") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-call-"));
   const store = new DuetStore(path.join(dir, "data")), service = new DuetService(store);
   store.updateSettings({ onboarded: true });
   const snapshot = { ...service.getSnapshot(), connected: true };
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)).replace("RUN", () => script), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
-  fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${phone.replace("METER", () => JSON.stringify(fs.readFileSync("web/public/voice-meter.js", "utf8")))}</script><script>${js.replaceAll("</script", "<\\/script")}</script>`);
+  fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${before}</script><script>${phone.replace("METER", () => JSON.stringify(fs.readFileSync("web/public/voice-meter.js", "utf8")))}</script><script>${js.replaceAll("</script", "<\\/script")}</script>`);
   const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--autoplay-policy=no-user-gesture-required",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });

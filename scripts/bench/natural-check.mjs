@@ -1,5 +1,5 @@
 // The independent check of the natural calls work. Same file in the build before and after:
-//   npx tsx scripts/bench/natural-check.mjs deadlines|gaps|echo|final|states [plain|marks|late]   prints JSON
+//   npx tsx scripts/bench/natural-check.mjs deadlines|gaps|echo|final|states|taps|native|broken|pauses [plain|marks|late]   prints JSON
 // CASES=own with `gaps` plays the 48 sentences of scripts/lib/twoParts.mjs instead of the checker's 34.
 // Phrases are the checker's own. The recogniser, sound and server are fake; see callPage.mjs.
 //   plain: ends 1.0 s after the last word, no punctuation. marks: the same, with a full stop or question mark at the end.
@@ -30,6 +30,15 @@ const MID = [
   ["um", "um", "what's next on the list", 0], ["um", "what should we um", "do about the garden", 0], ["um", "can you uh", "open the window plan", 0], ["um", "tuesday um", "no wednesday", 1],
   ["answer goes on", "the second one", "but change the title first", 1], ["answer goes on", "tuesday", "no wait wednesday", 1], ["answer goes on", "yes", "but only after lunch", 1],
   ["answer goes on", "my sister", "and her two kids", 1], ["answer goes on", "right", "so about the garden", 0], ["answer goes on", "sure", "if it's not too expensive", 0], ["answer goes on", "not really", "but tell me more", 0],
+];
+
+/** Round 2, written by the checker after the builder's lists: CASES=fresh. */
+const FRESH = [
+  ["question", "when does the library open", "and is it open on holidays", 0], ["question", "why is the build so slow", "since we added the pictures", 0], ["question", "will it rain on saturday", "or can we eat outside", 0],
+  ["opening", "whatever we decide tonight", "write it down please", 0], ["opening", "how it works right now", "is far too complicated", 0], ["opening", "where the old shed was", "we want a small pond", 0], ["opening", "should anyone ask about it", "say i'm on holiday", 0],
+  ["order", "open the notes from monday", "and read me the second one", 0], ["statement", "the parcel came this morning.", "but the box was empty", 0], ["statement", "i think we're done here", "unless you found something", 0],
+  ["short", "correct", "but there is one more", 0], ["short", "of course", "if you have the time", 0], ["short", "perfect", "then send it off", 0], ["short", "sounds good", "but not today", 0],
+  ["answer", "saturday", "in the evening", 1], ["answer", "the last two", "not the first", 1], ["answer", "zero seven", "eight one", 1], ["answer", "no thanks", "actually wait yes", 1], ["answer", "all of them", "except the red one", 1], ["um", "i was going to um", "ask about the roof", 0],
 ];
 
 const lib = `
@@ -100,7 +109,7 @@ const jobs = {
       out.push({ kind, one, two, gap, sent: r.sent, cut: Boolean(r.left) || r.sent === null, lost: r.lost, left: r.left });
       await answer("Okay.");
     }
-    return out;`, (process.env.GAPS ? process.env.GAPS.split(",").map(Number) : [1100, 1400, 1700, 2200]).flatMap(g => (process.env.CASES === "own" ? TWO_PARTS : MID).map(m => [...m, g])), shard],
+    return out;`, (process.env.GAPS ? process.env.GAPS.split(",").map(Number) : [1100, 1400, 1700, 2200]).flatMap(g => ({ own: TWO_PARTS, fresh: FRESH }[process.env.CASES] ?? MID).map(m => [...m, g])), shard],
 };
 const pick = (list, [i, n]) => list.filter((_, k) => k % n === i);
 
@@ -135,6 +144,43 @@ const final = `${lib}
     out.push({ lag, voice, text, micAfterLastSound: Math.round(now() - end) }); await wait(100);
   }
   return out;`;
+
+/** Taps on the mic button at a moment of a reply. Native: "Interrupt while speaking" off, or in a car; the iPhone then uses its plain player. */
+const taps = `${lib}
+  const out = [], micB = () => document.querySelector("button[aria-label='End call']").previousElementSibling;
+  const settle = async () => { for (let i = 0; i < 4 && !window.mic?.open; i++) { if (stage() === "Mic off") button("Mic off").click(); if (stage() === "Thinking") piece("z" + ++turnNo, 0, "Okay.", true); await until(() => window.mic?.open, 6000); } await openAgain(); };
+  let playing = 0; const realPlay = HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play = function () { if (!this.srcObject) { playing = now(); this.addEventListener("ended", () => { playing = 0; }, { once: true }); } return realPlay.call(this); };
+  await call();
+  const long = "This reply goes on for quite a while, so that a tap in the middle of it is easy to place.";
+  for (const [name, lag, when] of NATIVE_MODE ? [["first reply, middle", 0, "mid"], ["second reply, middle", 0, "mid"], ["third reply, middle", 0, "mid"], ["fourth, end mark late", 9000, "mid"]]
+    : [["middle of a reply", 0, "mid"], ["middle, end mark late", 9000, "mid"], ...[0, 3500].flatMap(l => [30, 150, 300, 500].map(w => ["after the last sound", l, w]))]) {
+    await settle(); await talk([["what is next on my list", 0]], "."); const id = "t" + ++turnNo, n = sent.length, s0 = stops.length;
+    piece(id, 0, "Yep.", false); piece(id, 1, when === "mid" ? long : "The garden plan is next.", false); setTimeout(() => piece(id, 2, "", true), lag);
+    if (NATIVE_MODE) await until(() => player.native && !player.native.paused && player.native.duration > 4 && player.native.currentTime > 1.5, 12000);
+    else { await until(() => player.getOutputLevel() > 0.05, 9000); await wait(1500);
+      if (when !== "mid") { let end = now(); while (now() - end < when) { if (player.getOutputLevel() > 0.02) end = now(); await wait(3); } } }
+    const label = micB().ariaLabel, a = player.native, place = NATIVE_MODE ? a.currentTime.toFixed(1) + " of " + a.duration.toFixed(1) + " s, playing " + !a.paused : ""; micB().click(); await wait(1500);
+    out.push({ name, lag, when, place, label, then: stage(), mic: Boolean(window.mic), interrupts: stops.length - s0, stillPlaying: NATIVE_MODE ? Boolean(playing && !player.native?.paused) : player.getOutputLevel() > 0.02 });
+  }
+  return out;`;
+
+/** The last piece cannot be made by the voice: when is the mic back after the last sound that was heard. */
+const broken = `${lib}
+  const out = []; await call(); const f = window.fetch;
+  window.fetch = async (u, i) => String(u).includes("/api/voice/speak") && JSON.parse(i.body).text.startsWith("Broken") ? (await wait(300), new Response("no", { status: 500 })) : f(u, i);
+  for (const first of ["Yep.", "If you want the short version,", "The garden plan is next."]) {
+    await talk([["what is next on my list", 0]], "."); const id = "b" + ++turnNo, opened = window.opened, t0 = now(); let end = 0; piece(id, 0, first, false); piece(id, 1, "Broken piece.", true);
+    while (now() - t0 < 15000 && !(window.opened > opened && window.mic?.open)) { if (player.getOutputLevel() > 0.02) end = now(); await wait(4); }
+    out.push({ first, micAfterLastSound: Math.round(now() - end) }); await wait(100);
+  }
+  return out;`;
+
+/** Silence between the pieces of one reply. */
+const pauses = `${lib}
+  await call(); await talk([["what is next on my list", 0]], "."); const t0 = now(), edges = []; let on = false;
+  ["Yep.", "If you want the short version,", "the plan is ready and paid for.", "Really?", "Yes, it is all done now."].forEach((t, i) => piece("p1", i, t, i === 4));
+  while (now() - t0 < 14000) { const l = player.getOutputLevel() > 0.02; if (l !== on) { on = l; edges.push(now()); } await wait(3); }
+  const gaps = []; for (let i = 1; i + 1 < edges.length; i += 2) gaps.push(Math.round(edges[i + 1] - edges[i])); return gaps;`;
 
 const states = `${lib}
   let live = 0, voiceGain = null;
@@ -228,12 +274,13 @@ const states = `${lib}
   out.doubles = sent.filter((s, i) => sent.indexOf(s) !== i); out.sentAll = sent; return out;`;
 
 const [what, mode = "plain"] = process.argv.slice(2), after = [], t = { after: (f) => after.push(f) };
-const run = async (script) => onACall(t, script.replaceAll("MODE_NAME", mode));
+const run = async (script) => onACall(t, script.replaceAll("MODE_NAME", mode), what === "native" ? `localStorage.setItem("zeus.voice.bargeIn", "false");` : "");
 let got;
 if (jobs[what]) {
   const n = 4, parts = await Promise.all([...Array(n).keys()].map((i) => { const [script, list, shard] = jobs[what](mode, [i, n]); return run(script.replace("LIST", () => JSON.stringify(pick(list, shard)))); }));
   got = parts.flat();
-} else got = await run({ echo, final, states }[what]);
+} else got = await run({ echo, final, states, broken, pauses, taps: taps.replaceAll("NATIVE_MODE", "false"),
+  native: taps.replaceAll("NATIVE_MODE", "true") }[what]);
 for (const f of after) await f();
 console.log(JSON.stringify(got, null, 1));
 process.exit(0);

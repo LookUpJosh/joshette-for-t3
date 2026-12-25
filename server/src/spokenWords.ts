@@ -29,3 +29,6 @@ export function sayWords(text: string): string {
     .replace(/\.\s*\./g, ".")
     .trim();
 }
+
+/** "6 -> 5" before the markdown is taken out, which would leave "6 - 5": only with a space on each side, between two words or numbers, so no link is touched. */
+export const sayArrows = (text: string): string => text.replace(/(?<=[\p{L}\p{N}])\s+(?:->|=>)\s+(?=[\p{L}\p{N}])/gu, " to ");

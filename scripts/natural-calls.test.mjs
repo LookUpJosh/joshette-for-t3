@@ -120,6 +120,14 @@ test("written shorthand is said in words, for the voice only", () => {
   for (const same of ["Version 20.1 is live.", "The min value is 3.", "An A/B test at 3.5 percent.", "Is that okay?", "It's 24/7.", "Read service.ts first."]) assert.equal(sayWords(same), same);
 });
 
+test("an arrow between two words is said as \"to\", also once the markdown is taken out", async () => {
+  const { sayArrows } = await import("../server/src/spokenWords.ts"), { prepareTextForSpeech } = await import("../server/src/voice.ts");
+  const said = (text) => sayWords(prepareTextForSpeech(sayArrows(text)));
+  assert.equal(said("It went from 6 -> 5 today, then five => four."), "It went from 6 to 5 today, then five to four.");
+  assert.equal(said("[the plan](https://example.com/a->b) is ready"), "the plan is ready");
+  for (const same of ["> a quoted line", "See <!-- note --> here", "a -> ", "a->b", "[the plan](https://example.com/a->b) is ready"]) assert.equal(sayArrows(same), same);
+});
+
 test("names in capitals are not taken for shorthand", () => {
   for (const same of ["Open it in VS Code.", "The SEC filing is due on Friday.", "It took 5 SEC units.", "Wait 2 MIN cycles.", "HR called at 3.", "Ask I.E. Smith about it.", "ETC. is a ticker.",
     "Set MAX_RETRIES to 3.", "R&D and AT&T are in.", "It is and/or, w/e you like.", "Use the vs code setting.", "Call __init__ first."]) assert.equal(sayWords(same), same);
@@ -182,4 +190,35 @@ test("the same scripted call on the pretend iPhone: nobody is sent sooner, pause
   assert.ok(lateEnd >= 1200 && lateEnd <= 1400, `a question whose end is told 300 ms late: mic ${lateEnd} ms after the last sound`);
   // 150 ms after the last sound the reply's closing silence still plays; the tap used to open the mic.
   assert.deepEqual(muted, { micOff: true, micOpened: 0, mic: false, back: true });
+});
+
+test("with \"Interrupt while speaking\" off (the plain player), a tap on the mic button in the middle of a reply stops Zeus and listens", real, async t => {
+  const { onACall } = await import("./lib/callPage.mjs");
+  const taps = await onACall(t, `
+    const { sharedVoicePlayer: player } = await import("./voiceAudio");
+    const tone = (seconds) => {
+      const hz = 24000, n = Math.round(seconds * hz), v = new DataView(new ArrayBuffer(44 + n * 2)), s = (at, t) => [...t].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+      s(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); s(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, hz, true); v.setUint32(28, hz * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, "data"); v.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, 6000 * Math.sin(i / 9), true);
+      return v.buffer;
+    };
+    window.speech = text => tone(text.length > 20 ? 6 : 0.4);
+    const piece = (id, seq, text, final) => stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: id, channelId: "everything", seq, text, final }) }));
+    const stage = () => ["Listening", "Thinking", "Speaking", "Mic off"].find(s => document.body.innerText.includes(s)) ?? "";
+    const micButton = () => document.querySelector("button[aria-label='End call']").previousElementSibling;
+    await call();
+    const out = [];
+    for (const id of ["one", "two"]) {
+      await until(() => window.mic?.open, 8000); await wait(300);
+      window.say("what is next on my list"); await until(() => sent.length === out.length + 1, 8000);
+      const opened = window.opened;
+      piece(id, 0, "Yep.", false); piece(id, 1, "This reply goes on for quite a while, so that a tap lands in the middle.", true);
+      const playing = await until(() => player.native && !player.native.paused && player.native.duration > 4 && player.native.currentTime > 1.5, 12000);
+      const label = micButton().ariaLabel;
+      micButton().click(); await wait(1500);
+      out.push({ playing, native: player.route === "Native", label, then: stage(), mic: Boolean(window.mic?.open), opened: window.opened - opened, quiet: Boolean(player.native?.paused) });
+    }
+    return out;`, `localStorage.setItem("zeus.voice.bargeIn", "false");`);
+  for (const tap of taps) assert.deepEqual(tap, { playing: true, native: true, label: "Interrupt and speak", then: "Listening", mic: true, opened: 1, quiet: true });
 });

@@ -294,7 +294,7 @@ export class ZeusVoicePlayer {
   private allQueued = false;
   /** Every word of the reply has been heard; only its closing silence is still playing. */
   inClosingSilence(): boolean {
-    return this.speaking && this.allQueued && !!this.ctx && this.ctx.currentTime * this.ctx.sampleRate >= this.soundEndFrame;
+    return this.speaking && this.route !== "Native" && this.allQueued && !!this.ctx && this.ctx.currentTime * this.ctx.sampleRate >= this.soundEndFrame;
   }
   private lastFade = 0;
   private underrunBaseline?: number;

@@ -5,6 +5,7 @@ import path from "node:path";
 import { DEFAULT_VOICE_ID, resolveVoiceId } from "../voice.js";
 import { loadReactions, withReaction } from "../duet/reactions.js";
 import { recordVersion, restoreVersion } from "../duet/documents.js";
+import { isInternalSessionEvent } from "../duet/internalThreads.js";
 import type {
   DuetAttachment,
   DuetCard,
@@ -15,6 +16,7 @@ import type {
   DuetMessage,
   DuetReaction,
   DuetSettings,
+  IconBadge,
   MakeArtifact,
   StandingRule,
   T3ConnectionConfig,
@@ -23,6 +25,8 @@ import { computerTimeZone, dayInZone } from "../duet/dates.js";
 import { settleDueDate } from "../duet/dueDate.js";
 
 export interface PersistedDuetState {
+  /** The icon's number. Only messages after `since` count, so an update does not start with hundreds. */
+  badge?: IconBadge & { since: string };
   recoveries?: Record<string, import("../duet/recovery.js").Recovery>;
   usageWarned?: import("../duet/usage.js").UsageWarned;
   watch?: {
@@ -51,6 +55,14 @@ export interface PersistedDuetState {
 function nowIso(): string {
   return new Date().toISOString();
 }
+
+/**
+ * A finished message from Zeus that the chat shows. A reply still being written, or still awaited, is not one yet,
+ * and one spoken in a call was heard.
+ */
+const countsForBadge = (m: DuetMessage): boolean =>
+  m.role === "assistant" && !m.streaming && !m.late && m.source !== "voice" && !isInternalSessionEvent(m) &&
+  Boolean(m.content?.trim() || m.cards?.length || m.attachments?.length);
 
 /** Brings saved reactions up to date. An answer cut off by a restart is never sent later, unseen. */
 function loadMessages(channels: Record<string, DuetMessage[]>, replies: PersistedDuetState["replies"]): Record<string, DuetMessage[]> {
@@ -114,6 +126,7 @@ function createDefaultState(): PersistedDuetState {
       notifyOnSessionError: true,
       notifyOnNeedsInput: true,
       notifyOnPrChecks: true,
+      notifyOnReply: true,
       browserNotifications: true,
       autoApproveReadOnly: true,
       voiceId: DEFAULT_VOICE_ID,
@@ -473,8 +486,55 @@ export class DuetStore {
     // A saved one that has slid out of the live list is older than everything in it.
     if (ch.lastReadMessageId && to <= list.findIndex((m) => m.id === ch.lastReadMessageId)) return false;
     ch.lastReadMessageId = messageId;
+    ch.lastReadAt = list[to].createdAt;
     this.scheduleSave();
     return true;
+  }
+
+  /** A reply is taking the place of a message the user had seen, so that one is no longer the last they saw. */
+  unsee(channelId: string, messageId: string): void {
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    if (!ch || ch.lastReadMessageId !== messageId) return;
+    const list = this.state.messagesByChannel[channelId] ?? [], before = list[list.findIndex((m) => m.id === messageId) - 1];
+    ch.lastReadMessageId = before?.id;
+    ch.lastReadAt = before?.createdAt;
+    this.scheduleSave();
+  }
+
+  /** The messages from Zeus in one chat that came after the last one the user had on screen. */
+  private unseenIn(ch: DuetChannel, since: string): DuetMessage[] {
+    const list = this.state.messagesByChannel[ch.id] ?? [];
+    const read = ch.lastReadMessageId ? list.findIndex((m) => m.id === ch.lastReadMessageId) : -1;
+    // One that has slid out of the list, or was removed, is found by its time.
+    const readAt = read < 0 && ch.lastReadMessageId ? ch.lastReadAt : undefined;
+    return list.filter((m, i) => i > read && countsForBadge(m) && m.createdAt > since && (!readAt || m.createdAt > readAt));
+  }
+
+  /**
+   * The number for the app's icon: every message from Zeus the user has not seen, in all chats. This is the only
+   * place it is worked out. A message with a card is one message. The user's own never count.
+   */
+  badge(): IconBadge {
+    let kept = this.state.badge;
+    if (!kept) {
+      kept = this.state.badge = { since: nowIso(), count: 0, rev: Date.now() };
+      this.scheduleSave();
+    }
+    const count = this.state.channels.reduce((n, ch) => n + this.unseenIn(ch, kept.since).length, 0);
+    if (count !== kept.count) {
+      kept.count = count;
+      // Also larger than any from before a restart, or from a clock that was set back.
+      kept.rev = Math.max(kept.rev + 1, Date.now());
+      this.scheduleSave();
+    }
+    return { count, rev: kept.rev };
+  }
+
+  /** Whether this message is one of those the icon's number counts. */
+  isUnseen(channelId: string, messageId: string): boolean {
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    this.badge();
+    return Boolean(ch && this.unseenIn(ch, this.state.badge!.since).some((m) => m.id === messageId));
   }
 
   // Messages & Cards

@@ -50,6 +50,18 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Not released: the number on the app's icon (branch `zeus/icon-badge`, from `zeus/next` 21.0; simulated only, never seen on an iPhone)
+
+- **What counts:** finished messages from Zeus, in any chat, after the last one the user had on screen (`lastReadMessageId`). Not the user's own, not a reply still being written or awaited (`streaming`, `late`), not one spoken in a call, not internal session notices. A message with a card is one. Only messages after `state.badge.since` (set the first time this version runs) count.
+- **One place:** `DuetStore.badge()` in `server/src/store/db.ts` gives `{ count, rev }`. `rev` grows each time the count changes and is kept across restarts. It goes out in the snapshot (`badge`) and with every alert (`badge`, `badgeRev` in `push.ts`, read at the moment of sending).
+- **The phone never adds.** `web/public/push-worker.js` and `web/src/badge.ts` set the number given, clear at zero, and ignore one with a smaller `rev` than the newest seen (kept in the `zeus-badge` cache, shared by both). The alert is shown whatever becomes of the number. No support, no number, or a refusal: nothing happens.
+- **"Alert me when Zeus replies"** (`notifyOnReply`, on unless turned off; Settings, with the other alert switches): one alert, "New reply / Open Zeus to read it.", for each finished chat reply, only to devices with alerts on, never while a device has that chat open and visible (`/api/viewing`, said again every 20 s, forgotten after 45 s), never for a reply read before it went out. This replaces "chat replies send no phone alert" below. There are no quiet hours or mute in Zeus; the switch for all alerts is respected.
+- **The sidebar's `unreadCount` is not this number** and was left as it is.
+- **Not fully prevented:** a number is right as of sending. If the computer reads after the last alert, the phone's icon stays too high until the app is opened or the next alert comes. If iOS empties the `zeus-badge` cache, one late alert could bring an old number back until then.
+- A late reply that takes the place of a message the user had seen is unseen again (`unsee`), and the open page says again what is on screen (`newLine.ts`).
+- Tests: `scripts/icon-badge.test.mjs` (also the real app in a desktop browser with a pretend icon), one more in `late-replies.test.mjs`.
+- **Only the iPhone can show:** that the icon shows the number at all, that it changes with the app closed when an alert arrives, and that it goes away on reading.
+
 ## Candidate `zeus/next`: 20.1, every linked computer and instant alerts together (not released; simulated only)
 
 One build of three finished branches, for one release after 20.1. Each merge is its own commit, so one can still be dropped: 591d467 (20.1, `73656fa`), 4a2bfe8 (`zeus/all-computers`, `8c7cbc1`), 09fa8a0 (`zeus/instant-alerts`, `70ea7a4`). It also holds `zeus/better-than-duet`, on which this branch was built. Fixes come after the merges; 122a333 and 4427ccc need all three.
@@ -202,7 +214,7 @@ Six things people asked of Claude Duet in reviews and issues, each in its own co
 - **Fix:** `server/src/duet/replies.ts` plus `collectReplies` in `service.ts`. `state.json` keeps, per Zeus thread, how far the chat has come (`from`) and the turns whose reply is still owed. Each tick, each start, and each chat message before it is sent collect what has finished. Turns match by the `duetreq_` id T3 keeps in the message's own id; files have no id and match by run or place.
 - A late reply replaces its own note ("still working on this", "Zeus restarted") and moves to the time it finished. Blocks of a slow reply are applied only at its end. A background reply goes to the channel of the turn that left a command running, else that of the latest turn. T3's own notice is never shown.
 - **Safe start:** a thread without a record begins at its latest place, once idle. Nothing older comes in. Linking another thread starts over the same way.
-- **Unchanged on purpose:** a run the user starts in T3, or on the session screen of a Zeus thread (`zeusdirect_` id), stays there. Chat replies send no phone alert, late ones neither. Late replies are not spoken in a call.
+- **Unchanged on purpose:** a run the user starts in T3, or on the session screen of a Zeus thread (`zeusdirect_` id), stays there. Chat replies sent no phone alert then, late ones neither (since the icon number they send one that says only that there is a reply). Late replies are not spoken in a call.
 - After a crash while a reply's automatic actions ran, those are offered as cards, not run again.
 - The brief and the wrap-up wait for a late reply before they finish.
 - Test: `scripts/late-replies.test.mjs`.

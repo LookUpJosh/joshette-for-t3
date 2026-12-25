@@ -14,13 +14,26 @@ async function report(receipt) {
   if (res.ok) await kept?.delete(key);
 }
 
+// The number on the app's icon. Zeus works it out and sends it with each alert; nothing is added up here. `rev` grows
+// with every change, and the newest one seen is kept (the open app keeps it too, in badge.ts), so an alert that
+// arrives late cannot bring an old number back. Without the feature, or without the number, nothing happens.
+async function setBadge(count, rev) {
+  if (!Number.isInteger(count) || count < 0 || typeof rev !== "number" || !self.navigator?.setAppBadge) return;
+  const kept = await caches.open("zeus-badge").catch(() => null);
+  const last = Number(await kept?.match("/badge-rev").then(r => r?.text()).catch(() => 0)) || 0;
+  if (rev < last) return;
+  await kept?.put("/badge-rev", new Response(String(rev))).catch(() => {});
+  await (count ? self.navigator.setAppBadge(count) : self.navigator.clearAppBadge());
+}
+
 self.addEventListener("push", event => {
-  const { title, body, id, threadId, questionId, device } = event.data.json();
+  const { title, body, id, threadId, questionId, device, badge, badgeRev } = event.data.json();
   const receipt = { id, device, received: Date.now() };
-  event.waitUntil(self.registration.showNotification("Zeus - " + title, {
+  // The alert is always shown, whatever becomes of the number.
+  event.waitUntil(Promise.all([self.registration.showNotification("Zeus - " + title, {
     body, tag: id, data: { threadId, questionId }, icon: "/icon-192.png",
   }).then(() => { receipt.displayed = Date.now(); }, e => { receipt.error = e?.name || "Error"; })
-    .then(() => report(receipt)).catch(() => {}));
+    .then(() => report(receipt)).catch(() => {}), setBadge(badge, badgeRev).catch(() => {})]));
 });
 
 self.addEventListener("notificationclick", event => {

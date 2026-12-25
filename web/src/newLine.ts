@@ -134,6 +134,14 @@ export function useNewLine(
 
   // Save how far the reader has got, without moving the line.
   const reported = useRef({ channelId: "", id: "" });
+  // Zeus had saved what was reported and now has something else: a reply took the place of a message that was
+  // seen, or another device is further on. What is on screen here is told again; Zeus ignores what is not newer.
+  const confirmed = useRef(false);
+  if (reported.current.channelId === channelId && marker === reported.current.id) confirmed.current = true;
+  else if (confirmed.current) {
+    confirmed.current = false;
+    reported.current = { channelId: "", id: "" };
+  }
   const timer = useRef(0);
   const report = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -169,7 +177,7 @@ export function useNewLine(
     };
   }, [listRef, report]);
   // New messages, a new chat, or the line placed: look again.
-  useEffect(report, [report, channelId, live.length, live.at(-1)?.id, live.at(-1)?.streaming, opened]);
+  useEffect(report, [report, channelId, live.length, live.at(-1)?.id, live.at(-1)?.streaming, opened, marker]);
 
   return { lineId };
 }

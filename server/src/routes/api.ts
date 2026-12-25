@@ -86,6 +86,7 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
   if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
   if (typeof clean.notifyOnPrChecks === "boolean") out.notifyOnPrChecks = clean.notifyOnPrChecks;
+  if (typeof clean.notifyOnReply === "boolean") out.notifyOnReply = clean.notifyOnReply;
   if (typeof clean.browserNotifications === "boolean") out.browserNotifications = clean.browserNotifications;
   if (typeof clean.autoApproveReadOnly === "boolean") out.autoApproveReadOnly = clean.autoApproveReadOnly;
   const voiceId = resolveVoiceId(clean.voiceId);
@@ -307,6 +308,14 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     } catch {
       res.status(400).json({ error: "Could not register this push subscription." });
     }
+  });
+  // Which chat a device has on screen right now, so that a reply read as it arrives sends no alert.
+  router.post("/viewing", (req, res) => {
+    const { client, channelId } = (req.body ?? {}) as { client?: unknown; channelId?: unknown };
+    if (typeof client === "string" && /^[\w-]{6,40}$/.test(client)) {
+      duet.setViewing(client, typeof channelId === "string" && channelId.length <= 100 ? channelId : null);
+    }
+    res.json({ ok: true });
   });
   router.delete("/push", (req, res) => {
     if (!req.body?.endpoint || typeof req.body.endpoint !== "string") return res.sendStatus(400);

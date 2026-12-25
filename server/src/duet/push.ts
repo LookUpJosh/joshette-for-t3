@@ -7,7 +7,7 @@ import type { DuetStore } from "../store/db.js";
 // Use a stable HTTPS project contact without exposing the private tailnet host.
 const PUSH_CONTACT = process.env.ZEUS_PUSH_CONTACT?.trim() || "https://github.com/LookUpJosh/joshette-for-t3";
 
-type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "test";
+type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "reply" | "test";
 /** What became of one alert on one device. Never holds its text, or anything that identifies the device. */
 export interface AlertRecord {
   id: string;
@@ -22,7 +22,7 @@ export interface AlertRecord {
   /** The phone could not reach Zeus at the time, and said so when the app was next opened. */
   late?: boolean;
   error?: string;
-  skipped?: "answered" | "expired" | "turned off";
+  skipped?: "answered" | "expired" | "turned off" | "seen";
 }
 type Device = PushSubscription & {
   /** Short random name. The phone gets it with each alert, so a receipt says which device it came from. */
@@ -34,7 +34,11 @@ type Device = PushSubscription & {
   seen?: string;
   history: AlertRecord[];
 };
-type Notice = { questionId?: string; id: string; title: string; body: string; threadId: string; failed: boolean; kind?: AlertKind };
+type Notice = {
+  questionId?: string; id: string; title: string; body: string; threadId: string; failed: boolean; kind?: AlertKind;
+  /** For a "reply" alert: the message it is about. Stays on this computer. */
+  reply?: { channelId: string; messageId: string };
+};
 const HISTORY = 20;
 const hashed = (endpoint: string) => createHash("sha256").update(endpoint).digest("base64url");
 export interface PushState {
@@ -129,8 +133,10 @@ export class SessionPush {
     const last = this.record(device, notice, test);
     delete last.error;
     try {
-      const { kind: _kind, ...shown } = notice;
-      await this.send({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify({ ...shown, device: device.ref }), {
+      const { kind: _kind, reply: _reply, ...shown } = notice;
+      // The icon's number as it is now, not as it was when the alert was written. The phone shows it as it is.
+      const { count: badge, rev: badgeRev } = this.store.badge();
+      await this.send({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify({ ...shown, device: device.ref, badge, badgeRev }), {
         vapidDetails: { subject: PUSH_CONTACT, ...this.data.keys },
         TTL: ttl, timeout: 10000, urgency: "high",
       });
@@ -266,9 +272,12 @@ export class SessionPush {
         const { endpoint, notice, expires } = job;
         const device = data.devices.find(d => d.endpoint === endpoint);
         const settings = state.settings;
+        // Read in the meantime, on any device: nothing is left to tell.
+        const seen = notice.reply && !this.store.isUnseen(notice.reply.channelId, notice.reply.messageId);
         if (device && expires > Date.now() && settings.browserNotifications &&
             (notice.questionId
               ? settings.notifyOnNeedsInput && this.store.findCard(notice.questionId)?.card.status === "pending"
+              : notice.reply ? settings.notifyOnReply !== false && !seen
               : notice.failed ? settings.notifyOnSessionError : settings.notifyOnSessionComplete)) {
           try {
             await this.deliver(device, notice, Math.max(1, Math.ceil((expires - Date.now()) / 1000)));
@@ -280,7 +289,7 @@ export class SessionPush {
             else if ((!code || code >= 500 || code === 429) && ++job.attempts < 5) continue;
           }
         } else {
-          this.skip(job, expires <= Date.now() ? "expired"
+          this.skip(job, expires <= Date.now() ? "expired" : seen && settings.notifyOnReply !== false ? "seen"
             : notice.questionId && this.store.findCard(notice.questionId)?.card.status !== "pending" ? "answered" : "turned off");
         }
         data.queue = data.queue.filter(q => q !== job);

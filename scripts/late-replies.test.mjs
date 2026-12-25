@@ -101,10 +101,37 @@ test("a reply to work that ended in the background appears once, with its blocks
   assert.equal(z.loops().length, 1);
   assert.equal(z.list().at(-1).role, "assistant");
   assert.doesNotMatch(JSON.stringify(z.store.getState().messagesByChannel), /secret-check/, "T3's own notice is not shown");
-  assert.equal(z.alerts.length, 0, "like any chat reply, no phone alert");
+  assert.deepEqual(z.alerts.map(([n]) => n.kind), ["reply", "reply"], "like any chat reply, one alert that there is a reply");
   await answer(z, "Yes", "Going on.");
   await z.tick();
   assert.deepEqual(z.texts().slice(3), ["Yes", "Going on."]);
+});
+
+test("with \"Alert me when Zeus replies\" on, each finished reply sends one alert without its text, none for a chat on screen", async t => {
+  const z = await zeus(t);
+  z.store.updateSettings({ notifyOnReply: false });
+  await answer(z, "Hello", "Hi.");
+  assert.equal(z.alerts.length, 0, "turned off");
+  z.store.updateSettings({ notifyOnReply: true });
+  await answer(z, "And now?", "The secret plan.");
+  assert.equal(z.alerts.length, 1);
+  const [notice] = z.alerts[0];
+  assert.equal(notice.kind, "reply");
+  assert.equal(notice.id, z.list().at(-1).id);
+  assert.doesNotMatch(notice.title + notice.body, /secret plan/);
+  // Still awaited: nothing yet. One alert when it is there.
+  const run = await slow(z);
+  assert.equal(z.alerts.length, 1, "not for what stands in for a reply");
+  z.t3.say(CHIEF, run, "Done at last.");
+  z.t3.end(run);
+  await z.tick();
+  assert.equal(z.alerts.length, 2);
+  // Work that ended in the background, with the chat open and visible on a device.
+  z.service.setViewing("page-12345", "everything");
+  z.t3.end(z.t3.wake(CHIEF, "The check is done."));
+  await z.tick();
+  assert.equal(z.texts().at(-1), "The check is done.");
+  assert.equal(z.alerts.length, 2, "read as it arrived");
 });
 
 test("it goes to the channel the work was started from, above what is said next", async t => {

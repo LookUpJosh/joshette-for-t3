@@ -231,6 +231,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   /** With a message id it also saves how far the user has read, for every device. */
+  /** Which chat this page shows, or null. Sent even as the page is being left. */
+  viewing: (client: string, channelId: string | null) =>
+    void req("/api/viewing", { method: "POST", body: JSON.stringify({ client, channelId }), keepalive: true }).catch(() => {}),
+
   markChannelRead: (channelId: string, messageId?: string) =>
     req<{ ok: true }>(`/api/channels/${encodeURIComponent(channelId)}/read`, {
       method: "POST",

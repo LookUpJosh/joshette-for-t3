@@ -33,6 +33,7 @@ import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
+import { useBadge, useViewing } from "./badge";
 import { restAudioInBackground } from "./audioRest";
 import { isIOSDevice } from "./voiceOutput";
 import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
@@ -62,6 +63,9 @@ export const App: React.FC = () => {
     };
   });  const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
+  useBadge(snapshot?.badge);
+  useViewing(activeNav.kind === "channel" ? activeNav.channelId : null,
+    authState === "authenticated" && snapshot !== null && snapshot.settings.notifyOnReply !== false, api.viewing);
 
   const [questionId, setQuestionId] = useState(() => new URLSearchParams(location.search).get("question"));
   const questionCard = snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId);

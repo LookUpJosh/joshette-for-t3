@@ -473,6 +473,36 @@ export class DuetService {
     if (this.store.setLastRead(channelId, messageId)) this.emitSnapshot();
   }
 
+  /** The chat each device has on screen, by a name the page makes up for itself, and when it last said so. */
+  private viewers = new Map<string, { channelId: string; at: number }>();
+  /** A page that goes quiet, as a phone's does when the app is left, stops counting after this long. */
+  static readonly VIEWING_MS = 45_000;
+
+  /** A device says which chat it shows, or null when it shows none or is hidden. It says so again while that lasts. */
+  setViewing(client: string, channelId: string | null): void {
+    this.viewers.delete(client);
+    if (channelId && this.viewers.size < 64) this.viewers.set(client, { channelId, at: Date.now() });
+  }
+
+  private isOnScreen(channelId: string): boolean {
+    const from = Date.now() - DuetService.VIEWING_MS;
+    for (const [client, v] of this.viewers) if (v.at < from) this.viewers.delete(client);
+    return [...this.viewers.values()].some((v) => v.channelId === channelId);
+  }
+
+  /**
+   * "Alert me when Zeus replies": a phone alert for a finished reply nobody is looking at. It says that there is a
+   * reply and nothing of what it says. Without it an iPhone's icon number only changes when the app is opened.
+   * On unless turned off, and like every alert only for devices that have alerts on.
+   */
+  private alertReply(channelId: string, msg: DuetMessage | null | undefined): void {
+    if (!msg || this.store.getState().settings.notifyOnReply === false) return;
+    if (msg.role !== "assistant" || msg.streaming || msg.late || msg.source === "voice" || this.isOnScreen(channelId)) return;
+    this.push.enqueue({ id: msg.id, title: "New reply", body: "Open Zeus to read it.", threadId: "", failed: false,
+      kind: "reply", reply: { channelId, messageId: msg.id } });
+    void this.push.drain();
+  }
+
   /** Messages from before the ones on the phone, oldest first. */
   olderMessages(channelId: string, before?: string): { messages: DuetMessage[]; more: boolean } {
     return this.store.history.page(channelId, before, this.isOlder(channelId, before));
@@ -2635,6 +2665,7 @@ export class DuetService {
         cards: parsed.cards.length > 0 ? parsed.cards : undefined,
         streaming: false,
       });
+      this.alertReply(channelId, updated);
 
       // Emit final reply immediately so chat feed updates cleanly with zero sync delay
       this.emitSnapshot(true);
@@ -2881,8 +2912,11 @@ export class DuetService {
         cards: reply.cards.length ? reply.cards : undefined,
         activities: now?.activities?.map((a) => ({ ...a, status: "done" as const })),
       };
-      if (now) this.store.updateMessage(channelId, id, done);
-      else this.store.addMessage({ ...done, id, channelId, role: "assistant", source: "chat" });
+      // What the user saw in its place said only that the reply was still to come.
+      if (now?.late) this.store.unsee(channelId, id);
+      const settled = now ? this.store.updateMessage(channelId, id, done)
+        : this.store.addMessage({ ...done, id, channelId, role: "assistant", source: "chat" });
+      this.alertReply(channelId, settled);
       // A call looks for its answer at the end of the chat, so a spoken turn stays in its place.
       const at = part.texts.at(-1)?.createdAt;
       if (at && turn.source !== "voice" && (!now || at > now.createdAt)) this.store.placeMessage(channelId, id, at);
@@ -2917,6 +2951,7 @@ export class DuetService {
       }, true);
       record.messageId = msg.id;
       if (at) this.store.placeMessage(record.channelId, msg.id, at);
+      this.alertReply(record.channelId, msg);
       this.contextManager.markOwnReply(threadId, msg.id);
       this.emitSnapshot(true);
     } finally {
@@ -4085,6 +4120,7 @@ export class DuetService {
         busy: this.voiceCoordinatorBusy,
       },
       settings: state.settings,
+      badge: this.store.badge(),
       groups: state.groups,
       channels: state.channels,
       messagesByChannel: Object.fromEntries(

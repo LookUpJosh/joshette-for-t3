@@ -664,9 +664,7 @@ export const App: React.FC = () => {
     !(activeNav.kind === "channel" && activeNav.channelId !== "everything"));
   const needsYou = snapshot.pendingCards.length > 0 || snapshot.t3.pendingRequests.length > 0;
 
-  const defaultProjectIdForSession =
-    newSessionProjectId ??
-    (activeNav.kind === "channel" ? activeChannel?.linkedProjectId ?? null : null);
+  const defaultProjectIdForSession = activeNav.kind === "channel" ? activeChannel?.linkedProjectId ?? null : null;
 
   const hasUnreadOrPending =
     snapshot.pendingCards.length > 0 ||
@@ -1221,6 +1219,7 @@ export const App: React.FC = () => {
       {newSessionOpen && (
         <NewSessionModal
           snapshot={snapshot}
+          explicitProjectId={newSessionProjectId}
           defaultProjectId={defaultProjectIdForSession}
           onClose={() => {
             setNewSessionOpen(false);

@@ -127,6 +127,9 @@ const ModalShell: React.FC<{
 
 interface NewSessionModalProps {
   snapshot: DuetWorkspaceSnapshot;
+  /** The project whose own "New session in …" was tapped. */
+  explicitProjectId?: string | null;
+  /** The project of the open channel. */
   defaultProjectId?: string | null;
   onClose: () => void;
   onLaunch: (payload: {
@@ -154,6 +157,7 @@ const LAUNCH_TRY = "new-session:try";
 
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   snapshot,
+  explicitProjectId,
   defaultProjectId,
   onClose,
   onLaunch,
@@ -161,8 +165,9 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   // Kept when the form is closed or the app is reloaded, until the session has started.
   const [title, keepTitle] = useDraft("new-session:title");
   const [message, keepMessage] = useDraft("new-session:message");
-  // The words come back with the project they were for, and so with its computer.
+  // The words come back with the project they were for, and so with its computer, unless another one was asked for.
   const [projectId, chooseProject] = useState<string>(() => {
+    if (explicitProjectId) return explicitProjectId;
     const kept = title || message ? draftNow(LAUNCH_PROJECT) : "";
     return kept === "__scratch__" || snapshot.t3.projects.some((p) => p.id === kept) ? kept
       : defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__";
@@ -171,6 +176,9 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   // With the words goes the project on screen, also when nobody touched that menu.
   const setTitle = (words: string) => { keepTitle(words); setDraft(LAUNCH_PROJECT, projectId); };
   const setMessage = (words: string) => { keepMessage(words); setDraft(LAUNCH_PROJECT, projectId); };
+  useEffect(() => {
+    if (explicitProjectId && (title || message)) setDraft(LAUNCH_PROJECT, explicitProjectId);
+  }, []);
   const computer = otherComputer(snapshot, projectId);
   const capabilities = capabilitiesFor(snapshot, projectId);
   const [providerKey, setProviderKey] = useState<string>(

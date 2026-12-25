@@ -12,7 +12,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Prepared, not released: voice 21.1** (branch `zeus/icon-badge`, with `zeus/next` `7587cff` and `main` `f122d46` merged in, no clash). It is 21.0 plus the number on the app's icon, the alert for a reply, and the follow-ups under "New in 21.1". Nothing of it is live, and nothing of it has been seen on an iPhone. The way back to 21.0 is in that section.
 
-**After it, not released:** `zeus/round3-fixes`, three rounds of fixes with 21.1 merged in (see "Rounds 1 to 3 and 21.1 together").
+**Prepared after it, not released: voice 21.2** (branch `zeus/round3-fixes`), three rounds of fixes with 21.1 merged in (see "Rounds 1 to 3 and 21.1 together").
 
 **Last task:** 20.0, highlight, copy and cite (see "New in 20.0"; it needs the iPhone list at the end of that section). Before it: 19.9, repeated "Finished" notices (see "New in 19.9"). Before it: 19.8, pictures from the PC in replies (see "New in 19.8"). Before it: 19.7, replies that never appeared in the chat (see "New in 19.7"). Earlier: 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
@@ -56,7 +56,7 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Rounds 1 to 3 and 21.1 together (merge of `5a6cb5e` into `zeus/round3-fixes`; simulated only; not released)
 
-The version is what 21.1 brings (`VOICE_VERSION` 21.1); the merge did not change it. Where both sides had changed one thing:
+`VOICE_VERSION` is 21.2, raised for the release after the merge. Where both sides had changed one thing:
 
 - **Alert retries** (`push.ts`): 21.1's (5 s doubling to 5 minutes until the alert is too old, 404 and 410 remove the device, written only on a change, history at sending). Added: an alert the phone confirmed is dropped, also when the provider's answer to that try was lost, and a longer `Retry-After` is waited for. The field is `retryAt`; a saved queue with the older `next` is read.
 - **Sessions** (`watchSessions`): answered question cards close there, for this PC and for every linked computer, and keep what was asked.
@@ -67,9 +67,9 @@ The version is what 21.1 brings (`VOICE_VERSION` 21.1); the merge did not change
 - **Older messages**: an old card that still waits shows at its own time, also in an old stretch, and the search can open the chat at it (`near` in `history.ts` takes it from the live list).
 - **A session on a slow line**: asked again only after 20 s without an answer; `moreBefore` says that earlier messages are missing.
 - **Wrap-up card**: `presentBrief(msg, true)`, with `sameAs`, so it counts once.
-- **Launch form**: the kept words come back with the project they were for (`new-session:project`), and so with its computer. The project on screen is saved as soon as words are typed and again at launch, also when nobody touched the menu, and cleared once the session has started. Without kept words the form opens on the usual project. The account and model are not kept, so choosing another one and then reloading gives a retry a new id.
+- **Launch form**: the kept words come back with the project they were for (`new-session:project`), and so with its computer. The project on screen is saved as soon as words are typed and again at launch, also when nobody touched the menu, and cleared once the session has started. "New session in …" under a project (`explicitProjectId`) wins over the kept project, and the kept words then belong to that one; the main button and a channel's project (`defaultProjectId`) do not. Without kept words the form opens on the usual project. The account and model are not kept, so choosing another one and then reloading gives a retry a new id.
 
-**Tests:** every test of both sides is there. Added for the combinations: four in `computers`, two in `icon-badge`, one each in `call-words`, `older-stretch` and `history`, five in `chat-use`. Two more in `call-words` for the turns that end early. The last two in `chat-use` and these two fail on 0638091. Changed:
+**Tests:** every test of both sides is there. Added for the combinations: four in `computers`, two in `icon-badge`, one each in `call-words`, `older-stretch` and `history`, six in `chat-use`. Two more in `call-words` for the turns that end early. The two launches in `chat-use` and these two fail on 0638091; "New session in a project wins…" fails on 17ac3bc. Changed:
 - `call-words`, "a warning about the mic…": the warning now also says where the words went (rounds).
 - `session-updates`, "closed app, signed encrypted request…": both sides had changed how it skips the wait; it now sets `retryAt` to 0.
 - `history`, "older messages arrive above…": 21.1's expectations for a jump, because a jump now opens a stretch.
@@ -80,7 +80,7 @@ The version is what 21.1 brings (`VOICE_VERSION` 21.1); the merge did not change
 - **The time of day**: from 08:30 to 11:30 the made-up Zeus of some tests sent its own morning brief, so one test each in `waiting`, `instant-alerts` and `together` failed then (`waiting` and `instant-alerts` also on 0638091, where they were tried). `scripts/bench/zeus.mjs` now starts a new folder with the brief off, and so do the tests and benches that fill the folder themselves.
 - `webkitPaths`, "a growing reply keeps its end in view": failed now and then, because the reply to the check before it could come while no page was open, and the chat then opens at New line, by design. It now goes to the end first.
 
-**Checked:** type check, build, the full suite (663 of 663, two files at a time, connections off this PC blocked and logged; none was tried) and `node scripts/bench/webkit.mjs` (all passed; WebKit on Windows, not iOS). In one earlier full run "in another chat nothing else takes the mic…" in `call-hold` hung until its time limit. The cause was not found; 14 runs of that file alone and the last full run passed. Two WebKit benches at once on the same ports stop each other's Zeus: give each its own `ZEUS_BENCH_PORT`.
+**Checked:** type check, build, the full suite (664 of 664, two files at a time, connections off this PC blocked and logged; none was tried) and `node scripts/bench/webkit.mjs` (all passed; WebKit on Windows, not iOS). In one earlier full run "in another chat nothing else takes the mic…" in `call-hold` hung until its time limit. The cause was not found; 14 runs of that file alone and the later full runs passed it. `app-failures`, "nothing typed is lost…", fails now and then (about 1 in 12 alone, once in the full run before the last): it asks the page something while it still loads ("Execution context was destroyed"). Not changed; `onACall` shows how to wait for the page. Two WebKit benches at once on the same ports stop each other's Zeus: give each its own `ZEUS_BENCH_PORT`.
 
 **Only the real things can show:** the iPhone (calls, alerts, the icon), a real T3, a real second computer, and a real push provider.
 

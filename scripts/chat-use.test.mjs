@@ -86,6 +86,17 @@ test("everyday things in the chat", { skip: !browser && "no Edge or Chrome", tim
     assert.deepEqual(after, { back: ["Mend the gutter", "roof"], projectId: "roof", clientRequestId: first.clientRequestId });
   });
 
+  await t.test("New session in a project wins over the project of the kept words, and the words then belong to it", async () => {
+    const r = await run(`${launches} const cancel = () => [...form().querySelectorAll("button")].find(b => b.innerText.trim() === "Cancel").click();
+      const main = await open(); type(title(), "Oil the hinges"); await wait(100); cancel(); await wait(100);
+      if (!button("Launch new T3 Code session")) z.tap("Open menu"); await z.need("menu", () => button("Launch new T3 Code session"));
+      const inShed = () => [...document.querySelectorAll("button")].find(b => b.innerText.trim() === "New session in Shed");
+      if (!inShed()) [...document.querySelectorAll("button")].find(b => /^Shed\\b/.test(b.innerText.trim())).click();
+      await z.need("New session in Shed", inShed); inShed().click(); await z.need("form", title); await wait(100); const shed = [title().value, place().value];
+      cancel(); await wait(100); const again = await open(); return { main, shed, again, made: (await go()).projectId };`);
+    assert.deepEqual(r, { main: ["", "garden"], shed: ["Oil the hinges", "shed"], again: ["Oil the hinges", "shed"], made: "shed" });
+  });
+
   await it("no Listen on older rows of another chat during a call, and it is back when the call ends there", `${type}
     const m = i => ({ id: "p" + i, channelId: "ch_pr_watch", role: "assistant", source: "chat", content: "Review " + i + ".", createdAt: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString() }), some = (a, n) => Array.from({ length: n }, (_, i) => m(a + i));
     z.answer = at => at.endsWith("/ch_pr_watch/older") ? new Response(JSON.stringify({ messages: some(100, 40), more: false }), { status: 200, headers: { "content-type": "application/json" } }) : null;

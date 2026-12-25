@@ -29,7 +29,7 @@ import { canAlwaysAllow, ruleFor } from "./standingRules.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
 import { outcomeOf } from "./outcome.js";
 import { GENERAL_SENTENCE, SentenceWriter, acceptSentence, commandNotes, readApproval } from "./commandSentence.js";
-import { splitQuestions, type QuestionSplit } from "./questionParts.js";
+import { bareOption, splitQuestions, type QuestionSplit } from "./questionParts.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
   DuetApprovalAction,
@@ -3630,7 +3630,7 @@ export class DuetService {
     const before = card.answer;
     // What the user typed is held in memory only, like every answer; the card keeps the name of a chosen option at most.
     const listed = (card.metadata?.asked as QuestionSplit | undefined)?.parts?.flatMap((p) => p.options ?? []) ?? [];
-    const offered = new Set(["Yes", "No", ...listed, ...card.questions.flatMap((q) => (q.options ?? []).flatMap((o) => [o.label, o.value ?? o.label]))]);
+    const offered = new Set(["Yes", "No", ...listed, ...listed.map(bareOption), ...card.questions.flatMap((q) => (q.options ?? []).flatMap((o) => [o.label, o.value ?? o.label]))]);
     const typed = (texts as string[]).some((v) => !offered.has(v));
     card.answer = {
       id, state: "waiting", sendAt: new Date(Date.now() + this.answerDelayMs).toISOString(),

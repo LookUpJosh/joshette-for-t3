@@ -36,7 +36,8 @@ const run = async (expression) => {
 };
 const touch = (type, x, y) => cdp("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
 await cdp("Page.enable");
-await cdp("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 3, mobile: true });
+// BENCH_WIDTH=320 tries a narrower phone.
+await cdp("Emulation.setDeviceMetricsOverride", { width: Number(process.env.BENCH_WIDTH ?? 375), height: 812, deviceScaleFactor: 3, mobile: true });
 await cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
 await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
 await cdp("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1", platform: "iPhone" });

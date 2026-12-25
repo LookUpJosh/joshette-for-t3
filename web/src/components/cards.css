@@ -31,6 +31,12 @@
 .zq-headline { margin-top: 10px; font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; color: var(--text-primary); }
 .zq-context { margin-top: 8px; font-size: 14px; line-height: 1.5; color: var(--text-secondary); }
 .zq-context + .zq-headline { margin-top: 6px; }
+/* A very long question: smaller, and only its start until asked for, so the choices are not a screen away. */
+.zq-headline-long { font-size: 17px; line-height: 1.4; }
+.zq-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.zq-more { margin-left: -10px; }
+.zq-option strong { font-weight: 700; }
+.zq-option code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
 /* An approval: what is asked, then the command folded away. */
 .zq-kind { margin-top: 10px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--warn); }
 .zq-kind + .zq-headline { margin-top: 4px; }
@@ -112,6 +118,12 @@
 .zq-foot-links { flex-wrap: nowrap; gap: 0; }
 .zq-foot-links .zq-link { flex: 0 1 auto; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 .zq-foot-links .zq-link:first-child { margin-left: -8px; }
+/* The narrowest phones: four links still on one line. */
+@media (max-width: 359px) {
+  .zq-foot-links .zq-link { padding-left: 4px; padding-right: 4px; font-size: 13px; letter-spacing: -0.01em; }
+  .zq-foot-links .zq-link:first-child { margin-left: -4px; }
+  .zq-foot-links .zq-link:last-child { margin-right: -4px; }
+}
 .zq-foot-links .zq-link:last-child { margin-right: -8px; }
 .zq-note { margin: 2px 0 10px; font-size: 14px; line-height: 1.45; color: var(--err); }
 .zq-sending { margin-top: 10px; font-size: 14px; color: var(--text-secondary); }

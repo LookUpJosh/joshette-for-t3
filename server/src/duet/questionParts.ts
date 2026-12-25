@@ -35,7 +35,11 @@ const sentences = (text: string) =>
   (text.match(/[^.!?]+(?:[.!?]+(?=\s|$|[)"'”])|[.!?](?=\S)[^.!?]*)*[.!?]*[)"'”]*/g) ?? []).map((s) => s.trim()).filter(Boolean);
 const asks = (s: string) => /\?[)"'*_”]*$/.test(s);
 
-interface Unit { from: number; text: string; item: boolean; indent: number }
+/** `rich` is the text with its bold, italic and code marks kept, for a choice that is drawn. */
+interface Unit { from: number; text: string; rich: string; item: boolean; indent: number }
+const marked = (line: string) => line.replace(LIST, "").replace(/!?\[([^\]]+)\]\([^)]+\)/g, "$1").trim();
+/** A choice without its Markdown marks: what is said back to the session. */
+export const bareOption = (text: string) => text.replace(/\*\*|__|`/g, "").replace(/(^|[\s(])[*_](?=\S)([^*_]+?)[*_](?=$|[\s).,;:!?])/g, "$1$2").trim();
 
 export function splitQuestions(reply: string, found: string[]): QuestionSplit {
   // Code is never a question, and its lines must not be taken for paragraphs.
@@ -49,12 +53,14 @@ export function splitQuestions(reply: string, found: string[]): QuestionSplit {
   lines.forEach((line, i) => {
     // Headings, quotes and tables are not questions, and they end a paragraph.
     if (!line.trim() || /^\s*(?:>|#|\|)/.test(line)) { open = false; return; }
-    if (!open || LIST.test(line)) units.push({ from: i, text: plain(line), item: LIST.test(line), indent: line.match(/^\s*/)![0].replace(/\t/g, "    ").length });
-    else units[units.length - 1].text += " " + plain(line);
+    if (!open || LIST.test(line)) units.push({ from: i, text: plain(line), rich: marked(line), item: LIST.test(line), indent: line.match(/^\s*/)![0].replace(/\t/g, "    ").length });
+    else { units[units.length - 1].text += " " + plain(line); units[units.length - 1].rich += " " + marked(line); }
     open = true;
   });
   const real = units.filter((u) => u.text);
-  const first = real.findIndex((u) => has(u.text));
+  // "…rounded prices. Pick one:" over a list: what was found starts at "Pick one", the last sentence of this paragraph.
+  const leads = (u: Unit) => { const last = sentences(u.text).at(-1) ?? ""; return !u.item && /:$/.test(last) && key(last).length > 3 && wanted.some((w) => w.startsWith(key(last))); };
+  const first = real.findIndex((u) => has(u.text) || leads(u));
   let start = first < 0 ? Math.max(0, real.length - 1) : first;
   // A question right before the first one found belongs with it, whether or not it was found: the rest of a list, or
   // the paragraphs that ask something, back to the first that does not.
@@ -95,15 +101,17 @@ export function splitQuestions(reply: string, found: string[]): QuestionSplit {
     if (question.length > MAX_QUESTION || context.length > MAX_CONTEXT) return whole;
     const part: QuestionPart = { question, ...(context ? { context } : {}) };
     if (under.length) {
-      const none = under.every((u) => !asking(u) && !has(u.text));
+      // Under "Pick one:" the list is part of what was found, so its lines match it. They are still the choices.
+      const none = under.every((u) => !asking(u) && (colon || !has(u.text)));
       // A list that asks things itself, wholly or in part ("3. Something else?"): whether its lines are choices or
       // questions of their own is not clear, so the session's words are shown as they are.
       if (!none) return whole;
       if (under.length > 1) {
-        const options = under.map((u) => u.text);
+        const options = under.map((u) => u.rich);
         // Choices are short and different from each other. Anything else is shown as the session wrote it.
         if (options.length > MAX_OPTIONS || options.some((o) => o.length > MAX_OPTION) || new Set(options.map(key)).size < options.length) return whole;
-        if (colon) for (const w of wanted) if (w.startsWith(key(unit.text))) matched.add(w);
+        // What was found is the asking sentence with its list, in one line. A sentence before it in the same paragraph is context.
+        if (colon) { const k = key(unit.text + " " + options.join(" ")); for (const w of wanted) if (w.startsWith(key(unit.text)) || k.includes(w)) matched.add(w); }
         part.options = options;
         n += under.length;
       }

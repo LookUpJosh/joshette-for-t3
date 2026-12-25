@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { askedInReply } from "../server/src/duet/waits.ts";
-import { composeAnswers, splitQuestions } from "../server/src/duet/questionParts.ts";
+import { bareOption, composeAnswers, splitQuestions } from "../server/src/duet/questionParts.ts";
 
 const split = (reply) => { const asked = askedInReply(reply); assert.ok(asked, "the reply asks something"); return splitQuestions(reply, asked.found); };
 
@@ -408,4 +408,51 @@ test("Zeus can be asked what became of a tap, by its id", async (t) => {
   assert.equal(w.service.answerState(unsure.id, "ans-000003").state, "unsure");
   assert.equal(w.service.undoCardAnswer(unsure.id, "ans-000003").undone, false);
   assert.throws(() => w.service.answerState("no-such-card", "ans-000003"), /no longer here/);
+});
+
+// ---- Round three ----
+
+test("\"Pick one:\" after a sentence, over a list: the sentence leads in, \"Pick one:\" asks, the list is the buttons", () => {
+  const reply = "I found three ways the old code rounded prices. Pick one:\n\n1. Round half up, as the till does.\n2. Round half to even, as the bank does.\n3. Always round down.";
+  const found = askedInReply(reply);
+  assert.ok(found, "it is a question");
+  const asked = splitQuestions(reply, found.found);
+  assert.deepEqual(asked.parts, [{ question: "Pick one:", context: "I found three ways the old code rounded prices.",
+    options: ["Round half up, as the till does.", "Round half to even, as the bank does.", "Always round down."] }]);
+  const html = draw({ ...base, wait: "reply", questions: [{ id: "reply", question: found.text }], metadata: { asked } });
+  assert.match(html, /<p class="zq-context">I found three ways the old code rounded prices\.<\/p><h3[^>]*>Pick one:<\/h3>/);
+  assert.equal([...html.matchAll(/class="zq-option "/g)].length, 3);
+});
+
+test("Markdown in a choice is drawn, and the session gets the choice without the marks", async (t) => {
+  const reply = "Two requests want the same slot. Which rule decides?\n\n- **Oldest request** wins\n- The `priority` field decides\n- Ask *me* each time";
+  const asked = splitQuestions(reply, ["Which rule decides?"]);
+  assert.deepEqual(asked.parts[0].options, ["**Oldest request** wins", "The `priority` field decides", "Ask *me* each time"]);
+  const html = draw({ ...base, wait: "reply", questions: [{ id: "reply", question: "Which rule decides?" }], metadata: { asked } });
+  assert.match(html, /<strong>Oldest request<\/strong> wins/);
+  assert.match(html, /The <code>priority<\/code> field decides/);
+  assert.match(html, /Ask <em>me<\/em> each time/);
+  assert.doesNotMatch(text(html), /\*\*|`/);
+  assert.equal(bareOption("**Oldest request** wins"), "Oldest request wins");
+  assert.equal(bareOption("Ask *me* each time"), "Ask me each time");
+  assert.equal(bareOption("Use 2 * 3 * 4 as is"), "Use 2 * 3 * 4 as is");
+  // The tap sends the bare words, and the card still names the choice instead of "Your reply".
+  const w = world(t, 10);
+  const card = w.asked("Which rule decides?", { metadata: { run: "r1", asked } });
+  w.service.answerCard(card.id, "ans-000101", { reply: bareOption(asked.parts[0].options[0]) }, "Oldest request wins");
+  assert.equal(card.answer.label, "Oldest request wins");
+  await until(() => card.answer.state === "sent");
+  assert.deepEqual(w.sent.map((s) => s.message), ["Oldest request wins"]);
+});
+
+test("a very long question shows its start with a way to see all of it; a short one is as it was", () => {
+  const long = "Should the nightly export " + "keep every column the old report had, in the same order, with the same headings, ".repeat(4) + "or only the ones the finance team uses?";
+  assert.ok(long.length > 300);
+  const html = draw({ ...base, wait: "reply", questions: [{ id: "reply", question: long }], metadata: { asked: { parts: [{ question: long, options: ["Every column", "Only what finance uses"] }], words: long } } });
+  assert.match(html, /<h3 class="zq-headline zq-headline-long zq-clamp">/);
+  assert.match(html, /<button[^>]*aria-expanded="false"[^>]*>Show all of the question<\/button>/);
+  assert.ok(html.includes(long.replace(/,/g, ",")), "all of it is in the page, for a screen reader and a search");
+  assert.equal([...html.matchAll(/class="zq-option "/g)].length, 2);
+  const short = draw({ ...base, wait: "reply", questions: [{ id: "reply", question: "Which database should I use?" }], metadata: { asked: { parts: [{ question: "Which database should I use?" }], words: "Which database should I use?" } } });
+  assert.doesNotMatch(short, /zq-clamp|Show all of the question/);
 });

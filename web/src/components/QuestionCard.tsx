@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, CornerDownLeft, ExternalLink, KeyRound, ShieldCheck } from "lucide-react";
 import type { DuetCard, T3PendingQuestion } from "../../../server/src/types";
-import { composeAnswers, type QuestionSplit } from "../../../server/src/duet/questionParts";
+import { bareOption, composeAnswers, type QuestionSplit } from "../../../server/src/duet/questionParts";
 import { readQuestion } from "../../../server/src/duet/reactions";
 import { api } from "../api";
 import { deliver, findOut, unreachable, type AnswerCalls, type AnswerOutcome } from "../answerFlow";
@@ -9,6 +9,21 @@ import { cardComputer } from "../cardComputer";
 import { CANCEL_WARNING, approvalLine, approvalParts } from "../approvalCard";
 import { Markdown } from "./Markdown";
 import { tableComponents } from "./MarkdownTable";
+
+/** Bold, italic and code in a choice, drawn. Anything else in it is plain text. */
+function rich(text: string): React.ReactNode {
+  const out: React.ReactNode[] = [];
+  const re = /\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`|(?<![\w*])\*([^*\s][^*]*)\*(?![\w*])/g;
+  let from = 0;
+  for (let m; (m = re.exec(text)); from = m.index + m[0].length) {
+    if (m.index > from) out.push(text.slice(from, m.index));
+    out.push(m[1] ?? m[2] ? <strong key={m.index}>{m[1] ?? m[2]}</strong> : m[3] ? <code key={m.index}>{m[3]}</code> : <em key={m.index}>{m[4]}</em>);
+  }
+  if (from < text.length) out.push(text.slice(from));
+  return out.length ? out : text;
+}
+/** A question longer than this is shown by its start, so the choices stay in reach. */
+const LONG_QUESTION = 160;
 
 /** One thing to answer at a time. */
 interface Step {
@@ -84,6 +99,8 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [text, setText] = useState<Record<string, string>>({});
   const [typing, setTyping] = useState(false);
+  /** A long question opened to its end. */
+  const [whole, setWhole] = useState(false);
   const [note, setNote] = useState("");
   /** An answer this phone has sent off and the server has not shown back yet. */
   const [mine, setMine] = useState<{ id: string; label: string; phase: "posting" | "retrying" | "unknown" | "back" | "held" | "arrived"; until?: number } | null>(null);
@@ -331,11 +348,13 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
 
   const step = steps[Math.min(at, steps.length - 1)], last = at >= steps.length - 1;
   const chosen = picked[step.id] ?? [], typed = (text[step.id] ?? "").trim();
+  const long = step.question.length > LONG_QUESTION;
   const boxOpen = step.free && (typing || !step.options.length || Boolean(typed));
 
   const valueOf = (s: Step, picks: Record<string, string[]>, texts: Record<string, string>) =>
     [...(picks[s.id] ?? []), ...((texts[s.id] ?? "").trim() ? [(texts[s.id] ?? "").trim()] : [])];
-  const labelOf = (s: Step, v: string) => s.options.find((o) => o.value === v)?.label ?? v;
+  // What is said back and shown as the answer has no Markdown marks in it.
+  const labelOf = (s: Step, v: string) => bareOption(s.options.find((o) => o.value === v)?.label ?? v);
 
   /** Moves on with this step answered, and sends once the last one is. */
   const settle = (picks: Record<string, string[]>, texts: Record<string, string>) => {
@@ -368,7 +387,8 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
     </div>
     {steps.length > 1 && <div className="zq-steps" aria-hidden>{steps.map((s, i) => <i key={s.id} className={i <= at ? "on" : ""} />)}</div>}
     {step.context && <p className="zq-context">{step.context}</p>}
-    <h3 className="zq-headline">{step.question}</h3>
+    <h3 className={`zq-headline ${long ? "zq-headline-long" : ""} ${long && !whole ? "zq-clamp" : ""}`}>{step.question}</h3>
+    {long && <button type="button" className="zq-link zq-more" aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? "Show less" : "Show all of the question"}</button>}
     {step.multi && <p className="zq-context">Choose all that apply.</p>}
     {step.options.length > 0 && (
       <div className="zq-options" role="group" aria-label={step.question}>
@@ -377,7 +397,7 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
           return (
             <button key={o.value} type="button" className={`zq-option ${on ? "on" : ""}`} aria-pressed={step.multi ? on : undefined} onClick={() => pick(o.value)}>
               {step.multi && <span className="zq-check">{on && <Check className="h-3.5 w-3.5" strokeWidth={3} />}</span>}
-              <span className="min-w-0 flex-1"><span className="block">{o.label}</span>{o.description && <span className="zq-option-sub">{o.description}</span>}</span>
+              <span className="min-w-0 flex-1"><span className="block">{rich(o.label)}</span>{o.description && <span className="zq-option-sub">{o.description}</span>}</span>
             </button>
           );
         })}

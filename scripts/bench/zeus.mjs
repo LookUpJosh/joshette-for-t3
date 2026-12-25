@@ -7,6 +7,7 @@
 //   {"refuseSend":"why"} T3 turns messages down; null accepts them again
 //   {"wake":{"threadId":"...","text":"..."}}   a run T3 starts by itself, as when a background command ends
 //   {"session":{"title":"...","status":"running|completed|failed","texts":["..."]}}   makes or changes a project session
+//       also "branch", "pullRequests":[{"number":7,"checksState":"failing"}], "steps":["npm test"], "agoMs" (how long ago it last changed)
 //   {"question":{"threadId":"...","question":"...","options":["A","B"]}}
 //   {"restart":true}     kills Zeus hard and starts it again; {"stop":true} / {"start":true} do one half
 // GET /ctl gives everything T3 holds, and every message Zeus sent.
@@ -37,9 +38,10 @@ const add = (t, run, item) => {
 const start = (t) => { const run = { runId: `run-${crypto.randomUUID()}`, ordinal: t.runs.length + 1, status: "running", startedAt: now(), providerInstanceId: "claudeAgent" }; t.runs.push(run); return run; };
 const end = (run, status = "completed") => { if (run.status === "running") { run.status = status; run.completedAt = now(); } };
 const say = (t, run, text) => add(t, run, { type: "assistant_message", role: "assistant", text, createdBy: "agent", creationSource: "provider" });
+const tool = (s) => ({ type: "dynamic_tool", ...(typeof s === "string" ? { toolName: s, title: s } : s) });
 const answer = (t, run, message) => {
   const r = S.replies.shift() ?? {}, delay = r.delayMs ?? S.delayMs, steps = r.steps ?? [];
-  steps.forEach((s, i) => setTimeout(() => run.status === "running" && add(t, run, { type: "dynamic_tool", toolName: s, title: s }), (delay * (i + 1)) / (steps.length + 1)));
+  steps.forEach((s, i) => setTimeout(() => run.status === "running" && add(t, run, tool(s)), (delay * (i + 1)) / (steps.length + 1)));
   setTimeout(() => {
     if (run.status !== "running") return;
     if (!r.ghost) say(t, run, r.text ?? `Reply ${run.ordinal}: I got a message of ${message.length} characters.`);
@@ -47,7 +49,8 @@ const answer = (t, run, message) => {
   }, delay);
 };
 const info = (t) => ({ threadId: t.threadId, projectId: t.projectId, title: t.title, status: t.runs.at(-1)?.status ?? "idle", latestRunId: t.runs.at(-1)?.runId, modelSelection: t.modelSelection,
-  itemCount: t.items.length, createdAt: t.createdAt, updatedAt: t.updatedAt, link: `t3://thread/${t.threadId}` });
+  itemCount: t.items.length, createdAt: t.createdAt, updatedAt: t.updatedAt, link: `t3://thread/${t.threadId}`,
+  ...(t.branch ? { branch: t.branch } : {}), ...(t.pullRequests ? { pullRequests: t.pullRequests } : {}) });
 const refuse = (m) => { throw Object.assign(new Error(m), { refuse: true }); };
 const need = (id) => S.threads[id] ?? refuse("Thread not found");
 const send = (a, more = {}) => {
@@ -71,7 +74,7 @@ const tools = {
     return { thread: info(t), recentRuns: t.runs.slice(-(a.runLimit ?? 10)), items, nextPosition: items.at(-1)?.position ?? a.afterPosition ?? 0, hasMore: items.length < all.length };
   },
   t3_thread_launch: (a) => {
-    const t = newThread({ title: a.title, projectId: a.projectId ?? null, ...(a.modelSelection ? { modelSelection: { ...model, ...a.modelSelection } } : {}) });
+    const t = newThread({ title: a.title, projectId: a.projectId ?? null, ...(a.workspaceStrategy?.branch ? { branch: a.workspaceStrategy.branch } : {}), ...(a.modelSelection ? { modelSelection: { ...model, ...a.modelSelection } } : {}) });
     const run = a.message ? send({ ...a, threadId: t.threadId }).runId : null;
     return { threadId: t.threadId, projectId: t.projectId, runId: run, link: info(t).link };
   },
@@ -105,7 +108,9 @@ const stopZeus = () => new Promise((r) => { if (!zeus || zeus.exitCode !== null)
 const startZeus = () => {
   const log = fs.openSync(path.join(dir, "zeus.log"), "a");
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3)/i.test(k)));
-  zeus = spawn(process.execPath, [path.join(process.env.BENCH_DIST ?? path.join(root, "dist"), "server/index.js")], { cwd: root, stdio: ["ignore", log, log],
+  // BENCH_SRC runs the server from its sources, for tests; BENCH_CWD is where it then looks for dist/web.
+  const entry = process.env.BENCH_SRC ? ["--import", import.meta.resolve("tsx"), path.join(root, "server/src/index.ts")] : [path.join(process.env.BENCH_DIST ?? path.join(root, "dist"), "server/index.js")];
+  zeus = spawn(process.execPath, entry, { cwd: process.env.BENCH_CWD ?? root, stdio: ["ignore", log, log],
     env: { ...env, ZEUS_PORT: String(zeusPort), ZEUS_DATA_DIR: path.join(dir, "data"), T3CODE_HOME: path.join(dir, "t3") } });
 };
 
@@ -115,12 +120,16 @@ const control = async (c) => {
   if (c.wake) { const t = need(c.wake.threadId), run = start(t); add(t, run, { type: "notification", text: "Command finished" }); say(t, run, c.wake.text); end(run); }
   let made;
   if (c.session) {
-    const { title, status, texts = [], projectId = "proj-garden" } = c.session;
+    const { title, status, texts = [], projectId = "proj-garden", branch, pullRequests, steps = [], agoMs } = c.session;
     made = Object.values(S.threads).find((t) => t.title === title);
     if (!made) { made = newThread({ title, projectId }); add(made, start(made), { type: "user_message", role: "user", text: `Please work on: ${title}`, createdBy: "user", creationSource: "web" }); }
     else if (status === "running" && made.runs.at(-1).status !== "running") start(made);
+    if (branch) made.branch = branch;
+    if (pullRequests) made.pullRequests = pullRequests;
+    for (const s of steps) add(made, made.runs.at(-1), tool(s));
     for (const x of texts) say(made, made.runs.at(-1), x);
     if (status && status !== "running") end(made.runs.at(-1), status);
+    if (agoMs) made.updatedAt = new Date(Date.now() - agoMs).toISOString();
   }
   if (c.question) {
     const { threadId, question, options = ["Yes", "No"] } = c.question;

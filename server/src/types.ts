@@ -449,6 +449,8 @@ export interface DuetWorkspaceSnapshot {
   memories: DuetMemoryItem[];
   loops: DuetLoop[];
   pendingCards: DuetCard[];
+  /** Zeus's own-initiative work, in brief. The For you tab asks for the rest when `rev` changes. */
+  proactive?: import("./duet/proactive.js").ProactiveSummary;
   t3: {
     projects: T3Project[];
     threads: T3Thread[];

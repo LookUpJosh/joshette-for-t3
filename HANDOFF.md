@@ -46,6 +46,19 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Not released: Zeus on its own initiative (branch `zeus/proactive`, simulated only; not approved for release)
+
+A first working version of the chief of staff that starts useful work before being asked, for the user to try and judge. Based on `zeus/better-than-duet` (`11c0f0b`). The design, what the server enforces and what is not proven are in [PROACTIVE.md](./PROACTIVE.md); read that first.
+
+- **What it does:** notices four things from facts the server reads itself (a finished session with a branch, red checks or a failed session, a task due or promised and not started, a session standing still), then starts, suggests, asks or leaves alone. Work runs as a separate T3 session titled `Zeus · <Kind>: <title>`, in its own worktree on `zeus/auto/<kind>-<id>` or as a scratch session, in `auto` mode. The phone shows it all in a fourth tab, **For you**.
+- **It ships suggest-only.** Off, Suggest (default) and On are in the tab, with one Pause switch. Nothing starts by itself until the user picks On, or says "start these yourself" for one kind.
+- **Never without the user** (`MUST_ASK` in `proactiveGuard.ts`): push, release, merge into main, delete, spend, send outside, logins and secrets, other machines, interrupting or messaging sessions. The engine has no code path for these; it reaches T3 only through `ProactiveGuard`. A job's own steps are read each tick and the job is stopped at the first forbidden one. **That audit sees a step after it ran. T3 gives no tool allowlist.**
+- **State:** `proactive.json` in the data folder (settings, items with reports, parked topics, what it learned). Deleting it returns everything to suggest-only and empty. The snapshot carries only `proactive: { mode, paused, waiting, running, rev }`; the tab reads `GET /api/proactive`.
+- **Hooks in shared files are small** and listed under "Files" in PROACTIVE.md. Likely conflicts with `zeus/next`: `service.ts`, `types.ts`, `routes/api.ts`, `App.tsx`, `GlassNav.tsx`, `Sidebar.tsx`, `scripts/bench/zeus.mjs`.
+- **Tests:** `scripts/proactive.test.mjs`, `scripts/proactive-engine.test.mjs`, `scripts/for-you.test.mjs` (a browser test; rerun it alone if it fails in a full run).
+- **To try it on a bench copy:** `npm run build`, then `node scripts/bench/zeus.mjs <folder> <port> <fakeT3Port>`. Send one chat message first: Zeus only starts things itself when it can read usage for the chat's account, and a bench has no chat account until then. A session must finish after Zeus began watching and be quiet for 2 minutes; the bench's `{"session":{..., "agoMs":180000}}` backdates it.
+- **Before any release:** try it against the real T3 with On for one kind, on a repository that does not matter, and read the first job's session by hand against its report. The list of what is unproven is at the end of PROACTIVE.md. Designed and not built: answering a waiting session's question, and a paragraph in the morning brief.
+
 ## Not released: better than Duet (branch `zeus/better-than-duet`, simulated only; not confirmed on the iPhone)
 
 Six things people asked of Claude Duet in reviews and issues, each in its own commit and independent of the others.

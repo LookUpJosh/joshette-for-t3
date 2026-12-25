@@ -4,6 +4,7 @@ import { renderVoicePcm } from "../voicePcm.js";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import QRCode from "qrcode";
 import { registerCalendarSettingsRoutes } from "../duet/calendarRoute.js";
+import { registerProactiveRoutes } from "../duet/proactiveRoute.js";
 import type { DuetService, SseEvent } from "../duet/service.js";
 import {
   assertSafeHttpOrigin,
@@ -360,6 +361,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   });
 
   registerCalendarSettingsRoutes(router, duet.calendar, wrap, { reader: duet.googleCalendar, accounts: () => duet.calendarAccounts() });
+  registerProactiveRoutes(router, duet.proactive, wrap);
 
   router.get(
     "/usage",

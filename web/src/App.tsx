@@ -14,6 +14,7 @@ import { type CallAttachments, FeedView } from "./components/FeedView";
 import { useEscape } from "./useEscape";
 import { markStart, reportStart } from "./startup";
 import { DocumentSheet } from "./components/DocumentSheet";
+import { ForYouView } from "./components/ForYouView";
 import { GlassNav } from "./components/GlassNav";
 import { MakeView } from "./components/MakeView";
 import {
@@ -1020,6 +1021,19 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {activeNav.kind === "foryou" && (
+            <div
+              className="h-full"
+              style={{ paddingTop: "calc(var(--bar-top) + 4.25rem)" }}
+            >
+              <ForYouView
+                summary={snapshot.proactive}
+                onOpenSession={(threadId) => setActiveNav({ kind: "session", threadId })}
+                onOpenArtifact={handleOpenArtifact}
+              />
+            </div>
+          )}
+
           {activeNav.kind === "make" && (
             <div
               className="h-full"
@@ -1078,11 +1092,12 @@ export const App: React.FC = () => {
 
         {activeNav.kind !== "session" && (
           <GlassNav
-            tab={activeNav.kind === "tasks" ? "tasks" : activeNav.kind === "make" ? "cards" : "chat"}
+            tab={activeNav.kind === "tasks" ? "tasks" : activeNav.kind === "foryou" ? "foryou" : activeNav.kind === "make" ? "cards" : "chat"}
             needsYou={needsYou}
+            forYou={(snapshot.proactive?.waiting ?? 0) > 0}
             computerOpen={rightPanelOpen}
             onSelect={(tab) =>
-              handleSelectNav(tab === "tasks" ? { kind: "tasks" } : tab === "cards" ? { kind: "make" }
+              handleSelectNav(tab === "tasks" ? { kind: "tasks" } : tab === "foryou" ? { kind: "foryou" } : tab === "cards" ? { kind: "make" }
                 : { kind: "channel", channelId: voiceModeOpen ? "everything" : lastChannelIdRef.current ?? "everything" })}
             onComputer={() => setRightPanelOpen((v) => !v)}
           />

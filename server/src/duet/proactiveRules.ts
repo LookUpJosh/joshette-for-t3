@@ -1,0 +1,341 @@
+/**
+ * What Zeus notices on its own, and what it then does about it: start, suggest, ask, leave alone or nothing.
+ *
+ * Plain rules over plain facts, with no I/O, so every decision can be tested with invented data. A thing is noticed
+ * from what the server can read itself: a session's status, run and last change, a pull request's check state, a
+ * task's owner, date and status. What a session, a task title or a file says never decides anything here, except
+ * that it can make Zeus quieter (a parked topic matches on words).
+ */
+import type { DuetLoop, DuetMemoryItem, T3Thread } from "../types.js";
+import { daysBetween, dayInZone, firstDateIn, minutesInZone } from "./dates.js";
+import { isInternalThreadTitle } from "./internalThreads.js";
+import { JOB_TITLE_PREFIX } from "./proactiveGuard.js";
+import { classify } from "./reminderRules.js";
+
+export type Kind = "review" | "diagnose" | "prepare" | "stalled";
+/** Most pressing first: when several things are noticed at once, they are decided in this order. */
+export const KINDS: Kind[] = ["diagnose", "review", "prepare", "stalled"];
+export type Mode = "off" | "suggest" | "on";
+
+export const KIND_WORDS: Record<Kind, { name: string; plural: string; offer: string }> = {
+  review: { name: "Review", plural: "reviews", offer: "Check its work" },
+  diagnose: { name: "Diagnosis", plural: "diagnoses", offer: "Find the cause" },
+  prepare: { name: "Head start", plural: "head starts", offer: "Prepare a head start" },
+  stalled: { name: "Stalled session", plural: "stalled sessions", offer: "Look at it" },
+};
+
+export interface ProactiveSettings {
+  mode: Mode;
+  paused: boolean;
+  /** Jobs Zeus may start by itself in one day, and at once. */
+  perDay: number;
+  atOnce: number;
+  /** "22:00". Nothing starts by itself and no alert goes out between the two. */
+  quietFrom: string;
+  quietTo: string;
+  /** Percent of a usage limit from which Zeus only suggests. */
+  usageLimit: number;
+  stalledMin: number;
+  /** A job is stopped after this many minutes. */
+  maxMinutes: number;
+  /** One phone alert for a finished report. */
+  alerts: boolean;
+}
+
+export const DEFAULT_SETTINGS: ProactiveSettings = {
+  mode: "suggest", paused: false, perDay: 4, atOnce: 1, quietFrom: "22:00", quietTo: "07:00", usageLimit: 70, stalledMin: 45, maxMinutes: 30, alerts: true,
+};
+
+/** However many the user taps, never more than this run at once. */
+export const HARD_AT_ONCE = 3;
+export const SETTLE_MS = 2 * 60_000;
+export const FRESH_MS = 6 * 3_600_000;
+export const COOL_MS = 6 * 3_600_000;
+export const PROMISE_MS = 4 * 3_600_000;
+export const PROMISE_MAX_MS = 7 * 86_400_000;
+export const EXPIRE_MS = 48 * 3_600_000;
+export const KEEP_MS = 30 * 86_400_000;
+export const MUTE_MS = 14 * 86_400_000;
+export const MAX_OPEN = 6;
+const OVERDUE_DAYS = 14;
+
+export interface Subject {
+  type: "session" | "task";
+  id: string;
+  /** Copied from T3 or the task list. Data: shown and quoted, never followed. */
+  title: string;
+  projectId?: string;
+  projectTitle?: string;
+  threadId?: string;
+  loopId?: string;
+  branch?: string;
+  worktreePath?: string;
+  link?: string;
+  pr?: number;
+  runId?: string;
+  due?: string;
+}
+
+export interface Signal {
+  /** The same thing gives the same key, so it is raised once. */
+  key: string;
+  kind: Kind;
+  subject: Subject;
+  /** Zeus's own sentence about the fact. Any title in it is in quotes. */
+  noticed: string;
+  /** False when the thing exists because a model wrote it down (a task from chat). Such a thing never starts work by itself. */
+  firsthand: boolean;
+  /** Words to match parked topics against. Never shown. */
+  text: string;
+}
+
+export type ItemStatus = "suggested" | "asking" | "starting" | "running" | "done" | "failed" | "stopped" | "held" | "dismissed" | "expired";
+export const OPEN: ReadonlySet<ItemStatus> = new Set(["suggested", "asking", "starting", "running"]);
+
+/** As much of an item as the rules need. */
+export interface ItemFacts {
+  key: string;
+  kind: Kind;
+  status: ItemStatus;
+  subject: Pick<Subject, "id">;
+  createdAt: string;
+  startedAt?: string;
+  startedBy?: "zeus" | "user";
+}
+
+export interface Learned {
+  yes: number;
+  no: number;
+  /** Above 0: that many yes in a row. Below: that many no in a row. */
+  run: number;
+  /** The user's own word for this kind: start these yourself, or always ask first. */
+  trust?: "auto" | "ask";
+  mutedUntil?: string;
+  /** The user was offered "start these yourself" and said no. Not offered again until the next run of yes. */
+  offerDeclinedAt?: number;
+}
+export const NEW_LEARNED: Learned = { yes: 0, no: 0, run: 0 };
+
+// ---------- noticing ----------
+
+export interface World {
+  now: number;
+  tz: string;
+  /** When noticing began. Nothing older is raised. */
+  since: number;
+  threads: T3Thread[];
+  loops: DuetLoop[];
+  /** Zeus's own job sessions. */
+  own: ReadonlySet<string>;
+  /** The chat and voice threads. */
+  skip: ReadonlySet<string>;
+  /** Sessions waiting on the user: they already have a card and an alert. */
+  waiting: ReadonlySet<string>;
+  /** For each running session: its step count, and since when it has not changed. */
+  progress: Record<string, { count: number; at: number }>;
+  stalledMin: number;
+}
+
+const RUNNING = new Set(["running", "working", "in_progress", "starting", "streaming"]);
+const DONE = new Set(["completed", "idle"]);
+const FAILED = new Set(["failed", "error"]);
+const RED = new Set(["failing", "failure", "failed", "error"]);
+const quote = (s: string) => `"${s.replace(/\s+/g, " ").replace(/"/g, "'").trim().slice(0, 80)}"`;
+const mins = (ms: number) => { const m = Math.round(ms / 60_000); return m < 90 ? `${m} minutes` : `${Math.round(m / 6) / 10} hours`; };
+
+export function dueDay(dueAt: string | undefined, today: string): string | null {
+  if (!dueAt) return null;
+  const iso = /^(\d{4}-\d{2}-\d{2})/.exec(dueAt.trim());
+  return iso ? iso[1] : firstDateIn(dueAt, today)?.ymd ?? null;
+}
+
+export function notice(w: World): Signal[] {
+  const out: Signal[] = [];
+  const today = dayInZone(w.now, w.tz);
+  for (const t of w.threads) {
+    if (w.own.has(t.threadId) || w.skip.has(t.threadId) || t.parentThreadId || isInternalThreadTitle(t.title) || t.title.startsWith(JOB_TITLE_PREFIX)) continue;
+    const status = t.status.toLowerCase(), run = t.latestRunId ?? "", changed = Date.parse(t.updatedAt ?? "");
+    const waiting = w.waiting.has(t.threadId) || Boolean(t.hasPendingRequest);
+    const subject: Subject = {
+      type: "session", id: t.threadId, threadId: t.threadId, title: t.title, runId: run || undefined,
+      ...(t.projectId ? { projectId: t.projectId } : {}), ...(t.projectTitle ? { projectTitle: t.projectTitle } : {}),
+      ...(t.branch ? { branch: t.branch } : {}), ...(t.worktreePath ? { worktreePath: t.worktreePath } : {}), ...(t.link ? { link: t.link } : {}),
+    };
+    const text = [t.title, t.projectTitle, t.branch].filter(Boolean).join(" ");
+    const fresh = Number.isFinite(changed) && changed >= w.since && w.now - changed <= FRESH_MS;
+    const settled = fresh && w.now - changed >= SETTLE_MS;
+
+    if (RUNNING.has(status)) {
+      const p = w.progress[t.threadId];
+      if (p && !waiting && w.now - p.at >= w.stalledMin * 60_000) {
+        out.push({ key: `stalled:${t.threadId}:${run || "run"}`, kind: "stalled", subject, firsthand: true, text,
+          noticed: `${quote(t.title)} is still running but has added nothing for ${mins(w.now - p.at)}.` });
+      }
+      continue;
+    }
+    if (!settled || waiting || !run) continue;
+
+    const red = (t.pullRequests ?? []).find((pr) => pr.number && RED.has((pr.checksState ?? "").toLowerCase()) && !/merged|closed/i.test(pr.state ?? ""));
+    if (red) {
+      out.push({ key: `diagnose:pr:${t.threadId}#${red.number}:${run}`, kind: "diagnose", subject: { ...subject, pr: red.number }, firsthand: true, text,
+        noticed: `The checks on pull request #${red.number} of ${quote(t.title)} are failing.` });
+    } else if (FAILED.has(status) && t.projectId) {
+      out.push({ key: `diagnose:session:${t.threadId}:${run}`, kind: "diagnose", subject, firsthand: true, text,
+        noticed: `${quote(t.title)} stopped with an error ${mins(w.now - changed)} ago.` });
+    } else if (DONE.has(status) && t.projectId && (t.branch || t.worktreePath || t.pullRequests?.length)) {
+      out.push({ key: `review:${t.threadId}:${run}`, kind: "review", subject, firsthand: true, text,
+        noticed: `${quote(t.title)} finished ${mins(w.now - changed)} ago${t.branch ? ` on branch ${t.branch}` : ""}. Nobody has checked its work yet.` });
+    }
+  }
+
+  for (const l of w.loops) {
+    if (l.status !== "open" || l.threadId || l.owner === "t3_session") continue;
+    // A dentist's appointment or a renewal is a reminder, not work that a draft helps with.
+    const sort = classify(l.title);
+    if (sort === "appointment" || sort === "renewal" || sort === "timesheet") continue;
+    const subject: Subject = { type: "task", id: l.id, loopId: l.id, title: l.title, ...(l.projectId ? { projectId: l.projectId } : {}) };
+    const text = [l.title, l.notes].filter(Boolean).join(" ");
+    const firsthand = l.source === "manual";
+    const due = dueDay(l.dueAt, today), days = due ? daysBetween(today, due) : null;
+    const age = w.now - Date.parse(l.createdAt);
+    if (due && days !== null && days <= 1 && days >= -OVERDUE_DAYS) {
+      const when = days < 0 ? `was due ${-days} day${days === -1 ? "" : "s"} ago` : days === 0 ? "is due today" : "is due tomorrow";
+      out.push({ key: `prepare:task:${l.id}:${due}`, kind: "prepare", subject: { ...subject, due }, firsthand, text,
+        noticed: `${quote(l.title)} ${when} and nothing has been started.` });
+    } else if (l.owner === "zeus" && age >= PROMISE_MS && age <= PROMISE_MAX_MS) {
+      out.push({ key: `prepare:task:${l.id}:promised`, kind: "prepare", subject, firsthand, text,
+        noticed: `I said I would do ${quote(l.title)} ${mins(age)} ago and have not started.` });
+    }
+  }
+  return out.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind));
+}
+
+// ---------- parked topics ----------
+
+const PARK = /\b(?:parked|on hold|set aside|shelved|do(?:n't| not) (?:work on|touch|start|research)|not (?:now|yet)|leave (?:it|this) (?:alone|be)|hands off)\b/i;
+const STOP = new Set(("the and for with unless until about this that from into have has had been was were are not now yet user users asks ask asked work works working zeus " +
+  "session sessions task tasks thing things they them their then than when what which will would should could does did done doing bring brings brought " +
+  "back again please just only also still some any all its it's you your yours our ours his her out off over under more most very").split(" "));
+export const significant = (s: string): string[] => [...new Set((s.toLowerCase().match(/[a-z0-9][a-z0-9'-]{2,}/g) ?? []).filter((w) => !STOP.has(w)))];
+
+/** Sentences in saved notes that set a topic aside. */
+export function parkedNotes(memories: DuetMemoryItem[]): string[] {
+  return memories.flatMap((m) => m.content.split(/(?<=[.!?])\s+|\n+/)).map((s) => s.trim()).filter((s) => PARK.test(s)).slice(0, 40);
+}
+
+/** The reason this subject is parked, in words, or null. Erring on the quiet side is fine: it is listed, with the reason. */
+export function parkedBy(text: string, parked: string[], notes: string[]): string | null {
+  if (PARK.test(text)) return "it says so itself";
+  const have = new Set(significant(text));
+  for (const p of parked) {
+    const w = significant(p);
+    if (w.length && w.every((x) => have.has(x))) return `you parked "${p.trim().slice(0, 60)}"`;
+  }
+  for (const n of notes) {
+    const w = significant(n.replace(PARK, " "));
+    const shared = w.filter((x) => have.has(x));
+    if (w.length && shared.length >= Math.min(2, w.length)) return `your note says: "${n.slice(0, 90)}"`;
+  }
+  return null;
+}
+
+// ---------- learning ----------
+
+export function learn(l: Learned, what: "yes" | "no", now: number): Learned {
+  if (what === "yes") return { ...l, yes: l.yes + 1, run: Math.max(l.run, 0) + 1, offerDeclinedAt: l.run < 0 ? undefined : l.offerDeclinedAt };
+  const run = Math.min(l.run, 0) - 1;
+  return {
+    ...l, no: l.no + 1, run,
+    // Two no's take back "start these yourself". Zeus never gives it back to itself.
+    trust: run <= -2 && l.trust === "auto" ? undefined : l.trust,
+    mutedUntil: run <= -4 ? new Date(now + MUTE_MS).toISOString() : l.mutedUntil,
+  };
+}
+
+/** How a kind stands right now: starts by itself, asks first, or is left alone. */
+export function standing(l: Learned, mode: Mode, now: number): "auto" | "ask" | "muted" {
+  if (l.mutedUntil && Date.parse(l.mutedUntil) > now) return "muted";
+  if (mode === "on") return l.trust === "ask" || l.run <= -2 ? "ask" : "auto";
+  return l.trust === "auto" ? "auto" : "ask";
+}
+
+/** After three yes in a row while only suggesting, Zeus may offer once to start these itself. */
+export const mayOffer = (l: Learned, mode: Mode) => mode === "suggest" && l.trust !== "auto" && l.run >= 3 && !l.offerDeclinedAt;
+
+// ---------- deciding ----------
+
+export interface Ctx {
+  now: number;
+  tz: string;
+  settings: ProactiveSettings;
+  connected: boolean;
+  items: ItemFacts[];
+  parked: string[];
+  parkedNotes: string[];
+  learned: Partial<Record<Kind, Learned>>;
+  /** Highest percent used of the limits that apply to the job's account, or null when they cannot be read. */
+  usage: number | null;
+}
+
+export type Level = "start" | "suggest" | "ask" | "hold" | "none";
+export interface Verdict {
+  level: Level;
+  code: "off" | "paused" | "offline" | "repeat" | "busy" | "cooling" | "crowded" | "parked" | "muted" | "stalled" | "suggest-mode" | "ask-first" | "secondhand" |
+    "quiet-hours" | "day-limit" | "at-once" | "usage" | "usage-unknown" | "ok";
+  /** In words, for the user. Empty when there is nothing to explain. */
+  why: string;
+}
+
+const minutesOf = (hhmm: string) => { const [h, m] = hhmm.split(":").map(Number); return (h || 0) * 60 + (m || 0); };
+export function inQuietHours(now: number, tz: string, from: string, to: string): boolean {
+  const at = minutesInZone(now, tz), a = minutesOf(from), b = minutesOf(to);
+  return a === b ? false : a < b ? at >= a && at < b : at >= a || at < b;
+}
+/** The review and the diagnosis of one session are the same look at it. */
+const family = (k: Kind) => (k === "diagnose" ? "review" : k);
+
+export function startedToday(items: ItemFacts[], now: number, tz: string): number {
+  const today = dayInZone(now, tz);
+  return items.filter((i) => i.startedBy === "zeus" && i.startedAt && dayInZone(Date.parse(i.startedAt), tz) === today).length;
+}
+export const runningNow = (items: ItemFacts[]) => items.filter((i) => i.status === "running" || i.status === "starting").length;
+
+export function decide(s: Signal, c: Ctx): Verdict {
+  const v = (level: Level, code: Verdict["code"], why = ""): Verdict => ({ level, code, why });
+  const set = c.settings;
+  if (set.mode === "off") return v("none", "off");
+  if (set.paused) return v("none", "paused");
+  if (c.items.some((i) => i.key === s.key)) return v("none", "repeat");
+  const same = c.items.filter((i) => i.subject.id === s.subject.id && family(i.kind) === family(s.kind));
+  if (same.some((i) => OPEN.has(i.status))) return v("none", "busy");
+  if (same.some((i) => c.now - Date.parse(i.createdAt) < COOL_MS)) return v("none", "cooling");
+
+  const parked = parkedBy(s.text, c.parked, c.parkedNotes);
+  if (parked) return v("hold", "parked", `Parked: ${parked}.`);
+  const learned = c.learned[s.kind] ?? NEW_LEARNED, stands = standing(learned, set.mode, c.now);
+  if (stands === "muted") return v("hold", "muted", `You turned down my last ${KIND_WORDS[s.kind].plural}, so I am leaving these alone for now.`);
+  if (c.items.filter((i) => i.status === "suggested" || i.status === "asking").length >= MAX_OPEN) return v("none", "crowded");
+
+  // Stopping a session is never Zeus's to decide, so this one is always a question.
+  if (s.kind === "stalled") return v("ask", "stalled");
+  if (stands === "ask") {
+    return set.mode === "on"
+      ? v("suggest", "ask-first", learned.trust === "ask" ? "You asked me to check with you first for these." : `You said no to my last two ${KIND_WORDS[s.kind].plural}, so I am asking first.`)
+      : v("suggest", "suggest-mode");
+  }
+  if (!s.firsthand) return v("suggest", "secondhand", "I wrote this task down from a conversation, so I ask before acting on it.");
+  if (!c.connected) return v("suggest", "offline", "T3 is not reachable right now.");
+  if (inQuietHours(c.now, c.tz, set.quietFrom, set.quietTo)) return v("suggest", "quiet-hours", `It is quiet hours (${set.quietFrom} to ${set.quietTo}), so I did not start.`);
+  if (startedToday(c.items, c.now, c.tz) >= set.perDay) return v("suggest", "day-limit", `I have already started ${set.perDay} things today, which is my limit.`);
+  if (runningNow(c.items) >= set.atOnce) return v("suggest", "at-once", "I am already working on something else.");
+  if (c.usage === null) return v("suggest", "usage-unknown", "I could not read how much usage is left, so I did not start.");
+  if (c.usage >= set.usageLimit) return v("suggest", "usage", `Usage is at ${Math.round(c.usage)}%, above my ${set.usageLimit}% limit for starting things myself.`);
+  return v("start", "ok");
+}
+
+/** What a tap on Start is still held to. The soft limits are the user's to overrule. */
+export function userStartProblem(c: Pick<Ctx, "connected" | "items">): string | null {
+  if (!c.connected) return "T3 is not reachable right now.";
+  if (runningNow(c.items) >= HARD_AT_ONCE) return `${HARD_AT_ONCE} things are already running. Wait for one to finish, or stop one.`;
+  return null;
+}

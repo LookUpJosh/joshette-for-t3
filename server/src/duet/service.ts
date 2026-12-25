@@ -54,6 +54,9 @@ import { applyLoopBlocks } from "./loopBlocks.js";
 import { replaceBlocks } from "./fences.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { versionList, withoutVersions } from "./documents.js";
+import { Proactive } from "./proactive.js";
+import { JOB_TITLE_PREFIX } from "./proactiveGuard.js";
+import { windowApplies } from "./usageRules.js";
 
 /** T3 takes no place below 0. Without one it reads from the start. */
 const after = (position: number) => position < 0 ? undefined : position;
@@ -162,6 +165,9 @@ export class DuetService {
   /** Zeus's own copies of pictures that replies name by their path on this PC. */
   readonly pictures: Pictures;
 
+  /** Work Zeus starts or suggests unasked, and the For you tab's list. See PROACTIVE.md. */
+  readonly proactive: Proactive;
+
   constructor(readonly store: DuetStore) {
     this.pictures = new Pictures(store);
     this.push = new SessionPush(store);
@@ -173,6 +179,38 @@ export class DuetService {
       projectId: () => this.store.getState().settings.coordinatorProjectId,
     });
     this.reminders = new Reminders(store.dataDir, this.calendar);
+    this.proactive = new Proactive({
+      dir: store.dataDir,
+      client: () => this.client,
+      world: () => {
+        const state = this.store.getState();
+        return {
+          connected: Boolean(this.client && !this.connectionError), threads: this.threads, loops: state.loops, memories: state.memories,
+          skip: new Set([state.settings.coordinatorThreadId, state.settings.voiceCoordinatorThreadId].filter((id): id is string => Boolean(id))),
+          waiting: new Set([...this.pendingRequests.map((r) => r.threadId), ...[...this.waits].filter(([, w]) => w.open.length).map(([id]) => id),
+            ...this.store.getAllPendingCards().flatMap((c) => (c.kind === "t3_question" && c.threadId ? [c.threadId] : []))]),
+        };
+      },
+      usage: async () => {
+        const report = await this.usage(), { accountId, model } = report.chat;
+        const windows = report.accounts.find((a) => a.id === accountId)?.windows.filter((w) => !w.lapsed && windowApplies(w.label, model)) ?? [];
+        return windows.length ? Math.max(...windows.map((w) => w.usedPercent)) : null;
+      },
+      // Jobs run on the chat's account and model, so the usage that is checked is the usage that is spent.
+      model: () => {
+        const { providerInstanceId, model } = this.getSnapshot().coordinator;
+        return providerInstanceId && model ? { instanceId: providerInstanceId, model } : undefined;
+      },
+      saveDraft: (title, content, summary) => this.store.createArtifact({ title, type: "doc", content, summary, pinnedToSidebar: false }).id,
+      deleteDraft: (id) => this.store.deleteArtifact(id),
+      sendToSession: async (threadId, message) => { await this.sendToSession(threadId, message); },
+      changed: () => this.emitSnapshot(),
+      // Like a question's alert, it says nothing of the work itself on a lock screen.
+      alert: (item) => {
+        this.push.enqueue({ id: item.id, title: "Zeus has something for you", body: "Open For you to read the report.", threadId: "", failed: item.status !== "done" });
+        void this.push.drain();
+      },
+    });
   }
 
   /** The Claude accounts T3 has, which are the ones that can hold the Google connector. */
@@ -379,6 +417,7 @@ export class DuetService {
         await this.checkUsage().catch((err) => console.warn("[Zeus] Usage check failed:", err instanceof Error ? err.message : err));
         await this.checkScheduledProactiveJobs();
       }
+      await this.proactive.tick().catch((err) => console.warn("[Zeus] Own-initiative check failed:", err instanceof Error ? err.message : err));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg !== this.connectionError) {
@@ -1004,7 +1043,7 @@ export class DuetService {
       const helper = Boolean(t.parentThreadId) && !run;
       if ((changed || prev?.attempts) && terminal && !helper && (!run || prev?.handled !== run) &&
           t.threadId !== state.settings.coordinatorThreadId && t.threadId !== state.settings.voiceCoordinatorThreadId &&
-          !isInternalThreadTitle(t.title)) {
+          !isInternalThreadTitle(t.title) && !this.proactive.owns(t.threadId) && !t.title.startsWith(JOB_TITLE_PREFIX)) {
         const client = this.client;
         let done = t;
         if (client && run && status === "cancelled") {
@@ -2013,7 +2052,7 @@ export class DuetService {
           ? "Please inspect the attached photo(s)/file(s) and help me with them."
           : "");
       const combinedDirective =
-        [params.extraDirective, attachmentContext, await this.usageDirective(isVoice ? "voice" : "chat", params.skipUserEcho ? "" : params.content)].filter(Boolean).join("\n\n") || undefined;
+        [params.extraDirective, attachmentContext, await this.usageDirective(isVoice ? "voice" : "chat", params.skipUserEcho ? "" : params.content), isVoice ? "" : this.proactive.contextNote()].filter(Boolean).join("\n\n") || undefined;
       const userIds = params.waited?.map((m) => m.id) ?? (userMsg ? [userMsg.id] : []);
       const excludeIds = new Set<string>([assistantMsg.id, ...userIds]);
 
@@ -3826,6 +3865,7 @@ export class DuetService {
       memories: state.memories,
       loops: state.loops,
       pendingCards: this.store.getAllPendingCards(),
+      proactive: this.proactive.summary(),
       t3: {
         projects: this.projects,
         threads: this.threads.filter(t => !isInternalThreadTitle(t.title) || t.hasPendingRequest),

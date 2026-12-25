@@ -29,6 +29,7 @@ import { DuetEmblem, TreeBranch } from "./DuetEmblem";
 export type ActiveNav =
   | { kind: "channel"; channelId: string }
   | { kind: "tasks" }
+  | { kind: "foryou" }
   | { kind: "make"; artifactId?: string }
   | { kind: "session"; threadId: string };
 
@@ -669,6 +670,17 @@ export const Sidebar: React.FC<Props> = ({
           >
             <CheckSquare className="h-3.5 w-3.5" />
             Tasks
+          </button>
+          <button
+            onClick={() => onSelectNav({ kind: "foryou" })}
+            className="relative flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition"
+            style={{
+              background: activeNav.kind === "foryou" ? "var(--bg-drawer-active)" : "transparent",
+              color: "var(--text-secondary)",
+            }}
+          >
+            For you
+            {(snapshot.proactive?.waiting ?? 0) > 0 && <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--alert)" }} />}
           </button>
           <button
             onClick={() => onSelectNav({ kind: "make" })}

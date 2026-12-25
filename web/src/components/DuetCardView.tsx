@@ -92,7 +92,7 @@ export const DuetCardView: React.FC<Props> = ({
             className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
             style={{ background: "var(--bg-surface)", color: "var(--accent)" }}
           >
-            {card.title.startsWith("EOD") ? "Evening summary" : "Morning brief"}
+            {/^(?:EOD|Evening summary)/.test(card.title) ? "Evening summary" : "Morning brief"}
           </span>
         </div>
       </div>

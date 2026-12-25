@@ -341,8 +341,8 @@ test("a session that began and ended between two looks is told, whatever the oth
   await until("the laptop's is told", async () => { await w.sync(); return ended(w).length === 2; }, 9000);
   await w.sync(); await sleep(200);
   assert.deepEqual(ended(w).map((c) => [c.threadId, c.subtitle.split(" · ")[0]]), [["s1", "home project"], [there("s1"), "LAPTOP"]]);
-  assert.match(ended(w)[0].said, /^\*\*Tidy the photos\*\* finished in T3 Code\.\n/);
-  assert.match(ended(w)[1].said, /^\*\*Tidy the photos\*\* finished in T3 Code on LAPTOP\.\n/);
+  assert.match(ended(w)[0].said, /^\*\*Tidy the photos\*\* finished\.\n/);
+  assert.match(ended(w)[1].said, /^\*\*Tidy the photos\*\* finished on LAPTOP\.\n/);
 });
 
 /** Takes the laptop's link away, as T3 does or the user, and gives the way back. */
@@ -374,10 +374,10 @@ test("a question still waiting comes back when its computer is linked again, and
     for (let i = 0; i < 260; i++) w.service.store.addMessage({ channelId: "everything", role: "user", source: "chat", content: `Line ${i}` });
     if (long) longAgo(w);
     await back();
-    assert.deepEqual(cards().map((c) => [c.id, c.body, c.questions, c.metadata]), [[first.id, first.body, first.questions, undefined]]);
+    assert.deepEqual(cards().map((c) => [c.id, c.body, c.questions, c.metadata]), [[first.id, first.body, first.questions, { computer: "LAPTOP" }]]);
     const thread = w.service.getSnapshot().t3.threads.find((x) => x.threadId === there("t1"));
     assert.equal(thread.hasPendingRequest, true);
-    assert.deepEqual(alerts, long ? ["T3 question"] : [], "told again only after a longer time away");
+    assert.deepEqual(alerts, long ? ["A session has a question"] : [], "told again only after a longer time away");
   }
   await w.service.respondToPendingRequest(there("t1"), "q1", { a: "Yes" });
   assert.equal(w.others.laptop.calls.at(-1).tool, "t3_pending_request");

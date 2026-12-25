@@ -764,7 +764,7 @@ export class DuetService {
     for (const { id, tell } of back) {
       const card = this.store.findCard(id)?.card;
       if (tell && card?.status === "pending" && this.store.getState().settings.notifyOnNeedsInput) {
-        this.tellNeedsAnswer(card, threads.find(t => t.threadId === card.threadId)?.title ?? "A T3 session");
+        this.tellNeedsAnswer(card, threads.find(t => t.threadId === card.threadId)?.title ?? "A session");
       }
     }
     this.emitSnapshot(false);
@@ -858,7 +858,7 @@ export class DuetService {
       ...(t.computer ? { metadata: { ...card.metadata, computer: t.computer } } : {}),
     };
     this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive",
-      content: text + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), cards: [full] }, true);
+      content: text + (t.link ? "\n\n[Open session](" + t.link + ")" : ""), cards: [full] }, true);
     this.tellNeedsAnswer(full, t.title);
     this.emitSnapshot();
     void this.push.drain();
@@ -872,7 +872,7 @@ export class DuetService {
         : `${t3Title} has a question for you.`) } });
     // Lock screens show that something waits, never what or where.
     const notice = {
-      title: full.wait === "secret" ? "T3 needs a secret" : full.wait === "approval" ? "T3 needs your approval" : "T3 question",
+      title: full.wait === "secret" ? "A session needs a secret" : full.wait === "approval" ? "A session needs your approval" : QUESTION_ALERT,
       body: !full.wait ? "Open Zeus to answer a pending question." : full.wait === "reply" ? "Open Zeus to answer a question." : "Open Zeus to see which session is waiting.",
       id: full.id, questionId: full.id, threadId: "", failed: false,
       kind: full.wait === "secret" || full.wait === "approval" ? full.wait : "question" as const,
@@ -1015,7 +1015,7 @@ export class DuetService {
       const card: DuetCard = {
         id: uid("card"),
         kind: "t3_question",
-        title: req.title || `Input needed: ${req.threadTitle || "T3 Session"}`,
+        title: req.title || `A question from ${req.threadTitle || "a session"}`,
         subtitle: [req.computer, req.projectTitle, req.threadTitle || whereIs(req.threadId).id].filter(Boolean).join(" · "),
         body: req.message,
         status: "pending",
@@ -1033,17 +1033,17 @@ export class DuetService {
           channelId: "everything",
           role: "assistant",
           source: "proactive",
-          content: `**${req.threadTitle || "A T3 Code session"}**${req.computer ? ` on ${req.computer}` : ""} paused and needs your input before continuing.`,
+          content: `**${req.threadTitle || "A session"}**${req.computer ? ` on ${req.computer}` : ""} paused and needs your answer before it goes on.`,
           cards: [card],
         },
         true,
       );
       // Keep question text, request ids, thread names and answers off lock screens.
-      const notice = { title: "T3 question", body: "Open Zeus to answer a pending question.",
+      const notice = { title: QUESTION_ALERT, body: "Open Zeus to answer a pending question.",
         id: card.id, questionId: card.id, threadId: "", failed: false };
       newQuestion = true;
       this.emit({ type: "call_notice", payload: { id: "wait/" + card.id, text: prepareTextForSpeech(
-        `${req.threadTitle || "A T3 session"} has paused and needs your input.`) } });
+        `${req.threadTitle || "A session"} has paused and needs your answer.`) } });
       this.push.enqueue(notice);
       this.emit({ type: "toast", payload: { ...notice, session: true, tone: "warning" } });
     }
@@ -1251,7 +1251,7 @@ export class DuetService {
               projectTitle: t.projectTitle, createdAt: new Date().toISOString(),
             };
             this.postSessionEvent(t, "**" + t.title + "** " + recovery.notice +
-              (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), card);
+              (t.link ? "\n\n[Open session](" + t.link + ")" : ""), card);
             this.push.enqueue({ id: card.id, title: card.title, body: recovery.notice, threadId: t.threadId, failed: true });
             this.emit({ type: "toast", payload: { id: card.id, title: card.title, body: recovery.notice, session: true, tone: "info" } });
           }
@@ -1375,7 +1375,7 @@ export class DuetService {
     };
 
     if (asked) {
-      this.postSessionEvent(t, `**${t.title}** finished in T3 Code${on}.\n\n${body}`, card, false, false);
+      this.postSessionEvent(t, `**${t.title}** finished${on}.\n\n${body}`, card, false, false);
       this.postNeedsAnswer(t, {
         wait: "reply",
         requestId: "reply:" + t.latestRunId,
@@ -1393,8 +1393,8 @@ export class DuetService {
 
     const feedText = isFailed
       ? `**${t.title}** ran into an issue${on} (${t.status}).`
-      : `**${t.title}** finished in T3 Code${on}.`;
-    this.postSessionEvent(t, feedText + "\n\n" + body + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), card);
+      : `**${t.title}** finished${on}.`;
+    this.postSessionEvent(t, feedText + "\n\n" + body + (t.link ? "\n\n[Open session](" + t.link + ")" : ""), card);
     const title = isFailed ? "Session stopped" : "Session finished";
     // The alert and the toast name a next step only when the session gave one.
     const notice = t.title.slice(0, 90) + on + ": " + summary.slice(0, 150) + (action?.[1] ? "\nNext: " + next : "");
@@ -3414,7 +3414,7 @@ export class DuetService {
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
       if (reaction && target.kind === "zeus") delete reaction.toldAt;
-      finish(/check the thread/i.test(why) ? "unsure" : "failed", why);
+      finish(/check the (?:thread|session)/i.test(why) ? "unsure" : "failed", why);
     }
   }
 
@@ -3741,7 +3741,7 @@ export class DuetService {
       id: uid("card"),
       kind: "morning_brief",
       title: `Morning Brief — ${today}`,
-      subtitle: `${this.threads.length} sessions · ${openLoopsCount} open loops · ${this.pendingRequests.length} waiting`,
+      subtitle: `${this.threads.length} sessions · ${openLoopsCount} open tasks · ${this.pendingRequests.length} waiting`,
       status: "info",
       createdAt: new Date().toISOString(),
     };
@@ -3781,13 +3781,13 @@ export class DuetService {
     });
     const openLoopsCount = this.store.getState().loops.filter((l) => l.status !== "done").length;
 
-    const prompt = `Prepare my **End-of-Day Executive Wrap-Up for ${today}**.
+    const prompt = `Prepare my **Evening summary for ${today}**.
 1. Review what shipped or progressed across my T3 Code sessions and PRs today, what is still running overnight, and my remaining open loops.
 2. Summarize cleanly:
    - **Shipped & Completed Today** (concrete outcomes across sessions/PRs)
    - **Still Running or Waiting Overnight** (anything that needs a quick decision before logging off)
    - **Tomorrow's First Move** (the single highest-leverage thing to open first tomorrow morning)
-3. Close any open loops via \`\`\`duet-loop blocks if they were clearly completed, and emit a \`\`\`duet-artifact block with type "digest" and title "EOD Wrap-Up — ${today}".`;
+3. Close any open loops via \`\`\`duet-loop blocks if they were clearly completed, and emit a \`\`\`duet-artifact block with type "digest" and title "Evening summary — ${today}".`;
 
     const msg = await this.whenFinished(await this.sendChatMessage({
       channelId: "everything",
@@ -3797,15 +3797,15 @@ export class DuetService {
     }));
 
     if (msg.failed) {
-      this.emitToast("EOD Wrap-Up failed", "See the reason in Everything.", "error");
+      this.emitToast("Evening summary failed", "See the reason in Everything.", "error");
       return msg;
     }
 
     const wrapCard: DuetCard = {
       id: uid("card"),
       kind: "morning_brief",
-      title: `EOD Wrap-Up — ${today}`,
-      subtitle: `${this.threads.length} sessions · ${openLoopsCount} open loops · ${this.pendingRequests.length} waiting`,
+      title: `${EVENING_TITLE} — ${today}`,
+      subtitle: `${this.threads.length} sessions · ${openLoopsCount} open tasks · ${this.pendingRequests.length} waiting`,
       status: "info",
       createdAt: new Date().toISOString(),
     };
@@ -3828,7 +3828,7 @@ export class DuetService {
       );
     }
 
-    this.emitToast("EOD Wrap-Up Ready", today, "success");
+    this.emitToast("Evening summary ready", today, "success");
     this.emitSnapshot();
     return msg;
   }
@@ -3935,7 +3935,7 @@ export class DuetService {
     this.requireClient();
     const res = await this.launchThere(params);
     await this.refreshAfterChange(false, res.threadId);
-    this.emitToast("Launched T3 Session", params.title, "success");
+    this.emitToast("Session started", params.title, "success");
     return res;
   }
 
@@ -4036,7 +4036,7 @@ export class DuetService {
         await this.requireClient().sendMessage(threadId, answer.trim(), { clientRequestId: "zeus-" + card.id });
       } catch (err) {
         if (err instanceof T3McpError && err.refused) throw Error("T3 did not accept the answer. Open the session and try there.");
-        throw Error("T3 did not confirm your answer. Check the thread before retrying.");
+        throw Error("T3 did not confirm your answer. Check the session before answering again.");
       }
       this.closeQuestion(threadId, card.requestId!, "Answered from Zeus.");
       this.store.flush();
@@ -4104,9 +4104,9 @@ export class DuetService {
         if (remaining === undefined) {
           this.closeQuestion(threadId, requestId);
           this.emitSnapshot(true);
-          throw Error("This request has closed. Check the thread for the result.");
+          throw Error("This request has closed. Check the session for the result.");
         }
-        throw Error("T3 did not confirm your answer. Check the thread before retrying.");
+        throw Error("T3 did not confirm your answer. Check the session before answering again.");
       }
       this.closeQuestion(threadId, requestId);
       this.store.flush();
@@ -4337,6 +4337,10 @@ export function plainSummary(reply: string): string | null {
 }
 
 /** There is something to take an outcome from. */
+/** What a lock screen says when a session asks something: that something waits, never what or where. */
+export const QUESTION_ALERT = "A session has a question";
+/** How an evening summary's card is named. The page tells it from a morning brief by this, so both know it from one place. */
+export const EVENING_TITLE = "Evening summary";
 const recoveryless = (snippet: string | null): snippet is string => Boolean(snippet?.trim());
 
 /** A question card never shows a credential a session happened to quote. */

@@ -1008,7 +1008,7 @@ export const App: React.FC = () => {
                 onCreateScheduledTask={async (payload) => {
                   const res = await api.createScheduledTask(payload);
                   setSnapshot(res.snapshot);
-                  pushToast({ title: "Scheduled task created in T3 Code", tone: "success" });
+                  pushToast({ title: "Routine added", tone: "success" });
                 }}
                 onDeleteScheduledTask={(id) => orTell(async () => {
                   const next = await api.deleteScheduledTask(id);
@@ -1373,7 +1373,7 @@ export const App: React.FC = () => {
 
       {questionId && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-3">
-          <section role="dialog" aria-modal="true" aria-label="T3 question"
+          <section role="dialog" aria-modal="true" aria-label="A question from a session"
             className="max-h-[85dvh] w-full max-w-lg overflow-auto rounded-2xl bg-[var(--bg-surface)] p-4">
             <button type="button" className="mb-2 rounded border px-3 py-1" onClick={closeQuestion}>Close</button>
             {questionCard ? <DuetCardView key={questionCard.id} card={questionCard}

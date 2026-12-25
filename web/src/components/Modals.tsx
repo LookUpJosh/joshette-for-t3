@@ -1889,7 +1889,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   },
                   {
                     key: "notifyOnNeedsInput" as const,
-                    label: "Show and notify me about T3 questions in Everything",
+                    label: "Show questions from sessions in Everything, and alert me",
                   },
                   {
                     key: "notifyOnPrChecks" as const,

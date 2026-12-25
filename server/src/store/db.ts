@@ -94,6 +94,30 @@ export function uid(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
 }
 
+/** The words a new Zeus starts with. */
+const WORDS = {
+  everything: "Everything in one place: your sessions, the summaries, and what needs you.",
+  brief: "The morning brief each day: what is running, what is stuck, and what needs your decision.",
+  triage: "Start, follow and steer several sessions at once.",
+  prs: "Pull requests: failing checks, review comments and the fixes that follow.",
+  welcome: "Welcome to **Zeus**. I'm connected to T3 Code on your computer and keep an eye on your sessions.\n\nAsk me to start a session, tell you what is running or stuck, keep a task for you, or write the **Morning brief**. What a session asks, and what it finishes, shows up here.",
+};
+/** The same texts as older versions wrote them. Saved data that still has one word for word gets today's; anything the user changed is left alone. */
+const WORDS_BEFORE: Record<string, string> = {
+  "Your continuous chief-of-staff feed across all T3 Code projects, sessions, briefs, and approvals.": WORDS.everything,
+  "Daily executive briefings synthesizing active T3 Code threads, PR checks, and priorities.": WORDS.brief,
+  "Coordinate parallel coding sessions, worktrees, and cross-provider handoffs in T3 Code.": WORDS.triage,
+  "Track open pull requests, CI checks, review comments, and follow-up fixes.": WORDS.prs,
+  "Welcome to **Zeus for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on Master Chief of Staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), track open loops and PR checks, run a **Morning Brief**, or draft a living brief in **Make**.": WORDS.welcome,
+};
+/** Swaps the starting texts of older versions for today's, in place. */
+function renewWords(state: PersistedDuetState): PersistedDuetState {
+  for (const c of state.channels) if (c.description && WORDS_BEFORE[c.description]) c.description = WORDS_BEFORE[c.description];
+  const first = state.messagesByChannel.everything?.[0];
+  if (first && WORDS_BEFORE[first.content]) first.content = WORDS_BEFORE[first.content];
+  return state;
+}
+
 function createDefaultState(): PersistedDuetState {
   const now = nowIso();
   return {
@@ -139,7 +163,7 @@ function createDefaultState(): PersistedDuetState {
         id: "everything",
         name: "Everything",
         icon: "sparkles",
-        description: "Your continuous chief-of-staff feed across all T3 Code projects, sessions, briefs, and approvals.",
+        description: WORDS.everything,
         groupId: null,
         isSystem: true,
         unreadCount: 0,
@@ -150,7 +174,7 @@ function createDefaultState(): PersistedDuetState {
         id: "ch_morning_brief",
         name: "morning-brief",
         icon: "sun",
-        description: "Daily executive briefings synthesizing active T3 Code threads, PR checks, and priorities.",
+        description: WORDS.brief,
         groupId: "grp_workflows",
         systemInstructions:
           "Focus on concise daily briefings, priorities, stalled threads, and decisions waiting on the user.",
@@ -162,7 +186,7 @@ function createDefaultState(): PersistedDuetState {
         id: "ch_session_triage",
         name: "session-triage",
         icon: "git-branch",
-        description: "Coordinate parallel coding sessions, worktrees, and cross-provider handoffs in T3 Code.",
+        description: WORDS.triage,
         groupId: "grp_workflows",
         systemInstructions:
           "Help launch, monitor, steer, and synthesize outputs across parallel T3 Code coding sessions.",
@@ -174,7 +198,7 @@ function createDefaultState(): PersistedDuetState {
         id: "ch_pr_watch",
         name: "pr-watch",
         icon: "git-pull-request",
-        description: "Track open pull requests, CI checks, review comments, and follow-up fixes.",
+        description: WORDS.prs,
         groupId: "grp_workflows",
         systemInstructions:
           "Monitor pull requests linked to T3 Code threads, highlight failing checks, and propose targeted fix sessions.",
@@ -191,7 +215,7 @@ function createDefaultState(): PersistedDuetState {
           role: "assistant",
           source: "proactive",
           content:
-            "Welcome to **Zeus for T3**. I'm attached to your T3 Code control plane and ready to act as your always-on Master Chief of Staff.\n\nAsk me to spin up parallel T3 Code sessions (across Claude, Codex, Antigravity, or any configured provider), track open loops and PR checks, run a **Morning Brief**, or draft a living brief in **Make**.",
+            WORDS.welcome,
           createdAt: now,
         },
       ],
@@ -210,7 +234,7 @@ function createDefaultState(): PersistedDuetState {
         updatedAt: now,
         content: `# Zeus for T3 — Orchestration Playbook
 
-Welcome to your **Make** workspace. Living artifacts created during conversations (Morning Briefs, EOD Wrap-Ups, architecture docs, session digests, interactive HTML dashboards) live here and can be pinned to your sidebar.
+Welcome to your **Make** workspace. Living artifacts created during conversations (Morning briefs, evening summaries, architecture docs, session digests, interactive HTML dashboards) live here and can be pinned to your sidebar.
 
 ## What Zeus Can Orchestrate in T3 Code
 
@@ -219,7 +243,7 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
 - **Executive Session & PR Radar:** Zeus watches all T3 Code threads and PR checks in the background, posting outcome briefings in **Everything** when runs finish, fail, pause for input, or change CI status.
 - **Open Loops & Commitments:** Track follow-ups across chat, voice, and delegated coding sessions so no ball is ever dropped.
 - **Approval Cards & Standing Rules:** High-impact actions surface interactive cards (*Allow once*, *Always allow*, *Deny*) governed by **Settings → Rules**.
-- **Morning Brief, EOD Wrap-Up & Scheduled Routines:** Trigger briefs anytime or schedule recurring T3 Code tasks from the **Tasks** tab.
+- **Morning brief, evening summary & routines:** Trigger briefs anytime or schedule recurring T3 Code tasks from the **Tasks** tab.
 `,
       },
     ],
@@ -308,7 +332,7 @@ export class DuetStore {
         raw = this.readState();
         const parsed = JSON.parse(raw) as Partial<PersistedDuetState>;
         const defaults = createDefaultState();
-        return {
+        return renewWords({
           ...defaults,
           ...parsed,
           settings: {
@@ -323,7 +347,7 @@ export class DuetStore {
           rules: Array.isArray(parsed.rules) ? parsed.rules : defaults.rules,
           memories: Array.isArray(parsed.memories) ? parsed.memories : defaults.memories,
           loops: Array.isArray(parsed.loops) ? parsed.loops : defaults.loops,
-        };
+        });
       }
     } catch (err) {
       // Saving over a file that is only out of reach would lose every chat and setting in it.

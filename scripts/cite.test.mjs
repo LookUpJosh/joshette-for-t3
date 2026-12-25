@@ -33,6 +33,7 @@ window.fetch = async (url, init) => {
     if (w.fail) return new Response('{"error":"No"}', { status: 400, headers: { "content-type": "application/json" } });
     w.posts.push({ at, ...JSON.parse(init.body) }); return say({ accepted: true });
   }
+  if (at.startsWith("/api/channels/") && at.endsWith("/older")) return say({ messages: [], more: false, newer: false }); // nothing older is kept
   if (at.startsWith("/api/t3/threads/s1")) return say(w.thread);
   return say({});
 };

@@ -176,9 +176,9 @@ export const api = {
         if (!unreachable) throw err;
         if (!delays.length) throw new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again.");
         await new Promise<void>((resolve) => {
-          const on = () => { clearTimeout(timer); window.removeEventListener("online", on); resolve(); };
+          const on = () => { clearTimeout(timer); globalThis.window?.removeEventListener("online", on); resolve(); };
           const timer = setTimeout(on, delays[0]);
-          window.addEventListener("online", on);
+          globalThis.window?.addEventListener("online", on);
           signal?.addEventListener("abort", on, { once: true });
         });
         if (signal?.aborted) throw new Error("Not sent.");

@@ -67,6 +67,21 @@ const PICK = /option|recommend|default|suggest|choice|choose|pick|prefer|answer|
 const OPEN = /^(?:which|what|how|why|when|where|who|do|does|did|can|could|is|are|was|were|has|have|will|would)\b/i;
 /** The reply says that work stands still. */
 const HELD_UP = /\b(?:blocked|stuck|on hold|paused|waiting) (?:until|on you|for you|on (?:these|this|those)|for (?:these|this|those|(?:an |the )?answers?))|\b(?:i|we|work|this|it|everything)(?:'m|'re|'s| am| are| is) (?:\w+ )?(?:blocked|stuck|on hold|paused|waiting)\b|\b(?:until|once|before|when|after|without) (?:these|those|they|this|the questions?)\b.{0,20}\banswer|\bwithout (?:an |the |these |those )?answers?\b/i;
+/** "Want me to push it?" holds the work up, unlike "Want me to add a test too?". */
+const STEP = /^(?:(?:do|would) you (?:want|like) me to|want me to|shall i) (?:go ahead|proceed|start|begin|push|merge|send|deploy|publish|release|submit|delete|remove|implement|apply|run|book|order|buy|post|fix)\b(?!.*\b(?:too|also|as well|another|extra)\b)/i;
+/** Asks without a question mark, or in a way none of the others know. */
+const STATED = new RegExp([
+  "\\b(?:i'm |am )?waiting for your\\b", "\\b(?:until|once) you (?:choose|decide|confirm|approve|answer|reply|tell me)\\b",
+  "\\b(?:reply|say|answer)(?: with)? [\"'\u201c\u2018]?(?:go|yes|ok|okay|start|approved?|the word)\\b", "^(?:pick|choose) one(?=$|[.:,]| and i| or )",
+  "^please (?:confirm|approve|choose|pick|decide|paste|provide|send me|reply|answer|tell me)\\b", "^please .*\\b(?:tell me|paste|let me know|reply)\\b",
+  "\\byou(?:'ll)? (?:need|have) to (?:approve|sign in|log in|confirm|allow|choose|accept|enter|unlock)\\b.*\\b(?:before|so that|until|to continue)\\b",
+].join("|"), "i");
+const LOOKS = /^(?:(?:does|do) (?:this|that|these|it|they) (?:look|read) (?:right|ok|okay|good|well|correct|fine)|any preference|what \w+ (?:should|do you|would)|what do you think)\b/i;
+/** The next words settle it: "Can I run two at once? Yes, ..." */
+const SETTLED = /^(?:(?:yes|no|yep|nope|already done|not yet|done)(?=[,.!;:]|$)|i (?:went|chose|picked|used|decided|kept|took))\b/i;
+/** "Here are the interview questions you asked for:" and a list. Not "Two questions before I go on:". */
+const SOMEONE_ELSES = /^(?:here (?:are|is)|i(?:'ve)? (?:added|wrote|written|drafted|made|put)|the .{1,60} (?:has|have|asks?|shows?))\b.*:$/i;
+const FOR_ANSWER = /\b(?:my|mine|i have|before|need|open|decid\w*|decisions?|answer|left|your)\b|\bfor you:$/i;
 const LONG_REPLY = 1500, SECTIONS = 3;
 /** Put to the user even in a report: about them, asking leave, or two things to pick from ("red or blue?"). */
 const FOR_USER = /\b(?:you|your|yours)\b|\bi\b|\b(?:should|shall|may) we\b|\b(?:ok|okay|fine|all right) (?:to|if)\b|^(?!(?:do|does|did|can|could|will|would|is|are|was|were|has|have|how|what|why|which|when|where|who)\b).*\bor\b/i;
@@ -123,7 +138,23 @@ export function askedInReply(reply: string): { text: string; secret: boolean } |
   lines.forEach((line, i) => { if (!line && lines[i - 1]) block++; blocks.push(block); });
   const closing = (blocks[last] ?? 0) - 1;
   const found: string[] = [];
+  /** "I'm waiting for your answers" and "until you decide" say something only when no question is there to show. */
+  const waitsFor: string[] = [];
+  // Questions that belong to a letter, a form or a list Zeus was asked to write.
+  const elsewhere = new Set<number>();
   lines.forEach((line, i) => {
+    if (SOMEONE_ELSES.test(line) && !FOR_ANSWER.test(line)) {
+      let n = i + 1;
+      while (n < lines.length && !lines[n]) n++;
+      for (; n < lines.length && /^\s*(?:[-*+\u2022]|\d+[.)])\s/.test(raws[n]); n++) elsewhere.add(n);
+    }
+    if (/^(?:hi|hello|dear)\b.{0,40},?$/i.test(line)) {
+      const end = lines.findIndex((l, n) => n > i && /^(?:best|kind|warm|many thanks|regards|sincerely|yours|cheers|thanks|thank you)\b.{0,20},?$/i.test(l));
+      for (let n = i; n < end; n++) elsewhere.add(n);
+    }
+  });
+  lines.forEach((line, i) => {
+    if (elsewhere.has(i)) return;
     // Quoted speech is somebody else's question.
     const parts = line.replace(/["\u201c][^"\u201d]*\?["\u201d]/g, "that")
       .match(/[^.!?]+(?:[.!?]+(?=\s|$|[)"'\u201d])|[.!?](?=\S)[^.!?]*)*[.!?]*/g)?.map(s => s.trim()).filter(Boolean) ?? [];
@@ -134,20 +165,31 @@ export function askedInReply(reply: string): { text: string; secret: boolean } |
       const s = (lead ? lead[2] : raw).replace(/^[("'\u201c*_\s]+/, "");
       if (lead !== null && reports.has(kept[i]) && !FOR_USER.test(s) && !BLOCKED.test(s)) return;
       const blocked = BLOCKED.test((parts[j - 1] ?? "") + " " + raw) || (lead !== null && LABEL.test(lead[1]));
-      if (!placed && !blocked && (raw === part || headings.has(i))) return;
+      const next = parts[j + 1]?.replaceAll("\u0001", "");
+      if (!blocked && next && SETTLED.test(next)) return;
+      if (lead && /\b(?:asks?|says?|reads?)$/i.test(lead[1])) return;
+      // On a line of its own, asking leave: for the user wherever it stands.
+      const leave = parts.length === 1 && !lines[i - 1] && !/^\s*(?:[-*+\u2022]|\d+[.)])\s/.test(raws[i]) && /^(?:(?:should|shall|may) i|do you want|would you prefer)\b/i.test(raw)
+        && !SETTLED.test(lines.slice(i + 1).find(Boolean) ?? "");
+      if (!placed && !blocked && !leave && (raw === part || headings.has(i))) return;
       if (/\?[)"'*_\u201d]*$/.test(raw)) {
         if (blocked) return void found.push(s);
-        const next = parts[j + 1]?.replaceAll("\u0001", "");
         const answered = next !== undefined && !next.endsWith("?") && !/^(?:if|or|and|otherwise|either|i |i'|my|it)\b/i.test(next);
-        if (headings.has(i) && i < last) return;
-        if (OFFER.test(s) && !/\bgo ahead\b/i.test(s)) return;
+        if (headings.has(i) && i < last && !leave) return;
+        if (LOOKS.test(s)) return void found.push(s);
+        if (OFFER.test(s) && !STEP.test(s) && !/\bgo ahead\b/i.test(s)) return;
         if (EXPLAINER.test(s) && (answered || i < last || !DIRECT.test(s))) return;
         if (CHOICE.test(s) || DIRECT.test(s) || OFFER.test(s) || INSTRUCTION.test(s)) found.push(s);
+      } else if (/^decisions? (?:for you|needed)\b.*:$/i.test(raw)) {
+        found.push([raw, ...lines.slice(i + 1).filter(Boolean).slice(0, 4)].join(" ").replaceAll("\u0001", ""));
+      } else if (STATED.test(raw)) {
+        (/waiting for your|\b(?:until|once) you\b/i.test(raw) ? waitsFor : found).push(raw);
       } else if (INSTRUCTION.test(s) && (!TRADE.test(s) || /\b(?:which|whether|once|when)\b/i.test(s))) {
         found.push(s.endsWith(":") ? [s, ...lines.slice(i + 1).filter(Boolean).slice(0, 4)].join(" ").replaceAll("\u0001", "") : s);
       }
     });
   });
+  if (!found.length) found.push(...waitsFor);
   if (!found.length) return null;
   const text = [...new Set(found)].slice(-4).join(" ").replace(/\s+/g, " ").slice(0, 700);
   return { text: redactSecrets(text), secret: found.some(s => SECRET_ASK.test(s)) };

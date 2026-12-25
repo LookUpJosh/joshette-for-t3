@@ -99,7 +99,7 @@ interface Props {
   /** Sends text through the live call, so the answer comes from the same conversation. */
   onSendInCall: (content: string) => Promise<void>;
   /** Sent from here, but not with Zeus yet. */
-  notTaken: Array<{ id: string; content: string; files: number }>;
+  notTaken?: Array<{ id: string; content: string; files: number }>;
   /** Lets the call take what is waiting in the composer, so a pasted picture goes with the next thing said. */
   callAttachmentsRef: React.MutableRefObject<(() => Promise<CallAttachments | null>) | null>;
 }
@@ -139,7 +139,7 @@ export const FeedView: React.FC<Props> = ({
   callIndicatorRef,
   callControlsRef,
   onSendInCall,
-  notTaken,
+  notTaken = [],
   callAttachmentsRef,
 }) => {
   const [input, setInput] = useDraft(channel.id);

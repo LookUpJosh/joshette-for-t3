@@ -423,3 +423,26 @@ test("only waiting cards count, and credentials are masked", () => {
   assert.equal(redactSecrets("psql postgres://me:hunter22@db/x"), "psql postgres://me:[hidden]@db/x");
   assert.doesNotMatch(redactSecrets("git push https://ghp_abcdefghijkl1234@github.com"), /ghp_/);
 });
+
+test("a question is found however it is worded, and one written for someone else is not", () => {
+  const asks = [
+    "The plan is ready.\n\nSay yes and I'll begin.", "I'm holding the release. It ships once you approve.",
+    "Both drafts are saved. Choose one, or tell me what's missing.", "The invoice is ready but not sent. Would you like me to send it to Anna?",
+    "You need to sign in to GitHub before I can push.", "Please choose a colour: red, blue or green.",
+    "Here are my questions:\n1. Which year?\n2. Which bank?", "Here are the questions for you:\n- Which year?\n- Which bank?",
+    "Here is the reply for the customer:\n\nHi Anna,\n\nCould you tell us your order number?\n\nBest,\nThe team\n\nShall I send it?",
+    "I wrote the draft. Does it read well enough, or should I shorten it?",
+    "Everything is prepared.\n\nShould I delete the old site now?\n\nThe new one is live and works.\n\nNothing else changed.\n\nFiles: a, b.",
+    "Which one should I use? Yes to A means a new account.",
+  ];
+  const quiet = [
+    "Done. Want me to write a short summary?", "Fixed the bug. Do you want me to fix the other two warnings too?",
+    "I updated the form. It now asks: What is your name?", "To install it, run the setup and type yes when it asks. That's all.",
+    "All done. Nothing is waiting for you.", "Should I have used a cache? No, the data changes every minute.",
+    "Here are the survey questions you asked for:\n\n- How old are you?\n- Do you want updates?",
+    "Dear Sam,\n\nCould you send your address?\n\nKind regards,\nJo", "The app is live. Customers can choose one of three plans.",
+    "I answered the ticket. Users have to confirm their email before they can post.", "Published. Please enjoy the holidays!",
+  ];
+  for (const text of asks) assert.ok(askedInReply(text), "missed: " + text);
+  for (const text of quiet) assert.equal(askedInReply(text), null, "false card: " + text);
+});

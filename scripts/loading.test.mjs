@@ -127,8 +127,8 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
     }
   });
 
-  await t.test("in the browser", { skip: !browser && "no Edge or Chrome" }, async (t) => {
-    const { js, until, go, release, setHold, asked, forget } = await phone(t, z);
+  await t.test("in the browser", { skip: !browser && "no Edge or Chrome" }, async () => {
+    const { js, until, go, release, setHold, asked, forget } = await phone(z);
     const emblem = `(() => { const r = document.querySelector("#root svg").getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); })()`;
 
     // Neither the script nor the styles are in yet, and the fonts never will be.

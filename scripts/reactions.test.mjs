@@ -119,7 +119,7 @@ test("the server only takes one real emoji on a message it has", async t => {
   app.use(express.json());
   app.use("/api", createApiRouter(w.service, auth));
   const server = app.listen(0, "127.0.0.1");
-  t.after(() => server.close());
+  t.after(() => { server.close(); server.closeAllConnections(); });
   await once(server, "listening");
   const post = (id, body) => fetch(`http://127.0.0.1:${server.address().port}/api/messages/${id}/reactions`,
     { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

@@ -153,3 +153,37 @@ test("Return adds a line on a phone and sends with a mouse", () => {
   assert.equal(sendsMessage(key({ nativeEvent: { isComposing: true } }), false), false);
   assert.equal(sendsMessage(key({ key: "a" }), false), false);
 });
+
+test("a sentence that ends in bold is spoken at once, and a bold word is not cut", async () => {
+  const { extractNextStreamableVoiceChunk: next } = await import("../server/src/duet/service.ts");
+  assert.equal(next("**The build is green.** Next I will", 0, true).chunk, "**The build is green.**");
+  assert.equal(next("Version 3.5 of **Node", 0, true)?.chunk, undefined);
+});
+
+test("a long message in a session is read whole, once", async t => {
+  const { DuetStore } = await import("../server/src/store/db.ts");
+  const { DuetService } = await import("../server/src/duet/service.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-long-"));
+  const store = new DuetStore(dir), service = new DuetService(store);
+  t.after(() => { store.flush(); fs.rmSync(dir, { recursive: true }); });
+  let reads = 0, fails = true;
+  const items = [{ itemId: "a", position: 0, role: "user", text: "Short" }, { itemId: "b", position: 1, role: "assistant", status: "completed", text: "The start", textTruncated: true }];
+  service.client = {
+    readThreadFromPosition: async () => ({ thread: { threadId: "x" }, items: items.map(i => ({ ...i })), runs: [], totalItems: 2 }),
+    listPendingRequests: async () => [],
+    readFullItemText: async () => { reads++; if (fails) throw new Error("busy"); return "The start and the end"; },
+  };
+  const texts = async () => (await service.getThreadDetail("x")).items.map(i => i.text);
+  assert.deepEqual(await texts(), ["Short", "The start"], "what there is, when the rest cannot be read");
+  fails = false;
+  assert.deepEqual(await texts(), ["Short", "The start and the end"]);
+  assert.deepEqual(await texts(), ["Short", "The start and the end"]);
+  assert.equal(reads, 2, "read again only after a failure");
+});
+
+test("words that could not be sent go back in front of what is in the box", async () => {
+  const kept = {}; globalThis.localStorage ??= { getItem: k => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; }, removeItem: k => { delete kept[k]; } };
+  const { giveBack } = await import("../web/src/drafts.ts");
+  giveBack("everything", "second"); giveBack("everything", "first");
+  assert.match(localStorage.getItem("zeus-drafts"), /first\\nsecond/);
+});

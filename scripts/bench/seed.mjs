@@ -7,6 +7,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 const [folder, scene = "away"] = process.argv.slice(2);
+// "again" is "away" with what the second round added: a session whose words take the work back, choices listed under a
+// question, a session on another computer, and one that ended with a question in its project's channel.
+const away = scene === "away" || scene === "again";
 const dir = path.resolve(folder), zeusPort = Number(process.argv[4] ?? 4410), t3Port = Number(process.argv[5] ?? zeusPort + 1);
 if (zeusPort === 4310 || dir.includes(".duet-data")) throw new Error("That is the live Zeus.");
 const site = `http://127.0.0.1:${zeusPort}`, ctlUrl = `http://127.0.0.1:${t3Port}/ctl`;
@@ -122,24 +125,32 @@ let s = await until("the earlier notice", (x) => cards(x).some((c) => /Seed orde
 const seen = s.messagesByChannel.everything.at(-1).id;
 await api("POST", "/api/channels/everything/read", { messageId: seen });
 
-if (scene === "away" || scene === "quiet") {
+if (away || scene === "quiet") {
   for (const [title, project, text] of FINISHED.slice(0, scene === "quiet" ? 4 : 5)) { await finish(title, project, text); await sleep(300); }
   await until("the finished notices", (x) => cards(x).filter((c) => c.kind === "session_event").length >= (scene === "quiet" ? 5 : 6));
 }
-if (scene === "away") {
+if (away) {
   await ctl({ session: { title: STOPPED[0], projectId: STOPPED[1], status: "failed", texts: [STOPPED[2]] } });
   await until("the stopped notice", (x) => cards(x).some((c) => c.status === "failed"));
 }
-if (scene === "away" || scene === "one") {
+if (away || scene === "one") {
   const made = await ctl({ session: { title: "Search migration plan", projectId: "proj-site", status: "running", texts: ["Comparing the two search options."] } });
   await ctl({ question: { threadId: made.threadId, question: "Which search should the recipe site use from January?", options: ["Search inside the site (free)", "Stay on hosted search ($348 a year)"] } });
   await until("the question", (x) => x.pendingCards.some((c) => c.kind === "t3_question" && !c.wait));
 }
-if (scene === "away" || scene === "plain") {
+if (scene === "again") {
+  await api("POST", "/api/channels", { name: "recipe-site", description: "The recipe site's sessions.", groupId: "grp_projects", linkedProjectId: "proj-site" });
+  await finish("Auth module refactor", "proj-budget", "I refactored the auth module and all its callers. The migration didn\u2019t run, so production is unchanged.");
+  await finish("Export button", "proj-trail", "The export no longer works.");
+  await until("the doubtful notices", (x) => cards(x).filter((c) => /Auth module|Export button/.test(c.title)).length === 2);
+  await finish("Recipe page layout", "proj-site", "The layout is ready either way.\n\nWhich of these do you want?\n\n1. Keep the old layout\n2. Use the new layout\n3. Something else");
+  await until("the question with choices", (x) => x.pendingCards.some((c) => c.wait === "reply" && /Recipe page/.test(c.subtitle ?? "")));
+}
+if (away || scene === "plain") {
   await finish(...PLAIN);
   await until("the plain question", (x) => x.pendingCards.some((c) => c.wait === "reply"));
 }
-if (scene === "away") {
+if (away) {
   for (const [title, priority, dueAt] of TASKS) await api("POST", "/api/loops", { title, priority, ...(dueAt ? { dueAt } : {}) });
   await finish("Nightly report layout", "proj-lab", "The nightly report has its new layout. The totals row is pinned to the top.");
   await until("the last notice", (x) => cards(x).some((c) => /Nightly report/.test(c.title)));
@@ -154,6 +165,17 @@ await rewrite((state) => {
     m.createdAt = m.updatedAt = new Date(at).toISOString();
     for (const c of m.cards ?? []) c.createdAt = m.createdAt;
   });
+  if (scene === "again") {
+    // T3 linked to a second computer: two of the sessions ran there. The cards say so the way the server writes it.
+    for (const m of list) for (const c of m.cards ?? []) {
+      if (/Search migration|Flaky upload|Fix planting/.test(`${c.title} ${c.subtitle}`)) { c.metadata = { ...c.metadata, computer: "Studio laptop" }; c.subtitle = `Studio laptop \u00b7 ${c.subtitle}`;
+        if (typeof c.metadata.standing === "string") { const parts = c.metadata.standing.split(" \u00b7 "); parts.splice(1, 0, "Studio laptop"); c.metadata.standing = parts.join(" \u00b7 "); } }
+    }
+    // The project's channel: its notices came in the same hours, and nothing in it was read.
+    const site = state.channels.find((c) => c.linkedProjectId === "proj-site"), own = site ? state.messagesByChannel[site.id] ?? [] : [];
+    own.forEach((m, i) => { m.createdAt = m.updatedAt = new Date(now - (own.length - i) * 2_400_000).toISOString(); for (const c of m.cards ?? []) c.createdAt = m.createdAt; });
+    if (site) { site.lastReadMessageId = "msg_long_gone"; site.lastReadAt = new Date(now - hours * 3_600_000).toISOString(); }
+  }
   const ch = state.channels.find((c) => c.id === "everything");
   ch.lastReadMessageId = seen;
   ch.lastReadAt = new Date(now - hours * 3_600_000 - 120_000).toISOString();

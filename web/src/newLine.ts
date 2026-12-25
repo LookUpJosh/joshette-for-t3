@@ -55,6 +55,18 @@ export function lastSeenId(rows: { id: string; bottom: number; streaming?: boole
 
 /** Coming back after this long counts as opening the chat again. */
 const AWAY_MS = 60_000;
+/** Coming back to the app after a while is opening it again. */
+export function onReturn(back: () => void): () => void {
+  let hiddenAt = 0;
+  const onVisible = () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (!hiddenAt || Date.now() - hiddenAt < AWAY_MS) return;
+    hiddenAt = 0;
+    back();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  return () => document.removeEventListener("visibilitychange", onVisible);
+}
 /** Pictures and cards above the line keep growing for a moment. Until then the line is put back where it belongs. */
 const SETTLE_MS = 2500;
 const REPORT_MS = 600;
@@ -80,20 +92,11 @@ export function useNewLine(
   if (!cleared && opened.lineId && lineCleared(opened, live)) setCleared(opened);
   const lineId = opened.lineId && cleared !== opened ? opened.lineId : null;
 
-  // Coming back to the app after a while is opening it again.
-  useEffect(() => {
-    let hiddenAt = 0;
-    const onVisible = () => {
-      if (document.hidden) { hiddenAt = Date.now(); return; }
-      if (!hiddenAt || Date.now() - hiddenAt < AWAY_MS) return;
-      hiddenAt = 0;
-      const now = latest.current;
-      setOpened(openChat(now.channelId, now.live, now.marker));
-      setCleared(null);
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, []);
+  useEffect(() => onReturn(() => {
+    const now = latest.current;
+    setOpened(openChat(now.channelId, now.live, now.marker));
+    setCleared(null);
+  }), []);
 
   // With a lot to read, the line goes near the top. Runs after useFollowLatest's own jump to the end.
   useEffect(() => {

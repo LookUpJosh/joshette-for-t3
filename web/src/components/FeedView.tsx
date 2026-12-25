@@ -1,7 +1,8 @@
 import { NewLine } from "./NewLine";
-import { useNewLine } from "../newLine";
+import { onReturn, useNewLine } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowUp,
   Copy,
@@ -42,6 +43,8 @@ import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type Picke
 import { holdSending, useDraft, useKept } from "../drafts";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
+import { foldRuns } from "../sessionRuns";
+import { RunHeader, SessionRun } from "./SessionRun";
 import { showMessage, holdInPlace, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
@@ -180,6 +183,21 @@ export const FeedView: React.FC<Props> = ({
   const jumpingRef = useRef(false);
   jumpingRef.current = Boolean(jumpHere);
   const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId, jumpingRef);
+  // What was here when the chat was opened, or came back into view after a while, is folded.
+  const upToNow = () => {
+    // The phone's clock may be behind the computer's.
+    const now = new Date().toISOString(), last = live.at(-1)?.createdAt ?? "";
+    return { channelId: channel.id, at: last > now ? last : now };
+  };
+  const [foldBefore, setFoldBefore] = useState(upToNow);
+  if (foldBefore.channelId !== channel.id) setFoldBefore(upToNow());
+  const upToNowRef = useRef(upToNow);
+  upToNowRef.current = upToNow;
+  useEffect(() => onReturn(() => setFoldBefore(upToNowRef.current())), []);
+  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId), [messages, foldBefore.at, lineId]);
+  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const openRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o, ...run.map((m) => m.id)]));
+  const closeRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o].filter((id) => !run.some((m) => m.id === id))));
   const withLine = (id: string, row: React.ReactElement) => (id === lineId ? [<NewLine key="new-line" />, row] : [row]);
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
@@ -242,6 +260,8 @@ export const FeedView: React.FC<Props> = ({
     if (!list || !messageId) return;
     followingRef.current = false;
     const known = await history.find(messageId, at);
+    // It may be folded away among others.
+    if (known) flushSync(() => setOpenRuns((o) => new Set([...o, messageId])));
     const el = known && list.querySelector<HTMLElement>(`[data-msg="${CSS.escape(messageId)}"]`);
     if (el) {
       followingRef.current = false;
@@ -565,128 +585,9 @@ export const FeedView: React.FC<Props> = ({
       : `Message #${channel.name}`
     : "Connect to T3 Code in Plugins…";
 
-  return (
-    <div
-      className="relative flex h-full flex-col"
-      style={{ background: "var(--bg-canvas)" }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!dragging) setDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false);
-      }}
-      onDrop={handleDrop}
-    >
-      {/* Drag & Drop Overlay */}
-      {dragging && (
-        <div
-          className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed"
-          style={{
-            background: "rgba(250, 243, 230, 0.92)",
-            borderColor: "var(--accent)",
-          }}
-        >
-          <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
-          <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
-          <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Sent directly to Zeus &amp; your T3 Code coordinator thread
-          </div>
-        </div>
-      )}
-
-      {/* Hidden File Inputs */}
-      <input
-        ref={photoInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files?.length) void addFiles(e.target.files);
-          e.target.value = "";
-        }}
-      />
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files?.length) void addFiles(e.target.files);
-          e.target.value = "";
-        }}
-      />
-
-      {/* Scrollable Main Feed Canvas */}
-      <div
-        ref={scrollRef}
-        onScroll={() => { onScroll(); history.onScroll(); }}
-        className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
-        style={{
-          paddingTop: "calc(var(--bar-top) + 4.75rem)",
-          paddingBottom: `calc(var(--composer-height, ${inCall ? 170 : 80}px + var(--nav-bottom) + var(--nav-space)) + 12px)`,
-        }}
-      >
-        <div
-          className="mx-auto max-w-2xl space-y-[18px]"
-        >
-          {/* Subtle Channel Banner when in a sub-channel */}
-          {channel.id !== "everything" && (
-            <div className="pb-1 text-center">
-              <div className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
-                <span>#{channel.name}</span>
-              </div>
-              {channel.description && (
-                <p className="mt-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
-                  {channel.description}
-                </p>
-              )}
-              <ChannelItems key={channel.id} channel={channel} snapshot={snapshot} onSnapshot={onSnapshot} />
-            </div>
-          )}
-
-          {/* Empty State */}
-          {messages.length === 0 && (
-            <div className="pt-6 text-center">
-              <h2 className="font-serif-duet text-2xl font-medium tracking-tight">
-                {channel.id === "everything" ? "What can I orchestrate?" : `Start in #${channel.name}`}
-              </h2>
-              <p
-                className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
-                style={{ color: "var(--text-muted)" }}
-              >
-                Message Zeus, attach photos or files, or spin up parallel T3 Code sessions across any provider.
-              </p>
-              <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {quickPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    onClick={() => sendOrSay(onSend(prompt))}
-                    className="rounded-2xl border p-3.5 text-left text-[13px] transition hover:shadow-xs"
-                    style={{
-                      background: "var(--bg-surface)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-primary)",
-                    }}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {history.top && (
-            <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
-              {history.top === "more" ? <span role="status">Loading older messages…</span>
-                : history.top === "start" ? <span>This is the oldest message Zeus has kept.</span>
-                  : <button type="button" onClick={history.retry} className="min-h-8 underline">Couldn't load older messages. Try again</button>}
-            </div>
-          )}
-
-          {/* Messages */}
-          {messages.flatMap((msg, index) => withLine(msg.id, keptRows.row(msg, () => {
+  /** One message. */
+  const drawRow = (msg: DuetMessage, index: number, inRun = false): React.ReactElement[] => {
+    const row = keptRows.row(msg, () => {
             const latest = index === messages.length - 1;
             const mine = msg.role === "user";
             const badgeRow = (
@@ -916,7 +817,137 @@ export const FeedView: React.FC<Props> = ({
           }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
             channel.id, inCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
             speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
-          ])))}
+          ]);
+    return inRun ? [row] : withLine(msg.id, row);
+  };
+
+  return (
+    <div
+      className="relative flex h-full flex-col"
+      style={{ background: "var(--bg-canvas)" }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {/* Drag & Drop Overlay */}
+      {dragging && (
+        <div
+          className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed"
+          style={{
+            background: "rgba(250, 243, 230, 0.92)",
+            borderColor: "var(--accent)",
+          }}
+        >
+          <ImageIcon className="h-9 w-9" style={{ color: "var(--accent)" }} />
+          <div className="mt-2 text-base font-semibold">Drop photos or files to attach</div>
+          <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+            Sent directly to Zeus &amp; your T3 Code coordinator thread
+          </div>
+        </div>
+      )}
+
+      {/* Hidden File Inputs */}
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) void addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) void addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      {/* Scrollable Main Feed Canvas */}
+      <div
+        ref={scrollRef}
+        onScroll={() => { onScroll(); history.onScroll(); }}
+        className="flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8"
+        style={{
+          paddingTop: "calc(var(--bar-top) + 4.75rem)",
+          paddingBottom: `calc(var(--composer-height, ${inCall ? 170 : 80}px + var(--nav-bottom) + var(--nav-space)) + 12px)`,
+        }}
+      >
+        <div
+          className="mx-auto max-w-2xl space-y-[18px]"
+        >
+          {/* Subtle Channel Banner when in a sub-channel */}
+          {channel.id !== "everything" && (
+            <div className="pb-1 text-center">
+              <div className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
+                <span>#{channel.name}</span>
+              </div>
+              {channel.description && (
+                <p className="mt-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                  {channel.description}
+                </p>
+              )}
+              <ChannelItems key={channel.id} channel={channel} snapshot={snapshot} onSnapshot={onSnapshot} />
+            </div>
+          )}
+
+          {/* Empty State */}
+          {messages.length === 0 && (
+            <div className="pt-6 text-center">
+              <h2 className="font-serif-duet text-2xl font-medium tracking-tight">
+                {channel.id === "everything" ? "What can I orchestrate?" : `Start in #${channel.name}`}
+              </h2>
+              <p
+                className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed"
+                style={{ color: "var(--text-muted)" }}
+              >
+                Message Zeus, attach photos or files, or spin up parallel T3 Code sessions across any provider.
+              </p>
+              <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {quickPrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    onClick={() => sendOrSay(onSend(prompt))}
+                    className="rounded-2xl border p-3.5 text-left text-[13px] transition hover:shadow-xs"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {history.top && (
+            <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
+              {history.top === "more" ? <span role="status">Loading older messages…</span>
+                : history.top === "start" ? <span>This is the oldest message Zeus has kept.</span>
+                  : <button type="button" onClick={history.retry} className="min-h-8 underline">Couldn't load older messages. Try again</button>}
+            </div>
+          )}
+
+          {/* Messages */}
+          {feed.flatMap((item) => {
+            if (!("run" in item)) return drawRow(item.msg, item.index);
+            const { run } = item, opened = run.some((m) => openRuns.has(m.id));
+            if (!opened) return withLine(run[0].id, <SessionRun key={`run-${run[0].id}`} run={run} onOpen={() => openRun(run)} onOpenSession={onOpenSession} />);
+            return [...withLine(run[0].id, <RunHeader key={`run-${run[0].id}`} count={run.length} onClose={() => closeRun(run)} />), ...run.flatMap((m) => drawRow(m, messages.indexOf(m), true))];
+          })}
         </div>
       </div>
 

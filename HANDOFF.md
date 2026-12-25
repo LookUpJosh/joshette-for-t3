@@ -58,6 +58,16 @@ Six things people asked of Claude Duet in reviews and issues, each in its own co
 - Tests: `search-chats`, `call-words`, `spoken-codes`, `session-runs`, `task-updates`. `scripts/lib/callPage.mjs` runs the real app in a call on a pretend iPhone whose speech is scripted.
 - **Only the iPhone can show:** that the keyboard comes up with the search, that live words keep up with speech, that the mic really reopens during a long "hold on", and that the ending notes are heard.
 
+## Checked on WebKit (branch `zeus/safari-check`; WebKit on Windows, not iOS: nothing here is confirmed on the iPhone)
+
+- Fixed, each with a test: the app stood without its styles while Google's font styles were on their way (also in 20.1); an iPhone zooms in on fields under 16px, so touch screens now get 16px in Tasks, Settings, Make and the dialogs (`index.css`); after iOS "interrupted" the audio (phone call, Siri) the first tap to play counted as blocked, and `speak()` waited for ever when iOS never answered (`wakeAudio` in `voiceAudio.ts`, 3 s).
+- WebKit ignores every stylesheet behind one that is still loading. Load a late one with `media="print"` first, as `styles.ts` does.
+- The live stream with brotli arrived seconds late or not at all on this build (it gets its data through curl). 20.1 sends it with gzip. Until that is merged here, `webkitStream.mjs` fails on this branch, and that is right.
+- Safari 27 keeps the reader's place by itself when something is added above (Apple's Safari 27 notes; older ones do not). `olderMessages.ts` does it too; `history` passes on WebKit 27.2 with both.
+- Needed Safari versions (MDN data): `dvh` 15.4, `color-mix` 16.2, alerts 16.4 and only from the Home Screen, plain `backdrop-filter` 18, `setSinkId` on a media element 18.4. `interactive-widget` in `index.html` is ignored by WebKit; `viewport.ts` does that work.
+- **Tools, optional and never part of the normal suite:** `node scripts/bench/webkit.mjs install` once (into `.webkit/`, not in git), then `node scripts/bench/webkit.mjs` and `... webkit.mjs long`. `onWebkit.mjs` runs an existing browser test on WebKit unchanged.
+- This build has no Web Audio, mic, speech, alerts, on-screen keyboard or Home Screen, and does not draw blur. Those need the iPhone.
+
 ## New in 20.0: highlight, copy and cite (simulated only; not confirmed on the iPhone)
 
 - **Hold to react is gone.** A long press now selects text the phone's own way. `HoldDetector`, `data-hold` and "Select text" were removed. Each message has a small React control under it (`ReactButton`, `.duet-react`); session messages still have none.
@@ -275,7 +285,6 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 - **A failed save of `state.json`** is only retried at the next change.
 - **Tasks forms** (add loop, new schedule) keep the text when they fail but show no reason.
 - **Listen is not logged**, so the voice log cannot tie an audio problem to it.
-- **`speak()` waits for `ctx.resume()` without a time limit.** If iOS never answers, Listen hangs and release waits too, until a stop or leaving the app.
 - **Leaving the app during a call keeps the context running**, even with the mic off or muted. Returning to that open call will probably pause another app. Kept on purpose, but a muted call could let go.
 - **`hintDuplex` can remember the warm-up's `playback` type** and restore it on cleanup, if the two overlap at call start. `release()` now clears it after a call; within a call it is unverified.
 - **`screen-return` is skipped when the sizes have not changed** (`reportViewport` drops repeats). Its absence does not mean there was no return. Use `audio-return`.

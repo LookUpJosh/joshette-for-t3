@@ -10,6 +10,7 @@ import { forgetDrafts } from "./drafts";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
 import { type CallAttachments, FeedView } from "./components/FeedView";
+import { useEscape } from "./useEscape";
 import { markStart, reportStart } from "./startup";
 import { DocumentSheet } from "./components/DocumentSheet";
 import { GlassNav } from "./components/GlassNav";
@@ -393,6 +394,9 @@ export const App: React.FC = () => {
     return restAudioInBackground(sharedVoicePlayer, api.voiceEvent);
   }, [authState]);
 
+  useEscape(rightPanelOpen, () => setRightPanelOpen(false));
+  useEscape(callSettingsOpen && voiceModeOpen, () => setCallSettingsOpen(false));
+
   // Global Ctrl+K / Cmd+K and Ctrl+Shift+V / Cmd+Shift+V shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -749,14 +753,14 @@ export const App: React.FC = () => {
                 : activeChannel?.name || "Everything";
 
             const isThinking =
-              activeNav.kind === "session" ? sessionThinking : snapshot.coordinator.busy;
+              activeNav.kind === "session" ? sessionThinking && !sessionWaiting : snapshot.coordinator.busy;
 
             const pillSubtitle =
               activeNav.kind === "session"
-                ? sessionThinking
-                  ? "Thinking it through"
-                  : sessionWaiting
-                    ? "Needs your input"
+                ? sessionWaiting
+                  ? "Needs your input"
+                  : sessionThinking
+                    ? "Thinking it through"
                     : activeSession?.projectTitle || "T3 Session"
                 : snapshot.coordinator.busy
                   ? "Thinking it through"
@@ -957,6 +961,10 @@ export const App: React.FC = () => {
                   const res = await api.updateLoop(id, patch);
                   setSnapshot(res.snapshot);
                 })}
+                onEditLoop={async (id, patch) => {
+                  const res = await api.updateLoop(id, patch);
+                  setSnapshot(res.snapshot);
+                }}
                 onDeleteLoop={(id) => orTell(async () => {
                   const next = await api.deleteLoop(id);
                   setSnapshot(next);

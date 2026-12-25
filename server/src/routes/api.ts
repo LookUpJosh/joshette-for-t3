@@ -130,6 +130,11 @@ function pickRulePatch(raw: unknown): Partial<StandingRule> {
   return out;
 }
 
+/** Node's own words for a T3 that is off or does not answer say nothing to the user. */
+const plainReason = (err: unknown) =>
+  err instanceof Error && (err.name === "TimeoutError" || (err.name === "TypeError" && /fetch failed/i.test(err.message)))
+    ? "T3 Code isn't answering right now." : sanitizeErrorMessage(err);
+
 export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   const router = Router();
   const loginFailLimiter = new SlidingWindowRateLimiter(8, 15 * 60 * 1000);
@@ -141,7 +146,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     (fn: (req: Request, res: Response) => Promise<void>) =>
     (req: Request, res: Response): void => {
       fn(req, res).catch((err) => {
-        res.status(400).json({ error: sanitizeErrorMessage(err) });
+        res.status(400).json({ error: plainReason(err) });
       });
     };
 
@@ -877,14 +882,23 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     wrap(async (req, res) => {
       const body = stripDangerousKeys<Record<string, unknown>>(req.body);
       const patch: Record<string, unknown> = {};
-      if (typeof body.title === "string" && body.title.trim()) patch.title = body.title.trim().slice(0, 200);
-      if (typeof body.notes === "string") patch.notes = body.notes.slice(0, 800);
+      if (typeof body.title === "string" && body.title.trim()) {
+        const title = body.title.trim().slice(0, 200), { loops } = duet.store.getState(), self = loops.find((l) => l.id === req.params.id);
+        if (self && self.status !== "done" && loops.some((l) => l !== self && l.status !== "done" && l.channelId === self.channelId && l.title.trim().toLowerCase() === title.toLowerCase())) {
+          throw new Error(`“${title.slice(0, 80)}” is already on your list.`);
+        }
+        patch.title = title;
+      }
+      if (typeof body.notes === "string") {
+        if (body.notes.trim().length > 800) throw new Error("Notes can have up to 800 characters.");
+        patch.notes = body.notes.trim() || undefined;
+      }
       if (typeof body.status === "string" && VALID_LOOP_STATUSES.has(body.status)) patch.status = body.status;
       if (typeof body.priority === "string" && VALID_LOOP_PRIORITIES.has(body.priority)) patch.priority = body.priority;
       if (typeof body.owner === "string" && VALID_LOOP_OWNERS.has(body.owner)) patch.owner = body.owner;
       if (typeof body.dueAt === "string") patch.dueAt = body.dueAt.trim().slice(0, 80) || undefined;
       const loop = duet.store.updateLoop(String(req.params.id), patch);
-      if (!loop) throw new Error("Loop not found");
+      if (!loop) throw new Error("That task is not there any more.");
       res.json({ loop, snapshot: duet.getSnapshot() });
     }),
   );

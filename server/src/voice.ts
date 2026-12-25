@@ -1,4 +1,5 @@
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import { spellCodes } from "./spokenCodes.js";
 
 export interface VoiceOption {
   id: string;
@@ -294,7 +295,7 @@ export async function synthesizeSpeech(params: {
   /** The first sentence of a spoken reply. */
   opening?: boolean;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
-  const cleanText = prepareTextForSpeech(params.text);
+  const cleanText = spellCodes(prepareTextForSpeech(params.text));
   if (!cleanText) {
     throw new Error("Nothing speakable in text.");
   }

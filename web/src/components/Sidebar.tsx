@@ -14,14 +14,17 @@ import {
   Palette,
   Pin,
   Plus,
+  Search,
   Settings,
   Sparkles,
   Sun,
   Terminal,
   Ticket,
 } from "lucide-react";
-import type { DuetWorkspaceSnapshot } from "../../../server/src/types";
+import type { DuetWorkspaceSnapshot, T3LinkedEnvironment, T3Thread } from "../../../server/src/types";
 import type { ThemePreference } from "../theme";
+import { howOld } from "../computers";
+import { isHelperThread, whereIs } from "../../../server/src/t3/computerIds";
 import { AppearanceControl } from "./AppearanceControl";
 import { DuetEmblem, TreeBranch } from "./DuetEmblem";
 
@@ -41,7 +44,7 @@ interface Props {
   onOpenSettings: (tab?: "connection" | "brain" | "rules" | "proactive" | "memory") => void;
   onToggleGroup: (groupId: string) => void;
   onChangeTheme: (pref: ThemePreference) => void;
-  onOpenCommandPalette: () => void;
+  onOpenSearch: () => void;
 }
 
 const INTERNAL_COORDINATOR_TITLES = new Set([
@@ -60,10 +63,6 @@ function isInternalCoordinatorThread(
   if (coordId && thread.threadId === coordId) return true;
   if (voiceCoordId && thread.threadId === voiceCoordId) return true;
   return INTERNAL_COORDINATOR_TITLES.has(thread.title.trim());
-}
-
-function isSubAgentChildThread(threadId: string): boolean {
-  return threadId.startsWith("thread:delegated-task:") || threadId.startsWith("thread:provider:");
 }
 
 const PASTEL_PALETTES = [
@@ -102,6 +101,23 @@ function projectIconNode(idx: number) {
   return <Icon className="h-4 w-4" />;
 }
 
+/** The user's own sessions: not Zeus's threads, nor the helpers other sessions start. */
+export const userSessions = (snapshot: DuetWorkspaceSnapshot): T3Thread[] => snapshot.t3.threads.filter((t) =>
+  !isInternalCoordinatorThread(t, snapshot.coordinator.threadId, snapshot.voiceCoordinator?.threadId ?? null) && !isHelperThread(t.threadId));
+
+/** Names the computer the projects below are on, and says when they may have changed since. */
+const ComputerHeading: React.FC<{ name: string; computer?: T3LinkedEnvironment }> = ({ name, computer }) => (
+  <div className="px-2.5 pt-2.5 pb-1 text-[11.5px] leading-snug" style={{ color: "var(--text-muted)" }}>
+    <div className="truncate font-semibold" style={{ color: "var(--text-secondary)" }}>{name}</div>
+    {computer?.problem && (
+      <div role="status">
+        {computer.problem !== "Checking" && <span style={{ color: "var(--warn)" }}>{computer.problem}. </span>}
+        {howOld(computer)}
+      </div>
+    )}
+  </div>
+);
+
 export const Sidebar: React.FC<Props> = ({
   snapshot,
   activeNav,
@@ -110,6 +126,7 @@ export const Sidebar: React.FC<Props> = ({
   onOpenNewSession,
   onOpenNewChannel,
   onOpenSettings,
+  onOpenSearch,
   onChangeTheme,
 }) => {
   const [projectsExpanded, setProjectsExpanded] = useState(true);
@@ -127,16 +144,7 @@ export const Sidebar: React.FC<Props> = ({
   const coordId = snapshot.coordinator.threadId;
   const voiceCoordId = snapshot.voiceCoordinator?.threadId ?? null;
 
-  // Exclude Zeus's internal coordinator/voice threads AND nested delegated sub-agent threads
-  const activeThreads = useMemo(
-    () =>
-      snapshot.t3.threads.filter(
-        (t) =>
-          !isInternalCoordinatorThread(t, coordId, voiceCoordId) &&
-          !isSubAgentChildThread(t.threadId),
-      ),
-    [snapshot.t3.threads, coordId, voiceCoordId],
-  );
+  const activeThreads = useMemo(() => userSessions(snapshot), [snapshot.t3.threads, coordId, voiceCoordId]);
 
   // Map each T3 project to its user sessions and sort active projects to the top
   const projectRows = useMemo(() => {
@@ -164,7 +172,11 @@ export const Sidebar: React.FC<Props> = ({
       };
     });
 
+    // Each computer's projects stay together, this PC first.
+    const order = (id: string) => snapshot.t3.linkedEnvironments.findIndex((c) => c.environmentId === whereIs(id).environmentId);
     return rows.sort((a, b) => {
+      const byComputer = order(a.project.id) - order(b.project.id);
+      if (byComputer) return byComputer;
       // Projects with running/needs-input sessions first
       const aUrgent = a.runningCount > 0 || a.needsInput ? 1 : 0;
       const bUrgent = b.runningCount > 0 || b.needsInput ? 1 : 0;
@@ -176,11 +188,15 @@ export const Sidebar: React.FC<Props> = ({
       if (aHas && bHas && a.latestRank !== b.latestRank) return a.latestRank - b.latestRank;
       return a.project.title.localeCompare(b.project.title);
     });
-  }, [snapshot.t3.projects, activeThreads, subChannels]);
+  }, [snapshot.t3.projects, snapshot.t3.linkedEnvironments, activeThreads, subChannels]);
 
   const toggleProject = (projectId: string) => {
     setExpandedProjects((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
   };
+
+  const others = snapshot.t3.linkedEnvironments;
+  const computerOf = (projectId: string) => others.find((c) => c.environmentId === whereIs(projectId).environmentId);
+  const withoutProjects = others.filter((c) => !projectRows.some((r) => computerOf(r.project.id) === c));
 
   const pinnedArtifacts = snapshot.artifacts.filter((a) => a.pinnedToSidebar);
   const openLoopCount = (snapshot.loops ?? []).filter((l) => l.status !== "done").length;
@@ -215,6 +231,16 @@ export const Sidebar: React.FC<Props> = ({
 
       {/* Scrollable Navigation Tree */}
       <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-4">
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          className="mb-2 flex h-11 w-full items-center gap-2.5 rounded-full px-4 text-left text-[15px] transition active:scale-[0.99]"
+          style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}
+        >
+          <Search className="h-[17px] w-[17px] shrink-0" />
+          Search
+        </button>
+
         {/* Highlighted "Everything" Main Channel Pill */}
         <button
           type="button"
@@ -351,8 +377,10 @@ export const Sidebar: React.FC<Props> = ({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[13.5px] font-medium leading-snug">{th.title}</div>
-                        <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                          {th.projectTitle || "No project"}
+                        {/* A long project name gives way before the computer's, which tells two sessions of one name apart. */}
+                        <div className="flex text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          <span className="min-w-0 truncate">{th.projectTitle || "No project"}</span>
+                          {th.computer && <span className="max-w-[60%] shrink-0 truncate whitespace-pre">{` · ${th.computer}${th.outOfDate ? " · last known" : ""}`}</span>}
                         </div>
                       </div>
                     </button>
@@ -403,7 +431,7 @@ export const Sidebar: React.FC<Props> = ({
 
           {projectsExpanded && (
             <div className="mt-1 space-y-1 pl-2">
-              {projectRows.length === 0 ? (
+              {projectRows.length === 0 && !others.length ? (
                 <div className="px-4 py-2 text-xs" style={{ color: "var(--text-muted)" }}>
                   {snapshot.connected ? "No T3 projects found yet." : "Connect to T3 Code to see projects."}
                 </div>
@@ -429,14 +457,19 @@ export const Sidebar: React.FC<Props> = ({
                         ? `${row.threads.length} session${row.threads.length === 1 ? "" : "s"} · ${row.latest?.title || ""}`
                         : row.project.workspaceRoot.split(/[\\/]/).slice(-2).join("/");
 
+                  const computer = computerOf(row.project.id);
+                  const firstOfComputer = others.length > 0 && (idx === 0 || computerOf(projectRows[idx - 1].project.id) !== computer);
+
                   return (
                     <div key={row.project.id}>
+                      {firstOfComputer && <ComputerHeading name={row.project.computer ?? "This PC"} computer={computer} />}
                       <button
                         type="button"
                         onClick={() => toggleProject(row.project.id)}
                         className="flex w-full items-center gap-2 rounded-2xl px-2 py-2 text-left transition"
                         style={{
                           background: active && !isExpanded ? "var(--bg-drawer-active)" : "transparent",
+                          opacity: row.project.outOfDate ? 0.6 : undefined,
                         }}
                       >
                         <TreeBranch className="h-7 w-4 shrink-0 self-start" />
@@ -552,7 +585,7 @@ export const Sidebar: React.FC<Props> = ({
                             </>
                           )}
 
-                          <button
+                          {!row.project.outOfDate && <button
                             type="button"
                             onClick={() => onOpenNewSession(row.project.id)}
                             className="flex w-full items-center gap-1.5 rounded-xl px-2 py-1.5 text-left text-[12px] font-medium transition hover:opacity-80"
@@ -560,13 +593,14 @@ export const Sidebar: React.FC<Props> = ({
                           >
                             <Plus className="h-3.5 w-3.5 shrink-0" />
                             <span>New session in {row.project.title}</span>
-                          </button>
+                          </button>}
                         </div>
                       )}
                     </div>
                   );
                 })
               )}
+              {withoutProjects.map((c) => <ComputerHeading key={c.environmentId} name={c.label} computer={c} />)}
             </div>
           )}
         </div>

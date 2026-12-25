@@ -1,8 +1,10 @@
+import { placeOf } from "./computers";
 import { ChatFade } from "./components/ChatFade";
 import { DuetCardView } from "./components/DuetCardView";
 import { checkPush, configurePush, pushEnabled } from "./api";
 import { HeldBack, inTurn } from "./outbox";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetQuote, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { emitCallNotice, type CallNotice } from "./callNews";
@@ -27,13 +29,16 @@ import {
 import { PluginsSheet } from "./components/PluginsSheet";
 import { RightPanel } from "./components/RightPanel";
 import { SessionView } from "./components/SessionView";
-import { Sidebar, type ActiveNav } from "./components/Sidebar";
+import { SearchSheet } from "./components/SearchSheet";
+import { Sidebar, userSessions, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
 import { rememberDocument } from "./documentText";
 import { changedElsewhere } from "./olderMessages";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
+import { useBadge, useViewing } from "./badge";
+import { holdPresent, watchPresence } from "./presence";
 import { restAudioInBackground } from "./audioRest";
 import { isIOSDevice } from "./voiceOutput";
 import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
@@ -63,13 +68,38 @@ export const App: React.FC = () => {
   /** Nothing has come for a while, no error either. */
   const [slowStart, setSlowStart] = useState(false);
   const [activeNav, setActiveNav] = useState<ActiveNav>(() => {
-    const threadId = new URLSearchParams(location.search).get("session");
+    const asked = new URLSearchParams(location.search), threadId = asked.get("session");
     return threadId ? { kind: "session", threadId } : {
     kind: "channel",
-    channelId: "everything",
+    // From a tap on a reply's alert: the chat the reply is in.
+    channelId: asked.get("channel") || "everything",
     };
   });  const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
+  // The same tap while the app is already open, on whatever chat: the alert worker says where to go.
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has("channel")) {
+      url.searchParams.delete("channel");
+      history.replaceState(null, "", url);
+    }
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+    const told = (e: MessageEvent) => {
+      const channelId = (e.data as { zeusOpenChat?: unknown } | null)?.zeusOpenChat;
+      if (typeof channelId === "string" && channelId) setActiveNav({ kind: "channel", channelId });
+    };
+    worker.addEventListener("message", told);
+    return () => worker.removeEventListener("message", told);
+  }, []);
+  // A chat that is not there, or no longer: the main one.
+  const chatGone = activeNav.kind === "channel" && activeNav.channelId !== "everything" && snapshot !== null &&
+    !snapshot.channels.some((c) => c.id === activeNav.channelId);
+  useEffect(() => { if (chatGone) setActiveNav({ kind: "channel", channelId: "everything" }); }, [chatGone]);
+  useEffect(() => watchPresence(), []);
+  useBadge(snapshot?.badge);
+  useViewing(activeNav.kind === "channel" ? activeNav.channelId : null,
+    authState === "authenticated" && snapshot !== null && snapshot.settings.notifyOnReply !== false, api.viewing);
 
   const [questionId, setQuestionId] = useState(() => new URLSearchParams(location.search).get("question"));
   const questionCard = snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId);
@@ -86,6 +116,8 @@ export const App: React.FC = () => {
   const [documentId, setDocumentId] = useState<string | null>(null);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  // In a call the person is there without touching anything.
+  useEffect(() => (voiceModeOpen ? holdPresent() : undefined), [voiceModeOpen]);
   const voiceOpenRef = useRef(false);
   voiceOpenRef.current = voiceModeOpen;
   const [callSettingsOpen, setCallSettingsOpen] = useState(false);
@@ -105,6 +137,8 @@ export const App: React.FC = () => {
   const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [jump, setJump] = useState<{ channelId: string; messageId: string } | null>(null);
 
   // Toasts & native background notifications
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -663,10 +697,11 @@ export const App: React.FC = () => {
       void api.toggleGroup(groupId).then(setSnapshot);
     },
     onChangeTheme: handleChangeTheme,
-    onOpenCommandPalette: () => {
+    // Drawn within the tap, so the iPhone lets the search box open the keyboard.
+    onOpenSearch: () => flushSync(() => {
       setMobileMenuOpen(false);
-      setCommandPaletteOpen(true);
-    },
+      setSearchOpen(true);
+    }),
   };
 
   return (
@@ -815,7 +850,7 @@ export const App: React.FC = () => {
                   ? "Needs your input"
                   : sessionThinking
                     ? "Thinking it through"
-                    : activeSession?.projectTitle || "T3 Session"
+                    : placeOf(activeSession, "T3 Session")
                 : snapshot.coordinator.busy
                   ? "Thinking it through"
                   : activeChannel?.description || "Channel";
@@ -980,6 +1015,8 @@ export const App: React.FC = () => {
                 setActiveNav({ kind: "channel", channelId: "everything" });
                 setVoiceModeOpen(true);
               }}
+              jump={jump}
+              onJumped={() => setJump(null)}
               inCall={chatInCall}
               onCall={voiceModeOpen}
               callIndicatorRef={setCallIndicatorSlot}
@@ -1309,6 +1346,22 @@ export const App: React.FC = () => {
             });
             return res.token;
           }}
+        />
+      )}
+
+      {searchOpen && (
+        <SearchSheet
+          snapshot={snapshot}
+          sessions={userSessions(snapshot)}
+          onClose={() => setSearchOpen(false)}
+          onShowMessage={(hit) => {
+            setSearchOpen(false);
+            setJump({ channelId: hit.channelId, messageId: hit.id });
+            handleSelectNav({ kind: "channel", channelId: hit.channelId });
+          }}
+          onOpenChannel={(channelId) => { setSearchOpen(false); handleSelectNav({ kind: "channel", channelId }); }}
+          onOpenSession={(threadId) => { setSearchOpen(false); handleSelectNav({ kind: "session", threadId }); }}
+          onOpenDocument={(id) => { setSearchOpen(false); handleOpenArtifact(id); }}
         />
       )}
 

@@ -326,6 +326,9 @@ body,
   background-color: var(--code-inline-bg);
 }
 
+/* The box has its own clear button. */
+.duet-search-box::-webkit-search-cancel-button { display: none; }
+
 ::selection {
   background: var(--accent-soft);
   color: var(--text-primary);
@@ -751,6 +754,11 @@ div.duet-spoken-text::before {
 
 .duet-composer-pill:focus-within {
   border-color: var(--composer-focus-border);
+}
+
+/* An iPhone zooms the whole app in on a field with letters under 16px, and leaves it zoomed. */
+@media (pointer: coarse) {
+  :is(input, textarea, select):is(.text-xs, .text-sm, .text-\[11px\], [class*="sm:text-"]) { font-size: 16px; }
 }
 
 .duet-composer-input {

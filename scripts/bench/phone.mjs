@@ -29,12 +29,12 @@ if (cmd !== "keep") {
   process.exit(r.ok ? 0 : 1);
 }
 fs.rmSync(portFile, { force: true });
-spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required",
+spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required",
   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "about:blank"], { stdio: "ignore", detached: true }).unref();
 for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(150);
 await sleep(300);
 const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
-const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page");
+const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page" && !x.url.startsWith("chrome-extension:"));
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 let n = 0, said = []; const open = new Map(), say = (...x) => said.push(x.join(" "));

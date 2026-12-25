@@ -1,3 +1,5 @@
+import { isHere, placeOf } from "../computers";
+import { isHelperThread } from "../../../server/src/t3/computerIds";
 import React, { useState } from "react";
 import {
   AlertCircle,
@@ -222,8 +224,7 @@ export const TasksView: React.FC<Props> = ({
     if (
       t.threadId === coordId ||
       t.threadId === voiceCoordId ||
-      t.threadId.startsWith("thread:delegated-task:") ||
-      t.threadId.startsWith("thread:provider:") ||
+      isHelperThread(t.threadId) ||
       ["Zeus Chief of Staff", "Joshette Chief of Staff", "Duet Chief of Staff", "Zeus Live Voice", "Joshette Live Voice"].includes(
         t.title.trim(),
       )
@@ -522,7 +523,7 @@ export const TasksView: React.FC<Props> = ({
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        <span>{t.projectTitle || "Scratch"}</span>
+                        <span>{placeOf(t, "Scratch")}</span>
                         {t.providerInstanceId && (
                           <>
                             <span>·</span>
@@ -692,7 +693,7 @@ export const TasksView: React.FC<Props> = ({
                     style={{ background: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
                   >
                     <option value="">Default / Any Project</option>
-                    {snapshot.t3.projects.map((p) => (
+                    {snapshot.t3.projects.filter((p) => isHere(p.id)).map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.title}
                       </option>

@@ -1,7 +1,10 @@
+import { idForModel } from "../../../server/src/t3/computerIds";
+import { otherComputer } from "../computers";
 import { NewLine } from "./NewLine";
-import { useNewLine } from "../newLine";
+import { onReturn, useNewLine } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowUp,
   Copy,
@@ -26,7 +29,7 @@ import type {
   DuetQuote,
   DuetWorkspaceSnapshot,
 } from "../../../server/src/types";
-import { api, newId } from "../api";
+import { api, ApiAuthError, newId } from "../api";
 import { sharedVoicePlayer } from "../voiceAudio";
 import { isIOSDevice } from "../voiceOutput";
 import { mentionedThread } from "../spokenReply";
@@ -43,7 +46,9 @@ import { draftNow, giveBack, holdSending, useDraft, withoutSent } from "../draft
 import { addFiles as addTo, dropFile, readyFiles, takeFiles, takeFilesForCall, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { dropArrivedDraft, holdQuotes, mayHaveArrived, nothingAttached, showMessage, triedBefore, useQuotes } from "../cite";
+import { foldRuns } from "../sessionRuns";
+import { RunHeader, SessionRun } from "./SessionRun";
+import { dropArrivedDraft, holdInPlace, holdQuotes, mayHaveArrived, nothingAttached, showMessage, triedBefore, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 
@@ -83,6 +88,9 @@ interface Props {
   onOpenBrainSettings: () => void;
   onToggleRightPanel: () => void;
   onOpenVoiceMode: () => void;
+  /** A message to open the chat at, from the search. */
+  jump?: { channelId: string; messageId: string } | null;
+  onJumped?: () => void;
   /** A call is live in this channel. */
   inCall: boolean;
   /** A call is live, here or from another chat. It has the mic and the loudspeaker, so nothing else may take them. */
@@ -129,6 +137,8 @@ export const FeedView: React.FC<Props> = ({
   onOpenNewSession,
   onOpenMake,
   onOpenVoiceMode,
+  jump,
+  onJumped,
   inCall,
   onCall,
   callIndicatorRef,
@@ -174,21 +184,44 @@ export const FeedView: React.FC<Props> = ({
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
 
-  const { followingRef, away, onScroll, follow, leave } = useFollowLatest(scrollRef, channel.id);
-  const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
+  const elsewhereRef = useRef(false);
+  const { followingRef, away, onScroll, follow: followEnd, leave } = useFollowLatest(scrollRef, channel.id, elsewhereRef);
+  const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId, elsewhereRef);
   const { messages, olderIds } = history;
   // The page closed right after a send, and Zeus had the message: it must not stand in the box as well.
+  // While an old stretch is open, or while the rows still fill in, the newest are not all in the list.
   const messagesRef = useRef(messages);
-  messagesRef.current = messages;
+  messagesRef.current = [...messages, ...live];
   /** What came back as not sent, but is in the chat after all, leaves the box again, and so does the word that it failed. */
   const dropArrived = useCallback((all = messagesRef.current) => {
     if (dropArrivedDraft(channel.id, (id) => all.some((m) => m.clientId === id))) setDictationError(null);
   }, [channel.id]);
-  useEffect(() => dropArrived(messages), [dropArrived, messages]);
+  useEffect(() => dropArrived(), [dropArrived, messages, live]);
   // News about a session does not make the last reply an old one: its suggestions stay.
-  const newestOwn = messages.findLastIndex((m) => m.source !== "proactive");
+  const newestOwn = history.elsewhere ? -1 : messages.findLastIndex((m) => m.source !== "proactive");
+  const follow = () => { history.toNewest(); followEnd(); };
+  /** Where the newest message is, or would be. */
+  const end = history.elsewhere ? Infinity : messages.length;
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
-  const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId);
+  const jumpHere = jump?.channelId === channel.id ? jump : null;
+  const jumpingRef = useRef(false);
+  jumpingRef.current = Boolean(jumpHere);
+  const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId, jumpingRef);
+  // What was here when the chat was opened, or came back into view after a while, is folded.
+  const upToNow = () => {
+    // The phone's clock may be behind the computer's.
+    const now = new Date().toISOString(), last = live.at(-1)?.createdAt ?? "";
+    return { channelId: channel.id, at: last > now ? last : now };
+  };
+  const [foldBefore, setFoldBefore] = useState(upToNow);
+  if (foldBefore.channelId !== channel.id) setFoldBefore(upToNow());
+  const upToNowRef = useRef(upToNow);
+  upToNowRef.current = upToNow;
+  useEffect(() => onReturn(() => setFoldBefore(upToNowRef.current())), []);
+  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId), [messages, foldBefore.at, lineId]);
+  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const openRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o, ...run.map((m) => m.id)]));
+  const closeRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o].filter((id) => !run.some((m) => m.id === id))));
   const withLine = (id: string, row: React.ReactElement) => (id === lineId ? [<NewLine key="new-line" />, row] : [row]);
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
@@ -245,22 +278,45 @@ export const FeedView: React.FC<Props> = ({
   const quotesRef = useRef(quotes);
   quotesRef.current = quotes;
 
-  /** Jumps to the message a quote came from, fetching older ones if it is not on screen any more. */
-  const showQuoted = async ({ messageId, at }: DuetQuote) => {
+  /** A jump that failed on the way, and what the notice says about it. */
+  const [lostJump, setLostJump] = useState<{ said: string; again: () => void } | null>(null);
+  /** Goes to a message, fetching older ones if it is not on screen any more. */
+  const goTo = async (messageId: string, missing: string) => {
     const list = scrollRef.current, was = followingRef.current;
     if (!list || !messageId) return;
+    if (lostJump) setDictationError((e) => (e === lostJump.said ? null : e));
+    setLostJump(null);
     const arrived = leave(), slow = window.setTimeout(() => setLooking(true), 250);
-    const known = await history.find(messageId, at);
+    let failed: unknown;
+    const known = await history.find(messageId).catch((err: unknown) => { failed = err; return false; });
     window.clearTimeout(slow);
+    // The reader went to another chat meanwhile.
+    if (openRef.current !== channel.id) return arrived();
     setLooking(false);
+    // It may be folded away among others.
+    if (known) flushSync(() => setOpenRuns((o) => new Set([...o, messageId])));
     const el = known && list.querySelector<HTMLElement>(`[data-msg="${CSS.escape(messageId)}"]`);
-    if (el) showMessage(list, el);
-    else followingRef.current = was;
+    if (el) {
+      showMessage(list, el);
+      holdInPlace(list, el);
+    } else followingRef.current = was;
     // Once the scroll events of that have come.
     window.setTimeout(arrived, 200);
-    if (el) return;
-    setDictationError("The original message could not be found.");
+    if (failed) {
+      // The server's own refusals carry a status.
+      const answered = failed instanceof ApiAuthError || Boolean((failed as { status?: number }).status);
+      const said = answered ? "That message could not be opened." : "The connection was lost.";
+      setLostJump({ said, again: () => void goToRef.current(messageId, missing) });
+      setDictationError(said);
+    } else if (!el) setDictationError(missing);
   };
+  const goToRef = useRef(goTo);
+  goToRef.current = goTo;
+  const showQuoted = ({ messageId }: DuetQuote) => goTo(messageId ?? "", "The original message could not be found.");
+  // After the chat's own effects, which open it at its end or at the "New" line.
+  useEffect(() => {
+    if (jumpHere) void goTo(jumpHere.messageId, "That message could not be found.").finally(() => onJumped?.());
+  }, [jumpHere]);
 
   /** A tap on a message shows its buttons. */
   const onTap = (e: React.MouseEvent, id: string) => {
@@ -541,6 +597,242 @@ export const FeedView: React.FC<Props> = ({
       : `Message #${channel.name}`
     : "T3 Code is not connected";
 
+  /** One message. */
+  const drawRow = (msg: DuetMessage, index: number, inRun = false): React.ReactElement[] => {
+    const row = keptRows.row(msg, () => {
+            const latest = index === newestOwn;
+            const mine = msg.role === "user";
+            const badgeRow = (
+              <ReactionBadges
+                reactions={saver.view(msg)}
+                mine={mine}
+                onToggle={(emoji, on) => toggleReaction(msg.id, emoji, on)}
+              />
+            );
+            const statusRow = (
+              <ReactionStatus
+                answer={msg.reactionAnswer}
+                remark={remark?.id === msg.id ? remark.text : undefined}
+                mine={mine}
+                onUndo={(emoji) => toggleReaction(msg.id, emoji, false)}
+              />
+            );
+            const reactTo = (el: HTMLElement) =>
+              openPicker(msg.id, el);
+            if (msg.role === "user") {
+              const imageAtts = (msg.attachments ?? []).filter((a) => a.type === "image");
+              const fileAtts = (msg.attachments ?? []).filter((a) => a.type === "file");
+
+              return (
+                <div key={msg.id} data-msg={msg.id} className="flex flex-col items-end gap-2" onClick={(e) => onTap(e, msg.id)}>
+                  {/* Right-aligned rounded photo previews */}
+                  {imageAtts.length > 0 && (
+                    <div className="flex w-full flex-col items-end gap-2">
+                      {imageAtts.map((img) => (
+                        <button
+                          key={img.id}
+                          type="button"
+                          onClick={() => setLightboxImage({ url: img.url, name: img.name })}
+                          className="group relative max-w-[84%] overflow-hidden rounded-[26px] border shadow-xs transition active:scale-[0.99] sm:max-w-[380px]"
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          <img
+                            src={img.url}
+                            alt={img.name}
+                            className={olderIds.has(msg.id) ? "block h-60 w-full object-cover" : "block max-h-[380px] w-full object-cover"}
+                            loading="lazy"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Right-aligned file attachment chips */}
+                  {fileAtts.length > 0 && (
+                    <div className="flex max-w-[86%] flex-col items-end gap-1.5 sm:max-w-[400px]">
+                      {fileAtts.map((f) => (
+                        <a
+                          key={f.id}
+                          href={f.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left transition hover:opacity-85"
+                          style={{
+                            background: "var(--bg-surface)",
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          <div
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                          >
+                            <FileIcon className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13.5px] font-medium">{f.name}</div>
+                            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {formatBytes(f.sizeBytes)}
+                            </div>
+                          </div>
+                          <Download className="h-4 w-4 shrink-0" style={{ color: "var(--text-muted)" }} />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+
+                  <SentQuotes quotes={msg.quotes} other="Zeus" onShow={(q) => void showQuoted(q)} />
+                  {/* User Text Bubble */}
+                  {msg.content && (
+                    <div className="flex w-fit max-w-[86%] flex-col items-end sm:max-w-[78%]">
+                    <div
+                      data-cite={msg.id}
+                      data-cite-by="user"
+                      className={`duet-bubble duet-user-bubble max-w-full whitespace-pre-wrap break-words ${msg.source === "voice" ? "duet-spoken-text" : ""}`}
+                      style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}
+                    >
+                      {msg.source === "voice" && <span className="sr-only">Spoken: </span>}
+                      {msg.content}
+                    </div>
+                    {badgeRow}
+                    </div>
+                  )}
+                  {!msg.content && badgeRow}
+                  {statusRow}
+                  <div className="!-mt-2.5 flex min-h-[30px] items-center">
+                    {tappedId === msg.id && msg.content && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMessage(msg)}
+                        className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-medium transition active:scale-95"
+                        style={{ color: copiedMsgId === msg.id ? "var(--ok)" : "var(--text-muted)" }}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        {copiedMsgId === msg.id ? "Copied" : "Copy"}
+                      </button>
+                    )}
+                    <ReactButton onOpen={reactTo} />
+                  </div>
+
+                  {/* Subtle right-aligned delivery status */}
+                  {!inCall && index >= end - 2 && !messages.slice(index + 1).some((m) => m.role === "user" || m.content) && (
+                    <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      {msg.deliveryStatus === "waiting" ? "Waiting" : msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            // Assistant Message
+            const activePill = msg.activities?.find((a) => a.status === "running") ?? msg.activities?.[msg.activities.length - 1];
+
+            const bubble = Boolean(msg.content) && !isCardOnly(msg);
+
+            return (
+              <div key={msg.id} data-msg={msg.id} className="space-y-3">
+                {/* Claude Duet iMessage-style 3-Dot Typing Bubble while thinking/streaming */}
+                {msg.streaming && (
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="inline-flex h-10 items-center gap-1.5 rounded-full px-4"
+                      style={{ background: "var(--bg-assistant-card)" }}
+                      aria-label="Zeus is thinking"
+                    >
+                      <span className="duet-typing-dot" />
+                      <span className="duet-typing-dot" />
+                      <span className="duet-typing-dot" />
+                    </div>
+                    {activePill?.label && activePill.label !== "Getting ready" && (
+                      <span
+                        className="duet-thinking-subtitle truncate text-[12.5px] font-medium"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {activePill.label}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Morning Brief Card */}
+                {msg.cards
+                  ?.filter((c) => c.kind === "morning_brief")
+                  .map((card) => (
+                    <div key={card.id} data-cite={msg.id} data-cite-by="assistant">
+                      <DuetCardView
+                        card={card}
+                        onResolveCard={onResolveCard}
+                        onOpenSession={onOpenSession}
+                        onOpenArtifact={onOpenArtifact}
+                        onPinArtifact={onPinArtifact}
+                      />
+                    </div>
+                  ))}
+
+                {/* A post that only repeats its card shows the card alone. */}
+                {bubble && (
+                  <AssistantBubble
+                    badges={badgeRow}
+                    status={statusRow}
+                    onReact={reactTo}
+                    msg={msg}
+                    latest={latest}
+                    thread={index >= end - 12 && !msg.streaming && (msg.source === "chat" || msg.source === "voice")
+                      ? mentionedThread(`${msg.content}\n${msg.detail ?? ""}`, snapshot.t3.threads,
+                          [snapshot.settings.coordinatorThreadId, snapshot.settings.voiceCoordinatorThreadId])
+                      : null}
+                    showActions={!inCall}
+                    speaking={speakingMsgId === msg.id}
+                    copied={copiedMsgId === msg.id}
+                    onSpeak={onCall ? undefined : () => handleSpeakMessage(msg)}
+                    onCopy={() => handleCopyMessage(msg)}
+                    onOpenSession={onOpenSession}
+                    onSuggest={snapshot.connected && !sending ? (text) => {
+                      follow();
+                      sendOrSay(inCall ? onSendInCall(text) : onSend(text));
+                    } : undefined}
+                  />
+                )}
+
+                {/* Action / Approval / Question / Session / Artifact Cards */}
+                {msg.cards
+                  ?.filter((c) => c.kind !== "morning_brief")
+                  .map((card) => (
+                    <div key={card.id} data-cite={msg.id} data-cite-by="assistant">
+                    <DuetCardView
+                      card={card}
+                      onResolveCard={onResolveCard}
+                      onOpenSession={onOpenSession}
+                      onOpenArtifact={onOpenArtifact}
+                      onPinArtifact={onPinArtifact}
+                      onAskAboutSession={(tid, title) =>
+                        sendOrSay(onSend(
+                          card.status === "failed"
+                            ? `Diagnose why "${title}" (id: ${idForModel(tid)}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
+                            : `Summarize what happened in "${title}" (id: ${idForModel(tid)}) and recommend next steps.`,
+                        ))
+                      }
+                    />
+                    </div>
+                  ))}
+                {!bubble && !msg.streaming && (
+                  <div className="!mt-0 flex flex-col">
+                    {badgeRow}
+                    {statusRow}
+                    <div className="mt-1 flex pl-1.5">
+                      <ReactButton onOpen={reactTo} />
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
+            channel.id, inCall, onCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
+            speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
+          ]);
+    return inRun ? [row] : withLine(msg.id, row);
+  };
+
   return (
     <div
       className="relative flex h-full flex-col"
@@ -662,238 +954,14 @@ export const FeedView: React.FC<Props> = ({
           )}
 
           {/* Messages */}
-          {messages.flatMap((msg, index) => withLine(msg.id, keptRows.row(msg, () => {
-            const latest = index === newestOwn;
-            const mine = msg.role === "user";
-            const badgeRow = (
-              <ReactionBadges
-                reactions={saver.view(msg)}
-                mine={mine}
-                onToggle={(emoji, on) => toggleReaction(msg.id, emoji, on)}
-              />
-            );
-            const statusRow = (
-              <ReactionStatus
-                answer={msg.reactionAnswer}
-                remark={remark?.id === msg.id ? remark.text : undefined}
-                mine={mine}
-                onUndo={(emoji) => toggleReaction(msg.id, emoji, false)}
-              />
-            );
-            const reactTo = (el: HTMLElement) =>
-              openPicker(msg.id, el);
-            if (msg.role === "user") {
-              const imageAtts = (msg.attachments ?? []).filter((a) => a.type === "image");
-              const fileAtts = (msg.attachments ?? []).filter((a) => a.type === "file");
+          {feed.flatMap((item) => {
+            if (!("run" in item)) return drawRow(item.msg, item.index);
+            const { run } = item, opened = run.some((m) => openRuns.has(m.id));
+            if (!opened) return withLine(run[0].id, <SessionRun key={`run-${run[0].id}`} run={run} onOpen={() => openRun(run)} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label} />);
+            return [...withLine(run[0].id, <RunHeader key={`run-${run[0].id}`} count={run.length} onClose={() => closeRun(run)} />), ...run.flatMap((m) => drawRow(m, messages.indexOf(m), true))];
+          })}
 
-              return (
-                <div key={msg.id} data-msg={msg.id} className="flex flex-col items-end gap-2" onClick={(e) => onTap(e, msg.id)}>
-                  {/* Right-aligned rounded photo previews */}
-                  {imageAtts.length > 0 && (
-                    <div className="flex w-full flex-col items-end gap-2">
-                      {imageAtts.map((img) => (
-                        <button
-                          key={img.id}
-                          type="button"
-                          onClick={() => setLightboxImage({ url: img.url, name: img.name })}
-                          className="group relative max-w-[84%] overflow-hidden rounded-[26px] border shadow-xs transition active:scale-[0.99] sm:max-w-[380px]"
-                          style={{ borderColor: "var(--border-subtle)" }}
-                        >
-                          <img
-                            src={img.url}
-                            alt={img.name}
-                            className={olderIds.has(msg.id) ? "block h-60 w-full object-cover" : "block max-h-[380px] w-full object-cover"}
-                            loading="lazy"
-                          />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Right-aligned file attachment chips */}
-                  {fileAtts.length > 0 && (
-                    <div className="flex max-w-[86%] flex-col items-end gap-1.5 sm:max-w-[400px]">
-                      {fileAtts.map((f) => (
-                        <a
-                          key={f.id}
-                          href={f.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left transition hover:opacity-85"
-                          style={{
-                            background: "var(--bg-surface)",
-                            borderColor: "var(--border-subtle)",
-                            color: "var(--text-primary)",
-                          }}
-                        >
-                          <div
-                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-                            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-                          >
-                            <FileIcon className="h-4 w-4" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-[13.5px] font-medium">{f.name}</div>
-                            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                              {formatBytes(f.sizeBytes)}
-                            </div>
-                          </div>
-                          <Download className="h-4 w-4 shrink-0" style={{ color: "var(--text-muted)" }} />
-                        </a>
-                      ))}
-                    </div>
-                  )}
-
-                  <SentQuotes quotes={msg.quotes} other="Zeus" onShow={(q) => void showQuoted(q)} />
-                  {/* User Text Bubble */}
-                  {msg.content && (
-                    <div className="flex w-fit max-w-[86%] flex-col items-end sm:max-w-[78%]">
-                    <div
-                      data-cite={msg.id}
-                      data-cite-by="user"
-                      className={`duet-bubble duet-user-bubble max-w-full whitespace-pre-wrap break-words ${msg.source === "voice" ? "duet-spoken-text" : ""}`}
-                      style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}
-                    >
-                      {msg.source === "voice" && <span className="sr-only">Spoken: </span>}
-                      {msg.content}
-                    </div>
-                    {badgeRow}
-                    </div>
-                  )}
-                  {!msg.content && badgeRow}
-                  {statusRow}
-                  <div className="!-mt-2.5 flex min-h-[30px] items-center">
-                    {tappedId === msg.id && msg.content && (
-                      <button
-                        type="button"
-                        onClick={() => handleCopyMessage(msg)}
-                        className="duet-hover-subtle inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-medium transition active:scale-95"
-                        style={{ color: copiedMsgId === msg.id ? "var(--ok)" : "var(--text-muted)" }}
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                        {copiedMsgId === msg.id ? "Copied" : "Copy"}
-                      </button>
-                    )}
-                    <ReactButton onOpen={reactTo} />
-                  </div>
-
-                  {/* Subtle right-aligned delivery status */}
-                  {!inCall && index >= messages.length - 2 && !messages.slice(index + 1).some((m) => m.role === "user" || m.content) && (
-                    <div className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                      {msg.deliveryStatus === "waiting" ? "Waiting" : msg.deliveryStatus === "delivered" ? "Delivered" : "Seen"}
-                    </div>
-                  )}
-                </div>
-              );
-            }
-
-            // Assistant Message
-            const activePill = msg.activities?.find((a) => a.status === "running") ?? msg.activities?.[msg.activities.length - 1];
-
-            const bubble = Boolean(msg.content) && !isCardOnly(msg);
-
-            return (
-              <div key={msg.id} data-msg={msg.id} className="space-y-3">
-                {/* Claude Duet iMessage-style 3-Dot Typing Bubble while thinking/streaming */}
-                {msg.streaming && (
-                  <div className="flex items-center gap-2">
-                    <div
-                      className="inline-flex h-10 items-center gap-1.5 rounded-full px-4"
-                      style={{ background: "var(--bg-assistant-card)" }}
-                      aria-label="Zeus is thinking"
-                    >
-                      <span className="duet-typing-dot" />
-                      <span className="duet-typing-dot" />
-                      <span className="duet-typing-dot" />
-                    </div>
-                    {activePill?.label && activePill.label !== "Getting ready" && (
-                      <span
-                        className="duet-thinking-subtitle truncate text-[12.5px] font-medium"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        {activePill.label}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {/* Morning Brief Card */}
-                {msg.cards
-                  ?.filter((c) => c.kind === "morning_brief")
-                  .map((card) => (
-                    <div key={card.id} data-cite={msg.id} data-cite-by="assistant">
-                      <DuetCardView
-                        card={card}
-                        onResolveCard={onResolveCard}
-                        onOpenSession={onOpenSession}
-                        onOpenArtifact={onOpenArtifact}
-                        onPinArtifact={onPinArtifact}
-                      />
-                    </div>
-                  ))}
-
-                {/* A post that only repeats its card shows the card alone. */}
-                {bubble && (
-                  <AssistantBubble
-                    badges={badgeRow}
-                    status={statusRow}
-                    onReact={reactTo}
-                    msg={msg}
-                    latest={latest}
-                    thread={index >= messages.length - 12 && !msg.streaming && (msg.source === "chat" || msg.source === "voice")
-                      ? mentionedThread(`${msg.content}\n${msg.detail ?? ""}`, snapshot.t3.threads,
-                          [snapshot.settings.coordinatorThreadId, snapshot.settings.voiceCoordinatorThreadId])
-                      : null}
-                    showActions={!inCall}
-                    speaking={speakingMsgId === msg.id}
-                    copied={copiedMsgId === msg.id}
-                    onSpeak={onCall ? undefined : () => handleSpeakMessage(msg)}
-                    onCopy={() => handleCopyMessage(msg)}
-                    onOpenSession={onOpenSession}
-                    onSuggest={snapshot.connected && !sending ? (text) => {
-                      follow();
-                      sendOrSay(inCall ? onSendInCall(text) : onSend(text));
-                    } : undefined}
-                  />
-                )}
-
-                {/* Action / Approval / Question / Session / Artifact Cards */}
-                {msg.cards
-                  ?.filter((c) => c.kind !== "morning_brief")
-                  .map((card) => (
-                    <div key={card.id} data-cite={msg.id} data-cite-by="assistant">
-                    <DuetCardView
-                      card={card}
-                      onResolveCard={onResolveCard}
-                      onOpenSession={onOpenSession}
-                      onOpenArtifact={onOpenArtifact}
-                      onPinArtifact={onPinArtifact}
-                      onAskAboutSession={(tid, title) =>
-                        sendOrSay(onSend(
-                          card.status === "failed"
-                            ? `Diagnose why "${title}" (${tid}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
-                            : `Summarize what happened in "${title}" (${tid}) and recommend next steps.`,
-                        ))
-                      }
-                    />
-                    </div>
-                  ))}
-                {!bubble && !msg.streaming && (
-                  <div className="!mt-0 flex flex-col">
-                    {badgeRow}
-                    {statusRow}
-                    <div className="mt-1 flex pl-1.5">
-                      <ReactButton onOpen={reactTo} />
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
-            channel.id, inCall, onCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
-            speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
-          ])))}
-          {notTaken.filter((m) => !messages.some((had) => had.clientId === m.id)).map((m) => (
+          {!history.elsewhere && notTaken.filter((m) => !live.some((had) => had.clientId === m.id)).map((m) => (
             <div key={m.id} className="flex flex-col items-end space-y-2">
               <SentQuotes quotes={m.quotes} other="Zeus" />
               <div className="duet-bubble duet-user-bubble w-fit max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%]" style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}>
@@ -902,6 +970,13 @@ export const FeedView: React.FC<Props> = ({
               <div role="status" className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>Waiting for the connection</div>
             </div>
           ))}
+
+          {history.bottom && (
+            <div className="flex h-8 items-center justify-center text-xs" style={{ color: "var(--text-muted)" }}>
+              {history.bottom === "more" ? <span role="status">Loading newer messages…</span>
+                : <button type="button" onClick={history.retryBelow} className="min-h-8 underline">Couldn't load newer messages. Try again</button>}
+            </div>
+          )}
         </div>
       </div>
 
@@ -948,7 +1023,8 @@ export const FeedView: React.FC<Props> = ({
               <div
                 className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-xs"
                 style={{
-                  background: dictationError ? "var(--err-soft)" : "var(--bg-surface)",
+                  // Solid underneath: the chat scrolls behind it.
+                  background: dictationError ? "linear-gradient(var(--err-soft), var(--err-soft)), var(--bg-canvas)" : "var(--bg-surface)",
                   borderColor: dictationError ? "var(--err)" : "var(--accent)",
                   color: dictationError ? "var(--err)" : "var(--accent)",
                 }}
@@ -960,9 +1036,13 @@ export const FeedView: React.FC<Props> = ({
                   />
                 )}
                 <span>{dictationError || (looking ? "Looking for the original message…" : "Dictating… tap mic to finish")}</span>
+                {dictationError && dictationError === lostJump?.said && (
+                  <button type="button" onClick={lostJump.again} className="min-h-8 shrink-0 font-semibold underline">Try again</button>
+                )}
                 {dictationError && (
                   <button
                     type="button"
+                    aria-label="Close this notice"
                     onClick={() => setDictationError(null)}
                     className="ml-1 opacity-75 hover:opacity-100"
                   >

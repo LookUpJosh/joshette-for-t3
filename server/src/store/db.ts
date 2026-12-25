@@ -5,6 +5,7 @@ import path from "node:path";
 import { DEFAULT_VOICE_ID, resolveVoiceId } from "../voice.js";
 import { loadReactions, withReaction } from "../duet/reactions.js";
 import { recordVersion, restoreVersion } from "../duet/documents.js";
+import { isInternalSessionEvent } from "../duet/internalThreads.js";
 import type {
   DuetAttachment,
   DuetCard,
@@ -15,6 +16,7 @@ import type {
   DuetMessage,
   DuetReaction,
   DuetSettings,
+  IconBadge,
   MakeArtifact,
   StandingRule,
   T3ConnectionConfig,
@@ -23,10 +25,16 @@ import { computerTimeZone, datesIn, dayInZone } from "../duet/dates.js";
 import { settleDueDate } from "../duet/dueDate.js";
 
 export interface PersistedDuetState {
+  /** The icon's number. Only messages after `since` count, so an update does not start with hundreds. */
+  badge?: IconBadge & { since: string };
   recoveries?: Record<string, import("../duet/recovery.js").Recovery>;
   usageWarned?: import("../duet/usage.js").UsageWarned;
   watch?: {
     at: string;
+    /** The newest session seen on each other computer, by that computer's clock. A later one is new. Empty: it had none yet. */
+    computers?: Record<string, string>;
+    /** When a computer went out of T3's list of links. */
+    unlinked?: Record<string, string>;
     threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
     /** Runs the user stopped from here, by session, until the stop is reported. */
     stopped?: Record<string, string | null>;
@@ -49,6 +57,14 @@ export interface PersistedDuetState {
 function nowIso(): string {
   return new Date().toISOString();
 }
+
+/**
+ * A finished message from Zeus that the chat shows. A reply still being written, or still awaited, is not one yet,
+ * and one spoken in a call was heard.
+ */
+const countsForBadge = (m: DuetMessage): boolean =>
+  m.role === "assistant" && !m.streaming && !m.late && m.source !== "voice" && !isInternalSessionEvent(m) &&
+  Boolean(m.content?.trim() || m.cards?.length || m.attachments?.length);
 
 /** Brings saved reactions up to date. An answer cut off by a restart is never sent later, unseen. */
 function loadMessages(channels: Record<string, DuetMessage[]>, replies: PersistedDuetState["replies"]): Record<string, DuetMessage[]> {
@@ -112,6 +128,7 @@ function createDefaultState(): PersistedDuetState {
       notifyOnSessionError: true,
       notifyOnNeedsInput: true,
       notifyOnPrChecks: true,
+      notifyOnReply: true,
       browserNotifications: true,
       autoApproveReadOnly: true,
       voiceId: DEFAULT_VOICE_ID,
@@ -355,6 +372,8 @@ export class DuetStore {
         : `**My saved data ${what} when I started, and there was no good copy to go back to.** I had to start empty: chats, tasks, notes and settings are gone from here.${had || copyFrom ? " The damaged file is still in my data folder on the PC." : ""} Older messages may still show when you scroll up.` });
       const channel = state.channels.find((ch) => ch.id === "everything");
       if (channel) channel.unreadCount += 1;
+      // The icon's number begins with this one when it begins anew.
+      state.badge ??= { since: new Date(Date.parse(createdAt) - 1).toISOString(), count: 0, rev: Date.now() };
       console.warn(`[ZeusStore] state.json ${what}. Started ${copy ? `from the copy of ${when}` : "empty"}.`);
     }
     this.writeNow(state);
@@ -530,13 +549,6 @@ export class DuetStore {
     }
   }
 
-  /** Zeus finished something in this channel. Whoever has it open reads it at once, which takes the mark off again. */
-  addUnread(channelId: string): void {
-    const ch = this.state.channels.find((c) => c.id === channelId);
-    if (ch) ch.unreadCount += 1;
-    this.scheduleSave();
-  }
-
   /** Moves the saved read position forward to `messageId`. It never moves back. True when it changed. */
   setLastRead(channelId: string, messageId: string): boolean {
     const ch = this.state.channels.find((c) => c.id === channelId);
@@ -546,8 +558,83 @@ export class DuetStore {
     // A saved one that has slid out of the live list is older than everything in it.
     if (ch.lastReadMessageId && to <= list.findIndex((m) => m.id === ch.lastReadMessageId)) return false;
     ch.lastReadMessageId = messageId;
+    ch.lastReadAt = list[to].createdAt;
     this.scheduleSave();
     return true;
+  }
+
+  /** A reply is taking the place of a message the user had seen, so that one is no longer the last they saw. */
+  unsee(channelId: string, messageId: string): void {
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    if (!ch || ch.lastReadMessageId !== messageId) return;
+    const list = this.state.messagesByChannel[channelId] ?? [], before = list[list.findIndex((m) => m.id === messageId) - 1];
+    ch.lastReadMessageId = before?.id;
+    ch.lastReadAt = before?.createdAt;
+    this.scheduleSave();
+  }
+
+  /**
+   * Every message from Zeus that has not been on screen, chat by chat. An event that was posted to several chats
+   * is one event: once the user saw any copy, none of its copies is left.
+   */
+  private unseen(): Map<string, DuetMessage[]> {
+    const since = (this.state.badge ?? this.badgeStart()).since;
+    const all = new Map(this.state.channels.map((ch) => [ch.id, this.unseenIn(ch, since)]));
+    const copies = new Set([...all.values()].flat().flatMap((m) => m.sameAs ?? []));
+    if (!copies.size) return all;
+    const seen = new Set<string>();
+    for (const [id, left] of all) {
+      for (const m of this.state.messagesByChannel[id] ?? []) {
+        if (m.sameAs && copies.has(m.sameAs) && countsForBadge(m) && !left.includes(m)) seen.add(m.sameAs);
+      }
+    }
+    for (const [id, left] of all) all.set(id, left.filter((m) => !m.sameAs || !seen.has(m.sameAs)));
+    return all;
+  }
+
+  /** The messages from Zeus in one chat that came after the last one the user had on screen. */
+  private unseenIn(ch: DuetChannel, since: string): DuetMessage[] {
+    const list = this.state.messagesByChannel[ch.id] ?? [];
+    const read = ch.lastReadMessageId ? list.findIndex((m) => m.id === ch.lastReadMessageId) : -1;
+    // One that has slid out of the list, or was removed, is found by its time.
+    const readAt = read < 0 && ch.lastReadMessageId ? ch.lastReadAt : undefined;
+    return list.filter((m, i) => i > read && countsForBadge(m) && m.createdAt > since && (!readAt || m.createdAt > readAt));
+  }
+
+  /**
+   * The number for the app's icon: every message from Zeus the user has not seen, in all chats. This is the only
+   * place it is worked out. A message with a card is one message, and so is one event posted to several chats.
+   * The user's own never count.
+   */
+  badge(): IconBadge {
+    const kept = this.state.badge ?? this.badgeStart();
+    const left = [...this.unseen().values()].flat();
+    const count = left.filter((m) => !m.sameAs).length + new Set(left.flatMap((m) => m.sameAs ?? [])).size;
+    if (count !== kept.count) {
+      kept.count = count;
+      // Also larger than any from before a restart, or from a clock that was set back.
+      kept.rev = Math.max(kept.rev + 1, Date.now());
+      this.scheduleSave();
+    }
+    return { count, rev: kept.rev };
+  }
+
+  /**
+   * The same, chat by chat, for the dots in the menu. A chat has a dot exactly when something in it is part of the
+   * icon's number. An event shown in two chats is in both of these and once in the number.
+   */
+  unseenByChat(): Record<string, number> {
+    return Object.fromEntries([...this.unseen()].map(([id, left]) => [id, left.length]));
+  }
+
+  private badgeStart() {
+    this.scheduleSave();
+    return this.state.badge = { since: nowIso(), count: 0, rev: Date.now() };
+  }
+
+  /** Whether this message is one of those the icon's number counts. */
+  isUnseen(channelId: string, messageId: string): boolean {
+    return Boolean(this.unseen().get(channelId)?.some((m) => m.id === messageId));
   }
 
   // Messages & Cards
@@ -583,12 +670,18 @@ export class DuetStore {
     return full;
   }
 
+  /** Closed only because its computer is not linked, which may change. After a month it counts as closed. */
+  private setAside(card: DuetCard): boolean {
+    const at = (card.metadata?.unlinked as { at?: string } | undefined)?.at;
+    return Boolean(at) && Date.now() - Date.parse(at!) < 30 * 86_400_000;
+  }
+
   /** Only the newest messages stay in state.json. The rest go to the history file, never away. */
   private moveToHistory(channelId: string): void {
     const list = this.state.messagesByChannel[channelId], cut = list.length - LIVE_MESSAGES;
     if (cut <= 0) return;
     // Anything still changing or waiting for the user has to stay within reach.
-    const stays = (m: DuetMessage, index: number) => index >= cut || m.streaming || m.late || m.deliveryStatus === "waiting" || m.cards?.some((c) => c.status === "pending");
+    const stays = (m: DuetMessage, index: number) => index >= cut || m.streaming || m.late || m.deliveryStatus === "waiting" || m.cards?.some((c) => c.status === "pending" || this.setAside(c));
     const old = list.filter((m, i) => !stays(m, i));
     try {
       this.history.add(channelId, old);
@@ -695,6 +788,11 @@ export class DuetStore {
     Object.assign(found.card, patch);
     this.scheduleSave();
     return found.card;
+  }
+
+  /** Cards closed because their computer was unlinked. */
+  cardsSetAside(): DuetCard[] {
+    return Object.values(this.state.messagesByChannel).flatMap((list) => list.flatMap((m) => (m.cards ?? []).filter((c) => c.status === "resolved" && c.metadata?.unlinked)));
   }
 
   getAllPendingCards(): DuetCard[] {

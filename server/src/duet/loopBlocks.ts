@@ -1,4 +1,5 @@
 import { impossibleDay } from "./dueDate.js";
+import { onComputer } from "../t3/computerIds.js";
 import { replaceBlocks } from "./fences.js";
 import type { DuetStore } from "../store/db.js";
 import type { DuetLoop } from "../types.js";
@@ -12,7 +13,7 @@ const NAMES: Record<string, string> = {
   due: "dueAt", dueat: "dueAt", duedate: "dueAt", deadline: "dueAt", dueby: "dueAt", dueon: "dueAt",
   note: "notes", notes: "notes", detail: "notes", details: "notes", description: "notes",
   loopid: "id", taskid: "id", name: "title", task: "title", state: "status",
-  threadid: "threadId", projectid: "projectId", newtitle: "newTitle", renameto: "newTitle",
+  threadid: "threadId", projectid: "projectId", environmentid: "environmentId", newtitle: "newTitle", renameto: "newTitle",
 };
 const DONE = ["done", "close", "closed", "complete", "completed", "finish", "finished"];
 const CREATE = ["add", "create", "new", "open"];
@@ -24,6 +25,8 @@ const STATUS: Record<string, DuetLoop["status"]> = {
 };
 const EMPTY = /^(none|null|n\/a|-)?$/i;
 
+/** A session or project id as Zeus keeps it, from T3's id and the computer named next to it. */
+type Place = (id: string, environmentId?: string) => string;
 type Patch = Partial<Pick<DuetLoop, "title" | "notes" | "status" | "priority" | "owner" | "dueAt" | "threadId" | "projectId">>;
 
 /** Only the fields the block really has. A field that is there but empty is cleared. */
@@ -41,12 +44,12 @@ function readFields(raw: Record<string, unknown>): Record<string, string> {
   return out;
 }
 
-function toPatch(f: Record<string, string>): Patch {
+function toPatch(f: Record<string, string>, place: Place): Patch {
   const patch: Patch = {};
   if ("notes" in f) patch.notes = f.notes.slice(0, 800) || undefined;
   if ("dueAt" in f) patch.dueAt = EMPTY.test(f.dueAt) ? undefined : f.dueAt.slice(0, 80);
-  if ("threadId" in f) patch.threadId = EMPTY.test(f.threadId) ? undefined : f.threadId.slice(0, 120);
-  if ("projectId" in f) patch.projectId = EMPTY.test(f.projectId) ? undefined : f.projectId.slice(0, 120);
+  if ("threadId" in f) patch.threadId = EMPTY.test(f.threadId) ? undefined : place(f.threadId.slice(0, 240), f.environmentId);
+  if ("projectId" in f) patch.projectId = EMPTY.test(f.projectId) ? undefined : place(f.projectId.slice(0, 240), f.environmentId);
   const priority = f.priority?.toLowerCase(), owner = f.owner?.toLowerCase(), status = STATUS[f.status?.toLowerCase().replace(/[\s_-]/g, "")];
   if (priority === "high" || priority === "normal" || priority === "low") patch.priority = priority;
   else if (priority === "medium") patch.priority = "normal";
@@ -58,13 +61,13 @@ function toPatch(f: Record<string, string>): Patch {
 }
 
 /** The text without its task blocks, whether anything was saved, and what could not be. */
-export function applyLoopBlocks(store: DuetStore, text: string, channelId: string): { text: string; saved: boolean; problems: string[] } {
+export function applyLoopBlocks(store: DuetStore, text: string, channelId: string, place: Place = (id, computer) => onComputer(computer, id)): { text: string; saved: boolean; problems: string[] } {
   const own = channelId === "everything" ? {} : { channelId };
   const problems: string[] = [];
   let saved = false;
 
   const applyOne = (raw: Record<string, unknown>) => {
-    const f = readFields(raw), patch = toPatch(f), title = f.title ?? "";
+    const f = readFields(raw), patch = toPatch(f, place), title = f.title ?? "";
     const action = (f.action || "add").toLowerCase();
     const closing = DONE.includes(action), changing = closing || CHANGE.includes(action);
     if (!changing && !CREATE.includes(action)) {

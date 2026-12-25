@@ -1,6 +1,7 @@
 // Every task change in a reply is saved, field by field, or the chat says it was not.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +10,8 @@ import { DuetService } from "../server/src/duet/service.ts";
 import { replaceBlocks } from "../server/src/duet/fences.ts";
 import { settleDueDate } from "../server/src/duet/dueDate.ts";
 import { loopCandidates } from "../server/src/duet/reminderRules.ts";
-import { CoordinatorContextManager } from "../server/src/duet/contextBuilder.ts";
+import { byUrgency, CoordinatorContextManager } from "../server/src/duet/contextBuilder.ts";
+import { computerTimeZone, dayInZone } from "../server/src/duet/dates.ts";
 
 function desk(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-tasks-"));
@@ -100,7 +102,36 @@ test("Zeus is shown each task's id, and told when some are left out", () => {
   const { message } = new CoordinatorContextManager().buildEnvelope({ mode: "chat", threadId: "t", userMessage: "Hi", channel: { id: "everything", name: "everything" },
     channelMessages: [], projects: [], threads: [], memories: [], rules: [], loops });
   assert.match(message, /id:loop_3\] Task 3/);
-  assert.match(message, /2 more open tasks are not listed/);
+  assert.match(message, /2 more open, by title only: "Task 12"; "Task 13"\./);
+  assert.match(message, /14 open tasks in all/);
+});
+
+const day = (n) => dayInZone(Date.now() + n * 86_400_000, computerTimeZone());
+const task = (title, more = {}) => ({ id: `loop_${title}`, title, status: "open", priority: "normal", owner: "user", createdAt: "", updatedAt: "", ...more });
+
+test("late and nearly due tasks come first, whatever their priority, and a finished one never comes", () => {
+  const loops = [task("someday", { priority: "high" }), task("far", { dueAt: day(30) }), task("vague", { dueAt: "after the holidays" }), task("done", { status: "done", dueAt: day(0) }),
+    task("soon", { priority: "low", dueAt: day(2) }), task("late", { priority: "low", dueAt: day(-1) }), task("garden", { channelId: "ch_g", dueAt: day(0) })];
+  assert.deepEqual(byUrgency(loops).map((l) => l.title), ["late", "garden", "soon", "someday", "far", "vague"]);
+  assert.deepEqual(byUrgency(loops, "ch_g").map((l) => l.title)[0], "garden");
+});
+
+test("on a call Zeus knows every open task, so it never says nothing is left", () => {
+  const loops = [...Array.from({ length: 39 }, (_, i) => task(`Task ${i}`, { priority: "high" })), task("File the taxes", { priority: "low", dueAt: day(0) })];
+  const { message } = new CoordinatorContextManager().buildEnvelope({ mode: "voice", coordId: "t", userMessage: "What's left?", channel: { id: "everything", name: "everything" },
+    channelMessages: [], projects: [], threads: [], memories: [], rules: [], loops, lookup: 'node "lookup.js" "data"' });
+  assert.match(message, new RegExp(`Open Loops:\n- \\[low, open, owner:user, due:${day(0)} TODAY, id:loop_File the taxes\\]`));
+  for (const l of loops) assert.ok(message.includes(l.title), l.title);
+  assert.match(message, /40 open tasks in all/);
+  assert.match(message, /lookup\.js" "data" tasks/);
+});
+
+test("Zeus can read every task with its notes", async t => {
+  const d = desk(t);
+  await d.say({ action: "add", title: "Pay the plumber", notes: "Invoice is on the fridge", dueAt: day(1) });
+  d.store.flush();
+  const out = execFileSync(process.execPath, ["--import", "tsx", "server/src/lookup.ts", d.store.dataDir, "tasks"], { encoding: "utf8" });
+  assert.match(out, new RegExp(`due:${day(1)} tomorrow.*Pay the plumber \\(Invoice is on the fridge\\)`));
 });
 
 test("a save that fails is tried again by itself, and steady changes do not hold it back", async t => {

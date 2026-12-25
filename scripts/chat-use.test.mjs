@@ -42,6 +42,45 @@ test("everyday things in the chat", { skip: !browser && "no Edge or Chrome", tim
     again.closest("form").requestSubmit(); await z.need("reopened", () => ids().length === 3); await wait(200); const onDisk = JSON.stringify(localStorage).includes(ids()[2]);
     type(again, "Kitchen"); await wait(50); again.closest("form").requestSubmit(); await z.need("another", () => ids().length === 4); return [...ids(), onDisk];`,
   ([a, b, reopened, c, onDisk]) => { assert.ok(a); assert.equal(a, b); assert.equal(a, reopened); assert.ok(onDisk, "outlives a reload"); assert.notEqual(a, c); });
+
+  await it("the words of a launch come back with the project they were for, on its computer", `${type}
+    const far = "pc~laptop~p1", can = name => [{ instanceId: name, provider: "claudeAgent", displayName: name, models: [{ slug: name + "-model", name: name + "-model" }] }], tried = [];
+    z.answer = (at, body) => { if (at !== "/api/t3/threads/launch") return null; tried.push(body); return new Response(JSON.stringify({ error: "no answer" }), { status: 500, headers: { "content-type": "application/json" } }); };
+    z.show({ t3: { ...z.snap.t3, capabilities: can("home"), projects: [{ id: "p1", title: "House", workspaceRoot: "/house" }, { id: far, title: "Garden", workspaceRoot: "/garden", computer: "Laptop" }],
+      linkedEnvironments: [{ environmentId: "laptop", label: "Laptop", access: "full-access", capabilities: can("laptop") }] } }); await wait(200);
+    const title = () => document.querySelector('input[placeholder^="e.g. Fix"]'), form = () => title().closest("form"), place = () => [...form().querySelectorAll("select")].find(s => [...s.options].some(o => o.value === far));
+    const pick = (el, value) => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, value); el.dispatchEvent(new Event("change", { bubbles: true })); };
+    const open = async () => { if (!button("Launch new T3 Code session")) z.tap("Open menu"); await z.need("launch", () => button("Launch new T3 Code session")); z.tap("Launch new T3 Code session"); await z.need("form", title); await wait(100); };
+    const shut = async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await z.need("closed", () => !title()); };
+    const go = async () => { const n = tried.length; form().requestSubmit(); await z.need("tried", () => tried.length > n); await wait(200); };
+    await open(); const fresh = place().value; pick(place(), far); type(title(), "Water the beans"); await wait(100); await go();
+    await shut(); await open(); const back = [title().value, place().value]; await go();
+    pick(place(), "p1"); await wait(100); await go();
+    type(title(), ""); await wait(50); await shut(); await open();
+    return { fresh, back, empty: place().value, tried: tried.map(b => [b.projectId, b.modelSelection.model]), same: tried[0].clientRequestId === tried[1].clientRequestId, other: tried[2].clientRequestId !== tried[0].clientRequestId };`,
+  (r) => assert.deepEqual(r, { fresh: "p1", back: ["Water the beans", "pc~laptop~p1"], empty: "p1", tried: [["pc~laptop~p1", "laptop-model"], ["pc~laptop~p1", "laptop-model"], ["p1", "home-model"]], same: true, other: true }));
+
+  await it("no Listen on older rows of another chat during a call, and it is back when the call ends there", `${type}
+    const m = i => ({ id: "p" + i, channelId: "ch_pr_watch", role: "assistant", source: "chat", content: "Review " + i + ".", createdAt: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString() }), some = (a, n) => Array.from({ length: n }, (_, i) => m(a + i));
+    z.answer = at => at.endsWith("/ch_pr_watch/older") ? new Response(JSON.stringify({ messages: some(100, 40), more: false }), { status: 200, headers: { "content-type": "application/json" } }) : null;
+    z.show({ messagesByChannel: { ...z.snap.messagesByChannel, ch_pr_watch: some(140, 210) } });
+    const go = async name => { [...document.querySelectorAll("aside button, nav button, button")].find(b => b.innerText.trim().startsWith(name)).click(); await wait(400); };
+    await z.call(); await go("pr-watch"); const row = () => document.querySelector('[data-msg="p120"]'), list = () => document.querySelector("[data-msg]").parentElement.parentElement;
+    await z.need("rows", () => document.querySelectorAll("[data-msg]").length >= 210); Object.assign(list().style, { height: "600px", overflowY: "auto" }); await wait(100);
+    list().scrollTop = 5000; await wait(300); list().scrollTop = 900; await z.need("older", row);
+    row().querySelector("[data-cite]").click(); await z.need("tapped", () => [...row().querySelectorAll("button")].some(b => b.innerText.trim() === "Copy"));
+    const has = () => [...row().querySelectorAll("button")].some(b => b.innerText.trim() === "Listen"), during = has(); z.tap("End call"); await wait(500); return [during, has()];`,
+  (r) => assert.deepEqual(r, [false, true]));
+
+  await it("a session on a slow line: one question at a time, and it says that earlier messages are missing", `${type}
+    const thread = { threadId: "garden", title: "Garden work", status: "idle", projectId: null }; let now = 0, most = 0, asked = 0;
+    z.show({ t3: { ...z.snap.t3, threads: [thread] } });
+    z.answer = async at => { if (!at.includes("/threads/garden")) return null; asked++; most = Math.max(most, ++now); await wait(9000); now--;
+      return new Response(JSON.stringify({ thread, items: [{ itemId: "i1", position: 900, role: "assistant", type: "assistant_message", text: "The beans are in." }], pendingRequests: [], totalItems: 1, moreBefore: true }), { status: 200, headers: { "content-type": "application/json" } }); };
+    document.querySelector('nav[aria-label="Main"] button[aria-label^="Tasks"]').click(); await wait(250); [...document.querySelectorAll("button")].find(b => b.innerText.trim().startsWith("Garden work")).click();
+    await z.need("shown", () => document.body.innerText.includes("The beans are in."), 14000);
+    return { most, asked, says: document.body.innerText.includes("Earlier messages are not shown here.") };`,
+  (r) => assert.deepEqual(r, { most: 1, asked: 1, says: true }));
 });
 
 test("an old card that waits is marked as standing apart from the newest messages", (t) => {

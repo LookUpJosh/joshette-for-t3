@@ -165,7 +165,8 @@ test("closed app, signed encrypted request, retry, preferences and expired endpo
   assert.equal(store.getState().push.queue.length, 1);
   await service.push.drain();
   assert.equal(calls, 1, "not again within the same moment");
-  store.getState().push.queue[0].next = 0;
+  // A try that did not get through is repeated after a wait; here without one.
+  store.getState().push.queue[0].retryAt = 0;
   await service.push.drain();
   assert.equal(calls, 2);
   assert.equal(store.getState().push.queue.length, 0);
@@ -282,6 +283,8 @@ test("each device keeps its own alert history, and a question alert survives lat
   assert.doesNotMatch(JSON.stringify([a.history, b.history]), /color|Private|Open Zeus|push\.apple/);
 
   for (let i = 0; i < 30; i++) push.enqueue({ id: "n" + i, title: "t", body: "b", threadId: "", failed: true });
+  // Since 21.1 a line is written when an alert is sent, not when it is queued.
+  await push.drain();
   assert.equal(push.data.devices[0].history.length, 20);
 });
 

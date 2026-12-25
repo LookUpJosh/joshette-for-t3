@@ -15,6 +15,10 @@ export interface T3Project {
   id: string;
   title: string;
   workspaceRoot: string;
+  /** The computer it is on. Only set when T3 is linked to others. */
+  computer?: string;
+  /** Its computer can't be reached now, so this is how it was last seen. */
+  outOfDate?: boolean;
   defaultModelSelection?: {
     provider?: string;
     instanceId?: string;
@@ -36,6 +40,9 @@ export interface T3Thread {
   threadId: string;
   projectId: string | null;
   projectTitle?: string;
+  /** As in T3Project. */
+  computer?: string;
+  outOfDate?: boolean;
   title: string;
   link?: string;
   status: string; // running | idle | completed | failed | waiting | needs_input | etc.
@@ -106,6 +113,7 @@ export interface T3PendingRequest {
   threadId: string;
   threadTitle?: string;
   projectTitle?: string;
+  computer?: string;
   kind?: string;
   title?: string;
   message?: string;
@@ -150,11 +158,26 @@ export interface T3ScheduledTask {
   webhookUrl?: string | null;
 }
 
+/** Another computer, as T3 lists it. */
+export interface T3Link {
+  environmentId: string;
+  label: string;
+  status: "reachable" | "unreachable" | "expired";
+  /** What T3 there lets this one do. Below "full-access" it may change only sessions started from here. */
+  access?: string;
+  expiresAt?: string;
+}
+
+/** Another computer, as Zeus shows it. */
 export interface T3LinkedEnvironment {
   environmentId: string;
   label: string;
-  reachable?: boolean;
-  lastError?: string | null;
+  access?: string;
+  /** Why its projects are out of date, in plain words. Not set while it answers. */
+  problem?: string;
+  /** When it last answered. Only set together with `problem`. */
+  lastSeenAt?: string;
+  capabilities: T3ProviderCapability[];
 }
 
 // ============================================================
@@ -181,6 +204,8 @@ export interface DuetChannel {
   unreadCount: number;
   /** The newest message the user really had on screen. Kept here so the phone and the computer agree. */
   lastReadMessageId?: string;
+  /** When that message was written, for when it is no longer in the list. */
+  lastReadAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -309,6 +334,8 @@ export interface DuetMessage {
   /** Short replies the user can send with one tap. */
   suggestions?: string[];
   source?: "chat" | "voice" | "proactive" | "morning_brief" | "checkin";
+  /** One event posted to several chats: its copies share this. Seen in one chat, it is seen in all. */
+  sameAs?: string;
   activities?: DuetToolActivity[];
   cards?: DuetCard[];
   createdAt: string;
@@ -412,6 +439,8 @@ export interface DuetSettings {
   notifyOnSessionError: boolean;
   notifyOnNeedsInput: boolean;
   notifyOnPrChecks?: boolean;
+  /** A phone alert for each finished reply in a chat that no device has open. On unless the user turns it off. */
+  notifyOnReply?: boolean;
   browserNotifications?: boolean;
   autoApproveReadOnly: boolean;
   voiceId?: string;
@@ -425,6 +454,9 @@ export interface DuetSettings {
   voiceCoordinatorProviderInstanceId?: string | null;
   voiceCoordinatorModel?: string | null;
 }
+
+/** How many messages from Zeus the user has not seen. `rev` grows each time the number changes, so an older one is told apart. */
+export interface IconBadge { count: number; rev: number }
 
 export interface DuetWorkspaceSnapshot {
   /** Which run of Zeus made it, and its number there. An answer that was overtaken by a newer state is not shown. */
@@ -452,6 +484,8 @@ export interface DuetWorkspaceSnapshot {
     busy: boolean;
   };
   settings: DuetSettings;
+  /** The number for the app's icon. See `DuetStore.badge`. */
+  badge?: IconBadge;
   groups: DuetChannelGroup[];
   channels: DuetChannel[];
   messagesByChannel: Record<string, DuetMessage[]>;

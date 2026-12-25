@@ -50,7 +50,8 @@ function world(t, { delay = 30, reply = "Okay." } = {}) {
     const store = new DuetStore(dir), service = new DuetService(store);
     Object.assign(service, { client, answerDelayMs: delay, ensureCoordinatorThread: async () => "chat",
       ensureVoiceCoordinatorThread: async () => "voice", syncFromT3: async () => {} });
-    service.push.enqueue = () => { w.alerts++; };
+    // The alert that a chat reply is there is not what these tests are about.
+    service.push.enqueue = (notice) => { if (notice.kind !== "reply") w.alerts++; };
     service.speak = async () => ({ buffer: Buffer.alloc(1), mimeType: "audio/mpeg" });
     return Object.assign(w, { store, service });
   };

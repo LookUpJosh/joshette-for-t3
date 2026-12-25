@@ -217,6 +217,8 @@ export const WARM_GAP_MS = 100;
 export const RELEASE_MS = 300;
 /** After a tap got audio ready, how long the call or reply it was for may take to begin. */
 const UNUSED_MS = 2000;
+/** iOS may never answer a request to wake the audio. After this a reply counts as blocked, and a tap tries again. */
+const WAKE_LIMIT_MS = 3000;
 
 /**
  * Empty a media element. iOS counts a page as "playing" for as long as an element that has ever played
@@ -759,6 +761,10 @@ export class ZeusVoicePlayer {
     return `rebuilt from ${was}, now ${fresh?.state ?? "none"}`;
   }
 
+  private wakeAudio(ctx: AudioContext): Promise<unknown> {
+    return Promise.race([ctx.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, WAKE_LIMIT_MS))]);
+  }
+
   /** For the voice log. Looks without creating anything. */
   contextState(): string { return this.ctx?.state ?? "none"; }
 
@@ -826,7 +832,7 @@ export class ZeusVoicePlayer {
   /**
    * Play a gentle, tactile 70ms earcon tone so voice mode feels responsive even eyes-free.
    */
-  playEarcon(kind: "listen" | "send"): void {
+  playEarcon(kind: "listen" | "send" | "end"): void {
     const ctx = this.ensureContext();
     if (!ctx || ctx.state !== "running") return;
     try {
@@ -834,6 +840,21 @@ export class ZeusVoicePlayer {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sine";
+      if (kind === "end") {
+        // Two falling notes: the call is over.
+        osc.frequency.setValueAtTime(560, now);
+        osc.frequency.setValueAtTime(400, now + 0.16);
+        gain.gain.setValueAtTime(0.0001, now);
+        for (const at of [0, 0.16]) {
+          gain.gain.exponentialRampToValueAtTime(0.05, now + at + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.15);
+        }
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.33);
+        return;
+      }
       if (kind === "listen") {
         osc.frequency.setValueAtTime(520, now);
         osc.frequency.exponentialRampToValueAtTime(680, now + 0.08);
@@ -1087,13 +1108,10 @@ export class ZeusVoicePlayer {
       return;
     }
 
-    if (ctx.state === "suspended") {
+    // Not only "suspended": iOS says "interrupted" after a phone call, Siri or a lock.
+    if (ctx.state !== "running") {
       this.starting = true;
-      try {
-        await ctx.resume();
-      } catch {
-        // handled below
-      }
+      await this.wakeAudio(ctx);
     }
     if (this.runToken !== token) return;
     this.starting = false;
@@ -1169,7 +1187,7 @@ export class ZeusVoicePlayer {
         if (this.runToken !== token) break;
 
         if ((ctx.state as AudioContextState) !== "running") {
-          await ctx.resume().catch(() => {});
+          await this.wakeAudio(ctx);
           if (this.runToken !== token) return;
         }
         if ((ctx.state as AudioContextState) !== "running") {
@@ -1387,7 +1405,7 @@ export class ZeusVoicePlayer {
         if (this.runToken !== token || this.activeStream !== session) break;
 
         if (!session.native && (ctx.state as AudioContextState) !== "running") {
-          await ctx.resume().catch(() => {});
+          await this.wakeAudio(ctx);
           if (this.runToken !== token) return;
         }
         if (!session.native && (ctx.state as AudioContextState) !== "running") {

@@ -4,9 +4,15 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 20.0**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
+**Live: voice 21.0** (`a3cff9d`, since 2026-12-24, 10:34 PM Central), on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
-**Prepared, not released:** 20.1 on `zeus/20.1-fix`: round 1 of five test and fix rounds from `zeus/five-rounds`, and three fixes on top (see "New in 20.1"). Later rounds on `zeus/five-rounds` are not part of it. It is live only once the user has said yes, it is merged into `main`, built there and Zeus restarted.
+**Released on 2026-12-24:** 20.1 (`ef7bffb`, see "New in 20.1"), then 21.0, which contains it: every linked computer, instant alerts and better than Duet (see "Candidate `zeus/next`"). An independent session rechecked `a3cff9d` (510 of 510 tests) and it passed on WebKit for Windows. Neither release is confirmed on the iPhone, and 21.0 has not been tried with a real second computer. Both are committed locally only; ask before pushing.
+
+**Back to 20.1:** stop Zeus, rename `dist` to something else and `dist-20.1` to `dist`, start it again. 20.1 and 20.0 open data saved by 21.0. The data from just before the switch is in `.duet-data/backups/2026-12-24-pre-21.0/`.
+
+**Prepared, not released: voice 21.1** (branch `zeus/icon-badge`, with `zeus/next` `7587cff` and `main` `f122d46` merged in, no clash). It is 21.0 plus the number on the app's icon, the alert for a reply, and the follow-ups under "New in 21.1". Nothing of it is live, and nothing of it has been seen on an iPhone. The way back to 21.0 is in that section.
+
+**After it, not released:** `zeus/round3-fixes`, three rounds of fixes with 21.1 merged in (see "Rounds 1 to 3 and 21.1 together").
 
 **Last task:** 20.0, highlight, copy and cite (see "New in 20.0"; it needs the iPhone list at the end of that section). Before it: 19.9, repeated "Finished" notices (see "New in 19.9"). Before it: 19.8, pictures from the PC in replies (see "New in 19.8"). Before it: 19.7, replies that never appeared in the chat (see "New in 19.7"). Earlier: 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
@@ -47,6 +53,34 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Never commit names, personal paths, host names, secrets, `.duet-data/`, the chime file or the user's screenshots.
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
+
+## Rounds 1 to 3 and 21.1 together (merge of `5a6cb5e` into `zeus/round3-fixes`; simulated only; not released)
+
+The version is what 21.1 brings (`VOICE_VERSION` 21.1); the merge did not change it. Where both sides had changed one thing:
+
+- **Alert retries** (`push.ts`): 21.1's (5 s doubling to 5 minutes until the alert is too old, 404 and 410 remove the device, written only on a change, history at sending). Added: an alert the phone confirmed is dropped, also when the provider's answer to that try was lost, and a longer `Retry-After` is waited for. The field is `retryAt`; a saved queue with the older `next` is read.
+- **Sessions** (`watchSessions`): answered question cards close there, for this PC and for every linked computer, and keep what was asked.
+- **Send, start, stop** happen once and on the right computer. "Did it arrive?" (`sendOnce`) reads the session where it is, so a lost answer from another computer no longer gives an error when the message is there. A start whose answer got lost still says "may have arrived"; tried again it carries the same id, and T3 starts it once. The fake T3 only shows that the id is the same.
+- **Calls**: the one timer that sends (`submitIn`) goes through `endTurn`, so "hold on" and "hang up" are never sent as a message.
+- **Unread**: there is one count, 21.1's (`unseen` in `db.ts`). `addUnread` of the rounds is gone; `emitSnapshot` takes no argument.
+- **Chat rows** (`drawRow` in `FeedView.tsx`): no Listen during a call, also on rows kept drawn. Suggestions stay under Zeus's last own message. Messages that wait for the connection show at the end, not in an old stretch.
+- **Older messages**: an old card that still waits shows at its own time, also in an old stretch, and the search can open the chat at it (`near` in `history.ts` takes it from the live list).
+- **A session on a slow line**: asked again only after 20 s without an answer; `moreBefore` says that earlier messages are missing.
+- **Wrap-up card**: `presentBrief(msg, true)`, with `sameAs`, so it counts once.
+- **Launch form**: the kept words come back with the project they were for (`new-session:project`), and so with its computer. Without kept words it opens on the usual project. The account and model are not kept.
+
+**Tests:** every test of both sides is there. Added for the combinations: four in `computers`, two in `icon-badge`, one each in `call-words`, `older-stretch` and `history`, three in `chat-use`. Changed:
+- `call-words`, "a warning about the mic…": the warning now also says where the words went (rounds).
+- `session-updates`, "closed app, signed encrypted request…": both sides had changed how it skips the wait; it now sets `retryAt` to 0.
+- `history`, "older messages arrive above…": 21.1's expectations for a jump, because a jump now opens a stretch.
+- `by-hand`, "a session: the second tap on Send…": the taps are timed in the page. On a busy PC the last one could come after the guarded second and count as Stop (seen once).
+- `turn-outcome`, "a reply in a channel marks it as unread…": it reads the count that is shown now (`unseenByChat`), because the stored one is not used any more.
+- `scripts/bench/webkitPaths.mjs`, "a document: open, change, save": asks for the document itself, because the snapshot lists documents without their text (rounds).
+- `scripts/lib/callPage.mjs` holds the rounds' pretend phone, and 21.1's `onACall` is in `scripts/lib/onACall.mjs`; both unchanged.
+
+**Checked:** type check, build, the full suite (659 of 659, two files at a time, connections off this PC blocked and logged; none was tried) and `node scripts/bench/webkit.mjs` (all passed; WebKit on Windows, not iOS).
+
+**Only the real things can show:** the iPhone (calls, alerts, the icon), a real T3, a real second computer, and a real push provider.
 
 ## Fixes after the check of round 2 (on `zeus/round3-fixes`, from cc651c2; simulated only; not released)
 
@@ -126,7 +160,7 @@ Three testers, on messages, calls and the rest of the app.
 - A save is on the disk (fsync) before it replaces the old file. `state.json.bak` is the last good copy, made from a file that could be read. A damaged or missing `state.json` is set aside, the copy is used, and Zeus says so in the chat.
 
 **Alerts, approvals, questions**
-- An alert is tried again after 5, 15, 60, 180 and 300 s (or as `Retry-After` says), not only when the next one comes. "Always allow" saves its rule only after the action worked.
+- An alert is tried again by itself, not only when the next one comes (since the merge with 21.1 with its waits). "Always allow" saves its rule only after the action worked.
 - Questions without a label or a question mark ("Say yes and I'll begin", "It ships once you approve") get a card; those in a letter, a survey or a list written for others do not (`STEP`, `STATED`, `LOOKS`, `SETTLED`, `elsewhere` in `waits.ts`). When unclear, still show the card.
 - A closed question keeps what was asked. The answer is still never stored. The right panel counts questions with the approvals ("Waiting for you").
 - A session the user stops from Zeus is reported calmly, without an alert (`stoppedHere`). A project's own channel says when its session asks something.
@@ -150,6 +184,108 @@ Three testers, on messages, calls and the rest of the app.
 - Words just before a code block can end up in the document when the document before them was closed without a blank line ("Run this" and a fence). The text alone does not say which is meant.
 - A hard kill within 0.4 s of a small change; a cancelled call turn leaves its words without a note; older session messages take the new model's name; Copy and Cite drop list numbers; a half-typed answer on a question card is not kept over a reload (it could be a secret).
 - For the user to decide: a sign that Zeus is away while the app is open.
+
+## New in 21.1 (prepared, not released; simulated only, never seen on an iPhone)
+
+21.1 is 21.0 with the number on the app's icon and the alert for a reply (next section, checked twice by an independent session), and these follow-ups from the second check. `VOICE_VERSION` is 21.1.
+
+- **Somebody has to be there.** A page counts as showing a chat, and as reading it, only if it had a touch, a key, a wheel turn, a real movement of the pointer or a return to the app in the last 5 minutes (`web/src/presence.ts`, used by `useViewing` in `badge.ts` and by the read report in `newLine.ts`). A computer left open on the chat no longer keeps the phone from being told and no longer marks replies as read: within its next 20 s report the page says it shows the chat to nobody, and the waiting alert goes out. On the first sign of the user, what is on screen counts as read at once and the page says again what it shows. Scroll events do not count, because the chat scrolls by itself when a reply comes; nor does the page moving under a still pointer. A call counts as being there throughout (`holdPresent` in `App.tsx`), and nothing in the call's own code changed. For someone who is there the New line is as in 19.1: `new-line.test.mjs` passes unchanged.
+- **A lock that fails does not leave the number stuck.** The worker and the page give `navigator.locks` 4 s (`LOCK_WAIT_MS` in `push-worker.js` and `badge.ts`). If the request is refused or not granted by then, it is called off and the step is done once without the lock. A lock granted late does nothing more.
+- **`state.json` is written for alerts only when the queue changed** (`queueMark` in `push.ts`): which alerts wait, for whom, whether they wait for a reader, and how many tries they had. A check that changes nothing writes nothing. Before a send, what waits is on disk.
+- **A device's history holds what was sent, or given up for a reason.** A line is written when the provider took the alert, or when it was dropped as expired, turned off, answered or refused. An alert that was read before it went out leaves no line, so reply alerts read on the computer no longer push real alerts out of the 20 lines. "Send test" reports its own line (`status(endpoint, id)`), also when another alert went out to the device meanwhile.
+- **With the internet or the provider out, an alert is tried until it is too old** (its own expiry, one hour for most), not five times. Waits double from 5 s up to 5 minutes (`retryMs`, `retryMaxMs`) and the time of the next try is kept in the queue, also across a restart. No code, 429 and 5xx are waited out. 404 and 410 remove the device at once, with everything waiting for it. Any other refusal is final and gets a history line. An alert leaves the queue the moment the provider takes it, so it is not sent twice. Not prevented: if a try timed out here but did reach the provider, the next try is a second copy, unless the phone has confirmed the first by then; it has the same `tag`, so the phone shows one.
+- **A very short session that begins while a check is under way is announced** (an older bug, also in 21.0; it made `instant-alerts.test.mjs` fail now and then). Zeus took the time of a check after it had the list of sessions, so a session made in between was older than "the last check" and never told. The time is now taken before the list is asked for (`listingAt` in `service.ts`). Only this computer's sessions use it; linked computers go by their own clocks as before. The checker's loop: 0 never told in 44 rounds, and 0 in 44 with a wait for Zeus's first check. The test waits for that first check, because a session from before Zeus ever looked is old on purpose. Nothing old is announced after a restart (same test, two restarts, one with a slow T3).
+- **Tests never reach a real push provider.** With `ZEUS_PUSH_FAKE=1`, or inside `node --test` (`NODE_TEST_CONTEXT`), `push.ts` uses a sender that sends nothing. `realZeus.mjs` and `bench/zeus.mjs` set it for the servers they start. Before, a server started on saved data with a waiting alert could try `web.push.apple.com`. **Never set `ZEUS_PUSH_FAKE` for the live Zeus.**
+- **Left as it is (the checker's point E):** a reply that arrives in the first seconds after a restart. Nothing was changed for it.
+- Tests: six new ones in `icon-badge.test.mjs` (one drives the real app in a desktop browser through `scripts/lib/lab.mjs`, which runs the real service and API in the test's own process so a reply can arrive at a chosen moment), one in `instant-alerts.test.mjs`. Each fails on `f536dd3`.
+- **Way back to 21.0.** Before the switch, keep the live `dist` as `dist-21.0` and copy `.duet-data` to `.duet-data/backups/<date>-pre-21.1/`. Back: stop Zeus, rename `dist` away and `dist-21.0` to `dist`, start it again, and fully close and reopen the app on the phone. 21.0 opens data saved by 21.1, and 21.1 opens it again afterwards (tried with made-up data on the 21.0 code, `a3cff9d`). At the switch back, alerts that were waiting go out once at once, because 21.0 does not wait for a reader. 21.0 never sets the icon's number, so the phone keeps the last one; turning Badges off for Zeus in the iPhone's notification settings should remove it (not tried).
+- **Only the iPhone can show:** everything in the list at the end of the next section, and that the page and the worker share locks in Safari.
+
+## The number on the app's icon (in 21.1; simulated only, never seen on an iPhone)
+
+- **What counts:** finished messages from Zeus, in any chat, after the last one the user had on screen (`lastReadMessageId`). Not the user's own, not a reply still being written or awaited (`streaming`, `late`), not one spoken in a call, not internal session notices. A message with a card is one. Only messages after `state.badge.since` (set the first time this version runs) count.
+- **One place:** `DuetStore.badge()` in `server/src/store/db.ts` gives `{ count, rev }`. `rev` grows each time the count changes and is kept across restarts. It goes out in the snapshot (`badge`) and with every alert (`badge`, `badgeRev` in `push.ts`, read at the moment of sending).
+- **The phone never adds.** `web/public/push-worker.js` and `web/src/badge.ts` set the number given, clear at zero, and ignore one with a smaller `rev` than the newest seen (kept in the `zeus-badge` cache, shared by both). The alert is shown whatever becomes of the number. No support, no number, or a refusal: nothing happens.
+- **One step.** Looking up the newest `rev`, comparing, keeping the new one and setting the icon happen under one lock (`navigator.locks`, name `zeus-badge`) shared by the worker and the page, so two alerts at once, or an alert and the open app, cannot cross. A lock that is refused or not granted within 4 s is done without (21.1). Without locks each side still takes turns with itself; a page and a worker could then still cross, but every browser that has icon numbers has locks.
+- **"Alert me when Zeus replies"** (`notifyOnReply`, on unless turned off; Settings, with the other alert switches): one alert, "New reply / Open Zeus to read it.", for each finished chat reply, only to devices with alerts on. This replaces "chat replies send no phone alert" below. There are no quiet hours or mute in Zeus; the switch for all alerts is respected.
+- **While a device shows the chat, the alert waits** (`SessionPush.watchedUntil`; pages say what they show at `/api/viewing` every 20 s and count for 45 s; since 21.1 only while somebody is at that page, see "New in 21.1"). Read in the meantime, it is dropped. When nobody shows the chat any more, as with a phone that was put away without saying so, it goes out, once, by a timer of its own. A device that keeps showing the chat keeps it waiting, for an hour at most, after which it is dropped. A waiting alert is in `state.push.queue` (`held`) and survives a restart; after one, whoever was watching has 25 s (`graceMs`) to say so again.
+- **A slow reply** is announced after it has been put in its finished place, so having read something newer than its "still working" note does not hide it.
+- **Also announced, without their words:** a message that could not be sent ("Not sent", under the reply switch) and a usage warning ("Usage warning", no switch of its own). Each goes out once and follows the same waiting rule.
+- **Counted but quiet on purpose:** a notice whose own alert switch the user turned off (session finished, session failed, questions) sends nothing and still counts as unread. So does the note a restart leaves on a reply it cut off.
+- **One event in several chats is one.** A session or pull request notice in the main chat, the project's chat and `pr-watch`, and a brief in the main chat and `morning-brief`, share `sameAs`. The icon counts it once, and once any copy was on screen none of them counts. Each chat that shows an unseen one has a dot, so the dots can add up to more than the icon; there is never a number without a dot or a dot without a number. Copies from before this version have no `sameAs` and count each.
+- **The dots in the menu say the same.** The snapshot's `unreadCount` per chat is now this count for that chat (`unseenByChat`), from the same place as the icon's number. The stored `unreadCount` and `markChannelRead` are no longer what is shown. A dot stays until the messages were really on screen, not just until the chat is chosen.
+- **A tap on a reply's alert opens its chat.** The alert carries the chat's id (never its name, and not in the words shown). The worker starts the app at `/?channel=<id>` and tells any open page (`zeusOpenChat`); `App.tsx` goes there, or to the main chat when it does not exist.
+- **Not fully prevented:** a number is right as of sending. If the computer reads after the last alert, the phone's icon stays too high until the app is opened or the next alert comes. If iOS empties the `zeus-badge` cache, one late alert could bring an old number back until then.
+- A late reply that takes the place of a message the user had seen is unseen again (`unsee`), and the open page says again what is on screen (`newLine.ts`).
+- Tests: `scripts/icon-badge.test.mjs` (also the real app in a desktop browser with a pretend icon), `late-replies.test.mjs` (reply alerts through the real reply path, a slow reply, a failed send), `usage.test.mjs` (the warning's alert).
+- **Only the iPhone can show:** that the icon shows the number at all, that it changes with the app closed when an alert arrives, that it goes away on reading, and that a tap on a reply's alert brings the app forward in the right chat, both closed and already open.
+- **Accepted as they are, for the checker:**
+  1. "Devices that already have alerts on" is the existing rule: registered devices, while the switch for all alerts is on. There is no reply switch per device.
+  2. Every open page with somebody at it tells Zeus which chat it shows, every 20 s while visible, also in browsers without icon numbers. Turning the reply switch off stops it; a usage warning then goes out without waiting.
+  3. A phone still running the old cached app does not say which chat it shows, so it gets a reply alert even with that chat open, until the app is fully closed and reopened. Its old worker also opens the main chat on a tap.
+  4. Replies spoken in a call never count, also one that arrives after the call ended.
+  5. A reply placed above messages already read (it finished before they were written) counts as seen.
+  6. A late reply that replaces a placeholder the user had seen counts as unseen again, and the "New" line can appear above it on reopening. Old cached apps keep it counted until a newer message is seen.
+
+## Candidate `zeus/next`: 20.1, every linked computer and instant alerts together (not released; simulated only)
+
+One build of three finished branches, for one release after 20.1. Each merge is its own commit, so one can still be dropped: 591d467 (20.1, `73656fa`), b7814b7 (20.1's last three fixes, `ef7bffb`), 4a2bfe8 (`zeus/all-computers`, `8c7cbc1`), 09fa8a0 (`zeus/instant-alerts`, `70ea7a4`). It also holds `zeus/better-than-duet`, on which this branch was built. Fixes come after the merges; 122a333 and 4427ccc need all three.
+
+**What the merge broke, now fixed** (tests in `computers.test.mjs` and `together.test.mjs`):
+- **Short sessions on another computer were never told.** All computers shared one "newest seen" time. Each other computer now has its own, by its own clock, in `state.watch.computers`; an empty one means it had no sessions yet, so every later one is new. It is dropped once a link was gone for more than 10 minutes. **Do not compare times of two computers.** This PC's `watch.at` is only moved by this PC.
+- **Notices did not say which computer.** The words, the phone alert, search results and folded rows now do, for other computers only.
+- **A long session on a newer T3, read through an older one here, opened at the wrong end.** The T3 here removes the field that tells where the page starts and refuses a start of -1. `wholePage` then reads again from item 0. If the very first item is missing, the session says earlier messages are not shown.
+- **Menu:** a long project name hid the computer. The project name is shortened first.
+
+**Fixed after an independent review of e3e79e5**
+- **A question on another computer survives its link being removed and made again**, also a link that is missing from T3's list for a moment. `removed` sets the card aside (`metadata.unlinked` holds its words), `takeUpAgain` opens it at the first look after the link is back, and the usual checks close it if it was answered. Told again only if the link was gone for more than 10 minutes or the first alert had not gone out. A card set aside stays in the live list for up to 30 days.
+- **Opening a very old message** (search results and tapped quotes) loads a page on each side of it (`GET /channels/:id/older?around=` and `?after=`), not everything in between. `stretch` in `olderMessages.ts` is that part of the chat; it grows both ways and becomes the normal list when it reaches the live messages. While it is open the end of the list is **not** the newest message (`elsewhereRef`): nothing follows it, and the arrow stays. Sending and the arrow go through `toNewest`.
+- **A jump that loses the connection** says so and offers "Try again" (`lostJump` in `FeedView.tsx`); a request that hangs counts as lost after 12 s. `find` throws when Zeus could not be asked and returns false only for a message that is gone.
+- **Ids that start with `pc~` are Zeus's own.** A session or project that a T3 lists under such an id is left out, and an id that names two computers is refused. **Never give a listed id through unchecked.**
+- **Computer names** go through `plainName` where T3's list is read: one line, 40 characters, no Markdown.
+- **Same project or session id on two computers:** if a card from the model does not say which, nothing starts and the reply asks. `environmentId: "here"` means this PC. T3 tools that the model calls directly are not covered; there it has only the instructions.
+- **Search runs in steps of about 8 ms** (`searchSteps`), newest first, and stops when the page no longer waits. With 60,000 messages a hard search still takes up to 0.9 s, but holds nothing up. Reading the history file for the first time does: 0.04 s with 12,000, 0.2 s with 60,000. After that, new messages are added to what was read.
+- **Folding:** only cards titled "Finished: …". One whose summary says plainly that the work was not done (`saysNotDone`) keeps its own card. It knows clear English phrases only.
+- **A T3 event during a slow refresh** made Zeus check every 0.1 s until it ended. Now one check follows.
+- Two suspicions did not hold: a mic warning is never hidden behind the live words (test in `call-words`), and T3 numbers a session's items without gaps.
+
+**With 20.1's last fixes (`ef7bffb`)**
+- Merged without conflicts; its gzip live stream, question detection and rule matching are unchanged.
+- **Which computer comes before the rules:** a card whose project or session is on two computers is refused before `ruleFor` looks at it, so an "Always allow" rule can't start work in the wrong place. A rule holds for every computer.
+- The loading times below were measured with the brotli stream. See "New in 20.1" for what gzip costs.
+
+**Measured**
+- What Zeus is sent with 78 open tasks and 80 sessions, then 80 more on a laptop: chat 15,659 to 18,550 characters, a call 11,020 to 12,725. An unchanged next turn adds nothing. A laptop going away costs 4,824 (chat) or 2,278 (call) once.
+- Loading, `scripts/bench/load.mjs`, 7 rounds, middle value, chat on screen. The spread between two runs of one build is as large as the differences, so read it as "no slower", not as faster:
+
+| | 20.1 (two runs) | this (two runs) | this, 80 more sessions on a laptop |
+|---|---|---|---|
+| First open, good 4G | 1683, 1231 ms | 1308, 1256 ms | 1067 ms |
+| Later open, good 4G | 1386, 933 ms | 986, 836 ms | 776 ms |
+| First open, weak 4G | 2498, 2054 ms | 2451, 2172 ms | 2058 ms |
+| Later open, weak 4G | 1630, 1328 ms | 1395, 1318 ms | 1324 ms |
+
+  Measured before the fixes after the review. The program is 5 KB larger. The second typeface is no longer fetched at the start in that test, because folded cards don't show the line that uses it.
+- Saved data: a 20.0 folder opens here, and one from here opens in 20.1, with messages, tasks, channels, documents and settings unchanged.
+
+**Found, not fixed**
+- **Going back to 20.1 with a computer linked:** 20.1 can't open that computer's sessions ("Thread not found"). A question card from there may also close, and then stays closed here although the session still waits: 20.1 closes it if T3 answers "no questions" for a session it doesn't know. If T3 refuses instead, the card is kept (both tried with the fake T3; which one the real T3 does is not known). The question can still be answered in T3.
+- **`VOICE_VERSION` is 21.0** in that build, and 21.1 on `zeus/icon-badge` (see "New in 21.1").
+- Events come only from the T3 on this PC. Alerts from another computer still wait for the regular look, about every 8 s.
+
+**Not proven:** the iPhone; a real link, with Zeus's own sign-in and with two T3 versions (the rules above were read in T3's code and copied into the fake T3); the real T3 update.
+
+## Not released: better than Duet (branch `zeus/better-than-duet`, simulated only; not confirmed on the iPhone)
+
+Six things people asked of Claude Duet in reviews and issues, each in its own commit and independent of the others.
+- **Search from the menu** (`SearchSheet.tsx`, `web/src/searchText.ts`, `searchChat` in `store/history.ts`, `GET /api/search`): every kept message in every channel, live and history, plus channels, sessions and documents by name. It wants every word and matches a word while it is typed; `searchMessages`, which Zeus's threads use, is unchanged. A tap sets `jump` in `App.tsx`; `goTo` in `FeedView.tsx` (also behind tapped quotes) opens the part of the chat around the message and `holdInPlace` keeps the message where it is for 2.5 s while pictures load. While a jump is under way `useNewLine` does not scroll to the New line.
+- **Live words in a call** (`heard` in `VoiceModeOverlay.tsx`): the newest two lines of what was understood, under the call mark, only while listening. Hidden from screen readers.
+- **Codes are spelled out** (`server/src/spokenCodes.ts`): IDs, codes, phone numbers, long numbers and commit hashes. Applied only inside `synthesizeSpeech`, so everything that compares texts keeps the digits. Amounts, years, versions and short PR numbers stay.
+- **"Hold on" and "hang up"** (`web/src/callOrders.ts`, `endTurn` in `VoiceModeOverlay.tsx`): only when that is all that was said. After "hold on" nothing is sent, call news waits, and the mic is reopened for up to 2 minutes of silence (`holdUntilRef`). "Hang up", "end the call" and goodbyes play two falling notes and close the call. Typed words are never taken as orders.
+- **Finished notices fold** (`web/src/sessionRuns.ts`, `SessionRun.tsx`): three or more in a row become one card. Stopped sessions, questions, reactions and the New line part a run. Only what was there when the chat was opened folds, so nothing shrinks while it is read. Hidden messages keep a `data-msg` element, which the New line and "read up to" need.
+- **All open tasks** (`byUrgency`, `formatOpenLoopLines`): late or due within 3 days first, then priority; the ones past the first 6 (call) or 12 (chat) come by title. `lookup.js ... tasks` lists all with notes.
+- Tests: `search-chats`, `call-words`, `spoken-codes`, `session-runs`, `task-updates`. `scripts/lib/callPage.mjs` runs the real app in a call on a pretend iPhone whose speech is scripted.
+- **Only the iPhone can show:** that the keyboard comes up with the search, that live words keep up with speech, that the mic really reopens during a long "hold on", and that the ending notes are heard.
 
 ## New in 20.1: round 1 of five (simulated only; not confirmed on the iPhone)
 
@@ -196,6 +332,43 @@ Three testers, on messages, calls and the rest of the app.
 
 **Back to 20.0:** check out `de2809b` in the main checkout, build, restart. Saved data needs no change: 20.0 ignores the new fields. **After going back, delete the "Always allow" rules and turn off "Auto-allow read-only inspections": 20.0 reads them loosely and would let more run without asking.**
 
+## Not released: every linked computer (branch `zeus/all-computers`; tested with two fake T3s, and with answers recorded from a real link; Zeus's own sign-in over a real link is not tested)
+
+- **T3 does the reaching.** Its `t3_environment_links` lists the linked computers, and nearly every tool takes an `environmentId` and is forwarded there. Zeus needs no sign-in of its own on the other computer. That Zeus's own connection may do this was read in T3's code (0.1.9 nightly 20261110) and not yet seen with a real link.
+- **What the user needs:** Linked environments on in T3 Settings, Labs, on both computers, a recent T3 on both, and a link **with full access**. With less, T3 refuses changes to sessions that were not started through the link. Links expire and must then be made again.
+- **Ids** (`server/src/t3/computerIds.ts`, also bundled for the web): an id on another computer is `pc~<environmentId>~<id>` everywhere in Zeus. Ids on this PC are unchanged. `T3McpClient.callTool` takes them apart in one place (`routed`). **Never cut the prefix off or compare the bare id**: both computers can have the same one.
+- **Reading** (`server/src/duet/computers.ts`): each computer by itself, never waited for. What was last seen is kept in `computers.json` in the data folder. `service.projects`, `threads` and `pendingRequests` are this PC only; `everywhere()` adds the others. `watchSessions` runs once per computer. Zeus's own threads on the other computer are left out.
+- **Away or expired:** the heading says why and since when, rows are dimmed and say "last known", and a running session has no known state. Nothing is sent, and the words stay in the box. A forwarded call that gets lost may have arrived, so it is never sent again by itself.
+- **Not on other computers:** files and pictures (T3 cannot carry them over a link), schedules, automatic account switching, and a channel's own thread.
+- With no other computer linked there are no headings or labels.
+- **Size:** like this PC, each computer gives its 80 newest sessions and all its projects. With 43 projects and 80 sessions more, the state is 217 KB and a load on a slowed browser took 0.7 instead of 0.6 s. A refresh is 3 to 6 calls.
+- **Long sessions open from their end** (`readEnd` in `service.ts`, this PC too). Before, Zeus read from the first item, up to 40 pages: slow over a link, and the Activity tab of a session with over 4000 steps showed old steps as the newest.
+- **To try it:** `scripts/bench/zeus.mjs` takes `links`, and `BENCH_T3_ONLY=1` starts a second fake T3. Test: `scripts/computers.test.mjs`.
+
+## Instant alerts and the T3 update (branch `zeus/instant-alerts`, not released; T3 itself not updated)
+
+**Zeus must run this branch before T3 is updated.** It works with the installed T3 (0.1.9-nightly.20261110) and the newer ones (0.1.17, 0.1.18-nightly). The Zeus before it does not read the newer ones properly.
+
+- **Events** (`server/src/t3/events.ts`): newer T3 versions tell when a run ended, when a session needs the user and when that was answered. An event only makes Zeus check now (`checkSoon` in `service.ts`); the alert is still decided by `tick` and the saved `state.watch`, so repeated, late and out-of-order events can't repeat an alert. Every new connection asks for a check, so nothing that happened without one is lost. **Do not make alerts from an event's own content, and do not slow the regular checks:** T3 sends no event for a run that never started, for secret cards, or for what happened while T3 was restarting.
+- A T3 without events answers 400 and is asked again every 5 minutes, so an update is noticed without a restart. Lost or silent connections are retried after 1 s, doubling to 60 s.
+- **What newer T3 versions changed for Zeus** (`mcpClient.ts`): `t3_thread_read` without a start gives the newest items, not the first; pages of threads and items end at 30,000 bytes, so 80 sessions take several pages; the list of scheduled tasks has no prompts. `wholePage`, `listThreads` and `listScheduledTasks` hide all three.
+- **Known loss after the update:** thread lists hold only open pull requests, so the "PR merged" notice will stop.
+- As before, a run that ends and is followed by another before Zeus looks is not told on its own.
+- **Bench:** `{"newT3":true}` makes the fake T3 act like the newer versions, with controls to drop, silence, hold, repeat and reverse events. `BENCH_SOURCE=1` runs Zeus from source. Test: `scripts/instant-alerts.test.mjs`.
+- **Checked with real T3 programs on made-up data:** both versions, alerts about 4 s after the end with the old and under 1 s with the new, a killed and restarted T3, and the database upgrade from the old to the new with the same sign-in.
+- **Only the real update can show:** the upgrade of the real database, real Claude and Codex sessions carrying on after the restart, Zeus's own sign-in, calls and questions on it.
+
+## Checked on WebKit (from `zeus/safari-check`, now in `zeus/next`; WebKit on Windows, not iOS: nothing here is confirmed on the iPhone)
+
+- Fixed, each with a test: the app stood without its styles while Google's font styles were on their way (also in 20.1); an iPhone zooms in on fields under 16px, so touch screens now get 16px in Tasks, Settings, Make and the dialogs (`index.css`); after iOS "interrupted" the audio (phone call, Siri) the first tap to play counted as blocked, and `speak()` waited for ever when iOS never answered (`wakeAudio` in `voiceAudio.ts`, 3 s).
+- WebKit ignores every stylesheet behind one that is still loading. Load a late one with `media="print"` first, as `styles.ts` does.
+- The live stream with brotli arrived seconds late or not at all on this build (it gets its data through curl). It is sent with gzip since 20.1; `webkitStream.mjs` checks that.
+- The document editor sets its own size in `docSheet.css`, which that rule does not reach; it is 16px now. `by-hand` measures the chat, search, tasks, a task and a document being edited, and Settings on a touch screen. **A new field with its own font size in CSS needs 16px too.**
+- Safari 27 keeps the reader's place by itself when something is added above (Apple's Safari 27 notes; older ones do not). `olderMessages.ts` does it too; `history` passes on WebKit 27.2 with both.
+- Needed Safari versions (MDN data): `dvh` 15.4, `color-mix` 16.2, alerts 16.4 and only from the Home Screen, plain `backdrop-filter` 18, `setSinkId` on a media element 18.4. `interactive-widget` in `index.html` is ignored by WebKit; `viewport.ts` does that work.
+- **Tools, optional and never part of the normal suite:** `node scripts/bench/webkit.mjs install` once (into `.webkit/`, not in git), then `node scripts/bench/webkit.mjs` and `... webkit.mjs long`. `onWebkit.mjs` runs an existing browser test on WebKit unchanged.
+- This build has no Web Audio, mic, speech, alerts, on-screen keyboard or Home Screen, and does not draw blur. Those need the iPhone.
+
 ## New in 20.0: highlight, copy and cite (simulated only; not confirmed on the iPhone)
 
 - **Hold to react is gone.** A long press now selects text the phone's own way. `HoldDetector`, `data-hold` and "Select text" were removed. Each message has a small React control under it (`ReactButton`, `.duet-react`); session messages still have none.
@@ -231,7 +404,7 @@ Three testers, on messages, calls and the rest of the app.
 - **Fix:** `server/src/duet/replies.ts` plus `collectReplies` in `service.ts`. `state.json` keeps, per Zeus thread, how far the chat has come (`from`) and the turns whose reply is still owed. Each tick, each start, and each chat message before it is sent collect what has finished. Turns match by the `duetreq_` id T3 keeps in the message's own id; files have no id and match by run or place.
 - A late reply replaces its own note ("still working on this", "Zeus restarted") and moves to the time it finished. Blocks of a slow reply are applied only at its end. A background reply goes to the channel of the turn that left a command running, else that of the latest turn. T3's own notice is never shown.
 - **Safe start:** a thread without a record begins at its latest place, once idle. Nothing older comes in. Linking another thread starts over the same way.
-- **Unchanged on purpose:** a run the user starts in T3, or on the session screen of a Zeus thread (`zeusdirect_` id), stays there. Chat replies send no phone alert, late ones neither. Late replies are not spoken in a call.
+- **Unchanged on purpose:** a run the user starts in T3, or on the session screen of a Zeus thread (`zeusdirect_` id), stays there. Chat replies sent no phone alert then, late ones neither (since the icon number they send one that says only that there is a reply). Late replies are not spoken in a call.
 - After a crash while a reply's automatic actions ran, those are offered as cards, not run again.
 - The brief and the wrap-up wait for a late reply before they finish.
 - Test: `scripts/late-replies.test.mjs`.
@@ -413,7 +586,6 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 - **A failed save of `state.json`** is only retried at the next change.
 - **Tasks forms** (add loop, new schedule) keep the text when they fail but show no reason.
 - **Listen is not logged**, so the voice log cannot tie an audio problem to it.
-- **`speak()` waits for `ctx.resume()` without a time limit.** If iOS never answers, Listen hangs and release waits too, until a stop or leaving the app.
 - **Leaving the app during a call keeps the context running**, even with the mic off or muted. Returning to that open call will probably pause another app. Kept on purpose, but a muted call could let go.
 - **`hintDuplex` can remember the warm-up's `playback` type** and restore it on cleanup, if the two overlap at call start. `release()` now clears it after a call; within a call it is unverified.
 - **`screen-return` is skipped when the sizes have not changed** (`reportViewport` drops repeats). Its absence does not mean there was no return. Use `audio-return`.
@@ -460,7 +632,7 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 
 - **Likely cause of the missed alerts:** the app had been deleted and re-added to get updates. Old registrations stayed behind, and Apple kept accepting alerts for them. `accepted` therefore never proves delivery; only `displayed` does.
 - On 2026-12-24 two old registrations without a single receipt were removed with the user's approval. One remains, and its test alert was confirmed by the user. The push key was not changed.
-- `push.ts` keeps the last 20 alerts per device (kind and times: queued, accepted, received, displayed), never their text. The phone's worker keeps a receipt it could not send, and the app sends it when next opened.
+- `push.ts` keeps the last 20 alerts per device (kind and times: queued, accepted, received, displayed), never their text. Since 21.1 a line is written when an alert was sent or given up, not when it was queued, and none for a reply read first. The phone's worker keeps a receipt it could not send, and the app sends it when next opened.
 - On opening, the app checks its registration, renews it if it can, writes a `push-check` line to the voice log, and warns if alerts are off on that device.
 
 ## Chat fades that skip the controls (17.11; the user confirmed the bottom darkness)

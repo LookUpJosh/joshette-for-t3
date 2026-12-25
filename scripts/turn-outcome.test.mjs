@@ -304,9 +304,12 @@ test("what was said in a call is on disk a moment later, and is not sent again a
 
 test("a reply in a channel marks it as unread, a spoken one does not", async t => {
   const x = chief(t, { status: "completed", items: [reply("Done.")] });
+  // Only what comes after the count began counts, and both can fall into one millisecond.
+  x.store.badge(); await new Promise(r => setTimeout(r, 5));
   await x.ask();
-  assert.equal(x.store.getState().channels.find(c => c.id === "everything").unreadCount, 1);
+  assert.equal(x.store.unseenByChat().everything, 1);
   const y = chief(t, { status: "completed", source: "voice", items: [reply("Done.")] });
+  y.store.badge(); await new Promise(r => setTimeout(r, 5));
   await y.ask();
-  assert.equal(y.store.getState().channels.find(c => c.id === "everything").unreadCount, 0);
+  assert.equal(y.store.unseenByChat().everything, 0);
 });

@@ -4,9 +4,12 @@ import type {
   DuetMemoryItem,
   DuetMessage,
   StandingRule,
+  T3LinkedEnvironment,
   T3Project,
   T3Thread,
 } from "../types.js";
+import { computerTimeZone, dayInZone } from "./dates.js";
+import { HERE, idForModel, whereIs } from "../t3/computerIds.js";
 import { quoteHint } from "./quotes.js";
 
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
@@ -21,6 +24,8 @@ export interface BuildEnvelopeInput {
   reactions?: string[];
   projects: T3Project[];
   threads: T3Thread[];
+  /** The other computers T3 is linked to, if any. */
+  environments?: T3LinkedEnvironment[];
   memories: DuetMemoryItem[];
   rules: StandingRule[];
   loops?: DuetLoop[];
@@ -61,6 +66,7 @@ interface CoordinatorSessionState {
   lastRulesSig: string;
   lastLoopsSig: string;
   lastDocsSig: string;
+  lastComputersSig?: string;
   /** Last message ID already bridged into this thread per channel. */
   lastSeenMsgIdByChannel: Map<string, string>;
   /** Message IDs directly authored/handled by this coordinator thread so we never echo them back. */
@@ -77,8 +83,20 @@ const CHAT_IDLE_ROLLOVER_MS = 12 * 60 * 60 * 1000;
 const CHAT_IDLE_MIN_TURNS = 8;
 const CHAT_PREEXISTING_ITEMS_ROLLOVER = 80;
 
+/** Which computer something is on, for things that are not on this one. */
+const onPart = (x: { computer?: string; outOfDate?: boolean }) => (x.computer ? `, on ${x.computer}${x.outOfDate ? ", LAST KNOWN" : ""}` : "");
+
+/** How to work with other computers. Empty with none linked. */
+function computerNote(environments: T3LinkedEnvironment[] | undefined): string {
+  if (!environments?.length) return "";
+  return [
+    ...environments.map((e) => `- ${e.label} (environmentId: ${e.environmentId}): ${!e.problem ? "reachable" : e.problem === "Checking" ? "not checked yet" : `NOT AVAILABLE. ${e.problem}`}${e.access && e.access !== "full-access" ? `; ${e.access} link, so only sessions started from this PC can be changed` : ""}`),
+    `Projects and sessions with an environmentId are on that computer. Pass it with their id in every T3 tool call, and put it next to threadId or projectId in duet blocks: the same id can mean something else on this PC. If an id is listed for more than one computer, put environmentId "${HERE}" next to it in duet blocks when you mean this PC. Say which computer you mean. LAST KNOWN means nobody can tell now whether it is still so. Files can't be sent there.`,
+  ].join("\n");
+}
+
 function formatProjectLine(p: T3Project): string {
-  return `- ${p.title} (id: ${p.id}, root: ${p.workspaceRoot})`;
+  return `- ${p.title} (id: ${idForModel(p.id)}, root: ${p.workspaceRoot}${onPart(p)})`;
 }
 
 function formatPrPart(t: T3Thread): string {
@@ -94,35 +112,57 @@ function formatThreadLine(t: T3Thread, compact: boolean): string {
   const inputFlag = t.hasPendingRequest ? `, NEEDS INPUT${t.waitingFor ? ` (${t.waitingFor})` : ""}` : "";
   const prPart = formatPrPart(t);
   if (compact) {
-    return `- [${t.status}] "${t.title}" (id: ${t.threadId}, ${t.projectTitle ?? "scratch"}${inputFlag}${prPart})`;
+    return `- [${t.status}] "${t.title}" (id: ${idForModel(t.threadId)}, ${t.projectTitle ?? "scratch"}${onPart(t)}${inputFlag}${prPart})`;
   }
   const modelPart = t.model ? `, model: ${t.model}` : "";
   const linkPart = t.link ? `, link: ${t.link}` : "";
-  return `- [${t.status}] "${t.title}" (id: ${t.threadId}, project: ${t.projectTitle ?? t.projectId ?? "scratch"}${modelPart}${inputFlag}${prPart}${linkPart})`;
+  return `- [${t.status}] "${t.title}" (id: ${idForModel(t.threadId)}, project: ${t.projectTitle ?? (t.projectId ? whereIs(t.projectId).id : "scratch")}${onPart(t)}${modelPart}${inputFlag}${prPart}${linkPart})`;
 }
 
-function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, channelId?: string): string[] {
+/** Due within these days, or late, a task comes before any that is only marked important. */
+const DUE_SOON_DAYS = 3;
+/** Open tasks in the order they matter: this channel's, then what is late or due soon, then by priority and date. */
+export function byUrgency(loops: DuetLoop[], channelId?: string, now = Date.now()): DuetLoop[] {
+  const prioRank = { high: 0, normal: 1, low: 2 }, soon = dayInZone(now + DUE_SOON_DAYS * 86_400_000, computerTimeZone());
+  // Only a real date sorts; "after the holidays" does not.
+  const day = (l: DuetLoop) => (/^\d{4}-\d\d-\d\d/.test(l.dueAt ?? "") ? l.dueAt!.slice(0, 10) : "9999");
+  return loops.filter((l) => l.status !== "done").sort((a, b) =>
+    (channelId ? Number(b.channelId === channelId) - Number(a.channelId === channelId) : 0) || Number(day(b) <= soon) - Number(day(a) <= soon) ||
+    (day(a) <= soon ? day(a).localeCompare(day(b)) : 0) || prioRank[a.priority] - prioRank[b.priority] || day(a).localeCompare(day(b)));
+}
+
+/** "2026-12-24, today": the model need not work out what day it is. */
+export function dueText(due: string, now = Date.now()): string {
+  const [today, tomorrow] = [0, 1].map((d) => dayInZone(now + d * 86_400_000, computerTimeZone())), day = due.slice(0, 10);
+  if (!/^\d{4}-\d\d-\d\d$/.test(day)) return due;
+  return day < today ? `${due} LATE` : day === today ? `${due} TODAY` : day === tomorrow ? `${due} tomorrow` : due;
+}
+
+/** So many more are named by title alone. */
+const MORE_TITLES = 50;
+
+export function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: number, channelId?: string): string[] {
   if (!loops || loops.length === 0) return [];
-  const prioRank = { high: 0, normal: 1, low: 2 };
-  const open = loops.filter((l) => l.status !== "done");
+  const open = byUrgency(loops, channelId), rest = open.slice(maxCount);
   const lines = open
-    // Tasks of the channel being talked in must never fall off the end.
-    .sort((a, b) => Number(b.channelId === channelId) - Number(a.channelId === channelId) || prioRank[a.priority] - prioRank[b.priority])
     .slice(0, maxCount)
     .map((l) => {
       const meta = [
         l.priority === "high" ? "HIGH" : l.priority,
         l.status,
         `owner:${l.owner}`,
-        l.dueAt ? `due:${l.dueAt}` : "",
-        l.threadId ? `thread:${l.threadId}` : "",
+        l.dueAt ? `due:${dueText(l.dueAt)}` : "",
+        l.threadId ? `thread:${idForModel(l.threadId)}` : "",
         `id:${l.id}`,
       ]
         .filter(Boolean)
         .join(", ");
       return `- [${meta}] ${l.title}${l.notes ? ` — ${l.notes.slice(0, 120)}` : ""}`;
     });
-  if (open.length > maxCount) lines.push(`- (${open.length - maxCount} more open tasks are not listed here; the Tasks tab has them all.)`);
+  // Titles are enough to answer "what is left?" truthfully. From the first few alone Zeus would say there is nothing more.
+  if (rest.length) lines.push(`- ${rest.length} more open, by title only: ${rest.slice(0, MORE_TITLES).map((l) =>
+    `"${l.title.replace(/\s+/g, " ").slice(0, 70)}"${l.dueAt ? ` (due ${dueText(l.dueAt)})` : ""}`).join("; ")}${rest.length > MORE_TITLES ? `; and ${rest.length - MORE_TITLES} more in the Tasks tab` : ""}.`);
+  if (rest.length) lines.push(`- That is ${open.length} open tasks in all. Asked what is left or due, go by all of them: say how many, then the few that matter most.`);
   return lines;
 }
 
@@ -172,7 +212,7 @@ export function channelItems(channelId: string, memories: DuetMemoryItem[], loop
 const pictureNote = (folders: string[] | undefined) => folders?.length
   ? `To show a picture or GIF from this PC, put it in your reply by its full path: ![what it shows](C:/folder/file.gif). Zeus saves its own copy and shows it, so never copy files into Zeus's data folder yourself. PNG, JPEG, GIF, WebP and AVIF up to 20 MB, not in hidden folders, from: ${folders.join("; ")}. Pictures from the web don't load.`
   : "";
-const lookupNote = (command: string) => `You only see recent messages here, but older ones are kept too. When the user brings up something that isn't in this context, search before saying you don't know: run ${command} search "two or three key words". To read what was said around a result, run ${command} around <message id>. Use it only for that and for reading documents.`;
+const lookupNote = (command: string) => `You only see recent messages here, but older ones are kept too. When the user brings up something that isn't in this context, search before saying you don't know: run ${command} search "two or three key words". To read what was said around a result, run ${command} around <message id>. Every task with its notes and id, soonest due first: ${command} tasks. Use it only for these and for reading documents.`;
 
 /** How Zeus changes a document it made, instead of making a copy. */
 export const documentNote = (command?: string) =>
@@ -264,7 +304,10 @@ export class CoordinatorContextManager {
 
     const isBootstrap = !s.bootstrapped || shouldRollover;
 
-    const selectedProjects = input.projects.slice(0, isVoice ? 10 : 15);
+    // This PC's come first and could fill the list, so the others get room of their own.
+    const away = (p: T3Project) => Boolean(whereIs(p.id).environmentId);
+    const selectedProjects = [...input.projects.filter((p) => !away(p)).slice(0, isVoice ? 10 : 15), ...input.projects.filter(away).slice(0, isVoice ? 5 : 10)];
+    const computers = computerNote(input.environments);
     const projectMap = new Map<string, string>(selectedProjects.map((p) => [p.id, formatProjectLine(p)]));
 
     const selectedThreads = selectRelevantThreads(
@@ -325,8 +368,13 @@ export class CoordinatorContextManager {
       if (s.lastChannelId !== input.channel.id) {
         const ch = input.channel;
         deltaSections.push(
-          `Channel switched to: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}${ch.systemInstructions ? ` — ${ch.systemInstructions}` : ""}`,
+          `Channel switched to: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${idForModel(ch.linkedProjectId)})` : ""}${ch.systemInstructions ? ` — ${ch.systemInstructions}` : ""}`,
         );
+        deltaItemsCount += 1;
+      }
+
+      if (computers !== (s.lastComputersSig ?? "")) {
+        deltaSections.push(computers ? `Other computers:\n${computers}` : "Other computers: none are linked any more.");
         deltaItemsCount += 1;
       }
 
@@ -431,6 +479,7 @@ export class CoordinatorContextManager {
     s.lastRulesSig = rulesSig;
     s.lastLoopsSig = loopsSig;
     s.lastDocsSig = docsSig;
+    s.lastComputersSig = computers;
     const latestEligible = eligibleMsgs[eligibleMsgs.length - 1];
     if (latestEligible) {
       s.lastSeenMsgIdByChannel.set(input.channel.id, latestEligible.id);
@@ -467,15 +516,16 @@ export class CoordinatorContextManager {
       `- Orchestrate parallel T3 Code coding/research agents (t3_thread_launch / create_threads) when requests split into independent workstreams; keep ownership clear and synthesize outcomes.`,
       `- Close every loop: track commitments, delegated follow-ups, and unresolved blockers via duet-loop blocks, and mark them done when resolved.`,
       `Channel: ${ch.id === "everything" ? "Everything" : `#${ch.name}`}${ch.description ? ` — ${ch.description}` : ""}`,
-      ch.linkedProjectId ? `Linked T3 Project ID: ${ch.linkedProjectId}` : "",
+      ch.linkedProjectId ? `Linked T3 Project ID: ${idForModel(ch.linkedProjectId)}` : "",
       ch.systemInstructions ? `Channel instructions: ${ch.systemInstructions}` : "",
       ``,
+      computerNote(input.environments) && `Other computers linked to T3:\n${computerNote(input.environments)}\n`,
       `T3 Projects (${input.projects.length}):`,
       projectMap.size > 0 ? [...projectMap.values()].join("\n") : "- (none)",
       ``,
       `Recent T3 Sessions (${otherCount} total):`,
       threadMap.size > 0 ? [...threadMap.values()].join("\n") : "- (none)",
-      loopLines.length > 0 ? `\nOpen Loops & Commitments (${loopLines.length}):\n${loopLines.join("\n")}` : "",
+      loopLines.length > 0 ? `\nOpen Loops & Commitments:\n${loopLines.join("\n")}` : "",
       input.documents?.length ? `\nDocuments you made (newest first):\n${input.documents.join("\n")}` : "",
       memoryLines.length > 0 ? `\nMemory:\n${memoryLines.join("\n")}` : "",
       ruleLines.length > 0 ? `\nStanding Rules:\n${ruleLines.join("\n")}` : "",
@@ -553,10 +603,11 @@ export class CoordinatorContextManager {
       input.lookup ? lookupNote(input.lookup) : "",
       input.pictureFolders?.length ? `${pictureNote(input.pictureFolders)} On a call, put pictures only in the duet-detail block.` : "",
       `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done|update","id":"for a listed task","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
-      `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
+      `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${idForModel(ch.linkedProjectId)})` : ""}`,
       `If the user asks for a list, steps, code or the full detail, say the main point in a sentence or two and put the full written version last, in a \`\`\`duet-detail block of Markdown. The user reads it in the chat; it is never spoken. If you ask the user to decide something, you may add a \`\`\`duet-reply block with one or two short tappable answers, like {"replies":["Go ahead"]}, before any duet-detail block.`,
       `Now and then, when a friend would, you may also put a silent \`\`\`duet-react block like {"emoji":"😂"} after your spoken sentences to react to what the user said. Always say something too: on a call a reaction alone is silence.`,
       ch.systemInstructions ? `Channel note: ${ch.systemInstructions}` : "",
+      computerNote(input.environments) && `Other computers linked to T3:\n${computerNote(input.environments)}`,
       projectMap.size > 0 ? `Projects:\n${[...projectMap.values()].join("\n")}` : "",
       threadMap.size > 0 ? `Active/Recent Sessions:\n${[...threadMap.values()].join("\n")}` : "",
       loopLines.length > 0 ? `Open Loops:\n${loopLines.join("\n")}` : "",

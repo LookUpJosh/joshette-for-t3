@@ -7,6 +7,8 @@ import { DuetStore } from "../../server/src/store/db.ts";
 import { DuetService } from "../../server/src/duet/service.ts";
 import { browser } from "./realZeus.mjs";
 
+export { onACall } from "./onACall.mjs";
+
 // The iPhone as far as a call depends on it: the mic opens and closes with a delay, and speech recognition ends at every breath.
 const phone = `
 Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/27.0 Mobile Safari/604.1" });

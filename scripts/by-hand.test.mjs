@@ -147,7 +147,9 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     // The finger does not know that the button under it has changed.
     const place = `(() => { const r = [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Send").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`;
     const [x, y] = await js(place), press = `document.elementFromPoint(${x}, ${y})?.closest("button")?.click()`;
-    await js(press); for (const gap of [80, 150, 200, 200]) { await wait(gap); await js(press); }
+    // By the page's own clock: on a busy PC a tap could else come more than the guarded second later, which is a real Stop.
+    const taps = await js(`(async () => { const from = Date.now(); let n = 1; ${press}; for (const gap of [80, 150, 200, 200]) { await new Promise((r) => setTimeout(r, gap)); if (Date.now() - from < 900) { ${press}; n++; } } return n; })()`);
+    assert.ok(taps > 1);
     await wait(300); assert.deepEqual([sent, stops], [["Go on"], 0]);
 
     const long = await api("/api/t3/threads/abc/send", "POST", { message: "x".repeat(64_001) });
@@ -308,6 +310,22 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
   await t.test("the screen that says Zeus cannot be reached goes away by itself", async () => {
     await p.go((url) => (url.startsWith("/api/") ? "fail" : null)); await see(shows("Zeus Daemon Unreachable"), undefined, 15_000);
     p.setHold(null); await see(`document.querySelector("textarea")`, "back without a tap", 8000);
+  });
+
+  await t.test("no field anywhere is small enough for an iPhone to zoom in on", async () => {
+    await p.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await open(null); assert.ok(await js(`matchMedia("(pointer: coarse)").matches`), "a touch screen");
+    const small = `[...document.querySelectorAll("input:not([type=checkbox]):not([type=file]), textarea, select")].filter((e) => e.getClientRects().length && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => (e.placeholder || e.type) + " " + getComputedStyle(e).fontSize)`;
+    const look = async (where) => assert.deepEqual(await js(small), [], where);
+    await look("the chat");
+    assert.ok(await js(tap("Tasks"))); await see(`document.querySelector('input[placeholder^="Track a commitment"]')`); await look("tasks");
+    assert.ok(await js(`(() => { const b = document.querySelector('button[aria-label^="Edit "]'); b?.click(); return Boolean(b); })()`)); await see(`document.querySelector("form textarea")`); await look("a task being edited"); await js(tap("Cancel"));
+    assert.ok(await js(tap("Open settings")));
+    for (const tab of ["T3 & Security", "Calendar", "Zeus Brain", "Standing Rules", "Proactive & Brief", "Shared Memory"]) { await see(tap(tab), tab); await wait(200); await look(tab); }
+    await open(null); await js(`document.querySelector('[aria-label="Toggle navigation"]')?.click()`); await see(tap("Search")); await see(`document.querySelector('input[type="search"]')`); await look("search");
+    await js(typeInto('input[type="search"]', "Trip plan"));
+    await see(`[...document.querySelectorAll('[aria-label="Search"] button')].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
+    await see(tap("Edit")); await see(`document.querySelector(".duet-doc-edit")`); await look("a document being edited");
   });
 
   await t.test("Escape closes the panel on top, and only that one", async () => {

@@ -187,16 +187,19 @@ test("a short session that begins while a check is under way is still told, and 
   void fetch(`${z.site}/api/events`, { headers: z.headers(), signal: page.signal }).then((r) => r.text()).catch(() => {});
   await z.firstCheck();
   // One that Zeus has known for a while.
+  await z.ctl(work("Busy"));
   await z.ctl(work("Known"));
   await z.ctl(finish("Known"));
   await until(() => z.told("Known"), 9000, "an ordinary end was not told");
-  // T3 hands Zeus its list, and at that moment a session begins and ends. The check goes on for a while yet.
-  await z.ctl({ slowMs: 400, afterList: [{ title: "In between", status: "completed", texts: ["All done."] }] });
+  // T3 hands Zeus its list, and at that moment a session begins and ends. The list holds news (another session
+  // ended), so Zeus notes the time of this check, and the check goes on for a while yet.
+  await z.ctl({ slowMs: 400, afterList: [{ title: "In between", status: "completed", texts: ["All done."] }], ...finish("Busy") });
   await until(async () => Object.values((await z.ctl()).threads).some((x) => x.title === "In between"), 9000, "the session was not made");
+  await until(() => z.told("Busy"), 12_000, "the end in the list was not told");
   await z.ctl({ slowMs: 0 });
   await until(() => z.told("In between"), 12_000, "a session that began during a check was never told");
   await wait(4500);
-  assert.deepEqual(await Promise.all(["Known", "In between"].map(z.told)), [1, 1], "each once");
+  assert.deepEqual(await Promise.all(["Known", "Busy", "In between"].map(z.told)), [1, 1, 1], "each once");
 
   // Zeus stops and starts again, twice, the second time while T3 is slow. Nothing it had told is told again.
   for (const slowMs of [0, 400]) {
@@ -204,7 +207,7 @@ test("a short session that begins while a check is under way is still told, and 
     await z.up();
     void fetch(`${z.site}/api/events`, { headers: z.headers(), signal: page.signal }).then((r) => r.text()).catch(() => {});
     await wait(9000);
-    assert.deepEqual(await Promise.all(["Known", "In between"].map(z.told)), [1, 1], "nothing old after a restart");
+    assert.deepEqual(await Promise.all(["Known", "Busy", "In between"].map(z.told)), [1, 1, 1], "nothing old after a restart");
   }
   await z.ctl({ slowMs: 0 });
 });

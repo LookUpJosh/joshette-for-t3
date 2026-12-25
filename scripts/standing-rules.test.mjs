@@ -67,6 +67,10 @@ test("a rule that asks also counts part of a word", async (t) => {
   const z = desk(t, [{ actionType: "send_message", mode: "auto_allow" }, { actionType: "send_message", mode: "always_ask", matchPattern: "prod" }]);
   assert.equal((await z.card("send_message", "Roll it out to Production")).status, "pending");
   assert.equal((await z.card("send_message", "Roll it out to staging")).status, "approved");
+  const deploy = desk(t, [{ actionType: "send_message", mode: "auto_allow" }, { actionType: "send_message", mode: "always_ask", matchPattern: "deploy" }]);
+  for (const words of ["Go ahead and deploy the site", "Tell the session it deploys now", "Tell the session to start deploying", "Start the deployment to production", "Redeploy the shop"])
+    assert.equal((await deploy.card("send_message", words)).status, "pending", words);
+  assert.equal((await deploy.card("send_message", "Water the garden")).status, "approved");
 });
 
 test("asking wins over allowing, whichever was saved first", async (t) => {

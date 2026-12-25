@@ -25,6 +25,7 @@ import { fitsGroup, groupLimit, prepareTextForSpeech, synthesizeSpeech, warmVoic
 import { beforeDetail, takeReplyBlocks } from "./replyBlocks.js";
 import { excerpt, normalizeEmoji, notAnAnswer, openAnswer, thumbAnswer } from "./reactions.js";
 import { withQuotes } from "./quotes.js";
+import { canAlwaysAllow, ruleFor } from "./standingRules.js";
 import { askedInReply, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
 import type {
@@ -3159,7 +3160,7 @@ export class DuetService {
       }
 
       const action: DuetApprovalAction = { type: actionType, summary, payload };
-      const autoRule = again ? undefined : this.findMatchingRule(action);
+      const autoRule = again ? undefined : ruleFor(action, this.store.getState().rules);
 
       if (autoRule && autoRule.mode === "auto_allow") {
         let execResult = "Auto-executed via standing rule.";
@@ -3214,23 +3215,6 @@ export class DuetService {
     const spoken = beforeDetail(cleanText), detail = cleanText.slice(spoken.length);
     if (problems.length) cleanText = [spoken.trim(), `**Not saved:** ${problems.join("; ")}. Ask me to try again if you need it.`, detail].filter(Boolean).join("\n\n");
     return { cleanText: cleanText.trim(), cards, reactions, saved };
-  }
-
-  private findMatchingRule(action: DuetApprovalAction) {
-    const rules = this.store.getState().rules.filter((r) => r.enabled);
-    // Specific actionType matches take priority over "any"
-    const exact = rules.find(
-      (r) =>
-        r.actionType === action.type &&
-        (!r.matchPattern || action.summary.toLowerCase().includes(r.matchPattern.toLowerCase())),
-    );
-    if (exact) return exact;
-    return rules.find(
-      (r) =>
-        r.actionType === "any" &&
-        r.matchPattern &&
-        action.summary.toLowerCase().includes(r.matchPattern.toLowerCase()),
-    );
   }
 
   private async executeApprovalAction(action: DuetApprovalAction): Promise<string> {
@@ -3475,8 +3459,13 @@ export class DuetService {
     }
 
     if (card.action) {
-      if (params.decision === "always_allow") {
-        this.store.addRule({
+      let still = "";
+      const { rules } = this.store.getState(), type = card.action.type;
+      if (params.decision === "always_allow" && canAlwaysAllow(type)) {
+        const asks = rules.find((r) => r.enabled && r.mode === "always_ask" && !r.matchPattern?.trim() && (r.actionType === type || r.actionType === "any"));
+        if (asks) still = ` Your rule “${asks.name}” still asks first. You can turn it off in Settings, under Rules.`;
+        const has = rules.some((r) => r.enabled && r.mode === "auto_allow" && r.actionType === type && !r.matchPattern?.trim());
+        if (!has) this.store.addRule({
           name: params.ruleName || `Always allow ${card.action.type.replace(/_/g, " ")}`,
           description: `Created from card "${card.title}"`,
           actionType: card.action.type,
@@ -3485,7 +3474,7 @@ export class DuetService {
         });
       }
       this.answering.add(card.id);
-      const resultText = await this.executeApprovalAction(card.action).finally(() => this.answering.delete(card.id));
+      const resultText = (await this.executeApprovalAction(card.action).finally(() => this.answering.delete(card.id))) + still;
       this.store.updateCard(card.id, {
         status: "approved",
         body: resultText,

@@ -6,13 +6,13 @@ import type { NextFunction, Request, Response } from "express";
 export type Encoding = "br" | "gzip";
 
 /** The best way to pack an answer that this browser reads. Browsers offer brotli over HTTPS only. */
-export function pickEncoding(header: string | string[] | undefined): Encoding | null {
+export function pickEncoding(header: string | string[] | undefined, known: readonly Encoding[] = ["br", "gzip"]): Encoding | null {
   const offered = new Map(String(header ?? "").split(",").map((part) => {
     const [name, ...rest] = part.trim().toLowerCase().split(";");
     const q = rest.map((r) => /^\s*q=([\d.]+)/.exec(r)?.[1]).find(Boolean);
     return [name.trim(), q === undefined ? 1 : Number(q)] as const;
   }));
-  return (["br", "gzip"] as const).find((e) => (offered.get(e) ?? offered.get("*") ?? 0) > 0) ?? null;
+  return known.find((e) => (offered.get(e) ?? offered.get("*") ?? 0) > 0) ?? null;
 }
 
 const { constants: Z } = zlib;
@@ -43,17 +43,22 @@ export function compressJson(req: Request, res: Response, next: NextFunction): v
 }
 
 /**
+ * How the live stream is packed: gzip, never brotli. A WebKit browser held a brotli stream back for seconds, and an app on
+ * the Home Screen does not always say which browser it is, so every browser gets the same.
+ */
+export const streamEncoding = (header: string | string[] | undefined): "gzip" | null =>
+  pickEncoding(header, ["gzip"]) as "gzip" | null;
+
+/**
  * Writes an event stream, packed when the browser can read that. Every event leaves at once: the packer is flushed after
- * each. Brotli remembers the last 4 MB, so a state sent again costs only what changed in it.
+ * each. A sync flush does that and keeps what gzip remembers; the usual full flush would forget it each time.
  */
 export function eventWriter(req: Request, res: Response): { write: (text: string) => void; end: () => void } {
-  const encoding = req.query.plain ? null : pickEncoding(req.headers["accept-encoding"]);
+  const encoding = req.query.plain ? null : streamEncoding(req.headers["accept-encoding"]);
   if (!encoding) return { write: (text) => void res.write(text), end: () => {} };
   res.setHeader("Content-Encoding", encoding);
   res.vary("Accept-Encoding");
-  const packer = encoding === "br"
-    ? zlib.createBrotliCompress({ params: { [Z.BROTLI_PARAM_QUALITY]: 5, [Z.BROTLI_PARAM_LGWIN]: 22 } })
-    : zlib.createGzip();
+  const packer = zlib.createGzip();
   let over = false;
   packer.on("data", (part: Buffer) => { if (!over) res.write(part); });
   packer.on("error", () => { over = true; res.destroy(); });
@@ -61,7 +66,7 @@ export function eventWriter(req: Request, res: Response): { write: (text: string
     write: (text) => {
       if (over) return;
       packer.write(text);
-      packer.flush();
+      packer.flush(Z.Z_SYNC_FLUSH);
     },
     end: () => { over = true; packer.destroy(); },
   };

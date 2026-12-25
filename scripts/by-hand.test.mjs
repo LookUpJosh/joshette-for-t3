@@ -202,6 +202,26 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     p.setHold(null); p.release();
   });
 
+  await t.test("a message sent without a connection stays in view, says it waits, and goes out once when it is back", async () => {
+    await open(null); await see(shows("Hello."));
+    let tries = 0; const words = "Order more seeds", taken = [];
+    p.setHold((url, r) => r.method === "POST" && url === "/api/chat" && ++tries && "fail");
+    await js(typeInto("textarea", words)); await js(tap("Send"));
+    const inView = `(() => { const el = [...document.querySelectorAll(".duet-user-bubble")].filter((e) => e.textContent === ${JSON.stringify(words)}), r = el[0]?.getBoundingClientRect(), bar = document.querySelector("textarea").getBoundingClientRect(); return el.length === 1 && r.top > 0 && r.bottom <= bar.top; })()`;
+    await see(`${inView} && ${shows("Waiting for the connection")}`, "in view and waiting", 3000);
+    // Another screen and back, and past the point where it used to give up.
+    await js(tap("Tasks")); await wait(300); await js(tap("Chat")); await wait(12_000);
+    await see(`${inView} && ${shows("Waiting for the connection")}`, "still"); assert.ok(tries >= 5, String(tries));
+    // This Zeus has no T3 and would refuse it, so the test answers.
+    p.setHold((url, r) => (r.method === "POST" && url === "/api/chat" ? (taken.push(JSON.parse(r.postData).clientId), { status: 200, body: { accepted: true } }) : null));
+    await js(`window.dispatchEvent(new Event("online"))`);
+    await see(`!${shows("Waiting for the connection")} && document.querySelector("textarea").value === ""`, "taken at once when the connection is back", 2000);
+    await wait(1500); assert.equal(taken.length, 1);
+    // An ordinary one never shows it.
+    await js(`window.saw = 0; new MutationObserver(() => { if (document.body.innerText.includes("Waiting for the connection")) window.saw++; }).observe(document.body, { subtree: true, childList: true })`);
+    await js(typeInto("textarea", "And soil")); await js(tap("Send")); await wait(1500); assert.equal(await js("window.saw"), 0);
+  });
+
   await t.test("the screen that says Zeus cannot be reached goes away by itself", async () => {
     await p.go((url) => (url.startsWith("/api/") ? "fail" : null)); await see(shows("Zeus Daemon Unreachable"), undefined, 15_000);
     p.setHold(null); await see(`document.querySelector("textarea")`, "back without a tap", 8000);

@@ -98,6 +98,8 @@ interface Props {
   callControlsRef: (el: HTMLElement | null) => void;
   /** Sends text through the live call, so the answer comes from the same conversation. */
   onSendInCall: (content: string) => Promise<void>;
+  /** Sent from here, but not with Zeus yet. */
+  notTaken: Array<{ id: string; content: string; files: number }>;
   /** Lets the call take what is waiting in the composer, so a pasted picture goes with the next thing said. */
   callAttachmentsRef: React.MutableRefObject<(() => Promise<CallAttachments | null>) | null>;
 }
@@ -137,6 +139,7 @@ export const FeedView: React.FC<Props> = ({
   callIndicatorRef,
   callControlsRef,
   onSendInCall,
+  notTaken,
   callAttachmentsRef,
 }) => {
   const [input, setInput] = useDraft(channel.id);
@@ -916,6 +919,14 @@ export const FeedView: React.FC<Props> = ({
             channel.id, inCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
             speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
           ])))}
+          {notTaken.filter((m) => !messages.some((had) => had.clientId === m.id)).map((m) => (
+            <div key={m.id} className="flex flex-col items-end space-y-2">
+              <div className="duet-bubble duet-user-bubble w-fit max-w-[86%] whitespace-pre-wrap break-words sm:max-w-[78%]" style={{ background: "var(--bg-user-bubble)", color: "var(--text-user-bubble)" }}>
+                {[m.content, m.files ? `${m.files} file${m.files === 1 ? "" : "s"}` : ""].filter(Boolean).join("\n")}
+              </div>
+              <div role="status" className="pr-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>Waiting for the connection</div>
+            </div>
+          ))}
         </div>
       </div>
 

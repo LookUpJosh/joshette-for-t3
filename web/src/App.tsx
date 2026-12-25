@@ -90,6 +90,8 @@ export const App: React.FC = () => {
   const [callControlsSlot, setCallControlsSlot] = useState<HTMLElement | null>(null);
   const [callMiniSlot, setCallMiniSlot] = useState<HTMLElement | null>(null);
   const lastChannelIdRef = useRef<string | null>(null);
+  /** Messages Zeus has not taken yet, shown in their chat so that they do not vanish while the phone is offline. */
+  const [notTaken, setNotTaken] = useState<Array<{ id: string; channelId: string; content: string; files: number }>>([]);
   const callSendRef = useRef<((text: string) => Promise<void>) | null>(null);
   const callAttachmentsRef = useRef<(() => Promise<CallAttachments | null>) | null>(null);
 
@@ -932,16 +934,22 @@ export const App: React.FC = () => {
               messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
               onSnapshot={setSnapshot}
               onSend={async (content, source = "chat", attachments, quotes) => {
-                const from = activeChannel;
+                const from = activeChannel, id = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+                // Most are taken at once, and those need no second bubble.
+                const slow = window.setTimeout(() => setNotTaken((list) => [...list, { id, channelId: from.id, content, files: attachments?.length ?? 0 }]), 600);
                 try {
-                  await api.sendChat(from.id, content, source, attachments, quotes);
+                  await api.sendChat(from.id, content, source, attachments, quotes, undefined, id);
                 } catch (err) {
                   // The message box says why, but only while that chat is open.
                   const nav = activeNavRef.current;
                   if (nav.kind !== "channel" || nav.channelId !== from.id) pushToast({ title: `Your message in ${from.name} was not sent`, body: "It is back in that chat's message box.", tone: "error" });
                   throw err;
+                } finally {
+                  window.clearTimeout(slow);
+                  setNotTaken((list) => (list.some((m) => m.id === id) ? list.filter((m) => m.id !== id) : list));
                 }
               }}
+              notTaken={notTaken.filter((m) => m.channelId === activeChannel.id)}
               onRunMorningBrief={() => orTell(api.runMorningBrief)}
               onRunEndOfDayWrapUp={() => orTell(api.runEndOfDayWrapUp)}
               onRunCheckIn={() => orTell(api.runCheckIn)}

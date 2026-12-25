@@ -163,9 +163,10 @@ export const api = {
     quotes?: DuetQuote[],
     /** Gives up between two tries. A try that is on its way is still waited for: it may arrive. */
     signal?: AbortSignal,
+    clientId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
   ) => {
     // Zeus may be restarting. The server ignores a repeated clientId, so a retry cannot send twice.
-    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}` });
+    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId });
     const attempt = async (delays: number[]): Promise<{ accepted: boolean }> => {
       try {
         return await req<{ accepted: boolean }>("/api/chat", { method: "POST", body });
@@ -175,14 +176,17 @@ export const api = {
         if (!unreachable) throw err;
         if (!delays.length) throw new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again.");
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, delays[0]);
-          signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+          const on = () => { clearTimeout(timer); window.removeEventListener("online", on); resolve(); };
+          const timer = setTimeout(on, delays[0]);
+          window.addEventListener("online", on);
+          signal?.addEventListener("abort", on, { once: true });
         });
         if (signal?.aborted) throw new Error("Not sent.");
         return attempt(delays.slice(1));
       }
     };
-    return attempt([400, 800, 1500, 2500, 4000]);
+    // A call cannot wait long. In the chat the message is on screen meanwhile, so it may wait about a minute.
+    return attempt([400, 800, 1500, 2500, 4000, ...(source === "voice" ? [] : Array<number>(10).fill(5000))]);
   },
 
   /** Playback events only, never what was said. */

@@ -23,14 +23,17 @@ export async function zeus(t, seed) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3|NODE_TEST)/i.test(k)));
   const proc = spawn(process.execPath, ["--import", pathToFileURL(path.join(root, "node_modules/tsx/dist/loader.mjs")).href, path.join(root, "server/src/index.ts")],
     { cwd: dir, stdio: "ignore", env: { ...env, ZEUS_PORT: String(port), ZEUS_DATA_DIR: data, T3CODE_HOME: path.join(dir, "no-t3") } });
+  // The browser goes first: deleting a folder it still uses blocks this process for as long as it retries.
+  const closing = [];
   t.after(async () => {
+    for (const close of closing) await close();
     const gone = new Promise((r) => proc.once("exit", r)); proc.kill("SIGKILL"); await gone;
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
   for (let i = 0; ; i++) { try { if ((await fetch(`${site}/api/health`)).ok) break; } catch { if (i > 150) throw new Error("no server"); } await wait(100); }
   const { accessToken } = JSON.parse(fs.readFileSync(path.join(data, "auth.json"), "utf8"));
   const login = await fetch(`${site}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: accessToken, accessToken }) });
-  return { dir, data, web, site, port, cookie: login.headers.getSetCookie()[0].split(";")[0] };
+  return { closing, dir, data, web, site, port, cookie: login.headers.getSetCookie()[0].split(";")[0] };
 }
 
 export const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -40,7 +43,7 @@ export const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microso
  * A phone-sized browser on that Zeus. `phone.hold(url)` decides about each request: "fail", { status, body } to answer
  * it here, anything else true to keep it waiting. `phone.asked` lists the addresses it asked for.
  */
-export async function phone(t, z) {
+export async function phone(z) {
   const profile = path.join(z.dir, "browser");
   const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "about:blank"], { stdio: "ignore" });
   let port;
@@ -66,7 +69,7 @@ export async function phone(t, z) {
     }
     open.get(m.id)?.(m);
   };
-  t.after(async () => { const gone = new Promise((r) => proc.once("exit", r)); void cdp("Browser.close"); await Promise.race([gone, wait(3000)]); proc.kill(); });
+  z.closing.push(async () => { const gone = new Promise((r) => proc.once("exit", r)); void cdp("Browser.close"); await Promise.race([gone, wait(3000)]); proc.kill(); await Promise.race([gone, wait(2000)]); });
   const js = async (expression) => (await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }))?.result?.value;
   const until = async (expression, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await js(expression)) return true; await wait(40); } return false; };
   const go = async (h, at = "/") => { hold = h; held = []; await cdp("Page.navigate", { url: "about:blank" }); await wait(100); asked = []; await cdp("Page.navigate", { url: z.site + at }); };

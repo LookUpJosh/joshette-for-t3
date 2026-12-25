@@ -1156,8 +1156,9 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       sharedVoicePlayer.ensureRunning();
       if (phaseRef.current !== "listening") return;
       const pending = pendingWords();
-      if (pending) void submitSpokenText(pending);
-      else {
+      if (pending) endTurn(pending);
+      // After "hold on" the call goes on listening, but iOS took this mic away.
+      if (!pending || isHolding()) {
         guard.reset();
         audioCheckedRef.current = false;
         listenOnSpeakerRef.current(false);
@@ -1172,7 +1173,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       window.removeEventListener("pageshow", changed);
       window.removeEventListener("focus", changed);
     };
-  }, [open, guard, micStep, stopAllCapture, submitSpokenText]);
+  }, [open, guard, micStep, stopAllCapture, endTurn]);
 
   // A call opened while T3 was still connecting starts by itself once it has.
   useEffect(() => {
@@ -1929,7 +1930,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       const pending = pendingWords();
       if (performance.now() - tappedAtRef.current < DOUBLE_TAP_MS) return;
       if (pending) {
-        void submitSpokenText(pending);
+        endTurn(pending);
       } else {
         stopAllCapture();
         setPhase("muted");

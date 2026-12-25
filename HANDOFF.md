@@ -61,24 +61,26 @@ The version is what 21.1 brings (`VOICE_VERSION` 21.1); the merge did not change
 - **Alert retries** (`push.ts`): 21.1's (5 s doubling to 5 minutes until the alert is too old, 404 and 410 remove the device, written only on a change, history at sending). Added: an alert the phone confirmed is dropped, also when the provider's answer to that try was lost, and a longer `Retry-After` is waited for. The field is `retryAt`; a saved queue with the older `next` is read.
 - **Sessions** (`watchSessions`): answered question cards close there, for this PC and for every linked computer, and keep what was asked.
 - **Send, start, stop** happen once and on the right computer. "Did it arrive?" (`sendOnce`) reads the session where it is, so a lost answer from another computer no longer gives an error when the message is there. A start whose answer got lost still says "may have arrived"; tried again it carries the same id, and T3 starts it once. The fake T3 only shows that the id is the same.
-- **Calls**: the one timer that sends (`submitIn`) goes through `endTurn`, so "hold on" and "hang up" are never sent as a message.
+- **Calls**: the one timer that sends (`submitIn`) goes through `endTurn`, so "hold on" and "hang up" are never sent as a message. So do the two ways a turn ends early: a tap on the circle, and coming back to the app. After "hold on" and a return to the app, the mic is opened again, because iOS had taken it.
 - **Unread**: there is one count, 21.1's (`unseen` in `db.ts`). `addUnread` of the rounds is gone; `emitSnapshot` takes no argument.
 - **Chat rows** (`drawRow` in `FeedView.tsx`): no Listen during a call, also on rows kept drawn. Suggestions stay under Zeus's last own message. Messages that wait for the connection show at the end, not in an old stretch.
 - **Older messages**: an old card that still waits shows at its own time, also in an old stretch, and the search can open the chat at it (`near` in `history.ts` takes it from the live list).
 - **A session on a slow line**: asked again only after 20 s without an answer; `moreBefore` says that earlier messages are missing.
 - **Wrap-up card**: `presentBrief(msg, true)`, with `sameAs`, so it counts once.
-- **Launch form**: the kept words come back with the project they were for (`new-session:project`), and so with its computer. Without kept words it opens on the usual project. The account and model are not kept.
+- **Launch form**: the kept words come back with the project they were for (`new-session:project`), and so with its computer. The project on screen is saved as soon as words are typed and again at launch, also when nobody touched the menu, and cleared once the session has started. Without kept words the form opens on the usual project. The account and model are not kept, so choosing another one and then reloading gives a retry a new id.
 
-**Tests:** every test of both sides is there. Added for the combinations: four in `computers`, two in `icon-badge`, one each in `call-words`, `older-stretch` and `history`, three in `chat-use`. Changed:
+**Tests:** every test of both sides is there. Added for the combinations: four in `computers`, two in `icon-badge`, one each in `call-words`, `older-stretch` and `history`, five in `chat-use`. Two more in `call-words` for the turns that end early. The last two in `chat-use` and these two fail on 0638091. Changed:
 - `call-words`, "a warning about the mic…": the warning now also says where the words went (rounds).
 - `session-updates`, "closed app, signed encrypted request…": both sides had changed how it skips the wait; it now sets `retryAt` to 0.
 - `history`, "older messages arrive above…": 21.1's expectations for a jump, because a jump now opens a stretch.
 - `by-hand`, "a session: the second tap on Send…": the taps are timed in the page. On a busy PC the last one could come after the guarded second and count as Stop (seen once).
 - `turn-outcome`, "a reply in a channel marks it as unread…": it reads the count that is shown now (`unseenByChat`), because the stored one is not used any more.
 - `scripts/bench/webkitPaths.mjs`, "a document: open, change, save": asks for the document itself, because the snapshot lists documents without their text (rounds).
-- `scripts/lib/callPage.mjs` holds the rounds' pretend phone, and 21.1's `onACall` is in `scripts/lib/onACall.mjs`; both unchanged.
+- `scripts/lib/callPage.mjs` holds the rounds' pretend phone, and 21.1's `onACall` is in `scripts/lib/onACall.mjs`. Added since: `run(code, { reload: true })` keeps what the phone had saved, `onACall` takes settings, and `window.away` puts its app in the background.
+- **The time of day**: from 08:30 to 11:30 the made-up Zeus of some tests sent its own morning brief, so one test each in `waiting`, `instant-alerts` and `together` failed then (`waiting` and `instant-alerts` also on 0638091, where they were tried). `scripts/bench/zeus.mjs` now starts a new folder with the brief off, and so do the tests and benches that fill the folder themselves.
+- `webkitPaths`, "a growing reply keeps its end in view": failed now and then, because the reply to the check before it could come while no page was open, and the chat then opens at New line, by design. It now goes to the end first.
 
-**Checked:** type check, build, the full suite (659 of 659, two files at a time, connections off this PC blocked and logged; none was tried) and `node scripts/bench/webkit.mjs` (all passed; WebKit on Windows, not iOS).
+**Checked:** type check, build, the full suite (663 of 663, two files at a time, connections off this PC blocked and logged; none was tried) and `node scripts/bench/webkit.mjs` (all passed; WebKit on Windows, not iOS). In one earlier full run "in another chat nothing else takes the mic…" in `call-hold` hung until its time limit. The cause was not found; 14 runs of that file alone and the last full run passed. Two WebKit benches at once on the same ports stop each other's Zeus: give each its own `ZEUS_BENCH_PORT`.
 
 **Only the real things can show:** the iPhone (calls, alerts, the icon), a real T3, a real second computer, and a real push provider.
 

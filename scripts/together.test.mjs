@@ -42,7 +42,7 @@ async function pair(t, { here = {}, laptop = {}, page = false } = {}) {
   if (page) {
     await buildPage({ configFile: path.resolve("web/vite.config.ts"), logLevel: "silent", build: { outDir: path.join(dir, "dist", "web"), emptyOutDir: true } });
     const store = new DuetStore(path.join(dir, "here", "data"));
-    store.updateSettings({ onboarded: true });
+    store.updateSettings({ onboarded: true, morningBriefEnabled: false });
     store.flush();
   }
   one = await start("here", page ? { BENCH_SOURCE: "1", BENCH_CWD: dir } : { BENCH_T3_ONLY: "1" });

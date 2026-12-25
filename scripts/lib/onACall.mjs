@@ -12,7 +12,8 @@ import { browser } from "./realZeus.mjs";
 const phone = `
 Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/27.0 Mobile Safari/604.1" });
 Object.defineProperty(navigator, "audioSession", { value: { type: "auto", state: "active" } });
-Object.defineProperty(document, "hidden", { get: () => false });
+window.away = false;
+Object.defineProperty(document, "hidden", { get: () => window.away });
 window.opened = 0;
 window.requestAnimationFrame = f => setTimeout(() => f(performance.now()), 16);
 window.cancelAnimationFrame = id => clearTimeout(id);
@@ -66,10 +67,10 @@ createRoot(document.getElementById("root")).render(<App />);
 window.run = async () => { await wait(900); RUN };`;
 
 /** Runs `script` (the body of an async function) inside the real app on a pretend iPhone and gives what it returns. */
-export async function onACall(t, script) {
+export async function onACall(t, script, settings = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-call-"));
   const store = new DuetStore(path.join(dir, "data")), service = new DuetService(store);
-  store.updateSettings({ onboarded: true });
+  store.updateSettings({ onboarded: true, ...settings });
   const snapshot = { ...service.getSnapshot(), connected: true };
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)).replace("RUN", () => script), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;

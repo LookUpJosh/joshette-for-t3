@@ -251,6 +251,12 @@ http.createServer(async (req, res) => {
   fs.writeFileSync(path.join(home, "userdata", "server-runtime.json"), JSON.stringify({ origin: `http://127.0.0.1:${t3Port}`, port: t3Port, pid: 0 }));
   fs.writeFileSync(path.join(home, "bin", "t3.cmd"), '@echo {"token":"bench"}\r\n');
   fs.writeFileSync(path.join(home, "bin", "t3"), '#!/bin/sh\necho \'{"token":"bench"}\'\n', { mode: 0o755 });
+  // A new folder starts without the morning brief, which would come by itself between 08:30 and 11:30.
+  const state = path.join(dir, "data", "state.json");
+  if (!t3Only && !fs.existsSync(state)) {
+    fs.mkdirSync(path.dirname(state), { recursive: true });
+    fs.writeFileSync(state, JSON.stringify({ version: 1, settings: { morningBriefEnabled: false } }));
+  }
   startZeus();
   console.log(`Zeus http://127.0.0.1:${zeusPort}  fake T3 http://127.0.0.1:${t3Port}/ctl  files ${dir}`);
 });

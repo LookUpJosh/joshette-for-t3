@@ -17,7 +17,7 @@ if (!webkit) throw new Error("WebKit is not here yet: node scripts/bench/webkit.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); fs.mkdirSync(dir, { recursive: true });
 const { DuetStore } = await import(pathToFileURL(path.join(dist, "server/store/db.js")).href);
-const store = new DuetStore(path.join(dir, "data")); store.updateSettings({ onboarded: true });
+const store = new DuetStore(path.join(dir, "data")); store.updateSettings({ onboarded: true, morningBriefEnabled: false });
 for (let i = 0; i < 300; i++) store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: `Line ${i}. ${"Words about the garden. ".repeat(i % 2 ? 30 : 4)}` });
 store.setLastRead("everything", store.getState().messagesByChannel.everything.at(-1).id); store.flush();
 const zeus = spawn(process.execPath, [path.join(root, "scripts/bench/zeus.mjs"), dir, String(port), String(port + 1)], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, BENCH_DIST: dist } });

@@ -79,3 +79,21 @@ test("hang up is an order and not a message, also after a breath and while the p
     return { ended, sent };`);
   assert.deepEqual(seen, { ended: true, sent: [] });
 });
+
+/** What ends a turn before its pause is over: a tap on the circle, or coming back to the app. */
+const EARLY = {
+  "a tap on the circle": `await wait(600); [...document.querySelectorAll("button")].find(b => b.ariaLabel === "Listening").click();`,
+  "coming back to the app": `window.away = true; document.dispatchEvent(new Event("visibilitychange")); await wait(300); window.away = false; document.dispatchEvent(new Event("visibilitychange"));`,
+};
+for (const [name, early] of Object.entries(EARLY)) {
+  test(`${name} right after "hang up" ends the call, and after "hold on" the call goes on listening`, real, async (t) => {
+    // The longest pause there is, so the words cannot go by themselves first.
+    const seen = await onACall(t, `
+      await call(); say("Hang up"); ${early}
+      const ended = await until(() => !inCall(), 4000); await wait(500); const first = [...sent]; if (!ended) return { ended, first };
+      await call(); say("Hold on"); ${early}
+      const waits = await until(() => /Take your time/.test(document.body.innerText), 4000); await wait(1800); await listening(); const quiet = sent.length;
+      say("What about Friday?"); await until(() => sent.length); return { ended, first, waits, quiet, sent };`, { voicePauseMs: 4000 });
+    assert.deepEqual(seen, { ended: true, first: [], waits: true, quiet: 0, sent: ["What about Friday?"] });
+  });
+}

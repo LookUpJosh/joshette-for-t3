@@ -147,6 +147,8 @@ interface NewSessionModalProps {
   }) => Promise<void>;
 }
 
+/** The project the kept words are for. */
+const LAUNCH_PROJECT = "new-session:project";
 /** The last launch that was tried and its id, until it has started. */
 const LAUNCH_TRY = "new-session:try";
 
@@ -157,15 +159,18 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   onLaunch,
 }) => {
   // Kept when the form is closed or the app is reloaded, until the session has started.
-  const [title, setTitle] = useDraft("new-session:title");
-  const [message, setMessage] = useDraft("new-session:message");
+  const [title, keepTitle] = useDraft("new-session:title");
+  const [message, keepMessage] = useDraft("new-session:message");
   // The words come back with the project they were for, and so with its computer.
   const [projectId, chooseProject] = useState<string>(() => {
-    const kept = title || message ? draftNow("new-session:project") : "";
+    const kept = title || message ? draftNow(LAUNCH_PROJECT) : "";
     return kept === "__scratch__" || snapshot.t3.projects.some((p) => p.id === kept) ? kept
       : defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__";
   });
-  const setProjectId = (id: string) => { chooseProject(id); setDraft("new-session:project", id); };
+  const setProjectId = (id: string) => { chooseProject(id); setDraft(LAUNCH_PROJECT, id); };
+  // With the words goes the project on screen, also when nobody touched that menu.
+  const setTitle = (words: string) => { keepTitle(words); setDraft(LAUNCH_PROJECT, projectId); };
+  const setMessage = (words: string) => { keepMessage(words); setDraft(LAUNCH_PROJECT, projectId); };
   const computer = otherComputer(snapshot, projectId);
   const capabilities = capabilitiesFor(snapshot, projectId);
   const [providerKey, setProviderKey] = useState<string>(
@@ -237,10 +242,12 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
       const [id, before] = draftNow(LAUNCH_TRY).split("\n");
       const attempt = before === what ? id : `zeus-launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       setDraft(LAUNCH_TRY, `${attempt}\n${what}`);
+      setDraft(LAUNCH_PROJECT, projectId);
       await onLaunch({ ...launch, clientRequestId: attempt });
       setDraft(LAUNCH_TRY, "");
-      setTitle("");
-      setMessage("");
+      keepTitle("");
+      keepMessage("");
+      setDraft(LAUNCH_PROJECT, "");
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

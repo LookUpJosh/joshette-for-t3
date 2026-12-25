@@ -60,6 +60,32 @@ test("everyday things in the chat", { skip: !browser && "no Edge or Chrome", tim
     return { fresh, back, empty: place().value, tried: tried.map(b => [b.projectId, b.modelSelection.model]), same: tried[0].clientRequestId === tried[1].clientRequestId, other: tried[2].clientRequestId !== tried[0].clientRequestId };`,
   (r) => assert.deepEqual(r, { fresh: "p1", back: ["Water the beans", "pc~laptop~p1"], empty: "p1", tried: [["pc~laptop~p1", "laptop-model"], ["pc~laptop~p1", "laptop-model"], ["p1", "home-model"]], same: true, other: true }));
 
+  const launches = `${type} const tried = []; let lost = false;
+    z.answer = (at, body) => { if (at !== "/api/t3/threads/launch") return null; tried.push(body); if (lost) throw new TypeError("Failed to fetch"); return new Response(JSON.stringify({ snapshot: z.snap }), { status: 200, headers: { "content-type": "application/json" } }); };
+    z.show({ t3: { ...z.snap.t3, projects: ["Garden", "Shed", "Roof"].map(title => ({ id: title.toLowerCase(), title, workspaceRoot: "/" + title })) }, channels: z.snap.channels.map(c => c.id === "ch_pr_watch" ? { ...c, linkedProjectId: "roof" } : c) }); await wait(200);
+    const title = () => document.querySelector('input[placeholder^="e.g. Fix"]'), form = () => title().closest("form"), place = () => [...form().querySelectorAll("select")].find(s => [...s.options].some(o => o.value === "shed"));
+    const open = async () => { if (!button("Launch new T3 Code session")) z.tap("Open menu"); await z.need("launch", () => button("Launch new T3 Code session")); z.tap("Launch new T3 Code session"); await z.need("form", title); await wait(100); return [title().value, place().value]; };
+    const go = async () => { const n = tried.length; form().requestSubmit(); await z.need("tried", () => tried.length > n); await wait(300); return tried.at(-1); };`;
+
+  await t.test("the project of a launch that worked does not come back with the next words", async () => {
+    const first = await run(`${launches}
+      await open(); const menu = place(); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(menu, "shed"); menu.dispatchEvent(new Event("change", { bubbles: true }));
+      type(title(), "Paint it"); await wait(100); const made = await go(), left = Object.keys(JSON.parse(localStorage.getItem("zeus-drafts") ?? "{}")).filter(k => k.startsWith("new-session"));
+      const next = await open(); type(title(), "Sweep the path"); await wait(100); return { made: made.projectId, left, next };`);
+    assert.deepEqual(first, { made: "shed", left: [], next: ["", "garden"] });
+    const after = await run(`${launches} const back = await open(); return { back, made: (await go()).projectId };`, { reload: true });
+    assert.deepEqual(after, { back: ["Sweep the path", "garden"], made: "garden" });
+  });
+
+  await t.test("a launch whose answer got lost is tried again in the same project under the same id, from another chat after a reload", async () => {
+    const first = await run(`${launches} lost = true;
+      [...document.querySelectorAll("aside button, nav button, button")].find(b => b.innerText.trim().startsWith("pr-watch")).click(); await wait(300);
+      const shown = await open(); type(title(), "Mend the gutter"); await wait(100); const { projectId, clientRequestId } = await go(); return { shown, projectId, clientRequestId };`);
+    assert.deepEqual([first.shown, first.projectId], [["", "roof"], "roof"]);
+    const after = await run(`${launches} const back = await open(), { projectId, clientRequestId } = await go(); return { back, projectId, clientRequestId };`, { reload: true });
+    assert.deepEqual(after, { back: ["Mend the gutter", "roof"], projectId: "roof", clientRequestId: first.clientRequestId });
+  });
+
   await it("no Listen on older rows of another chat during a call, and it is back when the call ends there", `${type}
     const m = i => ({ id: "p" + i, channelId: "ch_pr_watch", role: "assistant", source: "chat", content: "Review " + i + ".", createdAt: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString() }), some = (a, n) => Array.from({ length: n }, (_, i) => m(a + i));
     z.answer = at => at.endsWith("/ch_pr_watch/older") ? new Response(JSON.stringify({ messages: some(100, 40), more: false }), { status: 200, headers: { "content-type": "application/json" } }) : null;

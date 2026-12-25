@@ -6,7 +6,6 @@ import { Check, ChevronDown, Lock, Pause, Play, RefreshCw, X } from "lucide-reac
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ProactiveSummary } from "../../../server/src/duet/proactive";
 import { forYouApi, type ItemView, type Kind, type OptionId, type ProactiveSettings, type ProactiveView } from "../forYouApi";
-import "./forYou.css";
 
 const OFFER: Record<Kind, string> = { review: "Check its work", diagnose: "Find the cause", prepare: "Prepare a head start", stalled: "Look at it" };
 const TINT: Record<Kind, string> = { review: "plum", diagnose: "rose", prepare: "sage", stalled: "amber" };

@@ -6,6 +6,7 @@ import { appStyles, fonts } from "./styles";
 import { initTheme } from "./theme";
 import "./index.css";
 import "./components/docSheet.css";
+import "./components/forYou.css";
 import "./components/mdTable.css";
 import "./components/quotes.css";
 

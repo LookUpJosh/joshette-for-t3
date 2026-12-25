@@ -460,12 +460,15 @@ test("helper sessions in the real T3's shape (idle all their life, no run): the 
   g.t3.hooks.lazyInterrupt = true;
   await g.tick(2);
   assert.equal(g.p.item(c.item.id).status, "stopping");
-  assert.match(g.p.item(c.item.id).why, /starting a helper session.*may still be running/);
+  assert.match(g.p.item(c.item.id).why, /It started 1 helper session, which is on my list \(interrupt, message or start other sessions\)\. I did not see the step that started it.*may still be running/);
   assert.ok(g.t3.stopsSent(quiet) >= 1);
   g.t3.hooks.lazyInterrupt = false;
   g.t3.hooks.helperShowsStop = true;
   await g.tick(3);
   assert.deepEqual([g.p.item(c.item.id).status, g.t3.status(quiet)], ["stopped", "interrupted"]);
+  // No step of the job started that helper, so nothing says "a step matched", and nothing says that none did and leaves it there.
+  assert.doesNotMatch(g.p.item(c.item.id).why, /A step matched my list/);
+  assert.doesNotMatch(checked(g.p.item(c.item.id)), /None matched my list/);
   lawful(e); lawful(f); lawful(g); lawful(h); lawful(s);
 });
 

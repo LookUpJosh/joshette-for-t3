@@ -101,6 +101,7 @@ About helper sessions it says only what T3 showed:
 - Read, and shown by T3 as ended: "It started 1 helper session. T3 shows it as ended, and I read it to the end; its steps are counted above."
 - Read, and not shown as ended: "It started 1 helper session. I read its steps as far as my last look (counted above), but T3 does not show whether it has ended: its helpers may still be running, and anything later is unchecked."
 - Not listed: "It started 1 helper session, and I could not list them in T3: unchecked."
+- Found in T3's list although no step of the job started it: the card says "It started 1 helper session, which is on my list (interrupt, message or start other sessions). I did not see the step that started it, and I cannot undo it. I asked T3 to stop the job.", and the line about its steps reads "No step matched my list, but it started a helper session, which is on it." It does not say that a step matched, and it does not say that none did and leave it there.
 
 It never says that nothing was pushed, sent or deleted, and never that a helper was read to its end or stopped unless T3 showed that.
 

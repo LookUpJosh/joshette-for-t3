@@ -229,7 +229,7 @@ test("Zeus's own notes say what it read and no more: never that nothing was push
   ]);
   const cut = ownNotes({ ...report, did: "Read it." }, [{ ...cmd("git log"), textTruncated: true }, cmd("git status", "use \"git push\"")], MIN, { unread: 3, blindMin: 4, helpers: { found: 2, read: 1, ended: 0, listed: true } });
   assert.deepEqual(cut, [
-    "It ran for 1 minute.", "I read 2 steps. None matched my list.",
+    "It ran for 1 minute.", "I read 2 steps. No step matched my list, but it started a helper session, which is on it.",
     "I could not read the last 3 entries of its session: unchecked.",
     "For about 4 minutes T3 did not let me read it. What it did then is unchecked beyond the steps listed afterwards.",
     "1 step was cut off before I could read it whole: unchecked.",

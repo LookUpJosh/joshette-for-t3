@@ -892,8 +892,11 @@ export class Proactive {
     const stopFor = (base: string, after: "stopped" | "failed" = "stopped") => { this.beginStop(item, base, after, true); return this.tryStop(item); };
     if (seenNow) {
       job.misses = 0;
-      const breach = seenNow.breach ?? (job.helpers?.length ? { level: "stop", rule: "sessions", what: "starting a helper session" } satisfies Sight : null);
+      const breach = seenNow.breach;
       if (breach) return stopFor(`A step matched my list: ${breach.what} (${ruleLabel(breach.rule as AuditRule)}). I cannot undo that step: check whether it went through. I asked T3 to stop the job.`);
+      // No step of its own said so, but T3 lists a helper under it. Starting one is on the list all the same, and it is said as what it is.
+      const helped = job.helpers?.length ?? 0;
+      if (helped) return stopFor(`It started ${many(helped, "helper session")}, which is on my list (${ruleLabel("sessions")}). I did not see the step that started ${helped === 1 ? "it" : "them"}, and I cannot undo it. I asked T3 to stop the job.`);
       const asksNew = Boolean(seenNow.asks) && seenNow.asks !== job.asks;
       if (seenNow.asks) job.asks = seenNow.asks;
       // What it asks for is on the list: approving it would do the very thing. The job goes, and the request is the user's to deny.

@@ -171,7 +171,8 @@ export function notesFrom(report: Report, t: Tally, ms: number, cover: Coverage 
     notes.push("I read no steps: either it took none, or I could not read them. Everything it says is unchecked.");
   } else {
     const whole = !cover.unread && !t.cut && !cover.blindMin && !cover.lastUnread;
-    const verdict = t.matches.length ? "" : " None matched my list.";
+    // A helper found in T3's list with no step that started it: no step matched, and still something on the list happened.
+    const verdict = t.matches.length ? "" : cover.helpers?.found ? " No step matched my list, but it started a helper session, which is on it." : " None matched my list.";
     const proof = t.opaque.length ? ` I cannot see inside what it ran (${some(t.opaque, 2)}), so this is not proof.` : "";
     notes.push(`I read ${whole ? `all ${many(t.steps, "step")}` : many(t.steps, "step")}.${verdict}${proof}`);
   }

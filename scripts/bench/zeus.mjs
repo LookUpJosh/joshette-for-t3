@@ -5,7 +5,8 @@
 //       a step is a command (a string, or {"cmd":"npm test","out":"ok"}), {"tool":"Read","input":{...}}, {"file":"src/a.ts"}, {"search":["words"]},
 //       or {"ask":"Bash: npm test"}: a request that waits for the user, as in T3's ask-first mode. Steps come out in the shapes the real T3 gives.
 //   {"approve":{"threadId":"..."}} / {"deny":{"threadId":"..."}}   answers what a session is waiting for
-//   {"helper":{"parentThreadId":"...","title":"...","steps":[...]}}   a helper session under another one
+//   {"helper":{"parentThreadId":"...","title":"...","steps":[...]}}   a helper session under another one: no run, "idle" for good, as on the real T3
+//       with "status":"running|completed" it is a delegated task instead, which has a run
 //   {"delayMs":800}      how long replies without their own delay take
 //   {"down":true}        T3 stops answering; {"down":false} brings it back
 //   {"refuseSend":"why"} T3 turns messages down; null accepts them again
@@ -165,7 +166,8 @@ const control = async (c) => {
   if (c.helper) {
     const { parentThreadId, title = "Helper", steps = [], status } = c.helper, parent = need(parentThreadId);
     made = newThread({ title, projectId: parent.projectId, parentThreadId, runtimeMode: parent.runtimeMode });
-    const run = start(made);
+    // As on the real T3, a session's own helper has no run and reads "idle" all its life, also after a stop. With a "status" it is a delegated task, which has a run.
+    const run = status ? start(made) : { runId: null };
     for (const s of steps) add(made, run, step(s));
     if (status && status !== "running") end(run, status);
   }

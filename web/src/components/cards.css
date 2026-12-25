@@ -95,6 +95,11 @@
 .zq-link { min-height: 44px; padding: 0 10px; font-size: 15px; font-weight: 500; color: var(--text-secondary); }
 .zq-foot-links .zq-link:first-child { margin-left: -10px; }
 .zq-foot-links .zq-link:last-child { margin-right: -10px; }
+/* Four links fit one line on a phone: they sit closer and never break inside. */
+.zq-foot-links { flex-wrap: nowrap; gap: 0; }
+.zq-foot-links .zq-link { flex: 0 1 auto; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
+.zq-foot-links .zq-link:first-child { margin-left: -8px; }
+.zq-foot-links .zq-link:last-child { margin-right: -8px; }
 .zq-note { margin: 2px 0 10px; font-size: 14px; line-height: 1.45; color: var(--err); }
 .zq-sending { margin-top: 10px; font-size: 14px; color: var(--text-secondary); }
 .zq-chosen { margin-top: 2px; font-size: 20px; font-weight: 600; line-height: 1.3; color: var(--text-primary); }
@@ -135,7 +140,7 @@
 .zs-mark-stop { color: var(--err); }
 .zs-mark-run { color: var(--text-muted); }
 .zs-mark-doubt { color: var(--warn); }
-.zs-outcome-doubt { color: var(--warn); }
+.zs-outcome.zs-outcome-doubt { color: var(--warn); }
 .zs-text { display: block; min-width: 0; flex: 1; }
 .zs-top { display: flex; align-items: baseline; gap: 10px; }
 .zs-title { min-width: 0; flex: 1; font-size: 15.5px; font-weight: 600; line-height: 1.3; color: var(--text-primary); }

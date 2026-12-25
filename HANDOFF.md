@@ -46,6 +46,18 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Not released: better than Duet (branch `zeus/better-than-duet`, simulated only; not confirmed on the iPhone)
+
+Six things people asked of Claude Duet in reviews and issues, each in its own commit and independent of the others.
+- **Search from the menu** (`SearchSheet.tsx`, `web/src/searchText.ts`, `searchChat` in `store/history.ts`, `GET /api/search`): every kept message in every channel, live and history, plus channels, sessions and documents by name. It wants every word and matches a word while it is typed; `searchMessages`, which Zeus's threads use, is unchanged. A tap sets `jump` in `App.tsx`; `goTo` in `FeedView.tsx` (also behind tapped quotes) fetches older pages and `holdInPlace` keeps the message where it is for 2.5 s while pictures load. While a jump is under way `useNewLine` does not scroll to the New line.
+- **Live words in a call** (`heard` in `VoiceModeOverlay.tsx`): the newest two lines of what was understood, under the call mark, only while listening. Hidden from screen readers.
+- **Codes are spelled out** (`server/src/spokenCodes.ts`): IDs, codes, phone numbers, long numbers and commit hashes. Applied only inside `synthesizeSpeech`, so everything that compares texts keeps the digits. Amounts, years, versions and short PR numbers stay.
+- **"Hold on" and "hang up"** (`web/src/callOrders.ts`, `endTurn` in `VoiceModeOverlay.tsx`): only when that is all that was said. After "hold on" nothing is sent, call news waits, and the mic is reopened for up to 2 minutes of silence (`holdUntilRef`). "Hang up", "end the call" and goodbyes play two falling notes and close the call. Typed words are never taken as orders.
+- **Finished notices fold** (`web/src/sessionRuns.ts`, `SessionRun.tsx`): three or more in a row become one card. Stopped sessions, questions, reactions and the New line part a run. Only what was there when the chat was opened folds, so nothing shrinks while it is read. Hidden messages keep a `data-msg` element, which the New line and "read up to" need.
+- **All open tasks** (`byUrgency`, `formatOpenLoopLines`): late or due within 3 days first, then priority; the ones past the first 6 (call) or 12 (chat) come by title. `lookup.js ... tasks` lists all with notes.
+- Tests: `search-chats`, `call-words`, `spoken-codes`, `session-runs`, `task-updates`. `scripts/lib/callPage.mjs` runs the real app in a call on a pretend iPhone whose speech is scripted.
+- **Only the iPhone can show:** that the keyboard comes up with the search, that live words keep up with speech, that the mic really reopens during a long "hold on", and that the ending notes are heard.
+
 ## New in 20.0: highlight, copy and cite (simulated only; not confirmed on the iPhone)
 
 - **Hold to react is gone.** A long press now selects text the phone's own way. `HoldDetector`, `data-hold` and "Select text" were removed. Each message has a small React control under it (`ReactButton`, `.duet-react`); session messages still have none.

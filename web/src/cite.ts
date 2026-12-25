@@ -181,13 +181,21 @@ export function holdInPlace(list: HTMLElement, el: HTMLElement): void {
   const away = () => el.getBoundingClientRect().top - list.getBoundingClientRect().top;
   const inside = list.firstElementChild, at = away(), events = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
   if (!inside || typeof ResizeObserver === "undefined") return;
-  const watch = new ResizeObserver(() => { if (el.isConnected) list.scrollTop += away() - at; });
+  let height = list.scrollHeight;
+  const watch = new ResizeObserver(() => {
+    height = list.scrollHeight;
+    if (el.isConnected) list.scrollTop += away() - at;
+  });
+  // Something else took the chat elsewhere, such as sending a message or the button to the newest.
+  const moved = () => { if (list.scrollHeight === height && Math.abs(away() - at) > 2) stop(); };
   const stop = () => {
     window.clearTimeout(timer);
     watch.disconnect();
+    list.removeEventListener("scroll", moved);
     for (const e of events) list.removeEventListener(e, stop);
   };
   const timer = window.setTimeout(stop, HOLD_MS);
   watch.observe(inside);
+  list.addEventListener("scroll", moved, { passive: true });
   for (const e of events) list.addEventListener(e, stop, { passive: true });
 }

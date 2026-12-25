@@ -57,9 +57,8 @@ test("on a phone: search from the menu, and a tap opens the chat at that message
     store.setLastRead("everything", store.getState().messagesByChannel.everything.at(-1).id);
   });
   assert.equal((await fetch(`${z.site}/api/search?q=key`)).status, 401, "only for someone signed in");
-  // Its own step, so the browser is gone before the folder it lives in is removed.
   await t.test("in the browser", async (t) => {
-    const p = await phone(t, z);
+    const p = await phone(z);
     const type = (text) => p.cdp("Input.insertText", { text });
     const press = (find) => p.js(`(() => { const el = ${find}; el.click(); return true; })()`);
     const button = (name) => `[...document.querySelectorAll("button")].find((b) => b.getClientRects().length && (b.textContent.trim() === ${JSON.stringify(name)} || b.getAttribute("aria-label") === ${JSON.stringify(name)}))`;
@@ -85,6 +84,20 @@ test("on a phone: search from the menu, and a tap opens the chat at that message
       await wait(2700);
       assert.ok(await p.js(inView(old)), "and stays there");
       assert.equal(await p.js(`!!document.querySelector('[role="dialog"][aria-label="Search"]')`), false);
+    });
+
+    await t.test("sending right after a jump goes to the newest, and is not pulled back", async () => {
+      await open();
+      await type("spare key");
+      assert.ok(await p.until(`!!document.querySelector("[data-hit]")`));
+      await press(`document.querySelector("[data-hit]")`);
+      assert.ok(await p.until(inView(old), 15_000));
+      const list = `document.querySelector("[data-msg]").parentElement.parentElement`;
+      await p.js(`(() => { const l = ${list}; l.scrollTop = l.scrollHeight; return true; })()`);
+      await wait(200);
+      await p.js(`(() => { const d = document.createElement("div"); d.style.height = "300px"; ${list}.firstElementChild.append(d); return true; })()`);
+      await wait(400);
+      assert.ok(await p.js(`(() => { const l = ${list}; return l.scrollHeight - l.scrollTop - l.clientHeight < 400; })()`), "still at the end");
     });
 
     await t.test("a message in another channel, above that channel's New line", async () => {

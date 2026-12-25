@@ -32,7 +32,7 @@ test("on a phone: folded, opened, closed, and found by the search", { timeout: 2
     store.setLastRead("everything", store.getState().messagesByChannel.everything.at(-1).id);
   });
   await t.test("in the browser", async (t) => {
-    const p = await phone(t, z), press = (words) => p.js(`(() => { const b = [...document.querySelectorAll("button")].find((b) => b.getClientRects().length && b.textContent.includes(${JSON.stringify(words)})); b?.click(); return Boolean(b); })()`);
+    const p = await phone(z), press = (words) => p.js(`(() => { const b = [...document.querySelectorAll("button")].find((b) => b.getClientRects().length && b.textContent.includes(${JSON.stringify(words)})); b?.click(); return Boolean(b); })()`);
     const cards = `[...document.querySelectorAll("[data-msg]")].filter((el) => /Inspect/.test(el.textContent)).length`;
     await p.go(null);
     assert.ok(await p.until(`!!document.querySelector("[data-run]")`));

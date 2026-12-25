@@ -151,6 +151,9 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
     setHold(null);
     release();
     assert.ok(await until(`Boolean(document.querySelector("[data-msg]"))`), "the chat is there though the fonts never answered");
+    // Safari leaves out every stylesheet behind one that is still coming, so the app would stand there undressed.
+    assert.equal(await js(`[...document.querySelectorAll('link[rel="stylesheet"]')].filter((l) => l.media !== "print" && !l.sheet).length`), 0, "no stylesheet on its way holds up the others");
+    assert.equal(await js(`getComputedStyle(document.querySelector("textarea")).fontSize`), "16.5px", "and it has its styles");
     assert.ok(await until(`document.querySelectorAll("[data-msg]").length === 250`), "all messages follow the first few");
     assert.ok(await until(`(() => { let e = document.querySelector("[data-msg]"); while (getComputedStyle(e).overflowY !== "auto") e = e.parentElement; return e.scrollHeight - e.scrollTop - e.clientHeight < 3; })()`), "still at the newest");
 

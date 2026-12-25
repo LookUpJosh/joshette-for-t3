@@ -13,6 +13,7 @@ import type {
   T3TimelineItem,
 } from "../../server/src/types";
 
+import type { AnswerState } from "./answerFlow";
 import type { ChatHit } from "../../server/src/store/history";
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
@@ -224,6 +225,9 @@ export const api = {
       body: JSON.stringify({ id, again }),
       signal: AbortSignal.timeout?.(8_000),
     }),
+  /** What became of one tap, by its id: asked when the tap's own request got no reply. */
+  cardAnswerState: (cardId: string, id: string) =>
+    req<{ state: AnswerState; waitMs: number; note?: string }>(`/api/cards/${encodeURIComponent(cardId)}/answer/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout?.(8_000) }),
   cardReply: (cardId: string) => req<{ reply: string }>(`/api/cards/${encodeURIComponent(cardId)}/reply`),
   setCardLater: (cardId: string, later: boolean) =>
     req<{ card: DuetCard }>(`/api/cards/${encodeURIComponent(cardId)}/later`, { method: "POST", body: JSON.stringify({ later }) }),

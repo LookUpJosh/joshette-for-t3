@@ -215,7 +215,7 @@ export const DuetCardView: React.FC<Props> = ({
 
   if (card.kind === "session_event") return <SessionCard card={card} onOpenSession={onOpenSession} onAskAboutSession={onAskAboutSession} />;
 
-  if (card.kind === "t3_question") return <QuestionCard key={card.id} card={card} onOpenSession={onOpenSession} onShow={onShowQuestion} />;
+  if (card.kind === "t3_question") return <QuestionCard key={card.id} card={card} onOpenSession={onOpenSession} onShow={onShowQuestion} onDismiss={() => onResolveCard(card.id, "deny")} />;
 
   // Default: Duet Recommendation / Approval Card
   const isPending = card.status === "pending";

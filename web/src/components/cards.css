@@ -223,3 +223,6 @@
 .zt-dot { height: 9px; width: 9px; flex: none; border-radius: 999px; }
 .zt-sub { margin-top: 2px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--text-muted); }
 .zt-stop { margin: 6px 10px 6px 0; display: inline-flex; min-height: 44px; flex: none; align-items: center; gap: 6px; align-self: center; border-radius: 14px; border: 1px solid var(--err); padding: 0 12px; font-size: 14px; font-weight: 500; color: var(--err); }
+
+.zq-after { margin-top: 12px; }
+.zq-unknown { color: var(--warn); }

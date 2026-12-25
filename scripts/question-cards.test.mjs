@@ -49,6 +49,39 @@ test("words after a question may belong to it, so that reply is not split", () =
   assert.match(words, /Should I push this to main\? I would wait until Monday/);
 });
 
+test("a list of choices under a question becomes its options, each one an answer", () => {
+  const { parts } = split("The layout is ready either way.\n\nWhich of these do you want?\n\n1. Keep the old layout\n2. Use the new layout\n3. Something else");
+  assert.deepEqual(parts, [{ question: "Which of these do you want?", options: ["Keep the old layout", "Use the new layout", "Something else"] }]);
+  // Under a numbered question, the choices set further in are its own.
+  const two = split("I need two decisions.\n\n1. Which search should the site use?\n   - Inside the site\n   - Hosted\n2. Should I remove the old index?");
+  assert.deepEqual(two.parts, [{ question: "Which search should the site use?", options: ["Inside the site", "Hosted"] }, { question: "Should I remove the old index?" }]);
+});
+
+test("a list whose last line asks something is not guessed at: every word is shown, and no line becomes a second question", () => {
+  const reply = "Which of these do you want?\n\n1. Keep the old layout\n2. Use the new layout\n3. Something else?";
+  const { parts, words } = split(reply);
+  assert.equal(parts, null);
+  for (const line of ["Which of these do you want?", "1. Keep the old layout", "2. Use the new layout", "3. Something else?"]) assert.ok(words.includes(line), line);
+});
+
+test("no word from the first question on is ever left out of a split", () => {
+  const replies = [
+    "Should I push this to main?\n\nThe release is frozen until Monday, so waiting costs nothing.",
+    "1. Should I convert the old runs?\n2. The 2023 format has two readers left.\n3. Is it fine to drop it?",
+    "Which database should I use?\n\n- Postgres\n- SQLite\n\nI lean towards SQLite for a single user.\n\nAnd should I add a backup job?",
+    "Should I delete the branch?\n\n- It is merged.",
+  ];
+  for (const reply of replies) {
+    const { parts, words } = split(reply);
+    assert.ok(parts, "split: " + reply);
+    const shown = parts.flatMap((p) => [p.context, p.question, ...(p.options ?? []), p.after]).filter(Boolean).join(" ").replace(/\s+/g, " ");
+    for (const word of reply.replace(/^\s*(?:[-*]|\d+\.)\s+/gm, "").split(/\s+/).filter(Boolean)) assert.ok(shown.includes(word), `"${word}" is shown for: ${reply}`);
+  }
+  assert.deepEqual(split(replies[2]).parts, [
+    { question: "Which database should I use?", options: ["Postgres", "SQLite"], after: "I lean towards SQLite for a single user." },
+    { question: "And should I add a backup job?" }]);
+});
+
 test("code and quoted lines never become questions, and a long tail is cut with a note", () => {
   const reply = "Before I continue I need your answer.\n\n```\nif (ready?) go()\n```\n\n> Did it work?\n\nWhich branch should I use?";
   assert.deepEqual(split(reply).parts, [{ question: "Which branch should I use?" }]);
@@ -287,4 +320,91 @@ test("an answer on its way shows what was chosen with Undo; approvals and secret
   // Zeus's own approval card is untouched: it still has its explicit choices.
   const approval = draw({ id: "a1", kind: "approval", status: "pending", title: "Launch a session", createdAt: "x" });
   assert.match(text(approval), /Allow once/);
+});
+
+// ---- Round two: options the session listed, which computer, Dismiss, and what became of a tap ----
+
+test("choices the session listed are buttons on the card, and what it said after them is still there", () => {
+  const asked = splitQuestions("Which database should I use?\n\n- Postgres\n- SQLite\n\nI lean towards SQLite for a single user.", ["Which database should I use?"]);
+  const html = draw({ ...base, wait: "reply", questions: [{ id: "reply", question: "Which database should I use?" }], metadata: { asked } });
+  assert.match(html, /<h3[^>]*>Which database should I use\?<\/h3>/);
+  assert.deepEqual([...html.matchAll(/class="zq-option "[^>]*>(.*?)<\/button>/g)].map((m) => text(m[1]).trim()), ["Postgres", "SQLite"]);
+  assert.ok(text(html).includes("I lean towards SQLite for a single user."));
+  assert.doesNotMatch(text(html), /1 of/);
+});
+
+test("a tapped choice from the session's list keeps its name on the card; typed words still do not", async (t) => {
+  const w = world(t, 10);
+  const asked = splitQuestions("Which database should I use?\n\n- Postgres\n- SQLite", ["Which database should I use?"]);
+  const card = w.asked("Which database should I use?", { metadata: { run: "r1", asked } });
+  w.service.answerCard(card.id, "ans-000001", { reply: "SQLite" }, "SQLite");
+  assert.equal(card.answer.label, "SQLite");
+  await until(() => card.answer.state === "sent");
+  assert.deepEqual(w.sent.map((s) => s.message), ["SQLite"]);
+  const other = w.asked("Which folder?", { requestId: "reply:r1c" });
+  w.service.answerCard(other.id, "ans-000002", { reply: "the secret one" }, "the secret one");
+  assert.equal(other.answer.label, "Your reply");
+});
+
+test("a question from another computer says which one, on the open card, while sending and once closed", (t) => {
+  const twin = (computer) => ({ ...base, subtitle: [computer, "Recipe site", "Twin session"].filter(Boolean).join(" · "), questions: options });
+  const eyebrow = (html) => text(/class="zq-eyebrow">(.*?)<\/div>/.exec(html)?.[1] ?? /class="zq-row-sub">(.*?)<\/span>/.exec(html)?.[1] ?? "").trim();
+  // A card saved by 21.0 or by d11e7d3 has the computer only at the front of its line.
+  assert.equal(eyebrow(draw(twin("Laptop"))), "Laptop · Recipe site · Twin session");
+  assert.equal(eyebrow(draw(twin(""))), "Recipe site · Twin session");
+  assert.equal(eyebrow(draw({ ...twin("Laptop"), answer: { id: "a", label: "Hosted", state: "waiting", sendAt: new Date(Date.now() + 4000).toISOString() } })), "Laptop · Recipe site · Twin session");
+  assert.match(eyebrow(draw({ ...twin("Laptop"), status: "resolved", answer: { id: "a", label: "Hosted", state: "sent", sendAt: "x" } })), /^Laptop · /);
+  // A session named like its project on this PC is not taken for a computer.
+  assert.equal(eyebrow(draw({ ...base, subtitle: "Recipe site · Recipe site", questions: options })), "Recipe site");
+  // New cards say it themselves, for plain-text and structured questions alike.
+  const w = world(t);
+  w.service.postNeedsAnswer({ threadId: "env1::t9", title: "Twin session", projectTitle: "Recipe site", computer: "Laptop" },
+    { wait: "reply", requestId: "reply:r9", title: "Finished, with a question for you", questions: [{ id: "reply", question: "Go on?" }], metadata: { run: "r9" } }, "asks");
+  const made = w.store.getAllPendingCards().find((c) => c.requestId === "reply:r9");
+  assert.equal(made.metadata.computer, "Laptop");
+  assert.equal(made.metadata.run, "r9");
+  assert.equal(eyebrow(draw({ ...made, subtitle: "something else" })), "Laptop · Recipe site · something else");
+});
+
+test("a question read out of plain text can be dismissed; one T3 asked itself cannot", async (t) => {
+  const plain = draw({ ...base, wait: "reply", questions: [{ id: "reply", question: "Is that not odd?" }], metadata: { asked: { parts: [{ question: "Is that not odd?" }], words: "Is that not odd?" } } });
+  assert.match(text(plain), /Dismiss/);
+  assert.match(text(draw({ ...base, wait: "reply", questions: [{ id: "reply", question: "A? B?" }], metadata: { asked: { parts: null, words: "A? B?" } } })), /Dismiss/);
+  assert.doesNotMatch(text(draw({ ...base, questions: options })), /Dismiss/);
+  // Dismissing closes the card and sends the session nothing.
+  const w = world(t);
+  const card = w.asked("Is that not odd?");
+  await w.service.resolveCard({ cardId: card.id, decision: "deny" });
+  assert.equal(w.find(card).status === "pending", false);
+  assert.deepEqual(w.sent, []);
+});
+
+test("Zeus can be asked what became of a tap, by its id", async (t) => {
+  const w = world(t, 60);
+  const card = w.asked("Should I add tests for the parser too?");
+  assert.equal(w.service.answerState(card.id, "ans-000001").state, "none");
+  w.service.answerCard(card.id, "ans-000001", { reply: "Yes" }, "Yes");
+  const held = w.service.answerState(card.id, "ans-000001");
+  assert.equal(held.state, "waiting");
+  assert.ok(held.waitMs > 0 && held.waitMs <= 60);
+  assert.equal(w.service.answerState(card.id, "ans-other1").state, "none", "another tap's id says nothing about this one");
+  w.service.undoCardAnswer(card.id, "ans-000001");
+  assert.equal(w.service.answerState(card.id, "ans-000001").state, "undone");
+  // Taking back a tap that never arrived is certain too: it can't arrive any more.
+  assert.equal(w.service.undoCardAnswer(card.id, "ans-000007").undone, true);
+  assert.throws(() => w.service.answerCard(card.id, "ans-000007", { reply: "Yes" }, "Yes"), /undone/);
+  w.service.answerCard(card.id, "ans-000002", { reply: "Yes" }, "Yes");
+  await until(() => card.answer?.state === "sent");
+  assert.equal(w.service.answerState(card.id, "ans-000002").state, "sent");
+  assert.equal(w.service.undoCardAnswer(card.id, "ans-000002").undone, false);
+
+  // An answer nobody could confirm stays "may have arrived" for its own tap, even after the card was cleared to answer again.
+  const unsure = w.asked("Should I keep the old files?", { requestId: "reply:r1d" });
+  w.refuse = new Error("socket hang up");
+  w.service.answerCard(unsure.id, "ans-000003", { reply: "Yes" }, "Yes");
+  await until(() => unsure.answer?.state === "unsure");
+  assert.equal(w.service.undoCardAnswer(unsure.id, "ans-000003", true).undone, true);
+  assert.equal(w.service.answerState(unsure.id, "ans-000003").state, "unsure");
+  assert.equal(w.service.undoCardAnswer(unsure.id, "ans-000003").undone, false);
+  assert.throws(() => w.service.answerState("no-such-card", "ans-000003"), /no longer here/);
 });

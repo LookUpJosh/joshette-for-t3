@@ -670,6 +670,14 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  // What became of a tap whose reply never reached the phone.
+  router.get(
+    "/cards/:cardId/answer/:answerId",
+    wrap(async (req, res) => {
+      res.json(duet.answerState(String(req.params.cardId), String(req.params.answerId)));
+    }),
+  );
+
   router.get(
     "/cards/:cardId/reply",
     wrap(async (req, res) => {

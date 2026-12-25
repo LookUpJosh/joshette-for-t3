@@ -4,6 +4,8 @@ import type { DuetCard, T3PendingQuestion } from "../../../server/src/types";
 import { composeAnswers, type QuestionSplit } from "../../../server/src/duet/questionParts";
 import { readQuestion } from "../../../server/src/duet/reactions";
 import { api } from "../api";
+import { deliver, findOut, unreachable, type AnswerCalls, type AnswerOutcome } from "../answerFlow";
+import { cardComputer } from "../cardComputer";
 import { Markdown } from "./Markdown";
 import { tableComponents } from "./MarkdownTable";
 
@@ -12,6 +14,8 @@ interface Step {
   id: string;
   question: string;
   context?: string;
+  /** What the session said after the question. */
+  after?: string;
   options: { value: string; label: string; description?: string }[];
   multi: boolean;
   optional: boolean;
@@ -30,9 +34,10 @@ const askedOf = (card: DuetCard): QuestionSplit | null => {
 export function stepsOf(card: DuetCard): Step[] {
   if (card.wait === "reply") {
     return (askedOf(card)?.parts ?? []).map((p, i) => ({
-      id: `reply${i}`, question: p.question, context: p.context, multi: false, optional: false, free: true,
-      // A plain yes or no only where a bare word answers it, and never for pushing, deleting, paying and the like.
-      options: readQuestion(p.question)?.clear ? YES_NO : [],
+      id: `reply${i}`, question: p.question, context: p.context, after: p.after, multi: false, optional: false, free: true,
+      // The session's own choices. Without any, a plain yes or no only where a bare word answers it, and never for
+      // pushing, deleting, paying and the like.
+      options: p.options?.length ? p.options.map((o) => ({ value: o, label: o })) : readQuestion(p.question)?.clear ? YES_NO : [],
     }));
   }
   return (card.questions ?? []).map((q: T3PendingQuestion) => ({
@@ -50,8 +55,7 @@ export function questionLine(card: DuetCard): string {
 }
 
 const newId = () => `ans-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-const offline = (err: unknown) => (err as { status?: number })?.status === undefined || [502, 503, 504].includes((err as { status: number }).status);
-const UNDO_MS = 5000, RETRY_MS = 2000, GIVE_UP_MS = 45_000;
+const UNDO_MS = 5000;
 const kept = (cardId: string) => `zeus-answer:${cardId}`;
 const forget = (cardId: string) => { try { localStorage.removeItem(kept(cardId)); } catch { /* private mode */ } };
 
@@ -60,9 +64,18 @@ interface Props {
   onOpenSession: (threadId: string) => void;
   /** Shown as one line that leads to the full card elsewhere on the screen. */
   onShow?: () => void;
+  /** Puts away a question asked in plain text without answering it: Zeus may have taken a sentence for a question. */
+  onDismiss?: () => void | Promise<void>;
 }
 
-export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow }) => {
+/** What the card says while it can't tell whether a tap arrived. Never "Not sent": that is only said once it is certain. */
+export const UNKNOWN_WORDS = {
+  retrying: "Can't reach Zeus. It isn't known yet whether your answer arrived. Still trying…",
+  unknown: "It isn't known yet whether your answer arrived. Zeus is asked again as soon as it can be reached.",
+  back: "Taking it back. It isn't known yet whether your answer arrived. Zeus is asked as soon as it can be reached.",
+};
+
+export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onDismiss }) => {
   const steps = useMemo(() => stepsOf(card), [card.questions, card.metadata?.asked, card.wait]);
   const asked = askedOf(card);
   const [at, setAt] = useState(0);
@@ -71,23 +84,54 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow }) =
   const [typing, setTyping] = useState(false);
   const [note, setNote] = useState("");
   /** An answer this phone has sent off and the server has not shown back yet. */
-  const [mine, setMine] = useState<{ id: string; label: string; phase: "posting" | "retrying" | "held"; until?: number } | null>(null);
-  const mineRef = useRef(mine);
-  mineRef.current = mine;
+  const [mine, setMine] = useState<{ id: string; label: string; phase: "posting" | "retrying" | "unknown" | "back" | "held" | "arrived"; until?: number } | null>(null);
+  /** The tap being followed. Another tap, a Cancel or the card going away ends the one before. */
+  const flow = useRef<object | null>(null);
   /** An answer taken back here, until the server shows the card without it. */
   const [undoneId, setUndoneId] = useState("");
   const [, tick] = useState(0);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
-  // An answer from before a reload that never reached Zeus is said, not dropped.
+  const calls = (id: string, answers?: Record<string, unknown>, label?: string): AnswerCalls => ({
+    post: () => api.answerCard(card.id, id, answers ?? {}, label ?? ""),
+    status: () => api.cardAnswerState(card.id, id),
+    seal: () => api.undoCardAnswer(card.id, id),
+  });
+  const follow = (id: string) => {
+    const token = {};
+    flow.current = token;
+    return {
+      stopped: () => !alive.current || flow.current !== token,
+      onPhase: (phase: "retrying" | "unknown") => setMine((m) => (m?.id === id && (m.phase === "posting" || m.phase === "retrying") ? { ...m, phase } : m)),
+    };
+  };
+  /** Shows what Zeus said became of a tap. Only here is "Not sent" ever said. */
+  const settleTap = (id: string, label: string, out: AnswerOutcome, cancelled = false) => {
+    if (out.kind === "stopped") return;
+    forget(card.id);
+    if (out.kind === "held") return setMine((m) => (m?.id === id ? { ...m, phase: "held", until: Date.now() + out.waitMs } : m));
+    if (out.kind === "arrived") {
+      setMine((m) => (m?.id === id ? { ...m, phase: "arrived" } : m));
+      if (cancelled) setNote("Too late to take back: the answer had already gone to the session.");
+      return;
+    }
+    setMine((m) => (m?.id === id ? null : m));
+    setUndoneId(id);
+    setNote(out.refused ? `Not sent. ${out.refused}` : cancelled ? "" : out.note || `Not sent. Your answer “${label}” did not reach Zeus.`);
+  };
+
+  // A tap from before a reload that the card does not show: it may have arrived all the same, so Zeus is asked.
   useEffect(() => {
-    try {
-      const left = JSON.parse(localStorage.getItem(kept(card.id)) ?? "null") as { id: string; label: string } | null;
-      if (left && card.answer?.id !== left.id) setNote(`Your answer “${left.label}” did not reach Zeus, so nothing was sent.`);
-      forget(card.id);
-    } catch { /* nothing kept */ }
-  }, [card.id]);
+    if (onShow) return;
+    let left: { id: string; label: string } | null = null;
+    try { left = JSON.parse(localStorage.getItem(kept(card.id)) ?? "null"); } catch { /* nothing kept */ }
+    if (!left?.id) return;
+    if (card.answer?.id === left.id || card.status !== "pending") return forget(card.id);
+    const { id, label } = left;
+    setMine({ id, label, phase: "unknown" });
+    void findOut(calls(id), follow(id)).then((out) => settleTap(id, label, out));
+  }, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const answer = card.answer && card.answer.id !== undoneId ? card.answer : undefined;
   const pending = card.status === "pending";
@@ -100,60 +144,52 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow }) =
   if (!holding) untilRef.current = 0;
   const left = holding && answer?.state === "waiting" ? Math.max(0, untilRef.current - Date.now()) : 0;
   useEffect(() => {
-    if (!holding && mine?.phase !== "retrying") return;
+    if (!holding) return;
     const timer = window.setInterval(() => tick((n) => n + 1), 200);
     return () => window.clearInterval(timer);
   }, [holding, mine?.phase]);
-  useEffect(() => { if (known && mine?.phase !== "held") setMine((m) => m && { ...m, phase: "held" }); }, [known]);
+  // Once the card itself shows the tap, the card is what counts.
+  const shown = known ? answer!.state : "";
+  useEffect(() => {
+    if (!shown) return;
+    if (shown === "waiting" || shown === "sending") { forget(card.id); setMine((m) => (m && m.phase !== "held" && m.phase !== "back" ? { ...m, phase: "held" } : m)); }
+    else { flow.current = null; forget(card.id); setMine(null); }
+  }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const eyebrow = [card.projectTitle, card.subtitle?.split(" · ").at(-1)].filter((x, i, all) => x && all.indexOf(x) === i).join(" · ");
+  // Two computers can have a project and a session with the same names.
+  const eyebrow = [cardComputer(card), card.projectTitle, card.subtitle?.split(" · ").at(-1)].filter((x, i, all) => x && all.indexOf(x) === i).join(" · ");
   const open = () => card.threadId && onOpenSession(card.threadId);
 
   const send = async (answers: Record<string, unknown>, label: string) => {
-    const id = newId(), started = Date.now();
+    const id = newId();
     setNote("");
+    setUndoneId("");
     setMine({ id, label, phase: "posting" });
+    // Kept until Zeus has said what became of it, so a reload in between asks instead of guessing.
     try { localStorage.setItem(kept(card.id), JSON.stringify({ id, label })); } catch { /* private mode */ }
     navigator.vibrate?.(10);
-    for (;;) {
-      try {
-        const res = await api.answerCard(card.id, id, answers, label);
-        forget(card.id);
-        if (alive.current) setMine((m) => (m?.id === id ? { ...m, phase: "held", until: Date.now() + res.waitMs } : m));
-        return;
-      } catch (err) {
-        if (!alive.current) return;
-        if (mineRef.current?.id !== id) return;
-        if (!offline(err) || Date.now() - started > GIVE_UP_MS) {
-          forget(card.id);
-          setMine(null);
-          setNote(offline(err) ? "Not sent. Zeus can't be reached right now. Try again when you're back online."
-            : `Not sent. ${err instanceof Error ? err.message : String(err)}`);
-          return;
-        }
-        // The same id again: if the first try did arrive, this one changes nothing.
-        setMine((m) => (m?.id === id ? { ...m, phase: "retrying" } : m));
-        await new Promise((r) => window.setTimeout(r, RETRY_MS));
-      }
-    }
+    settleTap(id, label, await deliver(calls(id, answers, label), follow(id)));
   };
 
   const undo = async () => {
     const id = answer?.id ?? mine?.id;
     if (!id) return;
-    const wasMine = mine;
-    // Stops a tap that is still trying to get through.
-    setMine(null);
-    forget(card.id);
+    const label = mine?.label ?? answer?.label ?? "";
+    // Ends a tap that is still trying to get through; from here on it is only taken back and asked about.
+    const o = follow(id);
     try {
       const res = await api.undoCardAnswer(card.id, id);
-      if (!alive.current) return;
+      if (o.stopped()) return;
+      forget(card.id);
+      setMine(null);
       if (res.undone) setUndoneId(id);
       setNote(res.undone ? "" : "Too late to undo: the answer had already gone to the session.");
-    } catch {
-      if (!alive.current) return;
-      if (wasMine?.phase === "retrying" || wasMine?.phase === "posting") return setNote("Not sent.");
-      setNote("Undo did not reach Zeus, so the answer goes out when the time is up.");
+    } catch (err) {
+      if (o.stopped()) return;
+      if (!unreachable(err)) { setMine(null); return setNote(err instanceof Error ? err.message : String(err)); }
+      // The undo itself may or may not have arrived. Nothing is claimed until Zeus says.
+      setMine({ id, label, phase: "back" });
+      settleTap(id, label, await findOut(calls(id), o, true), true);
     }
   };
 
@@ -194,16 +230,17 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow }) =
   if (holding || mine) {
     // This phone knows what was typed; the server only keeps the name of a chosen option.
     const label = mine?.label ?? answer!.label;
-    const waiting = holding && answer!.state === "waiting";
+    const back = mine?.phase === "back", waiting = holding && answer!.state === "waiting" && !back;
+    const unknown = !holding && mine && (mine.phase === "retrying" || mine.phase === "unknown" || mine.phase === "back") ? mine.phase : back ? "back" : null;
     return shell(<>
       <div className="zq-eyebrow"><span>{eyebrow || "Session"}</span></div>
-      <p className="zq-sending" role="status">
-        {mine?.phase === "retrying" ? "Can't reach Zeus. Still trying…" : waiting ? "Sending in a moment" : "Sending…"}
+      <p className={`zq-sending ${unknown ? "zq-unknown" : ""}`} role="status">
+        {unknown ? UNKNOWN_WORDS[unknown as keyof typeof UNKNOWN_WORDS] : waiting ? "Sending in a moment" : mine?.phase === "arrived" && !holding ? "Your answer reached Zeus." : "Sending…"}
       </p>
       <p className="zq-chosen">{label}</p>
       {waiting && <div className="zq-bar" aria-hidden><i style={{ width: `${(left / UNDO_MS) * 100}%` }} /></div>}
       <div className="zq-foot">
-        {(waiting || (mine && !holding)) && <button type="button" className="zq-undo" onClick={() => void undo()}>
+        {(waiting || (mine && !holding && mine.phase !== "back" && mine.phase !== "arrived")) && <button type="button" className="zq-undo" onClick={() => void undo()}>
           <CornerDownLeft className="h-4 w-4" />{holding ? "Undo" : "Cancel"}</button>}
         {waiting && <span className="zq-hint">Nothing is sent until this runs out.</span>}
       </div>
@@ -244,6 +281,8 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow }) =
     <div className="zq-foot zq-foot-links">
       <button type="button" className="zq-link" onClick={() => later(true)} title="Folds this card. It stays under Needs you in Tasks.">Not now</button>
       {extra}
+      {card.wait === "reply" && onDismiss && <button type="button" className="zq-link" onClick={() => void Promise.resolve(onDismiss()).catch((err) => setNote(err instanceof Error ? err.message : String(err)))}
+        title="Closes this card without answering. Nothing is sent to the session.">Dismiss</button>}
       {card.threadId && <button type="button" className="zq-link" onClick={open}>See session</button>}
     </div>
   );
@@ -318,6 +357,7 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow }) =
         })}
       </div>
     )}
+    {step.after && <p className="zq-context zq-after whitespace-pre-line">{step.after}</p>}
     {boxOpen && <>
       <textarea rows={2} autoComplete="off" autoFocus={typing} aria-label={step.options.length ? "Your own answer" : step.question} placeholder={step.options.length ? "Your own answer" : "Your answer"}
         className="zq-box" value={text[step.id] ?? ""} onChange={(e) => {

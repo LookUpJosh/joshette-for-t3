@@ -139,6 +139,8 @@ export class DuetService {
   answerDelayMs = 5000;
   /** Answers taken back before they arrived here. */
   private undone = new Set<string>();
+  /** Answers nobody could confirm that were cleared to answer again. Asked about, they are still not "never sent". */
+  private unconfirmed = new Set<string>();
   /** What was answered on a card, until it is sent. Never written to disk: a restart sends nothing. */
   private heldAnswers = new Map<string, Record<string, unknown>>();
   /** Secret and approval cards open in T3, and how far each session's timeline has been read. */
@@ -852,6 +854,8 @@ export class DuetService {
       projectTitle: t.projectTitle,
       createdAt: new Date().toISOString(),
       ...card,
+      // Two computers can have a project and a session with the same names, so the card itself says which one.
+      ...(t.computer ? { metadata: { ...card.metadata, computer: t.computer } } : {}),
     };
     this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive",
       content: text + (t.link ? "\n\n[Open thread](" + t.link + ")" : ""), cards: [full] }, true);
@@ -1020,6 +1024,7 @@ export class DuetService {
         projectTitle: req.projectTitle,
         requestId: req.requestId,
         questions: req.questions,
+        ...(req.computer ? { metadata: { computer: req.computer } } : {}),
         createdAt: new Date().toISOString(),
       };
 
@@ -1349,7 +1354,7 @@ export class DuetService {
       id: cardId,
       kind: "session_event",
       metadata: {
-        standing, ...(words ? { outcome: redactSecrets(words.outcome), ...(words.caveat ? { caveat: redactSecrets(words.caveat) } : {}) } : {}),
+        standing, ...(t.computer ? { computer: t.computer } : {}), ...(words ? { outcome: redactSecrets(words.outcome), ...(words.caveat ? { caveat: redactSecrets(words.caveat) } : {}) } : {}),
         ...(action?.[1] ? { next: action[1].slice(0, 180) } : {}),
         // The whole reply is kept beside the chat, not in it: the card opens to it.
         ...(reply && this.keepReply(cardId, reply) ? { reply: cardId } : {}),
@@ -3568,7 +3573,8 @@ export class DuetService {
     }
     const before = card.answer;
     // What the user typed is held in memory only, like every answer; the card keeps the name of a chosen option at most.
-    const offered = new Set(["Yes", "No", ...card.questions.flatMap((q) => (q.options ?? []).flatMap((o) => [o.label, o.value ?? o.label]))]);
+    const listed = (card.metadata?.asked as QuestionSplit | undefined)?.parts?.flatMap((p) => p.options ?? []) ?? [];
+    const offered = new Set(["Yes", "No", ...listed, ...card.questions.flatMap((q) => (q.options ?? []).flatMap((o) => [o.label, o.value ?? o.label]))]);
     const typed = (texts as string[]).some((v) => !offered.has(v));
     card.answer = {
       id, state: "waiting", sendAt: new Date(Date.now() + this.answerDelayMs).toISOString(),
@@ -3596,8 +3602,14 @@ export class DuetService {
       this.undone.add(id);
       if (this.undone.size > 500) this.undone.delete(this.undone.values().next().value!);
     }
-    if (!card?.answer || card.answer.id !== id) return { undone: !card?.answer, card };
+    // Not the answer on the card: it never arrived, and now it never will. Only one that may have reached the
+    // session before it was cleared is not called undone.
+    if (!card?.answer || card.answer.id !== id) return { undone: !this.unconfirmed.has(String(id)), card };
     const { state } = card.answer;
+    if (state === "unsure" && again) {
+      this.unconfirmed.add(card.answer.id);
+      if (this.unconfirmed.size > 200) this.unconfirmed.delete(this.unconfirmed.values().next().value!);
+    }
     // "Answer again" after the user has checked the session clears an answer nobody could confirm.
     if (state === "waiting" || state === "failed" || (state === "unsure" && again)) {
       delete card.answer;
@@ -3607,6 +3619,19 @@ export class DuetService {
       return { undone: true, card };
     }
     return { undone: false, card };
+  }
+
+  /**
+   * What became of one tap, by its id. A phone asks this when its request got no reply: the tap may have arrived all
+   * the same. "none" means it is not here and nothing of it went out.
+   */
+  answerState(cardId: string, id: unknown): { state: CardAnswer["state"] | "undone" | "none"; waitMs: number; note?: string } {
+    const card = this.store.findCard(cardId)?.card;
+    if (!card) throw new Error("This question is no longer here.");
+    const a = card.answer;
+    if (a && a.id === id) return { state: a.state, waitMs: a.state === "waiting" ? Math.max(0, Date.parse(a.sendAt) - Date.now()) : 0, ...(a.note ? { note: a.note } : {}) };
+    if (typeof id === "string" && this.unconfirmed.has(id)) return { state: "unsure", waitMs: 0 };
+    return { state: typeof id === "string" && this.undone.has(id) ? "undone" : "none", waitMs: 0 };
   }
 
   /** Puts a question aside without answering it, or brings it back. It stays open and stays under Needs you. */
@@ -4315,7 +4340,8 @@ const recoveryless = (snippet: string | null): snippet is string => Boolean(snip
 /** A question card never shows a credential a session happened to quote. */
 function redactAsked(split: QuestionSplit): QuestionSplit {
   return { ...split, words: redactSecrets(split.words),
-    parts: split.parts?.map((p) => ({ question: redactSecrets(p.question), ...(p.context ? { context: redactSecrets(p.context) } : {}) })) ?? null };
+    parts: split.parts?.map((p) => ({ question: redactSecrets(p.question), ...(p.context ? { context: redactSecrets(p.context) } : {}),
+      ...(p.options ? { options: p.options.map((o) => redactSecrets(o)) } : {}), ...(p.after ? { after: redactSecrets(p.after) } : {}) })) ?? null };
 }
 
 function sleep(ms: number): Promise<void> {

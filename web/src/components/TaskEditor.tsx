@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import type { DuetLoop } from "../../../server/src/types";
-import { useKept } from "../drafts";
+import { useDraft } from "../drafts";
 
 export type TaskFields = { title: string; notes: string; priority: DuetLoop["priority"]; owner: DuetLoop["owner"]; dueAt: string };
 const fieldsOf = (t: DuetLoop): TaskFields => ({ title: t.title, notes: t.notes ?? "", priority: t.priority, owner: t.owner, dueAt: t.dueAt ?? "" });
@@ -22,15 +22,21 @@ const field = "w-full rounded-xl border px-3 py-2 text-[16px] outline-none";
 const quiet = { color: "var(--text-secondary)" };
 
 export interface TaskEdit { from: TaskFields; now: TaskFields }
-/** An edit that is under way, also after a look at another screen. Null when there is none. */
-export const useTaskEdit = (id: string) => useKept<TaskEdit | null>(`task:${id}`, null);
+/** An edit that is under way, also after a look at another screen or a reload. Null when there is none. */
+export const useTaskEdit = (id: string): [TaskEdit | null, (edit: TaskEdit | null) => void] => {
+  const [raw, setRaw] = useDraft(`task:${id}`);
+  const edit = useMemo(() => { try { return raw ? (JSON.parse(raw) as TaskEdit) : null; } catch { return null; } }, [raw]);
+  return [edit, (next) => setRaw(next ? JSON.stringify(next) : "")];
+};
 export const startTaskEdit = (task: DuetLoop): TaskEdit => ({ from: fieldsOf(task), now: fieldsOf(task) });
 
 export const TaskEditor: React.FC<{
   edit: TaskEdit;
+  /** The task as it is now. Zeus can have changed it since the edit began. */
+  task: DuetLoop;
   onChange: (edit: TaskEdit | null) => void;
   onSave: (patch: Partial<TaskFields>) => Promise<void>;
-}> = ({ edit, onChange, onSave }) => {
+}> = ({ edit, task, onChange, onSave }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { now } = edit;
@@ -38,7 +44,14 @@ export const TaskEditor: React.FC<{
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!now.title.trim() || busy) return;
-    const patch = changedFields(edit.from, now);
+    const patch = changedFields(edit.from, now), current = fieldsOf(task);
+    const both = (["title", "notes", "dueAt"] as const).find((k) => k in patch && current[k].trim() !== edit.from[k].trim() && current[k].trim() !== patch[k]);
+    if (both) {
+      const what = { title: "title", notes: "notes", dueAt: "due date" }[both];
+      setError(current[both] ? `Not saved. The ${what} changed meanwhile to “${current[both].slice(0, 200)}”. Save again to use yours.` : `Not saved. The ${what} was cleared meanwhile. Save again to use yours.`);
+      onChange({ ...edit, from: { ...edit.from, [both]: current[both] } });
+      return;
+    }
     setBusy(true);
     setError(null);
     try {

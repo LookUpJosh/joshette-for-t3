@@ -240,6 +240,19 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     p.setHold(null);
   });
 
+  await t.test("half-filled forms outlive a reload, and notes Zeus changed meanwhile are not written over unseen", async () => {
+    const { loop } = await api("/api/loops", "POST", { title: "Clean the gutters", notes: "Ladder first" });
+    const f = `form[aria-label="Edit Clean the gutters"]`;
+    await open(null); await js(tap("Tasks")); await see(tap("Edit Clean the gutters")); await see(`document.querySelector('${f}')`);
+    await js(typeInto(`${f} textarea`, "Mine\nin two lines")); await wait(200);
+    await open(null); await js(tap("Tasks")); await see(`document.querySelector('${f} textarea')?.value === "Mine\\nin two lines"`, "after a reload");
+    await api(`/api/loops/${loop.id}`, "PATCH", { notes: "Zeus was here" });
+    await open(null); await js(tap("Tasks")); await see(`document.querySelector('${f}')`);
+    await js(tap("Save")); await see(alertSays("changed meanwhile to “Zeus was here”")); assert.equal((await task(loop.id)).notes, "Zeus was here");
+    await js(tap("Save")); await see(`!document.querySelector('${f}')`); assert.equal((await task(loop.id)).notes, "Mine\nin two lines");
+    await see(shows("Mine\nin two lines"), "the lines stay apart");
+  });
+
   await t.test("Add T3 Schedule shows its form", async () => {
     await open(null); await js(tap("Tasks")); await see(tap("Add T3 Schedule")); await wait(400);
     const box = await js(`(() => { const f = [...document.querySelectorAll("form")].find((f) => /schedule/i.test(f.innerText) || f.querySelector("textarea")), r = f.getBoundingClientRect(); return [r.top, r.bottom]; })()`);

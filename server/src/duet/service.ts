@@ -1210,7 +1210,7 @@ export class DuetService {
     const title = isFailed ? "Session stopped (" + t.status + ")" : "Session completed";
     const notice = t.title.slice(0, 90) + ": " + summary.slice(0, 150) + "\nNext: " + next;
     this.push.enqueue({ title, body: notice, id: card.id, threadId: t.threadId, failed: isFailed });
-    this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, tone: isFailed ? "error" : "success" } });
+    this.emit({ type: "toast", payload: { id: card.id, title, body: notice, session: true, threadId: t.threadId, tone: isFailed ? "error" : "success" } });
     this.emitSnapshot();
   }
 

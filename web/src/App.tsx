@@ -58,6 +58,8 @@ export const App: React.FC = () => {
     return to?.made && prev?.made && to.made.run === prev.made.run && to.made.n < prev.made.n ? prev : to;
   }), []);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** Nothing has come for a while, no error either. */
+  const [slowStart, setSlowStart] = useState(false);
   const [activeNav, setActiveNav] = useState<ActiveNav>(() => {
     const threadId = new URLSearchParams(location.search).get("session");
     return threadId ? { kind: "session", threadId } : {
@@ -349,7 +351,11 @@ export const App: React.FC = () => {
           tone?: ToastNotice["tone"];
           session?: boolean;
           questionId?: string;
+          threadId?: string;
         };
+        // The reply itself is on screen.
+        const at = activeNavRef.current;
+        if (payload.threadId && at.kind === "session" && at.threadId === payload.threadId && !document.hidden) return;
         pushToast({
           title: payload.title,
           body: payload.body,
@@ -534,6 +540,12 @@ export const App: React.FC = () => {
   );
 
   // The screen that says Zeus cannot be reached goes away by itself once it can.
+  const starting = !snapshot && !loadError;
+  useEffect(() => {
+    if (!starting) return;
+    const timer = setTimeout(() => setSlowStart(true), 15_000);
+    return () => { clearTimeout(timer); setSlowStart(false); };
+  }, [starting]);
   const stuck = Boolean(loadError) && !snapshot && authState !== "locked";
   useEffect(() => {
     if (!stuck) return;
@@ -595,7 +607,7 @@ export const App: React.FC = () => {
             <DuetEmblem size={44} state="thinking" />
             <div className="absolute inset-x-0 top-[calc(50%+34px)] flex items-center justify-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
               <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
-              <span>Connecting to Zeus for T3…</span>
+              <span>{slowStart ? "Zeus has not answered yet. Still trying…" : "Connecting to Zeus for T3…"}</span>
             </div>
           </>
         )}

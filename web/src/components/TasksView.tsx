@@ -81,7 +81,7 @@ const TaskRow: React.FC<{
       >
         {isDone ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
       </button>
-      {edit ? <TaskEditor edit={edit} onChange={setEdit} onSave={(patch) => onEdit(loop.id, patch)} /> : <>
+      {edit ? <TaskEditor edit={edit} task={loop} onChange={setEdit} onSave={(patch) => onEdit(loop.id, patch)} /> : <>
       <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
           <span
@@ -121,7 +121,7 @@ const TaskRow: React.FC<{
           )}
         </div>
         {loop.notes && (
-          <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <div className="mt-0.5 text-[11px] whitespace-pre-line" style={{ color: "var(--text-muted)" }}>
             {loop.notes}
           </div>
         )}

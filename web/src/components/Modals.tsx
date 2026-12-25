@@ -1,5 +1,6 @@
 import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useDraft } from "../drafts";
 import {
   Bell,
   Brain,
@@ -153,8 +154,9 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [projectId, setProjectId] = useState<string>(
     defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__",
   );
-  const [title, setTitle] = useState("");
-  const [message, setMessage] = useState("");
+  // Kept when the form is closed or the app is reloaded, until the session has started.
+  const [title, setTitle] = useDraft("new-session:title");
+  const [message, setMessage] = useDraft("new-session:message");
   const [providerKey, setProviderKey] = useState<string>(
     snapshot.t3.capabilities[0]?.instanceId ?? "",
   );
@@ -219,6 +221,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
       const what = JSON.stringify(launch);
       if (attempt.current.what !== what) attempt.current = { what, id: `zeus-launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` };
       await onLaunch({ ...launch, clientRequestId: attempt.current.id });
+      setTitle("");
+      setMessage("");
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

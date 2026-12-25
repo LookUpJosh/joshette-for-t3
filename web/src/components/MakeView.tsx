@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useDraft } from "../drafts";
 import { useDocDraft } from "../docDraft";
 import { useDocument } from "../documentText";
 import { useCopy } from "../useCopy";
@@ -55,9 +56,9 @@ export const MakeView: React.FC<Props> = ({
   const [problem, setProblem] = useState<string | null>(null);
   const [copied, copy] = useCopy();
   const [creatingOpen, setCreatingOpen] = useState(false);
-  const [newTitle, setNewTitle] = useState("");
+  const [newTitle, setNewTitle] = useDraft("make:title");
   const [newType, setNewType] = useState<MakeArtifactType>("doc");
-  const [newPrompt, setNewPrompt] = useState("");
+  const [newPrompt, setNewPrompt] = useDraft("make:prompt");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {

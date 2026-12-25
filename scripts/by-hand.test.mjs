@@ -209,10 +209,11 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     const small = `[...document.querySelectorAll("input:not([type=checkbox]):not([type=file]), textarea, select")].filter((e) => e.getClientRects().length && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => (e.placeholder || e.type) + " " + getComputedStyle(e).fontSize)`;
     const look = async (where) => assert.deepEqual(await js(small), [], where);
     await look("the chat");
-    assert.ok(await js(tap("Tasks"))); await see(`document.querySelector('input[placeholder^="Track a commitment"]')`); await look("tasks");
+    assert.ok(await js(tap("Tasks"))); await see(`document.querySelector('button[aria-label="Add a task"]')`); await js(`document.querySelector('button[aria-label="Add a task"]').click()`); await see(`document.querySelector('form[aria-label="Add a task"] input')`); await look("tasks, with the form for a new one");
+    assert.ok(await js(`(() => { const row = document.querySelector(".zt-main"); row?.click(); return Boolean(row); })()`), "a task to open"); await see(`document.querySelector('button[aria-label^="Edit "]')`);
     assert.ok(await js(`(() => { const b = document.querySelector('button[aria-label^="Edit "]'); b?.click(); return Boolean(b); })()`)); await see(`document.querySelector("form textarea")`); await look("a task being edited"); await js(tap("Cancel"));
     assert.ok(await js(tap("Open settings")));
-    for (const tab of ["T3 & Security", "Calendar", "Zeus Brain", "Standing Rules", "Proactive & Brief", "Shared Memory"]) { await see(tap(tab), tab); await wait(200); await look(tab); }
+    for (const tab of ["Connection", "Calendar", "Zeus's model", "Rules", "Alerts & briefs", "What Zeus knows"]) { await see(tap(tab), tab); await wait(200); await look(tab); }
     await open(null); await js(`document.querySelector('[aria-label="Toggle navigation"]')?.click()`); await see(tap("Search")); await see(`document.querySelector('input[type="search"]')`); await look("search");
     await js(typeInto('input[type="search"]', "Trip plan"));
     await see(`[...document.querySelectorAll('[aria-label="Search"] button')].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);

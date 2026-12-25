@@ -48,6 +48,37 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Round 2 of five (on `zeus/five-rounds`, after 20.1; simulated only; not released)
+
+**Saved data** (`store/db.ts`)
+- A save is on the disk (fsync) before it replaces the old file. `state.json.bak` is the last good copy, made from a file that could be read. A damaged or missing `state.json` is set aside, the copy is used, and Zeus says so in the chat.
+
+**Alerts, approvals, questions**
+- An alert is tried again after 5, 15, 60, 180 and 300 s (or as `Retry-After` says), not only when the next one comes. "Always allow" saves its rule only after the action worked.
+- Questions without a label or a question mark ("Say yes and I'll begin", "It ships once you approve") get a card; those in a letter, a survey or a list written for others do not (`STEP`, `STATED`, `LOOKS`, `SETTLED`, `elsewhere` in `waits.ts`). When unclear, still show the card.
+- A closed question keeps what was asked. The answer is still never stored. The right panel counts questions with the approvals ("Waiting for you").
+- A session the user stops from Zeus is reported calmly, without an alert (`stoppedHere`). A project's own channel says when its session asks something.
+- Reminder cards nobody needs to answer close by themselves, hourly (`Reminders.settledCards`): raised again under the same key, task done, entry gone, long past. Approvals and questions are never closed like that.
+- "Start this" shows words in the chat; T3 gets the details with their warning (`told` on the message).
+
+**Loading**
+- Documents travel only when opened: the state has their titles, `GET /api/artifacts/:id` the text (`documentText.ts`). **An old app page that is still open after the update shows documents without text until it is fully closed and opened again.**
+- A state that did not change is not sent. Each state carries `made: {run, n}`, and the app ignores one older than what it shows.
+- The first message after a restart reads only the end of the chief's thread (`readTail`). Reading long sessions from the end exists on `zeus/all-computers` (`readEnd`, 8c7cbc1) and was not built again here.
+
+**Messages**
+- Sent without a connection: it stays in the chat as "Waiting for the connection" for about a minute, goes out as soon as the phone is online, and else comes back in the box. Calls still give up after about 9 s.
+- Words that Zeus had taken just before the page closed do not come back in the box (`dropArrived`, by `clientId`). Sessions do not have this.
+- The New Session and Make forms and a task being edited outlive a reload. A task field changed meanwhile by Zeus is shown before it is written over.
+- A brief that ends after a restart gets its card and its copy in #morning-brief (`presentBrief`).
+
+**Checked:** type check, build and the full suite (485 of 485) on this code. Every fix has a test that fails on the code before it, except the notice over an open session and the text on a slow start.
+
+**Left**
+- Words just before a code block can end up in the document when the document before them was closed without a blank line ("Run this" and a fence). The text alone does not say which is meant.
+- A hard kill within 0.4 s of a small change; a cancelled call turn leaves its words without a note; older session messages take the new model's name; Copy and Cite drop list numbers; a half-typed answer on a question card is not kept over a reload (it could be a secret).
+- For the user to decide: a sign that Zeus is away while the app is open.
+
 ## New in 20.1: round 1 of five (simulated only; not confirmed on the iPhone)
 
 **Opening the app**

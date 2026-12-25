@@ -71,7 +71,10 @@ const tools = {
     return { thread: info(t), recentRuns: t.runs.slice(-(a.runLimit ?? 10)), items, nextPosition: items.at(-1)?.position ?? a.afterPosition ?? 0, hasMore: items.length < all.length };
   },
   t3_thread_launch: (a) => {
-    const t = newThread({ title: a.title, projectId: a.projectId ?? null, ...(a.modelSelection ? { modelSelection: { ...model, ...a.modelSelection } } : {}) });
+    // T3 answers a repeated launch with the one it made, as does this one.
+    const had = a.clientRequestId && Object.values(S.threads).find((x) => x.launchedAs === a.clientRequestId);
+    if (had) return { threadId: had.threadId, projectId: had.projectId, runId: had.runs[0]?.runId ?? null, link: info(had).link };
+    const t = newThread({ title: a.title, projectId: a.projectId ?? null, launchedAs: a.clientRequestId, ...(a.modelSelection ? { modelSelection: { ...model, ...a.modelSelection } } : {}) });
     const run = a.message ? send({ ...a, threadId: t.threadId }).runId : null;
     return { threadId: t.threadId, projectId: t.projectId, runId: run, link: info(t).link };
   },
@@ -101,7 +104,7 @@ const tools = {
 };
 
 let zeus;
-const stopZeus = () => new Promise((r) => { if (!zeus || zeus.exitCode !== null) return r(); zeus.once("exit", r); zeus.kill("SIGKILL"); });
+const stopZeus = () => new Promise((r) => { if (!zeus || zeus.exitCode !== null || zeus.signalCode) return r(); zeus.once("exit", r); zeus.kill("SIGKILL"); });
 const startZeus = () => {
   const log = fs.openSync(path.join(dir, "zeus.log"), "a");
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3)/i.test(k)));

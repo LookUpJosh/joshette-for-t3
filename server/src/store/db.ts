@@ -515,12 +515,8 @@ export class DuetStore {
    * place it is worked out. A message with a card is one message. The user's own never count.
    */
   badge(): IconBadge {
-    let kept = this.state.badge;
-    if (!kept) {
-      kept = this.state.badge = { since: nowIso(), count: 0, rev: Date.now() };
-      this.scheduleSave();
-    }
-    const count = this.state.channels.reduce((n, ch) => n + this.unseenIn(ch, kept.since).length, 0);
+    const kept = this.state.badge ?? this.badgeStart();
+    const count = Object.values(this.unseenByChat()).reduce((n, c) => n + c, 0);
     if (count !== kept.count) {
       kept.count = count;
       // Also larger than any from before a restart, or from a clock that was set back.
@@ -528,6 +524,17 @@ export class DuetStore {
       this.scheduleSave();
     }
     return { count, rev: kept.rev };
+  }
+
+  /** The same count, chat by chat, for the dots in the menu. Together they are the icon's number. */
+  unseenByChat(): Record<string, number> {
+    const since = (this.state.badge ?? this.badgeStart()).since;
+    return Object.fromEntries(this.state.channels.map((ch) => [ch.id, this.unseenIn(ch, since).length]));
+  }
+
+  private badgeStart() {
+    this.scheduleSave();
+    return this.state.badge = { since: nowIso(), count: 0, rev: Date.now() };
   }
 
   /** Whether this message is one of those the icon's number counts. */

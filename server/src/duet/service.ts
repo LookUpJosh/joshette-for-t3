@@ -4111,7 +4111,8 @@ export class DuetService {
       settings: state.settings,
       badge: this.store.badge(),
       groups: state.groups,
-      channels: state.channels,
+      // The dot on a chat says what the icon's number says: something from Zeus there has not been seen.
+      channels: ((unseen) => state.channels.map((c) => ({ ...c, unreadCount: unseen[c.id] ?? 0 })))(this.store.unseenByChat()),
       messagesByChannel: Object.fromEntries(
         Object.entries(state.messagesByChannel).map(([id, msgs]) => [
           id,

@@ -27,11 +27,11 @@ async function setBadge(count, rev) {
 }
 
 self.addEventListener("push", event => {
-  const { title, body, id, threadId, questionId, device, badge, badgeRev } = event.data.json();
+  const { title, body, id, threadId, questionId, device, badge, badgeRev, channelId } = event.data.json();
   const receipt = { id, device, received: Date.now() };
   // The alert is always shown, whatever becomes of the number.
   event.waitUntil(Promise.all([self.registration.showNotification("Zeus - " + title, {
-    body, tag: id, data: { threadId, questionId }, icon: "/icon-192.png",
+    body, tag: id, data: { threadId, questionId, channelId }, icon: "/icon-192.png",
   }).then(() => { receipt.displayed = Date.now(); }, e => { receipt.error = e?.name || "Error"; })
     .then(() => report(receipt)).catch(() => {}), setBadge(badge, badgeRev).catch(() => {})]));
 });
@@ -41,5 +41,12 @@ self.addEventListener("notificationclick", event => {
   const url = new URL("/", self.location.origin);
   if (event.notification.data.questionId) url.searchParams.set("question", event.notification.data.questionId);
   else if (event.notification.data.threadId) url.searchParams.set("session", event.notification.data.threadId);
-  event.waitUntil(self.clients.openWindow(url.href));
+  const { channelId } = event.notification.data;
+  if (typeof channelId !== "string" || !channelId) return event.waitUntil(self.clients.openWindow(url.href));
+  // A reply: the chat it is in. A page that is already open, on whatever chat, is told to go there; a closed app
+  // starts there. Both are done, because which of them brings the app forward differs between systems.
+  url.searchParams.set("channel", channelId);
+  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true })
+    .then(pages => { for (const page of pages) page.postMessage({ zeusOpenChat: channelId }); }, () => {})
+    .then(() => self.clients.openWindow(url.href)));
 });

@@ -47,7 +47,7 @@ function fakeCaches() {
 
 /** The real alert worker, on a phone that has icon numbers or has none. */
 function worker({ badges = true, caches = fakeCaches() } = {}) {
-  const handlers = {}, shown = [], icon = { now: null, calls: [] };
+  const handlers = {}, shown = [], icon = { now: null, calls: [] }, opened = [], told = [], pages = [];
   const navigator = badges ? {
     setAppBadge: async (n) => { icon.calls.push(n); icon.now = n; },
     clearAppBadge: async () => { icon.calls.push(0); icon.now = null; },
@@ -55,7 +55,9 @@ function worker({ badges = true, caches = fakeCaches() } = {}) {
   const self = {
     navigator, location: { origin: "https://zeus.test" },
     addEventListener: (name, fn) => { handlers[name] = fn; },
-    skipWaiting: async () => {}, clients: { claim: async () => {}, openWindow: async () => {} },
+    skipWaiting: async () => {},
+    clients: { claim: async () => {}, openWindow: async (url) => { opened.push(url.replace("https://zeus.test", "")); },
+      matchAll: async () => pages.map((name) => ({ postMessage: (m) => told.push([name, m]) })) },
     registration: { showNotification: async (title, options) => { shown.push({ title, ...options }); } },
   };
   const context = vm.createContext({ self, caches, Response, URL, Date, JSON, Promise, Number, String, encodeURIComponent,
@@ -66,7 +68,13 @@ function worker({ badges = true, caches = fakeCaches() } = {}) {
     handlers.push({ data: { json: () => payload }, waitUntil: (p) => { work = p; } });
     await work;
   };
-  return { push, shown, icon, caches, navigator };
+  /** A tap on the alert that push showed last. */
+  const tap = async () => {
+    let work;
+    handlers.notificationclick({ notification: { close() {}, data: shown.at(-1).data }, waitUntil: (p) => { work = p; } });
+    await work;
+  };
+  return { push, tap, shown, icon, caches, navigator, opened, told, pages };
 }
 
 test("counts what Zeus said and the user has not seen: a card once, never the user's own, never a half-written reply", (t) => {
@@ -108,7 +116,7 @@ test("each alert carries the exact number as it is when sent, and reading on ano
   const a = await alert("a");
   assert.equal(a.badge, 2);
   assert.equal(a.badgeRev, store.badge().rev);
-  assert.ok(!("reply" in a) && !("kind" in a), "nothing about the message leaves this computer");
+  assert.ok(!("reply" in a) && !("kind" in a) && a.channelId === undefined, "nothing about a message leaves this computer");
 
   // Written while two were unseen, sent after the computer had read one: the number is the one at sending.
   push.enqueue({ id: "b", title: "Done", body: "", threadId: "t", failed: false });
@@ -258,8 +266,13 @@ test("\"Alert me when Zeus replies\" is on unless turned off, only for devices w
   const [alert] = await told(msg);
   assert.equal(alert.title, "New reply");
   assert.equal(alert.body, "Open Zeus to read it.");
-  assert.doesNotMatch(JSON.stringify(alert), /secret plan|everything/, "nothing of the reply, nor where it is");
-  assert.deepEqual(Object.keys(alert).sort(), ["badge", "badgeRev", "body", "device", "failed", "id", "threadId", "title"]);
+  assert.doesNotMatch(JSON.stringify(alert), /secret plan/, "nothing of the reply");
+  assert.deepEqual(Object.keys(alert).sort(), ["badge", "badgeRev", "body", "channelId", "device", "failed", "id", "threadId", "title"]);
+  assert.equal(alert.channelId, "everything", "the chat to open on a tap, by its id, apart from the words shown");
+  // The dots in the menu say the same as the icon.
+  const snap = service.getSnapshot();
+  assert.equal(snap.channels.reduce((n, c) => n + c.unreadCount, 0), snap.badge.count);
+  assert.ok(snap.badge.count > 0 && snap.channels.find((c) => c.id === "everything").unreadCount === snap.badge.count);
   assert.equal(alert.badge, store.badge().count, "with the number, which counts this reply");
 
   assert.deepEqual(await told(reply({ streaming: true })), [], "not before it is finished");
@@ -321,4 +334,132 @@ test("the real app: a hidden page shows the number and marks nothing seen; looki
   assert.ok(await p.until(`window.__icon.now === null`), "seen: the number is taken off");
   assert.equal(await count(), 0);
   assert.deepEqual(await p.js(`__icon.calls.filter((n, i, all) => n !== all[i - 1])`), [3, 0], "set as given, then cleared, nothing in between");
+});
+
+test("a tap on a reply's alert goes to the chat the reply is in, with the app closed or open elsewhere; other alerts as before", async () => {
+  const w = worker();
+  await w.push({ id: "r1", title: "New reply", body: "Open Zeus to read it.", threadId: "", channelId: "ch_garden", badge: 1, badgeRev: 5 });
+  assert.equal(w.shown[0].title + " " + w.shown[0].body, "Zeus - New reply Open Zeus to read it.", "the words shown name no chat");
+  // The app is closed: it starts in that chat.
+  await w.tap();
+  assert.deepEqual(w.opened, ["/?channel=ch_garden"]);
+  assert.deepEqual(w.told, []);
+  // The app is open, on whatever chat: its page is told where to go.
+  w.pages.push("open page");
+  await w.tap();
+  assert.equal(JSON.stringify(w.told), JSON.stringify([["open page", { zeusOpenChat: "ch_garden" }]]));
+  assert.equal(w.opened.length, 2);
+
+  // Alerts that are not about a reply open what they always opened, and tell no page anything.
+  w.told.length = w.opened.length = 0;
+  await w.push({ id: "q", title: "T3 question", body: "", threadId: "", questionId: "card_1" });
+  await w.tap();
+  await w.push({ id: "f", title: "Done", body: "", threadId: "thread-9" });
+  await w.tap();
+  await w.push({ id: "t", title: "Test alert", body: "", threadId: "" });
+  await w.tap();
+  assert.deepEqual(w.opened, ["/?question=card_1", "/?session=thread-9", "/"]);
+  assert.deepEqual(w.told, []);
+});
+
+/** A real click with the mouse on the middle of what `find` (an expression) gives. */
+async function click(p, find) {
+  const at = JSON.parse(await p.js(`(() => { const el = ${find}; if (!el) return "null"; el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`));
+  assert.ok(at, "nothing to click: " + find);
+  for (const type of ["mousePressed", "mouseReleased"]) await p.cdp("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+}
+const settings = async (z) => (await (await fetch(`${z.site}/api/snapshot`, { headers: { cookie: z.cookie } })).json()).settings;
+
+test("the real app on a desktop: the switch shows on, turns off with a click, stays off after a reload, and then no reply sends an alert", { skip: !browser && "no browser" }, async (t) => {
+  const z = await realZeus(t, () => {});
+  const p = await realPhone(z);
+  await p.cdp("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  const box = `[...document.querySelectorAll("label")].find((l) => l.textContent.includes("Alert me when Zeus replies"))?.querySelector("input")`;
+  const open = async () => {
+    await p.go(null);
+    assert.ok(await p.until(`Boolean(document.querySelector('[aria-label="Open settings"]'))`), "the app is up");
+    await click(p, `document.querySelector('[aria-label="Open settings"]')`);
+    assert.ok(await p.until(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Proactive & Brief")`), "Settings opened");
+    await click(p, `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Proactive & Brief")`);
+    assert.ok(await p.until(`Boolean(${box})`), "the switch is there");
+  };
+  await open();
+  assert.equal(await p.js(`${box}.checked`), true, "on unless turned off");
+  assert.equal((await settings(z)).notifyOnReply, true);
+  assert.ok(await p.until(`true`) && p.asked().includes("/api/viewing"), "and the page says which chat it shows");
+
+  await click(p, box);
+  assert.ok(await p.until(`${box}.checked === false`), "the click turns it off");
+  assert.equal((await settings(z)).notifyOnReply, false, "and Zeus has it");
+
+  await open();
+  assert.equal(await p.js(`${box}.checked`), false, "still off after a reload");
+  await wait(600);
+  assert.ok(!p.asked().includes("/api/viewing"), "turned off, the page no longer says which chat it shows");
+
+  // What that Zeus saved, read by a Zeus of our own with a pretend phone: a finished reply sends nothing.
+  for (let i = 0; i < 100 && !/"notifyOnReply":\s*false/.test(fs.readFileSync(path.join(z.data, "state.json"), "utf8")); i++) await wait(100);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-badge-"));
+  fs.copyFileSync(path.join(z.data, "state.json"), path.join(dir, "state.json"));
+  const store = new DuetStore(dir), service = new DuetService(store), sent = [];
+  t.after(async () => { service.stop(); await sleep(50); store.flush(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  assert.equal(store.getState().settings.notifyOnReply, false, "saved on disk");
+  store.updateSettings({ browserNotifications: true });
+  service.push.send = async (_sub, payload) => { sent.push(JSON.parse(payload)); };
+  service.push.subscribe(device("phone"));
+  const reply = () => store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "A reply." });
+  service.alertReply("everything", reply());
+  await sleep(20);
+  await service.push.drain();
+  assert.deepEqual(sent, [], "no alert");
+  // The click back on brings them back.
+  await click(p, box);
+  assert.ok(await p.until(`${box}.checked === true`));
+  assert.equal((await settings(z)).notifyOnReply, true);
+  store.updateSettings({ notifyOnReply: (await settings(z)).notifyOnReply });
+  service.alertReply("everything", reply());
+  await sleep(20);
+  await service.push.drain();
+  assert.equal(sent.length, 1);
+});
+
+test("the real app: started from a reply's alert it opens that chat, an open app goes there when told, and a chat that is gone gives the main one", { skip: !browser && "no browser" }, async (t) => {
+  let garden;
+  const z = await realZeus(t, (store) => {
+    store.badge();
+    garden = store.createChannel({ name: "garden" }).id;
+    store.addMessage({ channelId: garden, role: "assistant", source: "chat", content: "Roses are fine.", createdAt: new Date(Date.now() + 1000).toISOString() });
+    store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Main chat here.", createdAt: new Date(Date.now() + 1000).toISOString() });
+  });
+  const snap = async () => (await fetch(`${z.site}/api/snapshot`, { headers: { cookie: z.cookie } })).json();
+  const dots = async () => Object.fromEntries((await snap()).channels.map((c) => [c.id, c.unreadCount]));
+  assert.deepEqual([(await dots())[garden], (await dots()).everything, (await snap()).badge.count], [1, 1, 2], "a dot on each chat, two on the icon");
+  const p = await realPhone(z);
+  const shows = (text) => `[...document.querySelectorAll("[data-msg]")].some((m) => m.textContent.includes(${JSON.stringify(text)}))`;
+  const tell = (id) => p.js(`navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { zeusOpenChat: ${JSON.stringify(id)} } })); 1`);
+
+  // Closed, then opened by the tap.
+  await p.go(null, `/?channel=${garden}`);
+  assert.ok(await p.until(shows("Roses are fine.")), "the chat the reply is in");
+  assert.equal(await p.js(shows("Main chat here.")), false);
+  assert.equal(await p.js(`location.search`), "", "the address is tidied, so a reload is an ordinary start");
+  // Seen there: that chat's dot goes, the other stays, and the icon says one.
+  for (let i = 0; i < 100 && (await snap()).badge.count !== 1; i++) await wait(50);
+  assert.deepEqual([(await dots())[garden], (await dots()).everything, (await snap()).badge.count], [0, 1, 1]);
+
+  // Open on the main chat when a tap comes.
+  await p.go(null);
+  assert.ok(await p.until(shows("Main chat here.")));
+  for (let i = 0; i < 100 && (await snap()).badge.count !== 0; i++) await wait(50);
+  await tell(garden);
+  assert.ok(await p.until(shows("Roses are fine.")), "the open app goes to the reply's chat");
+  assert.deepEqual([(await dots())[garden], (await dots()).everything, (await snap()).badge.count], [0, 0, 0], "no dot anywhere, nothing on the icon");
+
+  // The chat has been deleted since.
+  await tell("ch_gone");
+  assert.ok(await p.until(shows("Main chat here.")), "the main chat, from an open app");
+  await tell(garden);
+  assert.ok(await p.until(shows("Roses are fine.")));
+  await p.go(null, "/?channel=ch_gone");
+  assert.ok(await p.until(shows("Main chat here.")), "and from a closed one");
 });

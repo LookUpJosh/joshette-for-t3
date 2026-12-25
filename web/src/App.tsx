@@ -56,13 +56,34 @@ export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeNav, setActiveNav] = useState<ActiveNav>(() => {
-    const threadId = new URLSearchParams(location.search).get("session");
+    const asked = new URLSearchParams(location.search), threadId = asked.get("session");
     return threadId ? { kind: "session", threadId } : {
     kind: "channel",
-    channelId: "everything",
+    // From a tap on a reply's alert: the chat the reply is in.
+    channelId: asked.get("channel") || "everything",
     };
   });  const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
+  // The same tap while the app is already open, on whatever chat: the alert worker says where to go.
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has("channel")) {
+      url.searchParams.delete("channel");
+      history.replaceState(null, "", url);
+    }
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+    const told = (e: MessageEvent) => {
+      const channelId = (e.data as { zeusOpenChat?: unknown } | null)?.zeusOpenChat;
+      if (typeof channelId === "string" && channelId) setActiveNav({ kind: "channel", channelId });
+    };
+    worker.addEventListener("message", told);
+    return () => worker.removeEventListener("message", told);
+  }, []);
+  // A chat that is not there, or no longer: the main one.
+  const chatGone = activeNav.kind === "channel" && activeNav.channelId !== "everything" && snapshot !== null &&
+    !snapshot.channels.some((c) => c.id === activeNav.channelId);
+  useEffect(() => { if (chatGone) setActiveNav({ kind: "channel", channelId: "everything" }); }, [chatGone]);
   useBadge(snapshot?.badge);
   useViewing(activeNav.kind === "channel" ? activeNav.channelId : null,
     authState === "authenticated" && snapshot !== null && snapshot.settings.notifyOnReply !== false, api.viewing);

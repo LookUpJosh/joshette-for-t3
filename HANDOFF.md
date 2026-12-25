@@ -50,17 +50,26 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
-## Not released: the number on the app's icon (branch `zeus/icon-badge`, from `zeus/next` 21.0; simulated only, never seen on an iPhone)
+## Not released: the number on the app's icon (branch `zeus/icon-badge`, with `zeus/next` a3cff9d merged in, no clash; simulated only, never seen on an iPhone)
 
 - **What counts:** finished messages from Zeus, in any chat, after the last one the user had on screen (`lastReadMessageId`). Not the user's own, not a reply still being written or awaited (`streaming`, `late`), not one spoken in a call, not internal session notices. A message with a card is one. Only messages after `state.badge.since` (set the first time this version runs) count.
 - **One place:** `DuetStore.badge()` in `server/src/store/db.ts` gives `{ count, rev }`. `rev` grows each time the count changes and is kept across restarts. It goes out in the snapshot (`badge`) and with every alert (`badge`, `badgeRev` in `push.ts`, read at the moment of sending).
 - **The phone never adds.** `web/public/push-worker.js` and `web/src/badge.ts` set the number given, clear at zero, and ignore one with a smaller `rev` than the newest seen (kept in the `zeus-badge` cache, shared by both). The alert is shown whatever becomes of the number. No support, no number, or a refusal: nothing happens.
 - **"Alert me when Zeus replies"** (`notifyOnReply`, on unless turned off; Settings, with the other alert switches): one alert, "New reply / Open Zeus to read it.", for each finished chat reply, only to devices with alerts on, never while a device has that chat open and visible (`/api/viewing`, said again every 20 s, forgotten after 45 s), never for a reply read before it went out. This replaces "chat replies send no phone alert" below. There are no quiet hours or mute in Zeus; the switch for all alerts is respected.
-- **The sidebar's `unreadCount` is not this number** and was left as it is.
+- **The dots in the menu say the same.** The snapshot's `unreadCount` per chat is now this count for that chat (`unseenByChat`), so the dots add up to the icon's number. The stored `unreadCount` and `markChannelRead` are no longer what is shown. A dot stays until the messages were really on screen, not just until the chat is chosen.
+- **A tap on a reply's alert opens its chat.** The alert carries the chat's id (never its name, and not in the words shown). The worker starts the app at `/?channel=<id>` and tells any open page (`zeusOpenChat`); `App.tsx` goes there, or to the main chat when it does not exist.
 - **Not fully prevented:** a number is right as of sending. If the computer reads after the last alert, the phone's icon stays too high until the app is opened or the next alert comes. If iOS empties the `zeus-badge` cache, one late alert could bring an old number back until then.
 - A late reply that takes the place of a message the user had seen is unseen again (`unsee`), and the open page says again what is on screen (`newLine.ts`).
 - Tests: `scripts/icon-badge.test.mjs` (also the real app in a desktop browser with a pretend icon), one more in `late-replies.test.mjs`.
-- **Only the iPhone can show:** that the icon shows the number at all, that it changes with the app closed when an alert arrives, and that it goes away on reading.
+- **Only the iPhone can show:** that the icon shows the number at all, that it changes with the app closed when an alert arrives, that it goes away on reading, and that a tap on a reply's alert brings the app forward in the right chat, both closed and already open.
+- **Accepted as they are, for the checker:**
+  1. "Devices that already have alerts on" is the existing rule: registered devices, while the switch for all alerts is on. There is no reply switch per device.
+  2. With the reply alert on, every open page tells Zeus which chat it shows, every 20 s while visible, also in browsers without icon numbers. Turning the switch off stops it.
+  3. A phone still running the old cached app does not say which chat it shows, so it gets a reply alert even with that chat open, until the app is fully closed and reopened. Its old worker also opens the main chat on a tap.
+  4. A phone suspended before it could say it was hidden counts as watching for up to 45 s. A reply finishing then sends no alert, and the icon catches up at the next one.
+  5. Replies spoken in a call never count, also one that arrives after the call ended.
+  6. A reply placed above messages already read (it finished before they were written) counts as seen.
+  7. A late reply that replaces a placeholder the user had seen counts as unseen again, and the "New" line can appear above it on reopening. Old cached apps keep it counted until a newer message is seen.
 
 ## Candidate `zeus/next`: 20.1, every linked computer and instant alerts together (not released; simulated only)
 

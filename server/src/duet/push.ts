@@ -136,7 +136,9 @@ export class SessionPush {
       const { kind: _kind, reply: _reply, ...shown } = notice;
       // The icon's number as it is now, not as it was when the alert was written. The phone shows it as it is.
       const { count: badge, rev: badgeRev } = this.store.badge();
-      await this.send({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify({ ...shown, device: device.ref, badge, badgeRev }), {
+      // Which chat to open on a tap: its id, never its name, and it is not among the words shown.
+      const channelId = notice.reply?.channelId;
+      await this.send({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify({ ...shown, device: device.ref, badge, badgeRev, channelId }), {
         vapidDetails: { subject: PUSH_CONTACT, ...this.data.keys },
         TTL: ttl, timeout: 10000, urgency: "high",
       });

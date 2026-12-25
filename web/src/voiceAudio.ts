@@ -2,7 +2,7 @@ import { currentOutput, loadVoiceToggle, selectVoiceOutput, type OutputMode } fr
 import { api } from "./api";
 import { analyseClip, EchoPath, hopFor } from "./echoModel";
 import type { EchoReference } from "./bargeIn";
-import { tailFor } from "./speechRhythm";
+import { TAIL_SEC, tailFor } from "./speechRhythm";
 
 /**
  * Split replies sentence-by-sentence so sentence 1 starts playing almost
@@ -120,12 +120,6 @@ interface ActiveStreamSession {
   };
 }
 
-/**
- * Silence kept after the last word of a sentence. The voice adds about a second, which made every reply sound
- * finished after its first sentence. With the next sentence's own lead-in, the pause is about half a second.
- */
-const TAIL_SEC = 0.35;
-
 // Apply the envelope directly to the private decoded PCM. This makes both
 // endpoints exactly silent even when the audio thread starts a source late.
 const EDGE_FADE_SEC = 0.012;
@@ -162,7 +156,7 @@ export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean, tail
       for (let i = offset; i < pcm.length; i++) pcm[i] *= 0.89 / peak;
     }
   }
-  return { offset, frames, fade };
+  return { offset, frames, fade, sound: last < 0 ? frames : Math.min(end, last + 1) - offset };
 }
 
 function underruns(ctx: AudioContext | null) {
@@ -295,6 +289,13 @@ export class ZeusVoicePlayer {
   private sources = new Set<AudioBufferSourceNode>();
   /** Context time at which the last scheduled chunk ends. */
   private endFrame = 0;
+  /** Where the last sound of what is queued ends, and whether the whole reply is queued. */
+  private soundEndFrame = 0;
+  private allQueued = false;
+  /** Every word of the reply has been heard; only its closing silence is still playing. */
+  inClosingSilence(): boolean {
+    return this.speaking && this.allQueued && !!this.ctx && this.ctx.currentTime * this.ctx.sampleRate >= this.soundEndFrame;
+  }
   private lastFade = 0;
   private underrunBaseline?: number;
   private chunkCount = 0;
@@ -1041,6 +1042,7 @@ export class ZeusVoicePlayer {
       }
       this.sources.add(source);
       this.endFrame = start + chunk.frames;
+      this.soundEndFrame = start + chunk.sound;
       this.lastFade = chunk.fade;
       this.chunkCount++;
     });
@@ -1053,6 +1055,7 @@ export class ZeusVoicePlayer {
   private createChunkQueue(ctx: AudioContext, token: number, onLevel?: (level: number) => void) {
     this.route = this.activeStream ? "Stream" : "Web Audio";
     this.maxGap = 0;
+    this.allQueued = false;
     this.decodedHz = 0;
     const bus = this.openBus(ctx);
     const scheduled: Promise<void>[] = [];
@@ -1196,6 +1199,7 @@ export class ZeusVoicePlayer {
         }
         queue.add(decoded, () => opts?.onChunk?.(chunks[i], i, chunks.length));
       }
+      this.allQueued = true;
       await queue.drained();
       await this.speakerTail();
       if (!started && skipped && this.runToken === token) opts?.onError?.(lastFailure);
@@ -1403,14 +1407,15 @@ export class ZeusVoicePlayer {
           opts.onStart?.();
         }
         // The queue and the decoded slot are both native or both Web Audio for the whole session.
-        // Nothing more to say once the last piece is known and no later one holds words.
-        const last = session.finalSeq !== null && ![...session.slots].some(([seq, later]) => seq >= nextSeq && later.text);
-        (queue.add as (audio: unknown, onAudible: () => void, tailSec?: number) => void)(decoded, () => opts.onChunk?.(slot.text), tailFor(slot.text, last));
+        // Only a piece with words already waiting behind it gets the shorter pause that fits its own words.
+        const more = [...session.slots].some(([seq, later]) => seq >= nextSeq && later.text);
+        (queue.add as (audio: unknown, onAudible: () => void, tailSec?: number) => void)(decoded, () => opts.onChunk?.(slot.text), tailFor(slot.text, more));
 
         if (session.finalSeq !== null && nextSeq > session.finalSeq) {
           break;
         }
       }
+      if (this.runToken === token) this.allQueued = true;
       await queue.drained();
       await this.speakerTail();
       // Only when nothing at all could be played is it an error.

@@ -1,9 +1,11 @@
 // The independent check of the natural calls work. Same file in the build before and after:
 //   npx tsx scripts/bench/natural-check.mjs deadlines|gaps|echo|final|states [plain|marks|late]   prints JSON
+// CASES=own with `gaps` plays the 48 sentences of scripts/lib/twoParts.mjs instead of the checker's 34.
 // Phrases are the checker's own. The recogniser, sound and server are fake; see callPage.mjs.
 //   plain: ends 1.0 s after the last word, no punctuation. marks: the same, with a full stop or question mark at the end.
 //   late: ends only 1.8 s after the last word, no punctuation.
 import { onACall } from "../lib/callPage.mjs";
+import { TWO_PARTS } from "../lib/twoParts.mjs";
 
 const Q = "question", S = "statement or order", A = "short answer";
 /** [kind, words, Zeus asked before, end mark] */
@@ -98,7 +100,7 @@ const jobs = {
       out.push({ kind, one, two, gap, sent: r.sent, cut: Boolean(r.left) || r.sent === null, lost: r.lost, left: r.left });
       await answer("Okay.");
     }
-    return out;`, [1100, 1400, 1700, 2200].flatMap(g => MID.map(m => [...m, g])), shard],
+    return out;`, (process.env.GAPS ? process.env.GAPS.split(",").map(Number) : [1100, 1400, 1700, 2200]).flatMap(g => (process.env.CASES === "own" ? TWO_PARTS : MID).map(m => [...m, g])), shard],
 };
 const pick = (list, [i, n]) => list.filter((_, k) => k % n === i);
 

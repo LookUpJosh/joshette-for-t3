@@ -81,9 +81,28 @@ const script = `
     // Anything said after the send would be a second message.
     out.push({ name: turn.name, ...said, messages: sent.length, ...(await answer("m" + i, turn.reply)) });
   }
-  return out;`;
+  const button = name => [...document.querySelectorAll("button")].find(b => (b.ariaLabel || b.title) === name);
+  const quiet = async () => { await until(() => player.getOutputLevel() > 0.05, 9000); await until(() => player.getOutputLevel() < 0.001, 9000); };
+  // "That was all" comes 300 ms after the last words, and the last words are a question.
+  await wait(350); await talk([["What is next on my list?", 0]]);
+  const began = now(), opened = window.opened; let end = 0;
+  stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: "late", channelId: "everything", seq: 0, text: "Shall I open it?", final: false }) }));
+  setTimeout(() => stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: "late", channelId: "everything", seq: 1, text: "", final: true }) })), 300);
+  while (now() - began < 15000 && !(window.opened > opened && window.mic?.open)) { if (player.getOutputLevel() > 0.02) end = now(); await wait(4); }
+  const lateEnd = Math.round(now() - end);
+  // A tap on the mic button in the moment between the end of a reply and the mic.
+  await wait(350); await talk([["And after that?", 0]]);
+  const before = window.opened;
+  stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: "mute", channelId: "everything", seq: 0, text: "Yep, all good.", final: true }) }));
+  await quiet(); await wait(150);
+  const mic = document.querySelector("button[aria-label='End call']").previousElementSibling;
+  mic.click(); await wait(1500);
+  const muted = { micOff: Boolean(button("Mic off")), micOpened: window.opened - before, mic: Boolean(window.mic) };
+  // And it opens again when asked.
+  button("Mic off")?.click(); const back = await until(() => window.mic?.open, 6000);
+  return { rows: out, lateEnd, muted: { ...muted, back } };`;
 
-/** Plays `TURNS` in the app as it is built now. */
+/** Plays `TURNS` in the app as it is built now, then a reply whose end is told late, and a tap on Mute just after a reply. */
 export function playTurns(t, turns = TURNS) {
   return onACall(t, script.replaceAll("TURNS", () => JSON.stringify(turns)).replaceAll("BREATH", String(BREATH_MS))
     .replaceAll("LEAD", String(LEAD)).replaceAll("TAIL", String(TAIL)));

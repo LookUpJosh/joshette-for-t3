@@ -155,6 +155,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const [whisperAvailable, setWhisperAvailable] = useState(false);
   const [useWhisperMode, setUseWhisperMode] = useState(false);
   const [micUnavailable, setMicUnavailable] = useState(false);
+  /** The reply has ended and the mic is about to open: the mic button already means Mute. */
+  const [replyOver, setReplyOver] = useState(false);
   const [bargeInEnabled, setBargeInEnabled] = useState<boolean>(loadBargeInPreference);
   /** iOS is playing on the phone instead of the connected car while the mic is open, so talk-over rests for this call. */
   const [inCar, setInCar] = useState(false);
@@ -539,6 +541,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           if (!openRef.current) return;
           if (phaseRef.current === "tap_to_play" || bargeInTriggeredRef.current) return;
           setAudioLevel(0);
+          setReplyOver(true);
           onDone();
         },
       });
@@ -727,12 +730,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       let hadSpeech = Boolean(opts.initialTranscript?.trim());
       bargeInEchoPrefixRef.current = opts.echoPrefixToIgnore?.trim() || "";
 
-      /** Zeus's last words were a question, so a few words now are an answer. */
-      const zeusAsked = () => /\?["')\]]*$/.test(spokenHistoryRef.current.at(-1) ?? "");
       const scheduleAutoSubmit = (combined: string) => {
         if (!autoListenRef.current) return;
         if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-        let delayMs = silenceFor(phraseKind(combined, zeusAsked()), pauseMsRef.current, zeusAsked());
+        let delayMs = silenceFor(phraseKind(combined), pauseMsRef.current);
         // Right after a barge-in, give short starter words ("wait", "hold on", "hey") extra room
         // so the user can finish their full interrupting thought without getting cut off.
         if (postBargeInGraceRef.current) {
@@ -877,10 +878,9 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             committedPrefixRef.current = pending;
             bargeInEchoPrefixRef.current = "";
             incompleteResumesRef.current += 1;
-            const kind = phraseKind(pending, zeusAsked());
-            const targetMs = silenceFor(kind, pauseMsRef.current, zeusAsked());
+            const targetMs = silenceFor(phraseKind(pending), pauseMsRef.current);
             const elapsed = lastSpeechAtRef.current ? Date.now() - lastSpeechAtRef.current : 0;
-            const remainingMs = remainingAfterReopen(targetMs, elapsed, kind);
+            const remainingMs = remainingAfterReopen(targetMs, elapsed, phraseKind(pending));
 
             if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
             silenceTimerRef.current = window.setTimeout(() => {
@@ -1600,6 +1600,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           streamStillGeneratingRef.current = false;
           repliedRef.current ||= heard;
           setAudioLevel(0);
+          setReplyOver(true);
           if (autoListenRef.current) {
             restartTimerRef.current = window.setTimeout(
               () => {
@@ -1677,6 +1678,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   useEffect(() => {
     listeningSinceRef.current = phase === "listening" ? Date.now() : 0;
     if (phase !== "listening") hold(false);
+    if (phase !== "speaking") setReplyOver(false);
   }, [phase]);
   const tellRef = useRef<(notice: CallNotice) => void>(() => {});
   tellRef.current = (notice) => {
@@ -1820,6 +1822,20 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       void onInterrupt(false).finally(() => {
         if (openRef.current) setPhase("muted");
       });
+      return;
+    }
+
+    // Every word has been said, so nothing is left to interrupt: the tap is for the mic that is about to open.
+    if (phase === "speaking" && !talkTestRef.current && (replyOver || sharedVoicePlayer.inClosingSilence())) {
+      if (activeStreamMessageIdRef.current) interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
+      activeStreamMessageIdRef.current = null;
+      waitingForReplyRef.current = false;
+      streamStillGeneratingRef.current = false;
+      clearTimers();
+      stopBargeInWatch();
+      sharedVoicePlayer.stop();
+      stopAllCapture();
+      setPhase("muted");
       return;
     }
 
@@ -2024,7 +2040,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const waitingForMic = phase === "listening" && micState !== "open" && micState !== "deaf";
   const statusWord = waitingForMic ? "Opening the mic" : { listening: "Listening", speaking: "Speaking", thinking: "Thinking", muted: "Mic off", tap: "Tap to play the reply" }[stage];
   const capturing = phase === "listening" || phase === "recording";
-  const micLabel = phase === "thinking" ? "Cancel" : capturing ? "Mute" : phase === "speaking" ? "Interrupt and speak" : "Unmute";
+  const micLabel = phase === "thinking" ? "Cancel" : capturing || (phase === "speaking" && replyOver) ? "Mute" : phase === "speaking" ? "Interrupt and speak" : "Unmute";
 
   // Words appear only when the mark alone would leave the user guessing.
   const note = error

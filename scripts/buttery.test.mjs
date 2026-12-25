@@ -34,9 +34,7 @@ test("the pause follows the setting, waits longer for unfinished phrases, and ig
 });
 
 test("a finished phrase is not held back, and one that goes on is", () => {
-  for (const said of ["Check my tasks", "Tell me more.", "Good night Zeus"]) assert.equal(phraseKind(said), "finished", said);
-  // Whole questions are also not held back, and wait less still (natural-calls.test.mjs).
-  for (const said of ["What is that session about?", "Can you turn the alerts back on?"]) assert.equal(phraseKind(said), "complete", said);
+  for (const said of ["Check my tasks", "Tell me more.", "What is that session about?", "Can you turn the alerts back on?", "Good night Zeus"]) assert.equal(phraseKind(said), "finished", said);
   for (const said of ["So I was thinking about", "I want you", "turn on", "remind me to", "and then the", "the build, "]) assert.equal(phraseKind(said), "unfinished", said);
   assert.equal(phraseKind("Thank you."), "standalone");
   assert.equal(remainingAfterReopen(1250, 1240, "standalone"), 250);

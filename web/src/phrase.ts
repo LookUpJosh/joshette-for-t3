@@ -171,26 +171,6 @@ const STANDALONE_SHORT_UTTERANCES = new Set([
   "zeus",
   "morning",
   "good morning",
-  "sure",
-  "right",
-  "exactly",
-  "correct",
-  "definitely",
-  "absolutely",
-  "of course",
-  "yes please",
-  "no thanks",
-  "no thank you",
-  "please do",
-  "do it",
-  "not yet",
-  "not now",
-  "not really",
-  "that's fine",
-  "that's right",
-  "that works",
-  "sounds great",
-  "all good",
 ]);
 
 /** Words that end a sentence as easily as they carry it on. A full stop or a question mark after them settles it. */
@@ -224,30 +204,9 @@ function isLikelyIncompleteUtterance(transcript: string): boolean {
   return !(words.length === 2 && /\?$/.test(trimmed));
 }
 
-/** How a question to Zeus begins. With four words or more, and no loose end, it is whole even before the question mark comes. */
-const ASKS = /^(?:(?:hey |hi |okay |ok |so |and |but |um |uh |well )?(?:zeus,? )?)(?:what|what's|whats|who|who's|where|where's|when|when's|why|how|how's|which|can|could|would|will|should|shall|do|does|did|is|are|was|were|am|have|has|may)\b/;
-/** "the second one" and "my phone" are answers; "I want" and "can you" are beginnings. */
-const NAMES_A_THING = new Set(["the", "a", "my"]);
-/** A short answer that is whole only as a reply: "tomorrow", "the second one", "not yet". */
-const ANSWER_MAX_WORDS = 4;
-
-/**
- * `asked`: Zeus's last words were a question, so a few words are an answer, not the start of a sentence.
- * A short answer never becomes "complete": only the usual pause tells "the second one" from "the second one is".
- */
-export function phraseKind(transcript: string, asked = false): Phrase {
+export function phraseKind(transcript: string): Phrase {
   const trimmed = transcript.trim();
   if (!trimmed) return "empty";
-  const bare = trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase();
-  if (STANDALONE_SHORT_UTTERANCES.has(bare)) return "standalone";
-  const words = bare.split(/\s+/).filter(Boolean);
-  if (isLikelyIncompleteUtterance(trimmed)) {
-    // The same loose ends as ever keep waiting: "the", "and", a comma, "I want to".
-    const loose = /(?:[,;:…]|\.\.\.)$/.test(trimmed) || CONTINUATION_WORDS.has(words.at(-1) ?? "") || (words.length > 1 && OPENERS.has(words[0]) && !NAMES_A_THING.has(words[0]));
-    return asked && !loose && words.length <= ANSWER_MAX_WORDS ? "finished" : "unfinished";
-  }
-  if (words.length < 3) return "finished";
-  if (/\?$/.test(trimmed)) return "complete";
-  if (/[.!]$/.test(trimmed)) return words.length >= 4 ? "complete" : "finished";
-  return words.length >= 4 && ASKS.test(bare) ? "complete" : "finished";
+  if (STANDALONE_SHORT_UTTERANCES.has(trimmed.replace(/[.?!,;:]+$/g, "").trim().toLowerCase())) return "standalone";
+  return isLikelyIncompleteUtterance(trimmed) ? "unfinished" : "finished";
 }

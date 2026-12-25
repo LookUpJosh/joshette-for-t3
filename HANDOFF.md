@@ -144,41 +144,58 @@ One build of three finished branches, for one release after 20.1. Each merge is 
 
 **Not proven:** the iPhone; a real link, with Zeus's own sign-in and with two T3 versions (the rules above were read in T3's code and copied into the fake T3); the real T3 update.
 
-## Not released: natural calls (branch `zeus/natural-calls`, from `zeus/next`; simulated only, no real voice or iPhone)
+## Not released: natural calls (branch `zeus/natural-calls`, with 21.1 merged in; simulated only, no real voice or iPhone)
 
-What made a call feel unlike talking to a person, in order of effect, and what was done. Test: `scripts/natural-calls.test.mjs`. Bench: `npx tsx scripts/bench/call-turns.mjs` plays one scripted call (`scripts/lib/callTurns.mjs`) in the real app on the pretend iPhone and prints the times.
+**The rule, set by the user after the independent check: never cut people off more than 21.1 does. Speed only where the sentence is clearly finished. Faster settings are the user's choice, later.**
 
-- **Zeus waited the same 1.5 s after every kind of sentence.** `phraseKind` has a new kind, `complete`: a question (by its question mark, or by how it begins with four words or more and no loose end) or a sentence of four words or more that the recogniser closed with a full stop. It waits the chosen pause less 0.5 s, never under 0.9 s (`silenceFor`), and 0.35 s instead of 0.6 s after Safari ended at a breath (`remainingAfterReopen`). Everything with a loose end waits as before.
-- **A short answer to Zeus's question waited 3 s** ("tomorrow", "the second one", "both"). When Zeus's last spoken piece ended in a question mark (`zeusAsked` in `VoiceModeOverlay.tsx`), up to four words without a loose end are `finished`, and "yes" or "no" waits 1.0 s instead of 1.25 s. More short answers are known by themselves ("sure", "not yet", "do it").
-- **The same half second after every piece of a reply**, also after "Yep." and at a comma. `web/src/speechRhythm.ts` picks the silence from the words: 0.14 s at a comma, 0.22 s after one or two words, 0.40 s after a sentence, 0.46 s after a question, 0.08 s after the last piece. `prepareSpeechBuffer` takes the tail as its third argument; with one, the silence in front of the piece is cut to 0.02 s, so the pause is exact. Only the live reply path (`runStreamConsumer`) uses it. Listen, notices and the native player keep 0.35 s.
-- **The mic came back late.** The last piece kept 0.35 s of silence that only made the user wait. It keeps 0.08 s now.
-- **A one-sentence reply was cut at its comma** and voiced as two halves, each with a sentence pause. A message T3 has finished is now split at sentence ends only (`pumpVoiceSentences(text, whole)`, and the final flush in `service.ts`).
-- **Shorthand read out letter by letter**: `server/src/spokenWords.ts` (`sayWords`, inside `synthesizeSpeech` only, like `spellCodes`) says "e.g.", "etc.", "vs.", "~5 min", "->", "&" and `snake_case` in words.
+The first try (4e12008) sent whole questions and short answers sooner. The check found it cut people off more: 77 of 136 two-part sentences, against 42. So **when Zeus sends your words is exactly as in 21.1 again**: `web/src/phrase.ts` and `web/src/turnPause.ts` are the same files as on main, and nothing in `VoiceModeOverlay.tsx` changes a wait. What is left makes the reply sound better; it does not make Zeus answer sooner.
+
+**What this branch changes**
+- **Pauses inside a reply fit the words.** `web/src/speechRhythm.ts`: 0.14 s at a comma, 0.22 s after one or two words, 0.37 s after a sentence or a question, in place of about 0.53 s after every piece. `prepareSpeechBuffer` takes the tail as its third argument; with one, the silence in front of the piece is cut to 0.02 s. No pause is longer than before. **A piece with nothing queued behind it keeps the old 0.35 s** (`tailFor(text, more)`), so the end of a reply, and the mic after it, are timed as in 21.1 whether the end mark comes early or late. Only the live reply path (`runStreamConsumer`) uses it; Listen, notices and the native player are untouched.
+- **A one-sentence reply is not cut at its comma.** A message T3 has finished is split at sentence ends only (`pumpVoiceSentences(text, whole)` and the final flush in `service.ts`).
+- **Shorthand is said in words**, and capitals are respected: `server/src/spokenWords.ts` (`sayWords`, inside `synthesizeSpeech` only). "e.g.", "etc.", "vs.", "approx.", "w/o", "~5 min", "->", " & " and all-lowercase `snake_case` become words. "VS Code", "SEC filing", "MIN", "HR", "Sec.", "ETC", "IE", "EG" and names with a capital in them are left alone; "min", "hr", "sec" only count straight after a number.
+- **Tapping Mute in the instant after a reply ends mutes** (an old fault, also in 21.1: it opened the mic). `handleMicToggle` treats a tap as Mute once every word has been said: `replyOver`, or the player's `inClosingSilence()` while the last piece's silence still plays.
 - **Wording** (`buildVoiceBootstrap`): write for the ear, do not open two replies the same way, ask one question at most and end on it. Not tried with the real model.
 
-**Pretend iPhone, two runs each (ms).** Pretended: Safari ends recognition after 1.0 s without a word, is deaf for 0.58 s while it reopens, and the mic takes 0.4 s to open. None of these is known from the real phone.
+**Cut-offs, old (21.1, f054aa4) against new, really played in the app on the pretend iPhone.** Two-part sentences with a pause in the middle; "cut" means the message went out with words still unsaid. `npx tsx scripts/bench/natural-check.mjs gaps plain` is the checker's own bench with their 34 sentences; `CASES=own` plays the 48 in `scripts/lib/twoParts.mjs`, which were written and committed (359d796) before any waiting rule was changed back.
 
-| | before | after |
-|---|---|---|
-| Last word to send: whole question, or a closed sentence | 1720 | 1010 |
-| Last word to send: "Yes." after Zeus asked | 1380 | 1010 |
-| Last word to send: "check my tasks", "The garden plan." | 1730 | 1730 |
-| Silence after "Yep." / at a comma / after a sentence | 530 / 530 / 520 | 200 / 130 / 370 |
-| Zeus's last sound to an open mic | 1275 | 1005 |
-| Reply text to first sound (voice and mic answer at once here) | 200 | 200 |
+| Pause in the middle | checker's 34: old | new | own 48: old | new |
+|---|---|---|---|---|
+| 1.1 s, seven runs each | 6 to 9 (mean 7.4) | 5 to 9 (mean 7.7) | 17 to 20 (mean 18.4) | 16 to 23 (mean 19.6) |
+| 1.4 s | 17 | 17 | 32 | 32 |
+| 1.7 s | 1 | 1 | 5 | 5 |
+| 2.2 s | 17 | 17 | 32 | 32 |
 
-- A 2 s pause after "So I was thinking about", and more words 0.7 s after a whole question, still go out as one message with no word lost.
-- **More words 1.2 s or later after a whole question are cut off, before and after.** Before, the first of them fell into the gap while Safari reopened; now Zeus has sent the question by then. If the real Safari waits longer than a second before it ends, the old build allowed up to 1.5 s there and this one allows 1.0 s. The pause setting moves it.
+The 1.4, 1.7 and 2.2 s rows are one run each and the same sentences are cut in both builds. **The 1.1 s row is a race in both builds**: the mic reopens 1.58 s after the first half, the message goes at about 1.7 s, and one word heard in between decides it. The count moves by a few from run to run, a single run of the new build can be above or below a single run of the old one, and the ranges overlap. The code that decides when to send is the same file for file, so the cause is timing on this PC; it is not proven beyond that. The checker measured 7, 17, 1, 17 (42) for the old build.
 
-**One turn, where the time goes.** Measured here: only the table above. From earlier notes in this file: a turn took about 5.0 s on Sonnet, the model starts after about 0.5 s, T3 gives the reply whole, Edge answers a sentence after 0.1 to 2 s, the phone's mic takes about 1.2 s to open at call start. Not measured: the recogniser's delay after the last word, the model's time per reply, and the talk-over mic's opening before the first sound (`mic N ms` in the `first-audio` log line). The live log was not read for this work.
+Last word to send, checker's 44 phrases (`deadlines`): old and new agree within 25 ms on every phrase (whole question 1.74 s, short answer after a question 3.02 s). Mic after Zeus's last sound (`final`, end mark 0 to 1.0 s late, quick and slow voice): 1260 to 1290 ms in both. Own voice (`echo`): not heard up to a sound delay of 0.8 s in both, heard at 1.1 s in both. Call states (`states`): as on 21.1, and the Mute tap after a reply now ends in "Mic off".
+
+**Why whole questions are not faster.** At a pause of p, a build does not cut iff it waits longer than p. 21.1 sends a whole question about 1.73 s after its last word, and at a 1.7 s pause it catches the next word with some 30 ms to spare. Any shorter wait for "is the report ready" cuts "or does it need another day" at 1.7 s where 21.1 does not. So the shortest wait that keeps the old cut-offs is the old wait, and none of the first try's 0.7 s is left. No rule on the words alone gets around this: every kind of question that sounds finished also turns up as a first half ("what's on my calendar tomorrow ... and the day after that"). `npx tsx scripts/bench/cut-model.mjs [folder] [check|own] [plain|marks|late]` is the arithmetic of the send time without a browser, for trying a rule in seconds.
+
+**Ways to get speed, each the user's choice**
+- The pause setting already exists; 1.2 s sends everything 0.3 s sooner and cuts more.
+- A switch "answer whole questions sooner" that brings back the first try's rule (in 4e12008: `complete` in `phrase.ts`), off by default.
+- Send early and take it back when more words come. Not built; it needs the server to drop a turn that has started.
+
+**Tests** (`scripts/natural-calls.test.mjs`, 11; eight of them fail on 4e12008): nobody is sent sooner than in 21.1 (`scripts/fixtures/waits-21.1.json`, 297 phrases, bare and with "." or "?", asked or not); an opening clause that begins like a question; short words and answers; a full stop at a breath ("I need you to."); the pauses; no tail over 0.35 s and 0.35 s when nothing follows; no sound cut; shorthand; capitals; a one-sentence reply whole; and a scripted call in the real app (send times, pauses, mic 1.2 to 1.4 s after the last sound also with a late end mark, Mute tap). `npx tsx scripts/bench/call-turns.mjs` prints that call's times.
+
+**Pretended, and unknown from the real phone:** Safari ends recognition 1.0 s after the last word, is deaf for 0.58 s while it reopens, adds no punctuation (or adds it, in `marks`), and the mic takes 0.4 s to open.
 
 **Looked at and left alone**
 - "Open mic early (test)" would take the talk-over mic's opening out of the wait for the first sound. It is still waiting for the iPhone.
 - A spoken line while the model only thinks: 18.1 decided that nothing is said without a tool call on record.
-- The 320 ms between the end of a reply and the mic's start, and talk-over itself. After a talk-over the first words are still lost while the mic opens.
-- Sentence grouping and the speed stay as they are until the listening test is answered. Brian has no speaking styles on the free service, so delivery can only change through wording, pauses and grouping.
+- The 320 ms between the end of a reply and the mic's start, and talk-over itself.
+- Making opening clauses ("when I get home tonight") wait 3 s would cut people off less than 21.1 does, and slow those sentences when they are whole. Not done.
+- Brian has no speaking styles on the free service, so delivery can only change through wording, pauses and grouping.
 
-**Only the iPhone can show:** when Safari really ends at a breath, and so how much sooner Zeus answers; that he does not jump in after a question when more was coming; how the new pauses sound with Brian (too quick after "Yep.", a clipped first consonant); that the mic is open sooner after his last word and his last word is whole; that one-sentence replies sound better unbroken and do not start later.
+**iPhone test (the checker's five steps; nothing here was tried on an iPhone)**
+1. Ask "What's on my list today?" Does he answer sooner? (Expected now: no, the same as 21.1. This step is for a faster setting, if the user wants one.)
+2. Say "When I get home tonight", breathe for a second and a half, then "remind me to water the plants". Does he wait?
+3. When he asks you something, say "Tuesday, no wait, Wednesday" with a pause after Tuesday.
+4. Answer the moment he stops. Is your first word there, and is his last word whole?
+5. Repeat step 4 on Bluetooth or in the car. Do his own words show up as yours?
+
+Also listen for: the pauses between his sentences (too quick after "Yep.", a clipped first consonant), a one-sentence reply spoken in one go and not starting later, "VS Code" and "e.g." said right, and Mute tapped right as he stops.
 
 ## Not released: better than Duet (branch `zeus/better-than-duet`, simulated only; not confirmed on the iPhone)
 

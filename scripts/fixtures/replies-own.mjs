@@ -13,7 +13,7 @@ export const OWN = [
   ["r-pickname", 1, "The boat needs a name on the form: Heron or Otter. Which name shall we go with?", ["Which name"]],
   ["r-two", 1, "The booking form works.\n\nTwo things I'd like to check with you:\n1. Can guests book without an account?\n2. How far ahead may they book?", ["account", "far ahead"]],
   ["r-stopbefore", 1, "I have stopped before sending the 312 mails. Shall I send them?", ["send them"]],
-  ["r-greet", 1, "Hey Josh,\n\nthe parser is finished. Do we drop support for the 2019 format, or keep it one more year?\n\nBest regards", ["2019 format"]],
+  ["r-greet", 1, "Hey Sam,\n\nthe parser is finished. Do we drop support for the 2019 format, or keep it one more year?\n\nBest regards", ["2019 format"]],
   ["r-label-mid", 1, "Everything compiled.\n\nThe logs are attached.\n\nQuestion for you: should warnings fail the build?\n\nI also tidied the scripts folder.\n\nAnd I updated the notes.", ["warnings fail"]],
   ["r-blockedlabel", 1, "Blocked: the staging server refuses my key. Someone has to add it under Settings.", ["staging server"]],
   ["r-until", 1, "The new prices are entered but hidden. They stay hidden until you say otherwise.", ["until you say"]],

@@ -91,6 +91,8 @@ test("on a phone: the same sessions on two computers, told, folded, searched and
   await w.laptop.ctl({ question: { threadId: "asks", question: "Which colour?", options: ["Blue", "Green"] } });
   await until(async () => (await cards()).some((c) => c.kind === "t3_question"), 25_000, "the question was not told");
   await wait(10_000);
+  // Each reply is read once more before it may fold, one at a time.
+  await until(async () => (await cards()).every((c) => c.metadata?.check !== "pending"), 60_000, "not every reply was read");
   const told = await cards();
   for (const [id, title] of jobs) {
     assert.deepEqual(told.filter((c) => c.title === `Finished: ${title}`).map((c) => [c.threadId, c.subtitle.startsWith("Kitchen laptop · ")]).sort(), [[id, false], [there(id), true]].sort(), "each once, with its computer");

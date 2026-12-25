@@ -1,4 +1,4 @@
-import { addDays, daysBetween, validDay, weekdayOf, ymdOf } from "./dates.js";
+import { addDays, validDay, weekdayOf, ymdOf } from "./dates.js";
 
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
@@ -46,20 +46,27 @@ function countedDay(text: string, today: string): string | null {
   m = new RegExp(`^(?:on |by )?(?:(${MONTHS})\\.? (\\d{1,2})(?:st|nd|rd|th)?|(\\d{1,2})(?:st|nd|rd|th)?(?: of)? (${MONTHS}))(?:,? (\\d{4}))?${TIME}$`, "i").exec(text);
   if (m) {
     const month = "janfebmaraprmayjunjulaugsepoctnovdec".indexOf((m[1] ?? m[4]).slice(0, 3).toLowerCase()) / 3 + 1, day = Number(m[2] ?? m[3]);
-    const found = m[5] ? (validDay(Number(m[5]), month, day) ? ymdOf(Number(m[5]), month, day) : null) : nearestDay(month, day, today);
+    const found = m[5] ? (validDay(Number(m[5]), month, day) ? ymdOf(Number(m[5]), month, day) : null) : dayWithoutYear(month, day, today);
     return found && with_(found, m[6]);
   }
   return null;
 }
 
 /**
- * A day without a year is the nearest one, so what was due last week is late and not a year away, also over New Year.
- * Null for a February 29 with no leap year near.
+ * A day without a year has passed only when it is at most 3 calendar months back, also over New Year. Otherwise it is
+ * the next one to come: a February 29 can be years away.
  */
-function nearestDay(month: number, day: number, today: string): string | null {
-  const year = Number(today.slice(0, 4)), away = (d: string) => Math.abs(daysBetween(today, d));
-  const near = [year + 1, year, year - 1].filter((y) => validDay(y, month, day)).map((y) => ymdOf(y, month, day)).filter((d) => away(d) <= 183);
-  return near.sort((a, b) => away(a) - away(b))[0] ?? null;
+function dayWithoutYear(month: number, day: number, today: string): string | null {
+  const [year, thisMonth, thisDay] = today.split("-").map(Number);
+  // Three months before May 31 is the last day of February.
+  let from = "";
+  for (let d = thisDay; !from; d--) {
+    const [y, m] = thisMonth > 3 ? [year, thisMonth - 3] : [year - 1, thisMonth + 9];
+    if (validDay(y, m, d)) from = ymdOf(y, m, d);
+  }
+  // Leap years are at most 8 apart.
+  for (let y = year - 1; y <= year + 8; y++) if (validDay(y, month, day) && ymdOf(y, month, day) >= from) return ymdOf(y, month, day);
+  return null;
 }
 
 /** A day that is not in the calendar, like February 30. Words nobody can place are not meant here. */

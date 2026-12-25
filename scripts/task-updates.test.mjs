@@ -203,13 +203,17 @@ test("what a task change could not keep is said", async t => {
   assert.deepEqual([d.task("Rent")[0].dueAt, d.task("Rent")[0].notes.length], [undefined, 800]);
 });
 
-test("a date without a year is the nearest one: just passed is late, over New Year too", () => {
+test("a date without a year has passed when it is at most 3 months back, over New Year too; otherwise it is the next one", () => {
   for (const [today, text, want] of [
     ["2026-12-24", "Dec 20", "2026-12-20"], ["2026-12-25", "20 December at 5pm", "2026-12-20 5pm"], ["2026-12-24", "Dec 24", "2026-12-24"], ["2026-12-24", "Jan 5", "2027-01-05"],
     ["2027-01-03", "Dec 28", "2026-12-28"], ["2027-01-03", "Jan 2", "2027-01-02"], ["2026-12-31", "Jan 1", "2027-01-01"], ["2027-01-01", "Dec 31", "2026-12-31"],
-    // Next year only once it is more than about half a year past.
-    ["2026-12-24", "July 1", "2026-07-01"], ["2026-12-24", "June 1", "2027-06-01"], ["2026-06-15", "Dec 10", "2026-12-10"],
-    ["2027-12-24", "Feb 29", "2028-02-29"], ["2028-03-05", "Feb 29", "2028-02-29"], ["2028-02-29", "Feb 29", "2028-02-29"], ["2026-12-24", "Feb 29", "Feb 29"], ["2028-12-24", "Feb 29", "Feb 29"],
+    ["2027-01-03", "Oct 10", "2026-10-10"], ["2027-01-03", "Aug 1", "2027-08-01"], ["2026-12-24", "July 1", "2027-07-01"], ["2026-06-15", "Dec 10", "2026-12-10"],
+    // The edge, on both sides. A month too short for the day ends on its last one.
+    ["2027-01-03", "Oct 3", "2026-10-03"], ["2027-01-03", "Oct 2", "2027-10-02"], ["2026-12-24", "Sep 24", "2026-09-24"], ["2026-12-24", "Sep 23", "2027-09-23"],
+    ["2027-05-31", "Feb 28", "2027-02-28"], ["2027-05-31", "Feb 27", "2028-02-27"], ["2028-05-31", "Feb 29", "2028-02-29"], ["2028-05-31", "Feb 28", "2029-02-28"],
+    ["2026-12-31", "Sep 30", "2026-09-30"], ["2026-12-31", "Sep 29", "2027-09-29"], ["2027-03-31", "Dec 31", "2026-12-31"], ["2027-03-31", "Dec 30", "2027-12-30"],
+    ["2028-05-29", "Feb 29", "2028-02-29"], ["2028-06-01", "Feb 29", "2032-02-29"],
+    ["2027-12-24", "Feb 29", "2028-02-29"], ["2028-03-05", "Feb 29", "2028-02-29"], ["2028-02-29", "Feb 29", "2028-02-29"], ["2026-12-24", "Feb 29", "2028-02-29"], ["2028-12-24", "Feb 29", "2032-02-29"], ["2026-12-24", "last August", "last August"], ["2026-12-24", "next March", "next March"],
     ["2026-12-24", "Dec 20, 2027", "2027-12-20"], ["2026-12-24", "Sunday, Dec 20", "2026-12-20"], ["2026-12-24", "Friday, Jan 8", "Friday, Jan 8"],
   ]) assert.equal(settleDueDate(text, today), want, `${text} on ${today}`);
 });
@@ -233,5 +237,20 @@ test("a date just passed is saved as this year's, in the time zone of the user, 
     assert.equal(d.task("Old one")[0].dueAt, "Dec 20");
     await d.say({ action: "update", id: "old", title: "Old one", dueAt: "Dec 20", priority: "high" });
     assert.deepEqual([d.task("Old one")[0].dueAt, d.task("Old one")[0].priority], ["Dec 20", "high"]);
+  }
+});
+
+test("on January 3 a day in December is late, and one in August is to come and gets its reminder", async t => {
+  const zone = process.env.TZ;
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+  // Still January 3 in Chicago, already January 4 in UTC: October 3 is just inside there, and just outside in UTC.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-04T02:00:00Z") });
+  for (const [tz, today, edge] of [["America/Chicago", "2027-01-03", "2026-10-03"], ["UTC", "2027-01-04", "2027-10-03"]]) {
+    process.env.TZ = tz;
+    const d = desk(t);
+    for (const [title, dueAt] of [["Rent", "Dec 28"], ["Tax", "Oct 10"], ["Boat", "Aug 1"], ["Edge", "Oct 3"]]) await d.say({ action: "add", title, dueAt });
+    assert.deepEqual(["Rent", "Tax", "Boat", "Edge"].map((x) => d.task(x)[0].dueAt), ["2026-12-28", "2026-10-10", "2027-08-01", edge], tz);
+    assert.equal(loopCandidates(d.task("Rent"), today)[0].dueDate, "2026-12-28");
+    assert.equal(loopCandidates(d.task("Boat"), "2027-08-01")[0].dueDate, "2027-08-01");
   }
 });

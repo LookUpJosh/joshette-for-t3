@@ -66,13 +66,13 @@ An independent check of 038ebcf found these. The version number is unchanged.
 
 - **These zeros are not what new wording gives:** the rules were changed with the sets in view. Five more sets, each scored before anything was changed for it, missed 7 of 30, 5 of 25, 3 of 20, 7 of 25 and 7 of 20 (29 of 120; ef7bffb 88, cc651c2 83), with 6 false cards in 80. Expect roughly one in four unusual wordings to be missed still, mostly requests without a question mark. All sets are in `scripts/fixtures/replies-*.mjs`.
 
-**Dates** (`dueDate.ts`): a date without a year is the nearest one, so "Dec 20" on Dec 24 is late, and "Dec 28" on Jan 3 is last year's. Saved dates stay as they are, also when only repeated. "Today" goes by the computer's time zone, not the phone's. The same rule makes "Aug 1" typed on Jan 3 last August, because that is nearer: for the user to decide.
+**Dates** (`dueDate.ts`, `dayWithoutYear`): a date without a year has passed only when it is at most 3 calendar months back (three months before May 31 is the last day of February). Otherwise it is the next one ahead. On Jan 3, "Dec 28" and "Oct 10" are last year's and "Aug 1" is this coming August. "Feb 29" is the next real one, even if that is years away. Decided by the coordinator. "last August" and "next March" stay as written. Saved dates stay as they are, also when only repeated. "Today" goes by the computer's time zone, not the phone's.
 
 **Sending without a connection** (`outbox.ts`): Send stays on. Messages of one chat go one after another, other chats have their own line. When one fails, those behind it are not sent; all come back in the box in order. All of them outlive a reload (`sending` in `drafts.ts` is a list). A T3 session's own message box still sends one at a time.
 
 **Smaller:** a stop of the user's own is remembered over a restart (`watch.stopped`); a launch keeps its repeat id when the form is closed or the app reloaded; tests cannot open a line to the voice service.
 
-**Checked:** type check, build and the full suite (526 of 526, two files at a time) with connections off this PC blocked and logged; none was tried. The new tests fail on cc651c2.
+**Checked:** type check, build and the full suite (527 of 527, two files at a time) with connections off this PC blocked and logged; none was tried. The new tests fail on cc651c2.
 
 **Left:** a list for others that is not named as a survey, quiz, FAQ or the like still gets a card (riddles, a checklist), as do a research report's open questions. After a reload the launch form has its words, but project and model are back at their defaults; launched with others, it counts as a new launch.
 

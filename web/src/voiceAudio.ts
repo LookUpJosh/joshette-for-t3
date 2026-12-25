@@ -51,7 +51,7 @@ export function splitIntoSpeechChunks(raw: string): string[] {
     }
   }
 
-  return chunks.slice(0, 16);
+  return chunks;
 }
 
 export interface VoiceSentenceEvent {
@@ -60,6 +60,8 @@ export interface VoiceSentenceEvent {
   seq: number;
   text: string;
   final: boolean;
+  /** Sent before, and now again because this phone had lost the line. */
+  again?: boolean;
 }
 
 type VoiceSentenceListener = (ev: VoiceSentenceEvent) => void;
@@ -1264,6 +1266,16 @@ export class ZeusVoicePlayer {
     });
     void this.runStreamConsumer(session);
     return true;
+  }
+
+  /** Ends a reply whose last sentences will not come any more. What is already here is still played. */
+  endStream(streamId: string): void {
+    const session = this.activeStream;
+    if (!session || session.id !== streamId || session.finalSeq !== null) return;
+    session.finalSeq = Math.max(-1, ...session.orderedTexts.keys());
+    const wake = session.notify;
+    session.notify = null;
+    wake?.();
   }
 
   pushStreamSentence(streamId: string, seq: number, text: string, isFinal: boolean): void {

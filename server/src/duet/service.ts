@@ -66,6 +66,8 @@ export interface VoiceSentencePayload {
   seq: number;
   text: string;
   final: boolean;
+  /** Sent before, and now again to a phone whose line had dropped. */
+  again?: boolean;
 }
 
 export interface SseEvent {
@@ -126,6 +128,8 @@ export class DuetService {
   private lastCheckInAtMs = Date.now();
   private lastCheckInFingerprint = "";
   private voiceStreamAbortGen = 0;
+  /** What the latest call reply has said so far, for a phone that lost the line while it was speaking. */
+  private saidInCall: { at: number; sentences: VoiceSentencePayload[] } = { at: 0, sentences: [] };
   /** Sessions a call gave work to, whose end is said in the call. */
   private callWork = new Set<string>();
   private chatTurn = 0;
@@ -244,7 +248,15 @@ export class DuetService {
   }
 
   private emit(event: SseEvent): void {
+    if (event.type === "voice_sentence") {
+      const said = event.payload as VoiceSentencePayload, before = this.saidInCall.sentences;
+      this.saidInCall = { at: Date.now(), sentences: before[0]?.messageId === said.messageId ? [...before, said] : [said] };
+    }
     this.events.emit("event", event);
+  }
+
+  sentencesAgain(): VoiceSentencePayload[] {
+    return Date.now() - this.saidInCall.at > 180_000 ? [] : this.saidInCall.sentences.map((s) => ({ ...s, again: true }));
   }
 
   private emitMessage(msg: DuetMessage): void {
@@ -1861,12 +1873,13 @@ export class DuetService {
       source: params.source ?? "chat",
       content: "",
       streaming: true,
-      // A call's turn reaches the disk later than T3, so nothing can be said about it.
-      ...(isVoice ? {} : { unsent: params.extraDirective || params.skipUserEcho ? [] : params.waited?.map((m) => m.id) ?? [userMsg!.id] }),
+      // What was said in a call is never sent again by itself: nobody may be there any more to hear the answer.
+      ...(isVoice ? { unsent: [] } : { unsent: params.extraDirective || params.skipUserEcho ? [] : params.waited?.map((m) => m.id) ?? [userMsg!.id] }),
       activities: [{ id: uid("act"), label: "Getting ready", status: "running" }],
     });
 
-    // On disk before the phone is told it was accepted. A call does not wait for that.
+    // On disk before the phone is told it was accepted. A call does not wait for that, but is saved right after.
+    if (isVoice) this.saveTurn(true);
     if (!isVoice && !params.waited && userMsg && !params.skipUserEcho) {
       try {
         this.store.flush();
@@ -2393,7 +2406,10 @@ export class DuetService {
 
       // Flush any remaining unspoken sentences/tail cleanly with zero duplication
       if (isVoice && !voiceStreamClosed && !isVoiceAborted()) {
-        const remainingRaw = computeRemainingUnspokenTail(finalCleanContent, voiceSpokenOffset, emittedVoiceChunks);
+        // Counted in the same text as before, without its code. The tidied reply has other lengths.
+        const live = getStreamableVoicePrefix(finalText), tidy = getStreamableVoicePrefix(parsed.cleanText);
+        const rest = emittedVoiceChunks.length ? [live.slice(voiceSpokenOffset).trim(), addedAtEnd(live, tidy)] : [withoutCode(parsed.cleanText || finalCleanContent)];
+        const remainingRaw = [...rest, problem].filter((x, i, all) => x && all.indexOf(x) === i).join("\n\n");
         // If multiple sentences arrived all at once at completion, still stream sentence-by-sentence
         let tailOffset = 0;
         while (remainingRaw && tailOffset < remainingRaw.length) {
@@ -2549,8 +2565,9 @@ export class DuetService {
 
   /** On disk before T3 hears of it. A call does not wait for the disk. */
   private saveTurn(isVoice: boolean): void {
-    if (isVoice) return this.store.scheduleSave();
-    this.saveNow();
+    if (!isVoice) return this.saveNow();
+    // After T3's request has left, so that saving does not hold up the answer.
+    setTimeout(() => { if (!this.stopped) this.saveNow(); }, 40).unref();
   }
 
   private saveNow(): void {
@@ -4026,40 +4043,14 @@ export function extractNextStreamableVoiceChunk(
   return null;
 }
 
-/**
- * Compute the unspoken tail of the finalized reply without ever duplicating sentences
- * that were already streamed during generation.
- */
-function computeRemainingUnspokenTail(
-  finalCleanContent: string,
-  spokenOffset: number,
-  emittedChunks: string[],
-): string {
-  if (!finalCleanContent.trim()) return "";
-  if (emittedChunks.length === 0) return finalCleanContent.trim();
-
-  // Fast path: offset-based slice when finalCleanContent aligns with streamed prefix
-  if (spokenOffset > 0 && spokenOffset <= finalCleanContent.length) {
-    const byOffset = finalCleanContent.slice(spokenOffset).trim();
-    const lastEmitted = emittedChunks[emittedChunks.length - 1];
-    // Verify the offset slice doesn't start by repeating the last emitted chunk
-    const normalizedByOffset = prepareTextForSpeech(byOffset).toLowerCase();
-    const normalizedLast = lastEmitted.toLowerCase();
-    if (!normalizedLast || !normalizedByOffset.startsWith(normalizedLast)) {
-      return byOffset;
-    }
-  }
-
-  // Fallback: locate the end of the last emitted chunk inside the sanitized final text
-  const sanitizedFinal = prepareTextForSpeech(finalCleanContent);
-  const lastEmitted = emittedChunks[emittedChunks.length - 1];
-  if (lastEmitted) {
-    const idx = sanitizedFinal.toLowerCase().lastIndexOf(lastEmitted.toLowerCase());
-    if (idx >= 0) {
-      return sanitizedFinal.slice(idx + lastEmitted.length).trim();
-    }
-  }
-
-  return "";
-}
+/** What tidying a reply put after its own words, like what Zeus could not do. */
+const addedAtEnd = (live: string, tidy: string) => {
+  const [a, b] = [live, tidy].map((x) => x.replace(/\s+/g, " ").trim());
+  return b.startsWith(a) ? b.slice(a.length).trim() : "";
+};
+/** A finished reply as it is spoken: code is only mentioned. */
+const withoutCode = (text: string) => {
+  const words = getStreamableVoicePrefix(text).trim();
+  return words || (text.includes("```") ? "I put the code in the chat." : "");
+};
 

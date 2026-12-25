@@ -95,7 +95,7 @@ interface Props {
   connected: boolean;
   onClose: () => void;
   onSnapshot: (snapshot: DuetWorkspaceSnapshot) => void;
-  onSendVoice: (text: string) => Promise<void>;
+  onSendVoice: (text: string, signal?: AbortSignal) => Promise<void>;
   onInterrupt: (silent?: boolean) => Promise<void>;
   onUpdateSettings: (patch: Partial<DuetSettings>) => Promise<void>;
   onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
@@ -107,6 +107,8 @@ const MIC_RELEASE_MS = 250;
 /** The most the first reply waits for the loudspeaker to be settled and its mic to open after that. */
 const SETTLE_LIMIT_MS = 5000;
 const isIOS = isIOSDevice();
+const voiceBusy = (now: DuetWorkspaceSnapshot) => now.voiceCoordinator?.busy ?? now.coordinator.busy;
+const IN_THE_BOX = " Your words are in the chat's message box.";
 const EARLY_MIC_DELAY_MS = 250;
 /** Time for iOS to leave the call route after the mic closes. */
 const ROUTE_SETTLE_MS = 600;
@@ -221,7 +223,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const recognitionRef = useRef<any>(null);
   const transcriptRef = useRef("");
   const committedPrefixRef = useRef("");
-  const incompleteResumesRef = useRef(0);
   const lastSpeechAtRef = useRef(0);
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
@@ -534,6 +535,30 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     [stopBargeInWatch, nativeReplies, waitForMicRoute],
   );
 
+  /** Waits while Zeus is still writing an earlier call answer. What this screen shows may be old, so it asks now and then. */
+  const untilFree = useCallback(async (signal: AbortSignal) => {
+    for (let i = 1; busyRef.current && i <= 1200 && !signal.aborted; i++) {
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
+      if (i % 50 === 0) await api.getSnapshot().then((now) => { if (!voiceBusy(now)) onSnapshot(now); }, () => {});
+    }
+  }, [onSnapshot]);
+  const cancelSendRef = useRef<AbortController | null>(null);
+  /** The latest words sent in this call. */
+  const askedRef = useRef("");
+  /** Tries to reopen the mic in the middle of a sentence. */
+  const reopenRetriesRef = useRef(0);
+  /** When the mic went off by itself because nobody spoke. */
+  const quietOffRef = useRef(0);
+  /** Words said but not sent go to the message box when the call cannot send them. Returns what to tell the user. */
+  const leaveWordsRef = useRef<() => string>(() => "");
+  leaveWordsRef.current = () => {
+    const words = phaseRef.current === "listening" && !submittingRef.current ? transcriptRef.current.trim() : "";
+    transcriptRef.current = committedPrefixRef.current = "";
+    if (!words) return "";
+    giveBack(channel.id, words);
+    return IN_THE_BOX;
+  };
+
   // Submit recognized speech immediately with instant "Thinking" transition + soft earcon
   const submitSpokenText = useCallback(
     async (rawText: string) => {
@@ -545,7 +570,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       committedPrefixRef.current = "";
       bargeInEchoPrefixRef.current = "";
       postBargeInGraceRef.current = false;
-      incompleteResumesRef.current = 0;
+      reopenRetriesRef.current = 0;
       speechEndedAtRef.current = lastSpeechAtRef.current ? performance.now() - (Date.now() - lastSpeechAtRef.current) : 0;
       lastSpeechAtRef.current = 0;
       iosHangRetriesRef.current = 0;
@@ -565,19 +590,26 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       streamStillGeneratingRef.current = true;
       waitingForReplyRef.current = true;
 
+      const cancel = (cancelSendRef.current = new AbortController());
+      askedRef.current = cleaned;
       try {
-        await onSendVoice(cleaned);
+        // An answer from before, as from a call that was ended, is still being written.
+        await untilFree(cancel.signal);
+        if (cancel.signal.aborted) throw new Error("Not sent.");
+        await onSendVoice(cleaned, cancel.signal);
+        // Cancelled while it was on its way, and it arrived all the same.
+        if (cancel.signal.aborted) void onInterrupt(true).catch(() => {});
       } catch (err) {
         waitingForReplyRef.current = false;
         streamStillGeneratingRef.current = false;
         giveBack(channel.id, cleaned);
-        setError(`${err instanceof Error ? err.message : String(err)} Your words are in the chat's message box.`);
-        setPhase("muted");
+        setError(`${err instanceof Error ? err.message : String(err)}${IN_THE_BOX}`);
+        if (openRef.current) setPhase("muted");
       } finally {
         submittingRef.current = false;
       }
     },
-    [onSendVoice, stopAllCapture, channel.id],
+    [onSendVoice, onInterrupt, untilFree, stopAllCapture, channel.id],
   );
 
   const startDesktopMicMeter = useCallback(async () => {
@@ -685,6 +717,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       } = {},
     ) => {
       let hadSpeech = Boolean(opts.initialTranscript?.trim());
+      let broke = false;
       bargeInEchoPrefixRef.current = opts.echoPrefixToIgnore?.trim() || "";
 
       const scheduleAutoSubmit = (combined: string) => {
@@ -749,6 +782,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         lastSoundAtRef.current = Date.now();
         callChime.stop();
         guard.heard();
+        reopenRetriesRef.current = 0;
         if (!hadSpeech) micStep("first words");
         settleTalkOver("words");
         const prefix = committedPrefixRef.current.trim();
@@ -773,14 +807,19 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         if (openRef.current && phaseRef.current === "listening" && !transcriptRef.current.trim() && guard.failed(code)) return;
         guard.clear();
         if (code === "not-allowed" || code === "service-not-allowed") {
-          setError("Allow the microphone for Zeus, then tap the mic.");
+          const left = leaveWordsRef.current();
+          setError(`Allow the microphone for Zeus, then tap the mic.${left}`);
           stopAllCapture();
           setPhase("muted");
           return;
         }
-        if (code === "no-speech" || code === "aborted") {
+        if (code === "no-speech") return;
+        // Mid-sentence: `onend` opens it again, and otherwise what was said is sent.
+        if (openRef.current && phaseRef.current === "listening" && transcriptRef.current.trim()) {
+          broke = true;
           return;
         }
+        if (code === "aborted") return;
         setError(`Microphone error (${code || "unknown"}).`);
         setPhase("muted");
       };
@@ -808,6 +847,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           // If this resumed burst captured NO new speech, don't keep extending the timer forever —
           // let the existing silence timer fire (or submit now if it already elapsed).
           if (!hadSpeech && committedPrefixRef.current) {
+            if (broke && reopenRetriesRef.current < 2) {
+              reopenRetriesRef.current += 1;
+              restartTimerRef.current = window.setTimeout(() => {
+                if (openRef.current && phaseRef.current === "listening") startListeningRef.current(false, true);
+              }, 200);
+              return;
+            }
             if (silenceTimerRef.current === null) {
               void submitSpokenText(pending);
             }
@@ -816,36 +862,30 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
           // On iOS Safari (continuous=false), the browser ends recognition after a brief ~1s breath pause
           // even in the middle of a multi-clause thought. Keep the silence grace window running and
-          // silently reopen the mic (up to 5 pauses per turn) so the user can finish naturally.
-          if (incompleteResumesRef.current < 5) {
-            committedPrefixRef.current = pending;
-            bargeInEchoPrefixRef.current = "";
-            incompleteResumesRef.current += 1;
-            const targetMs = silenceFor(phraseKind(pending), pauseMsRef.current);
-            const elapsed = lastSpeechAtRef.current ? Date.now() - lastSpeechAtRef.current : 0;
-            const remainingMs = remainingAfterReopen(targetMs, elapsed, phraseKind(pending));
-
-            if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-            silenceTimerRef.current = window.setTimeout(() => {
-              const finalPending = transcriptRef.current.trim();
-              if (finalPending && openRef.current && phaseRef.current === "listening") {
-                void submitSpokenText(finalPending);
-              }
-            }, remainingMs);
-
-            restartTimerRef.current = window.setTimeout(() => {
-              if (openRef.current && phaseRef.current === "listening") {
-                startListeningRef.current(false, true);
-              }
-            }, 80);
-            return;
-          }
+          // silently reopen the mic so the user can finish naturally. Every pause comes after new words, so this ends.
+          committedPrefixRef.current = pending;
+          bargeInEchoPrefixRef.current = "";
+          const targetMs = silenceFor(phraseKind(pending), pauseMsRef.current);
+          const elapsed = lastSpeechAtRef.current ? Date.now() - lastSpeechAtRef.current : 0;
+          const remainingMs = remainingAfterReopen(targetMs, elapsed, phraseKind(pending));
 
           if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-          void submitSpokenText(pending);
+          silenceTimerRef.current = window.setTimeout(() => {
+            const finalPending = transcriptRef.current.trim();
+            if (finalPending && openRef.current && phaseRef.current === "listening") {
+              void submitSpokenText(finalPending);
+            }
+          }, remainingMs);
+
+          restartTimerRef.current = window.setTimeout(() => {
+            if (openRef.current && phaseRef.current === "listening") {
+              startListeningRef.current(false, true);
+            }
+          }, broke ? 200 : 80);
           return;
         }
         if (guard.endedEmpty()) return;
+        quietOffRef.current = Date.now();
         setPhase("muted");
         setAudioLevel(0);
       };
@@ -854,12 +894,17 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   );
 
   const waitingForT3Ref = useRef(false);
+  // A reply's end calls back long after it began, and T3 may have come or gone since.
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
   const startListening = useCallback(
     (playChime = true, preserveTranscript = false) => {
       if (!openRef.current) return;
-      if (!connected) {
+      if (!connectedRef.current) {
+        const left = leaveWordsRef.current();
+        if (left) stopAllCapture();
         waitingForT3Ref.current = true;
-        setError("Waiting for T3 Code to connect.");
+        setError(`Waiting for T3 Code to connect.${left}`);
         setPhase("muted");
         return;
       }
@@ -902,7 +947,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         transcriptRef.current = "";
         committedPrefixRef.current = "";
         bargeInEchoPrefixRef.current = "";
-        incompleteResumesRef.current = 0;
+        reopenRetriesRef.current = 0;
+        quietOffRef.current = 0;
         lastSpeechAtRef.current = 0;
         setError(null);
         setPhase("listening");
@@ -932,7 +978,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         micStep("start refused " + (err instanceof Error ? err.name : ""));
         guard.clear();
         if (preserveTranscript && transcriptRef.current.trim()) {
-          // Fallback: if browser refuses silent resume, let the silence timer submit cleanly
+          // The last recogniser may not have let go yet. After that the silence timer sends what there is.
+          if (reopenRetriesRef.current < 2) {
+            reopenRetriesRef.current += 1;
+            restartTimerRef.current = window.setTimeout(() => {
+              if (openRef.current && phaseRef.current === "listening") startListeningRef.current(false, true);
+            }, 200);
+          }
         } else if (isIOS && postBargeInGraceRef.current && iosHangRetriesRef.current === 0) {
           // WebKit may still be releasing the echo-cancelled track.
           iosHangRetriesRef.current++;
@@ -949,7 +1001,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     [
       SpeechRecognitionCtor,
       attachRecognitionHandlers,
-      connected,
       guard,
       micStep,
       startDesktopMicMeter,
@@ -964,7 +1015,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   /** Listen when the mic has been closed for a while: settle on the loudspeaker first, then open it. */
   const listenOnSpeakerRef = useRef<(playChime: boolean) => void>(() => {});
   listenOnSpeakerRef.current = (playChime) => {
-    const warm = connected ? sharedVoicePlayer.warmSpeaker(async (out, ctx) => {
+    const warm = connectedRef.current ? sharedVoicePlayer.warmSpeaker(async (out, ctx) => {
       if (!openRef.current || !(await callChime.ready(ctx, out))) return 0;
       api.voiceEvent("start-chime", "before the mic / loudspeaker");
       // The element runs slightly behind. The mic must not cut the end off.
@@ -1092,7 +1143,6 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
       setAudioLevel(0);
       setError(null);
-      incompleteResumesRef.current = 0;
       committedPrefixRef.current = "";
       transcriptRef.current = opts.initialTranscript?.trim() || "";
       iosHangRetriesRef.current = 0;
@@ -1390,19 +1440,24 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       postBargeInGraceRef.current = false;
       spokenHistoryRef.current = [];
       currentChunkRef.current = "";
-      interruptedMessageIdsRef.current = new Set();
+      // An answer still being written belongs to the call before. It stays in the chat and does not talk over this one.
+      interruptedMessageIdsRef.current = new Set(messagesRef.current.filter((m) => m.streaming).map((m) => m.id));
       spokenMessageIdsRef.current = new Set(
         messagesRef.current.filter((m) => m.role === "assistant").map((m) => m.id),
       );
       callOpenedAtRef.current = performance.now();
       repliedRef.current = tellingRef.current = false;
       newsRef.current = [];
+      beforeCallRef.current = new Set(messagesRef.current.map((m) => m.id));
+      owedRef.current.clear();
+      quietOffRef.current = 0;
       guard.newCall();
       audioCheckedRef.current = settledRef.current = false;
       micStep(`call opened, voice ${VOICE_VERSION}, ${(navigator as Navigator & { standalone?: boolean }).standalone ? "installed app" : "browser"}`);
       // The chime takes the place of the short tone, once the mic is really open.
       listenOnSpeakerRef.current(!callChime.arm());
     } else {
+      leaveWordsRef.current();
       callChime.stop();
       waitingForReplyRef.current = false;
       activeStreamMessageIdRef.current = null;
@@ -1438,13 +1493,15 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       if (!openRef.current) return;
       if (ev.channelId !== channelIdRef.current) return;
       if (interruptedMessageIdsRef.current.has(ev.messageId)) return;
+      // Said again after a lost line: only for the reply this call is waiting for or in the middle of.
+      if (ev.again && ev.messageId !== activeStreamMessageIdRef.current && (!waitingForReplyRef.current || ev.messageId === baselineVoiceAssistantIdRef.current)) return;
 
       // If Safari suspended AudioContext mid-stream, keep appending any remaining sentences for tap-to-play
       if (
         phaseRef.current === "tap_to_play" &&
         blockedStreamMessageIdRef.current === ev.messageId
       ) {
-        if (ev.text.trim()) {
+        if (ev.text.trim() && !ev.again) {
           blockedReplyTextRef.current = blockedReplyTextRef.current
             ? `${blockedReplyTextRef.current} ${ev.text.trim()}`
             : ev.text.trim();
@@ -1613,6 +1670,55 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     });
   }, [messages, open, speakReply, startListening]);
 
+  // The end of a reply can get lost: Zeus restarts, or the line drops and stays down. Ask how things stand instead of
+  // showing "Speaking" or "Thinking" for good.
+  const checkRef = useRef<(strikes: { n: number }) => Promise<void>>(async () => {});
+  checkRef.current = async (strikes) => {
+    const speaking = activeStreamMessageIdRef.current, call = callOpenedAtRef.current;
+    const stuck = () => openRef.current && callOpenedAtRef.current === call && !submittingRef.current && activeStreamMessageIdRef.current === speaking &&
+      (speaking ? streamStillGeneratingRef.current : waitingForReplyRef.current && phaseRef.current === "thinking");
+    if (!stuck()) { strikes.n = 0; return; }
+    const now = await api.getSnapshot().catch(() => null);
+    if (!now || !stuck()) return;
+    if (voiceBusy(now)) { strikes.n = 0; return; }
+    onSnapshot(now);
+    // Twice, so that a reply which is only just arriving gets its moment.
+    if (++strikes.n < 2) return;
+    strikes.n = 0;
+    streamStillGeneratingRef.current = false;
+    if (speaking) return sharedVoicePlayer.endStream(speaking);
+    waitingForReplyRef.current = false;
+    const arrived = (now.messagesByChannel[channelIdRef.current] ?? []).some((m) => m.role === "user" && m.source === "voice" && m.content === askedRef.current);
+    if (arrived) return autoListenRef.current ? startListening(!isIOS) : setPhase("muted");
+    giveBack(channelIdRef.current, askedRef.current);
+    setError(`Zeus restarted and lost what you said.${IN_THE_BOX}`);
+    setPhase("muted");
+  };
+  useEffect(() => {
+    if (!open) return;
+    const strikes = { n: 0 };
+    let ticks = 0;
+    const timer = window.setInterval(() => {
+      // While the screen says Zeus is at work that is most likely true, so ask less often.
+      if (!busyRef.current || ++ticks % 4 === 0) void checkRef.current(strikes);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [open]);
+
+  // An answer that came after the call had given up on it is said in a gap, like news.
+  const beforeCallRef = useRef(new Set<string>());
+  const owedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!open) return;
+    for (const m of messages) {
+      if (m.role !== "assistant" || m.source !== "voice" || beforeCallRef.current.has(m.id)) continue;
+      if (m.late) owedRef.current.add(m.id);
+      else if (!m.streaming && owedRef.current.delete(m.id) && !m.failed && m.content.trim()) {
+        newsRef.current.push({ id: m.id, text: `Here is the answer from before. ${m.content}` });
+      }
+    }
+  }, [messages, open]);
+
   // Work that a call started has ended. Say so in a gap, on the same path as any reply: the mic closes, Zeus speaks
   // with talk-over on, and listening goes on. Mute, tap-to-talk and hanging up keep it quiet; the chat has it anyway.
   useEffect(() => { listeningSinceRef.current = phase === "listening" ? Date.now() : 0; }, [phase]);
@@ -1645,7 +1751,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       if (!newsRef.current.length || !isGap({
         phase: phaseRef.current, pendingWords: transcriptRef.current, sending: submittingRef.current || waitingForReplyRef.current,
         replied: repliedRef.current, handsFree: autoListenRef.current && !useWhisperModeRef.current, hidden: document.hidden,
-        settingsOpen: settingsOpenRef.current, listeningSince: listeningSinceRef.current, lastSoundAt: lastSoundAtRef.current,
+        settingsOpen: settingsOpenRef.current, listeningSince: listeningSinceRef.current, restingSince: quietOffRef.current, lastSoundAt: lastSoundAtRef.current,
       }, Date.now())) return;
       tellRef.current(newsRef.current.shift()!);
     }, 400);
@@ -1747,6 +1853,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     }
 
     if (phase === "thinking") {
+      cancelSendRef.current?.abort();
       if (activeStreamMessageIdRef.current) {
         interruptedMessageIdsRef.current.add(activeStreamMessageIdRef.current);
       }
@@ -1814,13 +1921,14 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       streamStillGeneratingRef.current = false;
       if (wasGenerating) void onInterrupt(true).catch(() => {});
     }
+    const left = leaveWordsRef.current();
     if (phase === "speaking" || phase === "listening") {
       resumeAfterPreviewRef.current = true;
       stopAllCapture();
       setPhase("muted");
     }
     sharedVoicePlayer.stop();
-    setError(null);
+    setError(left.trim() || null);
     setPendingVoiceId(voice.id);
     setPreviewingVoiceId(voice.id);
 

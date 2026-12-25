@@ -37,7 +37,7 @@ function chief(t, { status = "failed", items = [], keepError = status === "faile
   service.events.on("event", e => { if (e.type === "voice_sentence") spoken.push(e.payload); });
   const ask = () => service.sendChatMessage({ channelId: "everything", content: recorded.items[0].text, source });
   const feed = () => store.getState().messagesByChannel.everything;
-  return { service, store, ask, feed, spoken, prepared };
+  return { dir, service, store, ask, feed, spoken, prepared };
 }
 const reply = text => ({ type: "assistant_message", text });
 
@@ -249,4 +249,33 @@ test("a refusal that mentions a session is reported as it is, not retried into a
   client.postRaw = async body => { calls++; return [{ id: body.id, result: { isError: true, content: [{ type: "text", text: REFUSAL }] } }]; };
   await assert.rejects(client.sendMessage("x", "hi", { freshContext: true }), e => e.refused && e.message === REFUSAL);
   assert.equal(calls, 1);
+});
+
+test("a spoken reply with code in it says its last words once, and code alone is only mentioned", async t => {
+  const fence = "```js\nconst garden = water(3);\nplant(garden);\n```";
+  const x = chief(t, { status: "completed", source: "voice", items: [reply(`I changed the script. ${fence}\n\nIt waters twice a day now. Tell me if that is too much`)] });
+  await x.ask();
+  assert.equal(x.spoken.map(s => s.text).filter(Boolean).join(" "), "I changed the script. It waters twice a day now. Tell me if that is too much");
+  const only = chief(t, { status: "completed", source: "voice", items: [reply(fence)] });
+  await only.ask();
+  assert.equal(only.spoken.map(s => s.text).filter(Boolean).join(" "), "I put the code in the chat.");
+});
+
+test("a phone that lost the line gets the call reply again, marked as such", async t => {
+  const x = chief(t, { status: "completed", source: "voice", items: [reply("All is well. The beds are dry.")] });
+  await x.ask();
+  const again = x.service.sentencesAgain();
+  assert.deepEqual(again.map(({ again: a, ...s }) => s), x.spoken);
+  assert.ok(again.length && again.every(s => s.again === true));
+});
+
+test("what was said in a call is on disk a moment later, and is not sent again after a restart", async t => {
+  const x = chief(t, { source: "voice" });
+  x.service.ensureVoiceCoordinatorThread = () => new Promise(() => {});
+  void x.ask();
+  await new Promise(r => setTimeout(r, 200));
+  const [user, zeus] = new DuetStore(x.store.dataDir ?? x.dir).getState().messagesByChannel.everything.slice(-2);
+  assert.equal(user.content, recorded.items[0].text);
+  assert.notEqual(user.deliveryStatus, "waiting");
+  assert.match(zeus.content, /restarted before this was sent to T3/);
 });

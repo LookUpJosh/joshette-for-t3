@@ -1317,10 +1317,10 @@ export const App: React.FC = () => {
           connected={snapshot.connected}
           onClose={() => setVoiceModeOpen(false)}
           onSnapshot={setSnapshot}
-          onSendVoice={async (text) => {
+          onSendVoice={async (text, signal) => {
             const taken = await callAttachmentsRef.current?.();
             try {
-              await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes);
+              await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes, signal);
               taken?.settle(true);
             } catch (err) {
               taken?.settle(false);

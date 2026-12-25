@@ -19,11 +19,14 @@ export interface GapState {
   /** When listening began, and when anything was last heard. */
   listeningSince: number;
   lastSoundAt: number;
+  /** When the mic went off by itself because nobody spoke. News is still said then; not when the user muted it. */
+  restingSince?: number;
 }
 
 export function isGap(s: GapState, now: number): boolean {
-  return s.phase === "listening" && !s.pendingWords.trim() && !s.sending && s.replied && s.handsFree && !s.hidden && !s.settingsOpen &&
-    s.listeningSince > 0 && now - Math.max(s.listeningSince, s.lastSoundAt) >= GAP_MS;
+  const since = s.phase === "listening" ? s.listeningSince : s.phase === "muted" ? s.restingSince ?? 0 : 0;
+  return !s.pendingWords.trim() && !s.sending && s.replied && s.handsFree && !s.hidden && !s.settingsOpen &&
+    since > 0 && now - Math.max(since, s.lastSoundAt) >= GAP_MS;
 }
 
 type Listener = (notice: CallNotice) => void;

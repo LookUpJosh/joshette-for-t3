@@ -161,6 +161,8 @@ export const api = {
     source: "chat" | "voice" = "chat",
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
+    /** Gives up between two tries. A try that is on its way is still waited for: it may arrive. */
+    signal?: AbortSignal,
   ) => {
     // Zeus may be restarting. The server ignores a repeated clientId, so a retry cannot send twice.
     const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}` });
@@ -172,7 +174,11 @@ export const api = {
         const unreachable = err instanceof TypeError || (status !== undefined && status >= 502 && status <= 504);
         if (!unreachable) throw err;
         if (!delays.length) throw new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again.");
-        await new Promise((resolve) => setTimeout(resolve, delays[0]));
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delays[0]);
+          signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+        if (signal?.aborted) throw new Error("Not sent.");
         return attempt(delays.slice(1));
       }
     };
@@ -429,7 +435,7 @@ export const api = {
     text: string,
     opts?: { voiceId?: string; rate?: number; playbackHz?: number; signal?: AbortSignal; onServerMs?: (ms: number) => void },
   ): Promise<ArrayBuffer> => {
-    const res = await fetch("/api/voice/speak", {
+    const ask = () => fetch("/api/voice/speak", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
@@ -442,6 +448,13 @@ export const api = {
       }),
       signal: opts?.signal,
     });
+    // One failed try must not leave a sentence out of the reply.
+    let res = await ask().catch(() => null);
+    if (!res || res.status >= 500) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      opts?.signal?.throwIfAborted();
+      res = await ask();
+    }
     if (res.status === 401) {
       throw new ApiAuthError("Authentication required");
     }

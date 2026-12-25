@@ -342,6 +342,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     const now = duet.getSnapshot(), have = req.headers["last-event-id"] ? undefined : req.query.have;
     if (typeof have === "string" && have === duet.snapshotId(now)) stream.write(`id: ${have}\nevent: snapshot_same\ndata: {}\n\n`);
     else writeEvent({ type: "snapshot", payload: now });
+    for (const payload of duet.sentencesAgain()) writeEvent({ type: "voice_sentence", payload });
 
     const onEvent = (event: SseEvent) => writeEvent(event);
     duet.events.on("event", onEvent);

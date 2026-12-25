@@ -200,6 +200,17 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     p.setHold(null); await see(`document.querySelector("textarea")`, "back without a tap", 8000);
   });
 
+  await t.test("no field anywhere is small enough for an iPhone to zoom in on", async () => {
+    await p.cdp("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await open(null); assert.ok(await js(`matchMedia("(pointer: coarse)").matches`), "a touch screen");
+    const small = `[...document.querySelectorAll("input:not([type=checkbox]):not([type=file]), textarea, select")].filter((e) => e.getClientRects().length && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => (e.placeholder || e.type) + " " + getComputedStyle(e).fontSize)`;
+    const look = async (where) => assert.deepEqual(await js(small), [], where);
+    await look("the chat");
+    assert.ok(await js(tap("Tasks"))); await see(`document.querySelector('input[placeholder^="Track a commitment"]')`); await look("tasks");
+    assert.ok(await js(tap("Open settings")));
+    for (const tab of ["T3 & Security", "Calendar", "Zeus Brain", "Standing Rules", "Proactive & Brief", "Shared Memory"]) { await see(tap(tab), tab); await wait(200); await look(tab); }
+  });
+
   await t.test("Escape closes the panel on top, and only that one", async () => {
     await open(null);
     const esc = `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })), true`;

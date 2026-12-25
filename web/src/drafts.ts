@@ -31,7 +31,9 @@ const watch = (w: () => void) => { watchers.add(w); return () => void watchers.d
 
 /** Like useState, but one value per key. The setter belongs to its key, also after the screen has moved on. */
 export function useKept<T>(key: string, initial: T): [T, (next: T | ((cur: T) => T)) => void] {
-  const value = useSyncExternalStore(watch, () => (kept.has(key) ? kept.get(key) : initial) as T);
+  const read = () => (kept.has(key) ? kept.get(key) : initial) as T;
+  // The third is for drawing without a browser, as the tests do.
+  const value = useSyncExternalStore(watch, read, read);
   // `initial` must be a constant.
   return [value, useCallback((next) => setKept(key, initial, next), [key, initial])];
 }

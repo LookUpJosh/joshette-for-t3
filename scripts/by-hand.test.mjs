@@ -9,6 +9,8 @@ const typeInto = (sel, text) => `(() => { const el = document.querySelector(${JS
   el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true })); return true; })()`;
 const tap = (label, within = "document") => `(() => { const b = [...${within}.querySelectorAll("button")].find((b) => b.getClientRects().length && (b.getAttribute("aria-label") === ${JSON.stringify(label)} || b.textContent.trim() === ${JSON.stringify(label)})); b?.click(); return Boolean(b); })()`;
 const shows = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
+/** A task's row opens to its details, where Edit and Delete are. */
+const openTask = (title) => `(() => { const b = [...document.querySelectorAll(".zt-main")].find((b) => b.textContent.includes(${JSON.stringify(title)})); if (b && b.getAttribute("aria-expanded") !== "true") b.click(); return Boolean(b); })()`;
 const alertSays = (text) => `[...document.querySelectorAll('[role="alert"]')].some((a) => a.textContent.includes(${JSON.stringify(text)}))`;
 
 test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", timeout: 240_000 }, async (t) => {
@@ -45,7 +47,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
   await t.test("a task: every field, a failed save, clearing the date, and a question before it goes", async () => {
     await open(null);
-    assert.ok(await js(tap("Tasks"))); await see(tap("Edit Send the invoice"));
+    assert.ok(await js(tap("Tasks"))); await see(openTask("Send the invoice")); await see(tap("Edit Send the invoice"));
     await see(`document.querySelector('form[aria-label="Edit Send the invoice"]')`);
     const f = `form[aria-label="Edit Send the invoice"]`;
     assert.equal(await js(`Math.min(...[...document.querySelectorAll('${f} input, ${f} textarea, ${f} select')].map((e) => parseFloat(getComputedStyle(e).fontSize)))`), 16, "iPhone zooms in on anything smaller");
@@ -68,6 +70,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     const now = await task();
     assert.deepEqual([now.title, now.notes, now.priority, now.owner, now.dueAt], ["Send the final invoice", "To the accountant", "high", "user", undefined]);
 
+    await see(openTask("Send the final invoice"));
     assert.ok(await js(tap("Delete Send the final invoice"))); await see(shows("Delete this task?"));
     assert.ok(await task(), "not gone at the first tap");
     assert.ok(await js(tap("Keep it"))); await see(`!${shows("Delete this task?")}`); assert.ok(await task());
@@ -184,7 +187,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
     const long = "https://example.com/" + "a".repeat(170);
     const { loop } = await api("/api/loops", "POST", { title: long }); await api(`/api/loops/${loop.id}`, "PATCH", { notes: "n".repeat(700), dueAt: "d".repeat(80) });
-    await open(null); await js(tap("Tasks")); await see(tap(`Edit ${long}`));
+    await open(null); await js(tap("Tasks")); await see(openTask(long)); await see(tap(`Edit ${long}`));
     let wide = `Math.max(...[...document.querySelectorAll("main *")].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect().right))`;
     p.setHold((url, r) => r.method === "PATCH"); await js(typeInto("form textarea", "Short"));
     await js(tap("Save")); await see(tap("Saving…")); assert.ok(await js(`document.querySelector("form textarea").matches(":disabled")`));

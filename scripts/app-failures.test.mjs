@@ -103,7 +103,9 @@ window.run = async () => {
   button("Send").click(); await wait(200); out.cleared = [now2().value, localStorage.getItem("zeus-drafts")];
   await nav("Tasks");
   answers["/api/loops"] = () => { throw new TypeError("Failed to fetch"); };
-  const field = document.querySelector('form input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "Rent"); field.dispatchEvent(new Event("input", { bubbles: true })); await wait(50);
+  // The form to add a task opens from the plus.
+  button("Add a task").click(); await wait(100);
+  const field = document.querySelector('form[aria-label="Add a task"] input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "Rent"); field.dispatchEvent(new Event("input", { bubbles: true })); await wait(50);
   field.form.requestSubmit(); await wait(200); out.formSays = [/Not saved. Zeus isn't reachable/.test(text()), field.value]; await nav("Chat");
 
   let stops = 0;

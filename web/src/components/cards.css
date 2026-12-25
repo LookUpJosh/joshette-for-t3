@@ -175,3 +175,51 @@
 .zr-stop-why { margin-top: 2px; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 14.5px; line-height: 1.45; color: var(--text-secondary); }
 .zr-time { user-select: none; padding: 10px 0 2px; text-align: center; font-size: 12px; font-weight: 500; letter-spacing: 0.02em; color: var(--text-muted); }
 .zr-time { padding: 6px 0; }
+
+/* The Tasks tab: a small header, groups by urgency, one 44-point row per task. */
+.zt-header { display: flex; min-height: 44px; align-items: center; gap: 10px; }
+.zt-h1 { min-width: 0; flex: 1; font-size: 30px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.15; color: var(--text-primary); }
+.zt-round {
+  display: grid; height: 44px; width: 44px; flex: none; place-items: center; border-radius: 999px;
+  border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary);
+}
+.zt-round:disabled { opacity: 0.6; }
+.zt-round-main { border-color: transparent; background: var(--accent); color: #fff; }
+.zt-back { margin-left: -8px; display: inline-flex; min-height: 44px; flex: 1; align-items: center; gap: 2px; font-size: 17px; font-weight: 600; color: var(--accent); }
+.zt-group { padding: 0 4px 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+.zt-group-overdue { color: var(--err); }
+.zt-group-today, .zt-group-needs { color: var(--warn); }
+.zt-list { overflow: hidden; border-radius: 18px; border: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.zt-row + .zt-row, .zt-link + .zt-link, .zt-row + .zt-link, .zt-link + .zt-row { border-top: 1px solid var(--border-subtle); }
+.zt-line { display: flex; min-height: 44px; align-items: stretch; }
+.zt-tick { display: grid; min-height: 44px; width: 48px; flex: none; place-items: center; }
+.zt-main { display: flex; min-width: 0; flex: 1; align-items: center; gap: 10px; padding: 9px 14px 9px 0; text-align: left; }
+.zt-title {
+  min-width: 0; flex: 1; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  font-size: 16px; line-height: 1.3; color: var(--text-primary); overflow-wrap: anywhere;
+}
+.zt-open .zt-title { display: block; }
+.zt-due { max-width: 42%; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--text-muted); }
+.zt-due-late { font-weight: 600; color: var(--err); }
+.zt-due-today { font-weight: 600; color: var(--warn); }
+.zt-more { padding: 0 14px 12px 48px; }
+.zt-notes { font-size: 14.5px; line-height: 1.5; color: var(--text-secondary); white-space: pre-line; overflow-wrap: anywhere; }
+.zt-facts { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--text-muted); overflow-wrap: anywhere; }
+.zt-facts:empty { display: none; }
+.zt-actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+.zt-link { display: flex; min-height: 48px; width: 100%; align-items: center; gap: 12px; padding: 0 14px; text-align: left; font-size: 16px; color: var(--text-primary); }
+.zt-empty { padding: 4px 4px 0; font-size: 15px; line-height: 1.5; color: var(--text-muted); }
+.zt-add { display: grid; gap: 8px; border-radius: 18px; border: 1px solid var(--border-strong); background: var(--bg-surface); padding: 12px; }
+.zt-field {
+  width: 100%; border-radius: 12px; border: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 12px;
+  font-size: 16px; color: var(--text-primary); outline: none;
+}
+.zt-field:focus { border-color: var(--accent); }
+.zt-btn-main { border-color: transparent; background: var(--accent); color: #fff; }
+.zt-btn-main:disabled { opacity: 0.45; }
+.zt-add-two { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.zt-add-two select { width: auto; }
+.zt-session { display: flex; min-height: 56px; min-width: 0; flex: 1; align-items: center; gap: 12px; padding: 9px 14px; text-align: left; }
+.zt-dot { height: 9px; width: 9px; flex: none; border-radius: 999px; }
+.zt-sub { margin-top: 2px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--text-muted); }
+.zt-stop { margin: 6px 10px 6px 0; display: inline-flex; min-height: 44px; flex: none; align-items: center; gap: 6px; align-self: center; border-radius: 14px; border: 1px solid var(--err); padding: 0 12px; font-size: 14px; font-weight: 500; color: var(--err); }

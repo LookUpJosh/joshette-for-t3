@@ -1,14 +1,13 @@
 import { isHere, placeOf } from "../computers";
 import { isHelperThread } from "../../../server/src/t3/computerIds";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
-  AlertCircle,
   CalendarClock,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   Clock,
-  ExternalLink,
-  ListChecks,
   Moon,
   Pencil,
   Play,
@@ -21,6 +20,7 @@ import {
 } from "lucide-react";
 import type { DuetLoop, DuetWorkspaceSnapshot } from "../../../server/src/types";
 import { DuetCardView } from "./DuetCardView";
+import { dueWords, groupTasks, todayOf } from "../taskGroups";
 import { startTaskEdit, TaskDeleteCheck, TaskEditor, useTaskEdit, type TaskFields } from "./TaskEditor";
 
 interface Props {
@@ -59,109 +59,54 @@ interface Props {
 
 const TaskRow: React.FC<{
   loop: DuetLoop;
+  today: string;
   onUpdate: Props["onUpdateLoop"];
   onEdit: Props["onEditLoop"];
   onDelete: Props["onDeleteLoop"];
   onOpenSession: Props["onOpenSession"];
-}> = ({ loop, onUpdate, onEdit, onDelete, onOpenSession }) => {
+}> = ({ loop, today, onUpdate, onEdit, onDelete, onOpenSession }) => {
   const [edit, setEdit] = useTaskEdit(loop.id);
   const [asking, setAsking] = useState(false);
+  const [opened, setOpened] = useState(false);
   const isDone = loop.status === "done";
   const isHigh = loop.priority === "high";
+  const due = isDone ? null : dueWords(loop.dueAt, today);
+  // An edit that was under way is still open after a look at another screen.
+  const open = opened || Boolean(edit);
   return (
-    <div
-      className="flex flex-wrap items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5"
-      style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
-    >
-      <button
-        type="button"
-        onClick={() => void onUpdate(loop.id, { status: isDone ? "open" : "done" })}
-        className="-m-3 mt-[-10px] shrink-0 p-3 transition hover:opacity-80"
-        style={{ color: isDone ? "var(--ok)" : isHigh ? "var(--err)" : "var(--text-muted)" }}
-        title={isDone ? "Reopen task" : "Mark done"}
-        aria-label={`${isDone ? "Reopen" : "Mark done"}: ${loop.title}`}
-      >
-        {isDone ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
-      </button>
-      {edit ? <TaskEditor edit={edit} onChange={setEdit} onSave={(patch) => onEdit(loop.id, patch)} /> : <>
-      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`min-w-0 text-xs font-semibold ${isDone ? "line-through opacity-60" : ""}`}
-          >
-            {loop.title}
-          </span>
-          {isHigh && !isDone && (
-            <span
-              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-              style={{ background: "var(--err-soft)", color: "var(--err)" }}
-            >
-              high
-            </span>
-          )}
-          {loop.status === "waiting" && (
-            <span
-              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-              style={{ background: "var(--warn-soft)", color: "var(--warn)" }}
-            >
-              waiting
-            </span>
-          )}
-          {loop.owner !== "user" && (
-            <span
-              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-              style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}
-            >
-              {loop.owner === "zeus" ? "Zeus" : "T3 session"}
-            </span>
-          )}
-          {loop.dueAt && (
-            <span className="flex min-w-0 items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-              <Clock className="h-3 w-3 shrink-0" />
-              <span className="min-w-0">{loop.dueAt}</span>
-            </span>
-          )}
-        </div>
-        {loop.notes && (
-          <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-            {loop.notes}
+    <div className={`zt-row ${open ? "zt-open" : ""}`} data-task={loop.id}>
+      <div className="zt-line">
+        <button
+          type="button"
+          onClick={() => void onUpdate(loop.id, { status: isDone ? "open" : "done" })}
+          className="zt-tick"
+          style={{ color: isDone ? "var(--ok)" : isHigh ? "var(--err)" : "var(--text-muted)" }}
+          title={isDone ? "Reopen task" : "Mark done"}
+          aria-label={`${isDone ? "Reopen" : "Mark done"}: ${loop.title}`}
+        >
+          {isDone ? <CheckCircle2 className="h-[22px] w-[22px]" /> : <Circle className="h-[22px] w-[22px]" />}
+        </button>
+        <button type="button" className="zt-main" aria-expanded={open} onClick={() => setOpened(!open)}>
+          <span className={`zt-title ${isDone ? "line-through opacity-60" : ""}`}>{loop.title}</span>
+          {due && <span className={`zt-due zt-due-${due.tone}`}>{due.text}</span>}
+        </button>
+      </div>
+      {open && (edit ? <div className="zt-more"><TaskEditor edit={edit} onChange={setEdit} onSave={(patch) => onEdit(loop.id, patch)} /></div> : (
+        <div className="zt-more">
+          {loop.notes && <p className="zt-notes">{loop.notes}</p>}
+          <p className="zt-facts">
+            {[isHigh && !isDone ? "High priority" : loop.priority === "low" ? "Low priority" : "", loop.status === "waiting" ? "Waiting" : "",
+              loop.owner === "zeus" ? "Zeus is on it" : loop.owner === "t3_session" ? "A session is on it" : "",
+              loop.dueAt ? `Due ${loop.dueAt}` : ""].filter(Boolean).join(" \u00b7 ")}
+          </p>
+          <div className="zt-actions">
+            {loop.threadId && <button type="button" className="zs-btn" onClick={() => onOpenSession(loop.threadId!)}>See session</button>}
+            <button type="button" className="zs-btn" onClick={() => setEdit(startTaskEdit(loop))} aria-label={`Edit ${loop.title}`}><Pencil className="h-4 w-4" />Edit</button>
+            <button type="button" className="zs-btn" onClick={() => setAsking(true)} aria-label={`Delete ${loop.title}`}><Trash2 className="h-4 w-4" />Delete</button>
           </div>
-        )}
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
-        {loop.threadId && (
-          <button
-            type="button"
-            onClick={() => onOpenSession(loop.threadId!)}
-            className="rounded-lg border px-2 py-1 text-[11px] font-medium transition hover:opacity-80"
-            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-          >
-            Session
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setEdit(startTaskEdit(loop))}
-          className="-my-1 rounded-lg p-3 transition hover:opacity-75"
-          style={{ color: "var(--text-muted)" }}
-          title="Edit task"
-          aria-label={`Edit ${loop.title}`}
-        >
-          <Pencil className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setAsking(true)}
-          className="-my-1 -mr-2 rounded-lg p-3 transition hover:opacity-75"
-          style={{ color: "var(--text-muted)" }}
-          title="Delete task"
-          aria-label={`Delete ${loop.title}`}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      </div>
-      {asking && <TaskDeleteCheck title={loop.title} onDelete={() => onDelete(loop.id)} onKeep={() => setAsking(false)} />}
-      </>}
+          {asking && <TaskDeleteCheck title={loop.title} onDelete={() => onDelete(loop.id)} onKeep={() => setAsking(false)} />}
+        </div>
+      ))}
     </div>
   );
 };
@@ -184,6 +129,13 @@ export const TasksView: React.FC<Props> = ({
   onRunScheduledTaskNow,
   onSyncNow,
 }) => {
+  // One job per screen: the tasks, and behind a row each, the sessions and the routines.
+  const [view, setView] = useState<"tasks" | "sessions" | "routines">("tasks");
+  const [adding, setAdding] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const today = todayOf();
+  const pageRef = useRef<HTMLDivElement>(null);
+  const go = (to: typeof view) => { setView(to); requestAnimationFrame(() => { if (pageRef.current) pageRef.current.scrollTop = 0; }); };
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "waiting" | "completed">("all");
   const [loopFilter, setLoopFilter] = useState<"active" | "done">("active");
   const [loopTitle, setLoopTitle] = useState("");
@@ -226,6 +178,13 @@ export const TasksView: React.FC<Props> = ({
     if (statusFilter === "completed") return s === "completed" || s === "idle";
     return true;
   });
+
+  const isRunning = (status: string) => ["running", "working", "in_progress", "streaming"].includes(status.toLowerCase());
+  const ownSessions = snapshot.t3.threads.filter((t) => t.threadId !== coordId && t.threadId !== voiceCoordId && !isHelperThread(t.threadId)
+    && !["Zeus Chief of Staff", "Joshette Chief of Staff", "Duet Chief of Staff", "Zeus Live Voice", "Joshette Live Voice"].includes(t.title.trim()));
+  const sessionCount = ownSessions.length, runningCount = ownSessions.filter((t) => isRunning(t.status)).length;
+  // The two that Zeus runs itself, and every one scheduled on the computer.
+  const routineCount = 2 + snapshot.t3.scheduledTasks.length;
 
   const handleAddLoop = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -277,171 +236,105 @@ export const TasksView: React.FC<Props> = ({
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden" style={{ background: "var(--bg-canvas)" }}>
-      <header
-        className="flex shrink-0 items-center justify-between border-b px-6 py-3.5"
-        style={{ borderColor: "var(--border-subtle)" }}
-      >
-        <div>
-          <h1 className="font-serif-duet text-xl font-semibold">Tasks, Loops & Automations</h1>
-          <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Track open commitments, monitor live T3 Code sessions, resolve approvals, and schedule routines.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => void onSyncNow()}
-            className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-80"
-            style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Sync
-          </button>
-          <button
-            onClick={onOpenNewSession}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
-            style={{ background: "var(--accent)" }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New T3 Session
-          </button>
-        </div>
-      </header>
-
-      <div className="flex-1 overflow-y-auto px-4 pt-6 sm:px-6" style={{ paddingBottom: "calc(var(--nav-bottom) + var(--nav-space) + 1.5rem)" }}>
-        <div className="mx-auto max-w-4xl space-y-8">
-          {/* Section 1: Pending Approvals & Questions */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                <AlertCircle className="h-3.5 w-3.5" style={{ color: "var(--warn)" }} />
-                Waiting for Your Review ({snapshot.pendingCards.length})
-              </h2>
-            </div>
-            {snapshot.pendingCards.length === 0 ? (
-              <div
-                className="rounded-xl border px-4 py-4 text-xs"
-                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
-              >
-                {snapshot.connected
-                  ? "All clear—no T3 Code sessions or Zeus recommendations are waiting for your approval right now."
-                  : "Zeus can't reach T3 Code right now, so it can't tell whether a session is waiting for you."}
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {snapshot.pendingCards.map((card) => (
-                  <DuetCardView
-                    key={card.id}
-                    card={card}
-                    onResolveCard={onResolveCard}
-                    onOpenSession={onOpenSession}
-                    onOpenArtifact={onOpenArtifact}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Section 1b: Open Loops & Commitments */}
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
-                <ListChecks className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                Open Loops & Commitments ({activeLoops.length})
-              </h2>
-              <div className="flex items-center gap-1 rounded-lg border p-0.5 text-[11px]" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
-                <button
-                  type="button"
-                  onClick={() => setLoopFilter("active")}
-                  className="rounded-md px-2.5 py-1 font-medium transition"
-                  style={{
-                    background: loopFilter === "active" ? "var(--accent-soft)" : "transparent",
-                    color: loopFilter === "active" ? "var(--accent)" : "var(--text-muted)",
-                  }}
-                >
-                  Open ({activeLoops.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLoopFilter("done")}
-                  className="rounded-md px-2.5 py-1 font-medium transition"
-                  style={{
-                    background: loopFilter === "done" ? "var(--accent-soft)" : "transparent",
-                    color: loopFilter === "done" ? "var(--accent)" : "var(--text-muted)",
-                  }}
-                >
-                  Closed ({doneLoops.length})
-                </button>
-              </div>
-            </div>
-
-            <form
-              onSubmit={handleAddLoop}
-              className="flex flex-wrap items-center gap-2 rounded-xl border p-2.5"
-              style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
-            >
-              <input
-                type="text"
-                value={loopTitle}
-                onChange={(e) => setLoopTitle(e.target.value)}
-                placeholder="Track a commitment or follow-up (Zeus also tracks these from chat & voice)…"
-                className="min-w-[200px] flex-1 bg-transparent px-2 py-1 text-xs outline-none"
-                style={{ color: "var(--text-primary)" }}
-              />
-              <input
-                type="text"
-                value={loopDueAt}
-                onChange={(e) => setLoopDueAt(e.target.value)}
-                placeholder="Due (optional)"
-                className="w-28 rounded-lg border px-2 py-1 text-xs outline-none"
-                style={{ background: "var(--bg-elevated)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
-              />
-              <select
-                value={loopPriority}
-                onChange={(e) => setLoopPriority(e.target.value as DuetLoop["priority"])}
-                className="rounded-lg border px-2 py-1 text-xs outline-none"
-                style={{ background: "var(--bg-elevated)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
-              >
-                <option value="high">High</option>
-                <option value="normal">Normal</option>
-                <option value="low">Low</option>
-              </select>
-              <button
-                type="submit"
-                disabled={addingLoop || !loopTitle.trim()}
-                className="flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium text-white disabled:opacity-45"
-                style={{ background: "var(--accent)" }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add
+      <div ref={pageRef} className="flex-1 overflow-y-auto px-4 sm:px-6" style={{ paddingTop: "6px", paddingBottom: "calc(var(--nav-bottom) + var(--nav-space) + 1.5rem)" }}>
+        <div className="mx-auto max-w-4xl space-y-6">
+          {/* The header is part of the page and scrolls away with it. */}
+          {view === "tasks" ? (
+            <header className="zt-header">
+              <h1 className="zt-h1 font-serif-duet">Tasks</h1>
+              <button type="button" className="zt-round" aria-label="Check for changes" title="Check for changes" disabled={syncing}
+                onClick={() => { setSyncing(true); void onSyncNow().finally(() => setSyncing(false)); }}>
+                <RefreshCw className={`h-5 w-5 ${syncing ? "animate-spin" : ""}`} />
               </button>
-            </form>
+              <button type="button" className="zt-round zt-round-main" aria-label="Add a task" title="Add a task" aria-expanded={adding} onClick={() => setAdding((v) => !v)}>
+                <Plus className="h-5 w-5" />
+              </button>
+            </header>
+          ) : (
+            <header className="zt-header">
+              <button type="button" className="zt-back" onClick={() => go("tasks")}><ChevronLeft className="h-5 w-5" />Tasks</button>
+              <h1 className="zt-h1 sr-only">{view === "sessions" ? "Sessions" : "Routines"}</h1>
+              {view === "sessions" && <button type="button" className="zs-btn" onClick={onOpenNewSession}><Plus className="h-4 w-4" />New session</button>}
+            </header>
+          )}
 
-            {formError?.form === "loop" && <p role="alert" className="px-1 text-xs" style={{ color: "var(--err)" }}>{formError.text}</p>}
-
-            {visibleLoops.length === 0 ? (
-              <div
-                className="rounded-xl border px-4 py-4 text-xs"
-                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
-              >
-                {loopFilter === "active"
-                  ? "No open loops right now. Tell Zeus in chat or voice to remember any follow-up, or add one above."
-                  : "No closed loops yet."}
+          {view === "tasks" && <>
+          {adding && (
+            <form onSubmit={handleAddLoop} className="zt-add" aria-label="Add a task">
+              <input type="text" value={loopTitle} onChange={(e) => setLoopTitle(e.target.value)} placeholder="What needs doing?" autoFocus className="zt-field" />
+              <div className="zt-add-two">
+                <input type="text" value={loopDueAt} onChange={(e) => setLoopDueAt(e.target.value)} placeholder="Due (optional)" aria-label="Due" className="zt-field" />
+                <select value={loopPriority} onChange={(e) => setLoopPriority(e.target.value as DuetLoop["priority"])} aria-label="Priority" className="zt-field">
+                  <option value="high">High</option>
+                  <option value="normal">Normal</option>
+                  <option value="low">Low</option>
+                </select>
               </div>
-            ) : (
-              <div className="space-y-2">
-                {visibleLoops.map((loop) => (
-                  <TaskRow key={loop.id} loop={loop} onUpdate={onUpdateLoop} onEdit={onEditLoop} onDelete={onDeleteLoop} onOpenSession={onOpenSession} />
+              <div className="flex justify-end gap-2">
+                <button type="button" className="zs-btn" onClick={() => setAdding(false)}>Close</button>
+                <button type="submit" disabled={addingLoop || !loopTitle.trim()} className="zs-btn zt-btn-main">Add</button>
+              </div>
+              {formError?.form === "loop" && <p role="alert" className="px-1 text-[13px]" style={{ color: "var(--err)" }}>{formError.text}</p>}
+            </form>
+          )}
+
+          {/* What waits on the user: questions, approvals and reminders, as their own cards. */}
+          {(snapshot.pendingCards.length > 0 || !snapshot.connected) && (
+            <section className="space-y-2.5" aria-label="Needs you">
+              <h2 className="zt-group zt-group-needs">Needs you{snapshot.pendingCards.length ? ` \u00b7 ${snapshot.pendingCards.length}` : ""}</h2>
+              {!snapshot.connected && <p className="zt-empty">I can't reach your computer right now, so I can't tell whether a session is waiting for you.</p>}
+              {snapshot.pendingCards.map((card) => (
+                <DuetCardView key={card.id} card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact} />
+              ))}
+            </section>
+          )}
+
+          {groupTasks(allLoops, today).map((group) => (
+            <section key={group.key} aria-label={group.label}>
+              <h2 className={`zt-group zt-group-${group.key}`}>{group.label} {"\u00b7"} {group.tasks.length}</h2>
+              <div className="zt-list">
+                {group.tasks.map((loop) => (
+                  <TaskRow key={loop.id} loop={loop} today={today} onUpdate={onUpdateLoop} onEdit={onEditLoop} onDelete={onDeleteLoop} onOpenSession={onOpenSession} />
                 ))}
               </div>
-            )}
-          </section>
+            </section>
+          ))}
+          {activeLoops.length === 0 && (
+            <p className="zt-empty">
+              {snapshot.pendingCards.length ? "No open tasks." : "Nothing on your plate."} Tell Zeus to remember something, or add a task with the plus above.
+            </p>
+          )}
 
-          {/* Section 2: Live T3 Code Sessions */}
-          <section className="space-y-3">
+          <section className="zt-list" aria-label="More">
+            {doneLoops.length > 0 && (
+              <button type="button" className="zt-link" aria-expanded={loopFilter === "done"} onClick={() => setLoopFilter(loopFilter === "done" ? "active" : "done")}>
+                <CheckCircle2 className="h-5 w-5 shrink-0" style={{ color: "var(--text-muted)" }} />
+                <span className="min-w-0 flex-1">{doneLoops.length} done</span>
+                <ChevronRight className={`h-4 w-4 shrink-0 transition-transform ${loopFilter === "done" ? "rotate-90" : ""}`} style={{ color: "var(--text-muted)" }} />
+              </button>
+            )}
+            {loopFilter === "done" && doneLoops.map((loop) => (
+              <TaskRow key={loop.id} loop={loop} today={today} onUpdate={onUpdateLoop} onEdit={onEditLoop} onDelete={onDeleteLoop} onOpenSession={onOpenSession} />
+            ))}
+            <button type="button" className="zt-link" onClick={() => go("sessions")}>
+              <Terminal className="h-5 w-5 shrink-0" style={{ color: "var(--text-muted)" }} />
+              <span className="min-w-0 flex-1">{sessionCount === 1 ? "1 session" : `${sessionCount} sessions`}{runningCount ? ` \u00b7 ${runningCount} running` : ""}</span>
+              <ChevronRight className="h-4 w-4 shrink-0" style={{ color: "var(--text-muted)" }} />
+            </button>
+            <button type="button" className="zt-link" onClick={() => go("routines")}>
+              <CalendarClock className="h-5 w-5 shrink-0" style={{ color: "var(--text-muted)" }} />
+              <span className="min-w-0 flex-1">{routineCount === 1 ? "1 routine" : `${routineCount} routines`}</span>
+              <ChevronRight className="h-4 w-4 shrink-0" style={{ color: "var(--text-muted)" }} />
+            </button>
+          </section>
+          </>}
+
+          {/* Sessions, behind their row */}
+          {view === "sessions" && <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
                 <Terminal className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                T3 Code Sessions ({threads.length})
+                Sessions ({threads.length})
               </h2>
               <div className="flex items-center gap-1 rounded-lg border p-0.5" style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}>
                 {(["all", "running", "waiting", "completed"] as const).map((tab) => (
@@ -460,117 +353,40 @@ export const TasksView: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="space-y-2">
+            <div className="zt-list">
+              {threads.length === 0 && <p className="zt-empty" style={{ padding: "12px 14px" }}>No sessions here.</p>}
               {threads.map((t) => {
                 const s = t.status.toLowerCase();
                 const isRunning = s === "running" || s === "working" || s === "in_progress";
                 const isFailed = s === "failed" || s === "error";
+                const says = t.hasPendingRequest ? "Needs you" : isRunning ? "Running" : isFailed ? "Stopped" : s === "completed" || s === "idle" ? "Done" : t.status;
                 return (
-                  <div
-                    key={t.threadId}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 transition hover:shadow-xs"
-                    style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`h-2 w-2 rounded-full ${isRunning ? "animate-pulse-soft" : ""}`}
-                          style={{
-                            background: t.hasPendingRequest
-                              ? "var(--warn)"
-                              : isRunning
-                                ? "var(--ok)"
-                                : isFailed
-                                  ? "var(--err)"
-                                  : "var(--border-strong)",
-                          }}
-                        />
-                        <button
-                          onClick={() => onOpenSession(t.threadId)}
-                          className="truncate text-left text-sm font-semibold hover:underline"
-                        >
-                          {t.title}
-                        </button>
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] font-medium capitalize"
-                          style={{
-                            background: isRunning
-                              ? "var(--ok-soft)"
-                              : isFailed
-                                ? "var(--err-soft)"
-                                : "var(--bg-subtle)",
-                            color: isRunning ? "var(--ok)" : isFailed ? "var(--err)" : "var(--text-secondary)",
-                          }}
-                        >
-                          {t.hasPendingRequest ? "needs input" : t.status}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        <span>{placeOf(t, "Scratch")}</span>
-                        {t.providerInstanceId && (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono-duet">{t.providerInstanceId}</span>
-                          </>
-                        )}
-                        {t.model && (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono-duet">{t.model}</span>
-                          </>
-                        )}
-                        {t.branch && (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono-duet">{t.branch}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      {isRunning && (
-                        <button
-                          onClick={() => void onInterruptSession(t.threadId)}
-                          className="flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-80"
-                          style={{ borderColor: "var(--err)", color: "var(--err)" }}
-                        >
-                          <Square className="h-3 w-3 fill-current" />
-                          Stop
-                        </button>
-                      )}
-                      <button
-                        onClick={() => onOpenSession(t.threadId)}
-                        className="rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-80"
-                        style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
-                      >
-                        Inspect
+                  <div key={t.threadId} className="zt-row zt-line">
+                    <button type="button" className="zt-session" onClick={() => onOpenSession(t.threadId)}>
+                      <span className={`zt-dot ${isRunning ? "animate-pulse-soft" : ""}`}
+                        style={{ background: t.hasPendingRequest ? "var(--warn)" : isRunning ? "var(--ok)" : isFailed ? "var(--err)" : "var(--border-strong)" }} />
+                      <span className="min-w-0 flex-1">
+                        <span className="zt-title">{t.title}</span>
+                        <span className="zt-sub">{placeOf(t, "No project")} {"\u00b7"} <span style={{ color: t.hasPendingRequest ? "var(--warn)" : isFailed ? "var(--err)" : undefined }}>{says}</span></span>
+                      </span>
+                    </button>
+                    {isRunning && (
+                      <button type="button" onClick={() => void onInterruptSession(t.threadId)} className="zt-stop" aria-label={`Stop ${t.title}`}>
+                        <Square className="h-3.5 w-3.5 fill-current" />Stop
                       </button>
-                      {t.link && (
-                        <a
-                          href={t.link}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="rounded-lg border p-1.5 transition hover:opacity-80"
-                          style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                          title="Open in T3 Code"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
-                    </div>
+                    )}
                   </div>
                 );
               })}
             </div>
-          </section>
+          </section>}
 
-          {/* Section 3: Proactive Routines & Real T3 Code Scheduled Tasks */}
-          <section className="space-y-3">
+          {/* Routines, behind their row */}
+          {view === "routines" && <section className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase" style={{ color: "var(--text-muted)" }}>
                 <CalendarClock className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                Scheduled Routines & T3 Schedules
+                Routines
               </h2>
               <button
                 onClick={() => setShowNewSchedule((v) => !v)}
@@ -578,7 +394,7 @@ export const TasksView: React.FC<Props> = ({
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
               >
                 <Plus className="h-3.5 w-3.5" />
-                Add T3 Schedule
+                Add a routine
               </button>
             </div>
 
@@ -782,7 +598,7 @@ export const TasksView: React.FC<Props> = ({
                 </div>
               </div>
             ))}
-          </section>
+          </section>}
         </div>
       </div>
     </div>

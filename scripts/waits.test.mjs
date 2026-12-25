@@ -322,9 +322,14 @@ test("real questions are told apart from rhetoric, offers and advice", () => {
 
 const PADDING = "The birds came back earlier than last spring, and the counts at the lake were higher at dawn than at dusk. ".repeat(4);
 const middle = (q) => [PADDING, PADDING, PADDING, q, PADDING, PADDING, "Saved."].join("\n\n"), end = (q) => [PADDING, PADDING, PADDING, PADDING, q].join("\n\n");
-const OWN = ["can one route predict the number of nests?", "which feeder draws the most finches?", "does rain delay the first song?", "should the counts be combined?", "how do we tell a nest from a roost?"];
+const OWN = ["can one route predict the number of nests?", "which feeder draws the most finches?", "does rain delay the first song?", "is the count at dusk too low?", "how do we tell a nest from a roost?"];
 const study = (q, i) => `## Study ${i + 1}\n\n${PADDING}\n\n- **Question:** ${q}\n- **Method:** weekly counts from the shore\n\n${PADDING}`;
 const REPORT = ["# Bird report", ...OWN.map(study)].join("\n\n");
+const HOSTS = ["which host runs it?", "what budget is allowed?", "when does it launch?"];
+/** The same label in a section of its own each time. */
+const apart = (label, questions, below = "") => questions.map((q, i) => `## Part ${i + 1}\n\n${PADDING}${PADDING}\n\n${label.endsWith("**") ? label : label + ":"} ${q}\n${below}`).join("\n\n") + `\n\n${PADDING}\n\nSaved.`;
+/** The shape that once gave a false card: a bold title, the question, the result, and blocks that say what is blocked. */
+const BOLD = ["### Lakes", ...OWN.map((q, i) => `**Study ${i + 1}: the ${i % 2 ? "north" : "south"} lake**\n- **Question:** ${q}\n- ${i === 3 ? "**Status:** the plates are not printed yet" : "**Strongest result:** " + PADDING}\n- **Blocked:** two helpers' counts and four questions for the warden.\n- **Next step:** count again.`), "## Not read", "- **Not confirmed:** whether the count was sent."].join("\n\n");
 /** Each with words the card has to show. */
 const LABELLED = {
   "The page is ready, two things are left.\n\n**Question 1:** Red or blue for the header?\nBlue is easier to read.\n\n**Question 2:** Ship it today or on Monday?\nMonday is safer.": /Red or blue.*today or on Monday/,
@@ -347,8 +352,29 @@ const LABELLED = {
   [REPORT + "\n\nQuestion: north lake or south lake first?"]: /^north lake or south lake first\?$/,
   ["Question for you: which lake first?\n\n" + REPORT]: /^which lake first\?$/,
   [REPORT + "\n\nDecision needed: north or south?"]: /^north or south\?$/,
+  // The same label again and again, and work that waits for the answers.
+  [end("I'm blocked until these are answered.\n\nQuestion: which host runs it?\n\nQuestion: what budget is allowed?\n\nQuestion: when does it launch?")]: /which host.*what budget.*when does/,
+  [apart("Question", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("- **Question:**", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Open question", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Need", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Decision", ["Keep the old export?", "Rename the table?", "Drop the second index?"])]: /old export.*the table.*second index/,
+  [apart("Decision", HOSTS, "- **Method:** by hand")]: /which host.*what budget.*when does/,
+  [apart("Need", HOSTS, "- **Finding:** not in the settings")]: /which host.*what budget.*when does/,
+  // With something under each question that helps to answer it, or that says nothing.
+  [apart("**Question:**", HOSTS, "**Recommendation:** the small one")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", HOSTS, "**Finding:** two would do\n**Options:** the small one, the big one")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", HOSTS, "**Context:** the settings name two")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", ["Keep the old export?", "should the table be renamed?", "Drop the second index?"], "**Finding:** nobody reads it")]: /old export.*be renamed.*second index/,
+  // What was found, then what to do about it.
+  [["which host?", "what budget?", "when?"].map((q, i) => `## Part ${i}\n\n${PADDING}${PADDING}\n\n- **Finding:** two would do\n- **Question:** ${q}`).join("\n\n")]: /which host.*what budget.*when/,
+  // Built like a report, but the work stands still.
+  ...Object.fromEntries(["I'm blocked until these are answered.", "Everything is on hold.", "Waiting on you for all five.", "I can\u2019t go on without answers.", "Status: I am waiting for your answers.", "Work is paused until you decide.", "Once these are answered I'll start."]
+    .flatMap((held) => [[`${REPORT}\n\n${held}`, /finches.*roost/], [`${held}\n\n${REPORT}`, /finches.*roost/]])),
+  // A real report, with bare questions of the same name after it.
+  [REPORT + "\n\n" + HOSTS.map((q) => `Question: ${q}`).join("\n\n")]: /which host.*what budget.*when does/,
 };
-const REPORTS = [REPORT, REPORT + "\n\nThe full text is in the notes folder.", REPORT.replaceAll("**Question:**", "**Open question:**"), REPORT.replaceAll("- **Question:** ", "Question: ")];
+const REPORTS = [REPORT, REPORT + "\n\nThe full text is in the notes folder.", REPORT.replaceAll("**Question:**", "**Open question:**"), REPORT.replaceAll("- **Question:** ", "Question: "), BOLD, BOLD.replaceAll("\n", "\r\n")];
 
 test("a report's own questions are not questions for the user; every other labelled one is", () => {
   for (const text of REPORTS) assert.equal(askedInReply(text), null, text.replaceAll(PADDING, "~"));

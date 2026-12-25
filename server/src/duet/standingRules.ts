@@ -4,10 +4,13 @@ import type { DuetApprovalAction, StandingRule } from "../types.js";
 const RUNS = new Set<string>(["launch_session", "send_message", "interrupt_session", "schedule_task"]);
 export const canAlwaysAllow = (type: string): type is DuetApprovalAction["type"] => RUNS.has(type);
 
-/** Whole words only: "read" is not in "thread" or "already". */
-function saysIn(text: string, pattern: string): boolean {
+/**
+ * Allowing needs whole words: "read" is not in "thread". Asking also counts part of a word, so "prod" covers
+ * "production": one question too many is better than one too few.
+ */
+function saysIn(text: string, { matchPattern: pattern = "", mode }: StandingRule): boolean {
   const words = pattern.trim().split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
-  return new RegExp(`(?<![\\p{L}\\p{N}_])${words}(?![\\p{L}\\p{N}_])`, "iu").test(text);
+  return new RegExp(mode === "always_ask" ? words : `(?<![\\p{L}\\p{N}_])${words}(?![\\p{L}\\p{N}_])`, "iu").test(text);
 }
 
 /**
@@ -18,7 +21,7 @@ function saysIn(text: string, pattern: string): boolean {
  * "read-only" rule saved in every data folder, which used to match "read" in "thread".
  */
 export function ruleFor(action: DuetApprovalAction, all: StandingRule[]): StandingRule | null {
-  const rules = all.filter((r) => r.enabled && (!r.matchPattern?.trim() || saysIn(action.summary, r.matchPattern)));
+  const rules = all.filter((r) => r.enabled && (!r.matchPattern?.trim() || saysIn(action.summary, r)));
   return rules.find((r) => r.mode === "always_ask" && (r.actionType === action.type || r.actionType === "any"))
     ?? rules.find((r) => r.mode === "auto_allow" && r.actionType === action.type && canAlwaysAllow(action.type))
     ?? null;

@@ -3,7 +3,6 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { build as buildPage } from "vite";
 import { DuetStore } from "../../server/src/store/db.ts";
 
@@ -21,7 +20,7 @@ export async function zeus(t, seed) {
   store.flush();
   const port = await freePort(), site = `http://127.0.0.1:${port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3|NODE_TEST)/i.test(k)));
-  const proc = spawn(process.execPath, ["--import", pathToFileURL(path.join(root, "node_modules/tsx/dist/loader.mjs")).href, path.join(root, "server/src/index.ts")],
+  const proc = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), path.join(root, "server/src/index.ts")],
     { cwd: dir, stdio: "ignore", env: { ...env, ZEUS_PORT: String(port), ZEUS_DATA_DIR: data, T3CODE_HOME: path.join(dir, "no-t3") } });
   // The browser goes first: deleting a folder it still uses blocks this process for as long as it retries.
   const closing = [];

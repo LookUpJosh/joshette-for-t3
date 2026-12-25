@@ -104,7 +104,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   const [error, setError] = useState<string | null>(null);
   /** Why the last thing the user did here failed. It stays until they do something else. */
   const [actionError, setActionError] = useState<string | null>(null);
-  const [earlier, setEarlier] = useState(0);
+  const [earlier, setEarlier] = useState("");
   const [input, setInput] = useDraft(`session:${threadId}`);
   const [freshSession, setFreshSession] = useState(false);
   const [sending, setSending] = useState(false);
@@ -143,7 +143,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       if (reqId !== loadReqIdRef.current) return;
       setThread(data.thread);
       setItems(data.items);
-      setEarlier(Math.max(0, (data.totalItems ?? 0) - data.items.length));
+      const before = (data.totalItems ?? 0) - data.items.length, what = view === "messages" ? "messages" : "steps";
+      setEarlier(data.moreBefore ? `Earlier ${what} are not shown here.` : before > 0 ? `${before} earlier ${what} not shown here.` : "");
       setPending(data.pendingRequests);
       setError(null);
       setOptimisticTurn((prev) => {
@@ -703,9 +704,9 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             </div>
           ) : (
             <>
-              {earlier > 0 && (
+              {earlier && (
                 <p className="text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  {earlier} earlier {view === "messages" ? "messages" : "steps"} not shown here. Open the session in T3 to see them.
+                  {earlier} Open the session in T3 to see them.
                 </p>
               )}
               {items.map((it, idx) => {

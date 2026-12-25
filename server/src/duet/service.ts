@@ -3528,11 +3528,7 @@ export class DuetService {
   async getThreadDetail(threadId: string, view: "messages" | "activity" = "messages") {
     const client = this.requireClient();
     const [detail, pending] = await this.inSession(threadId, Promise.all([
-      client.readThreadFromPosition(threadId, {
-        view,
-        pageLimit: 100,
-        maxPages: 40,
-      }),
+      this.readEnd(client, threadId, view),
       client.listPendingRequests(threadId),
     ]), true);
     const elsewhere = this.computers.of(threadId);
@@ -3550,10 +3546,28 @@ export class DuetService {
       thread: detail.thread,
       items,
       totalItems: detail.items.length,
+      // Only the end was read, so how many come before is not known.
+      ...(detail.cut ? { moreBefore: true } : {}),
       latestPosition: detail.latestPosition,
       runs: detail.runs,
       pendingRequests: pending,
     };
+  }
+
+  /** How far back from its end a long session had to be read to fill the screen. */
+  private readBack = new Map<string, number>();
+
+  /** The screen shows the last 150. Reading a long session from its start takes many calls, and T3 has more pages than Zeus asks for. */
+  private async readEnd(client: T3McpClient, threadId: string, view: "messages" | "activity") {
+    const count = (this.computers.of(threadId)?.threads ?? this.threads).find((t) => t.threadId === threadId)?.itemCount ?? 0, key = `${view}/${threadId}`;
+    for (let back = this.readBack.get(key) ?? (view === "activity" ? 300 : 1000); ; back *= 4) {
+      const cut = count > back;
+      const detail = await client.readThreadFromPosition(threadId, { view, pageLimit: 100, maxPages: 40, ...(cut ? { afterPosition: count - back - 1 } : {}) });
+      if (cut && detail.items.length < 150) continue;
+      if (this.readBack.size >= 100) this.readBack.clear();
+      this.readBack.set(key, back);
+      return { ...detail, cut };
+    }
   }
 
   /** Very long messages of open sessions, already read in full. The screen asks for them every few seconds. */

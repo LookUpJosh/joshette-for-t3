@@ -36,7 +36,10 @@ function fakeT3(name) {
     switch (tool) {
       case "t3_project_list": return { projects: t3.projects, nextCursor: null };
       case "t3_thread_list": return { threads: Object.values(t3.threads).filter((t) => !a.statuses || a.statuses.includes(t.status)), nextCursor: null };
-      case "t3_thread_read": return { thread: need(), items: (t3.items[a.threadId] ?? []).filter((i) => i.position > (a.afterPosition ?? -1)), nextPosition: null, hasMore: false, recentRuns: [] };
+      case "t3_thread_read": {
+        const left = (t3.items[a.threadId] ?? []).filter((i) => i.position > (a.afterPosition ?? -1) && (a.view === "activity" || /message/.test(i.type))), items = left.slice(0, a.limit);
+        return { thread: need(), items, nextPosition: items.at(-1)?.position ?? null, hasMore: items.length < left.length, recentRuns: [] };
+      }
       case "t3_thread_send": need(); return write({ threadId: a.threadId, runId: "r2" });
       case "t3_thread_configure": need(); return write({ sequence: 1 });
       case "t3_thread_interrupt": need(); return write({ ok: true });
@@ -275,6 +278,24 @@ test("a message that got lost on the way is sent once and not called unsent", as
   w.others.laptop.lose = true;
   await assert.rejects(w.service.sendToSession(there("t1"), "once"), /LAPTOP did not confirm this, so it may have arrived/);
   assert.equal(w.others.laptop.calls.length, 1);
+});
+
+test("a very long session opens at its end, in few calls", async t => {
+  const w = await setup(t);
+  const { laptop } = w.others;
+  Object.assign(laptop.threads.t1, { itemCount: 9000 });
+  laptop.items.t1 = Array.from({ length: 9000 }, (_, i) => ({ itemId: `i${i}`, position: i, type: i % 20 ? "dynamic_tool" : "assistant_message", text: `Item ${i}`, status: "completed", runId: "r1" }));
+  await w.ready();
+  for (const [view, last, most] of [["activity", 8999, 4], ["messages", 8980, 6]]) {
+    laptop.reads.length = 0;
+    const d = await w.service.getThreadDetail(there("t1"), view);
+    assert.equal(d.items.length, 150); assert.equal(d.items.at(-1).position, last); assert.equal(d.moreBefore, true);
+    const reads = laptop.reads.filter((r) => r === "t3_thread_read").length;
+    assert.ok(reads <= most, `${view}: ${reads} reads`);
+  }
+  laptop.reads.length = 0;
+  await w.service.getThreadDetail(there("t1"));
+  assert.ok(laptop.reads.length <= 4, "it remembers how far back to read");
 });
 
 test("files are refused before anything is sent", async t => {

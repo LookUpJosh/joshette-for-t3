@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { emitCallNotice, type CallNotice } from "./callNews";
-import { api, ApiAuthError, type ToastNotice } from "./api";
+import { api, ApiAuthError, newId, type ToastNotice } from "./api";
 import { forgetDrafts } from "./drafts";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
@@ -892,10 +892,10 @@ export const App: React.FC = () => {
               color: "var(--warn)",
             }}
           >
-            <span>
+            <span className="min-w-0 flex-1 basis-40 break-words">
               Not attached to T3 Code{snapshot.connectionError ? ` — ${snapshot.connectionError}` : "."}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
               <button
                 onClick={() =>
                   void api
@@ -933,8 +933,8 @@ export const App: React.FC = () => {
               channel={activeChannel}
               messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
               onSnapshot={setSnapshot}
-              onSend={async (content, source = "chat", attachments, quotes) => {
-                const from = activeChannel, id = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+              onSend={async (content, source = "chat", attachments, quotes, id = newId()) => {
+                const from = activeChannel;
                 // Most are taken at once, and those need no second bubble.
                 const slow = window.setTimeout(() => setNotTaken((list) => [...list, { id, channelId: from.id, content, files: attachments?.length ?? 0 }]), 600);
                 try {

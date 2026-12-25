@@ -15,6 +15,9 @@ import type {
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
 
+/** Without HTTPS a browser has no randomUUID. */
+export const newId = (): string => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+
 export interface CalendarExtras {
   uploadPath: string;
   googleBusy: boolean;
@@ -163,7 +166,7 @@ export const api = {
     quotes?: DuetQuote[],
     /** Gives up between two tries. A try that is on its way is still waited for: it may arrive. */
     signal?: AbortSignal,
-    clientId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+    clientId = newId(),
   ) => {
     // Zeus may be restarting. The server ignores a repeated clientId, so a retry cannot send twice.
     const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId });

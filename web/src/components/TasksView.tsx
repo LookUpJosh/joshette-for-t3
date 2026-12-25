@@ -164,6 +164,13 @@ const TaskRow: React.FC<{
   );
 };
 
+/** A form that opens further down is brought on screen, clear of the bar at the bottom. */
+const bringIntoView = (el: HTMLElement | null) => {
+  if (!el) return;
+  el.style.scrollMargin = "24px 0 130px";
+  el.scrollIntoView({ block: "nearest" });
+};
+
 export const TasksView: React.FC<Props> = ({
   snapshot,
   onResolveCard,
@@ -649,6 +656,7 @@ export const TasksView: React.FC<Props> = ({
 
             {showNewSchedule && (
               <form
+                ref={bringIntoView}
                 onSubmit={handleCreateSchedule}
                 className="space-y-3 rounded-xl border p-4"
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)" }}

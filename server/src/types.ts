@@ -292,6 +292,8 @@ export interface DuetMessage {
   unsent?: string[];
   /** Sender's id, so a retried send is stored once. */
   clientId?: string;
+  /** What T3 is told instead of `content`, for a message a button wrote. */
+  told?: string;
   reactions?: DuetReaction[];
   /** A thumb on a yes-or-no question, on its way to whoever asked. */
   reactionAnswer?: ReactionAnswer;

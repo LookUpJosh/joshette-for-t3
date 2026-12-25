@@ -334,6 +334,25 @@ test("a morning brief that takes long is finished when it comes, and not asked f
   assert.equal(z.t3.thread(CHIEF).runs.length, 1);
 });
 
+test("a morning brief that Zeus did not see end still gets its card and its copy in #morning-brief", async t => {
+  let z = await zeus(t);
+  z.service.googleCalendar.refresh = async () => {};
+  z.service.maxTurnMs = 50;
+  void z.service.runMorningBrief().catch(() => {});
+  await until(() => z.list().some(m => m.late));
+  z = await restart(t, z);
+  z.t3.say(CHIEF, lastRun(z), "Quiet day.");
+  z.t3.end(lastRun(z));
+  await z.tick();
+  const { messagesByChannel, settings } = z.store.getState();
+  for (const id of ["everything", "ch_morning_brief"]) {
+    const got = messagesByChannel[id].filter(m => /Quiet day/.test(m.content));
+    assert.equal(got.length, 1, id);
+    assert.equal(got[0].cards?.filter(c => c.kind === "morning_brief").length, 1, id);
+  }
+  assert.ok(settings.lastMorningBriefDate);
+});
+
 test("a slow reply still arrives when something else was sent and answered meanwhile", async t => {
   for (const crash of [false, true]) {
     let z = await zeus(t);

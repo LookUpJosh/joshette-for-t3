@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { DuetQuote } from "../../server/src/types";
 import { MAX_QUOTES, MAX_QUOTE_CHARS, cutQuote } from "../../server/src/duet/quotes";
-import { holdSending, useDraft } from "./drafts";
+import { dropArrived, holdSending, useDraft } from "./drafts";
 
 /**
  * Highlighting part of a message, then copying or citing it. Whatever can be cited sits in an element with
@@ -111,7 +111,9 @@ const draftKey = (key: string) => `quotes:${key}`;
 const pack = (quotes: DuetQuote[]) => (quotes.length ? JSON.stringify(quotes) : "");
 const isSame = (a: DuetQuote, b: DuetQuote) => a.messageId === b.messageId && a.text === b.text;
 /** Quotes that are on their way, for a page that closes meanwhile. Call the result once that is settled. */
-export const holdQuotes = (key: string, quotes: DuetQuote[]) => holdSending(draftKey(key), pack(quotes));
+export const holdQuotes = (key: string, quotes: DuetQuote[], id?: string) => holdSending(draftKey(key), pack(quotes), id);
+/** Words and quotes that came back after a reload, although Zeus had them. */
+export const dropArrivedDraft = (key: string, arrived: (id: string) => boolean) => { dropArrived(key, arrived); dropArrived(draftKey(key), arrived); };
 
 /** The quotes waiting above the message box of one chat or session. They are kept like the text typed in it. */
 export function useQuotes(boxRef: RefObject<HTMLTextAreaElement | null>, key: string) {

@@ -26,7 +26,7 @@ import type {
   DuetQuote,
   DuetWorkspaceSnapshot,
 } from "../../../server/src/types";
-import { api } from "../api";
+import { api, newId } from "../api";
 import { sharedVoicePlayer } from "../voiceAudio";
 import { isIOSDevice } from "../voiceOutput";
 import { mentionedThread } from "../spokenReply";
@@ -42,7 +42,7 @@ import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type Picke
 import { holdSending, useDraft, useKept } from "../drafts";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { holdQuotes, showMessage, useQuotes } from "../cite";
+import { dropArrivedDraft, holdQuotes, showMessage, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 interface PendingAttachment {
@@ -73,6 +73,7 @@ interface Props {
     source?: "chat" | "voice",
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
+    id?: string,
   ) => Promise<void>;
   onReact: (messageId: string, emoji: string, on: boolean) => Promise<{ note?: string; message?: DuetMessage }>;
   onRunMorningBrief: () => Promise<void>;
@@ -181,6 +182,8 @@ export const FeedView: React.FC<Props> = ({
   const { followingRef, away, onScroll, follow, leave } = useFollowLatest(scrollRef, channel.id);
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
   const { messages, olderIds } = history;
+  // The page closed right after a send, and Zeus had the message: it must not stand in the box as well.
+  useEffect(() => dropArrivedDraft(channel.id, (id) => messages.some((m) => m.clientId === id)), [channel.id, messages]);
   // News about a session does not make the last reply an old one: its suggestions stay.
   const newestOwn = messages.findLastIndex((m) => m.source !== "proactive");
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
@@ -458,9 +461,9 @@ export const FeedView: React.FC<Props> = ({
     const cited = takeQuotes();
     setSending(true);
     setDictationError(null);
-    const settled = holdSending(channel.id, text), quotesSettled = holdQuotes(channel.id, cited);
+    const id = newId(), settled = holdSending(channel.id, text, id), quotesSettled = holdQuotes(channel.id, cited, id);
     try {
-      await onSend(text, source, atts, cited);
+      await onSend(text, source, atts, cited, id);
       for (const p of sent) if (p.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
     } catch (err) {
       // Not sent, so give the words and files back, ahead of anything typed since.
@@ -965,7 +968,7 @@ export const FeedView: React.FC<Props> = ({
       >
         <ChatFade edge="bottom" inCall={inCall} />
         <JumpToLatest visible={away} onJump={follow} padTop={16} solid="66%" maxWidth="max-w-2xl" cloud={false} />
-        {inCall && <div ref={callIndicatorRef} className="mx-auto flex h-[116px] max-w-2xl flex-col items-center pt-5" />}
+        {inCall && <div ref={callIndicatorRef} className="mx-auto flex min-h-[116px] max-w-2xl flex-col items-center pt-5 pb-2" />}
         <div data-composer className="pointer-events-auto relative mx-auto max-w-2xl">
           {/* Live Dictation Pill or Error Notice */}
           {(listening || dictationError || looking) && (

@@ -101,6 +101,27 @@ test("muted completions stay muted and interruption uses error preference", asyn
   assert.equal(feed().length, 1);
 });
 
+test("a session the user stopped from Zeus is no trouble; the next one that stops by itself is", async t => {
+  const { service, poll, feed, items } = setup(t);
+  const alerts = [];
+  service.push.enqueue = a => alerts.push(a);
+  await poll({ latestRunId: "2", status: "running" });
+  service.threads = [{ ...thread, latestRunId: "2", status: "running" }];
+  service.client.interruptThread = async () => ({});
+  service.refreshAfterChange = async () => {};
+  await service.interruptSession("app");
+  await poll({ latestRunId: "2", status: "interrupted" });
+  assert.equal(feed().length, 1);
+  assert.equal(feed()[0].cards[0].status, "completed");
+  assert.match(feed()[0].content, /You stopped \*\*Build app\*\*/);
+  assert.equal(alerts.length, 0);
+  items.push({ role: "assistant", runId: "3", text: "Half done" });
+  await poll({ latestRunId: "3", status: "running" });
+  await poll({ latestRunId: "3", status: "interrupted" });
+  assert.equal(feed().at(-1).cards[0].status, "failed");
+  assert.equal(alerts.length, 1);
+});
+
 test("closed app, signed encrypted request, retry, preferences and expired endpoint", async t => {
   const { store, service, poll, feed } = setup(t);
   let calls = 0;

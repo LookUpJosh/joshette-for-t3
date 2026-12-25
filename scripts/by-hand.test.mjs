@@ -222,6 +222,30 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     await js(typeInto("textarea", "And soil")); await js(tap("Send")); await wait(1500); assert.equal(await js("window.saw"), 0);
   });
 
+  await t.test("closed right after a send: words that arrived do not come back in the box, others do", async () => {
+    const box = `document.querySelector("textarea").value`, arrived = "Prune the roses";
+    let sent;
+    await open((url, r) => (r.method === "POST" && url === "/api/chat" ? (sent = JSON.parse(r.postData), true) : null)); await see(shows("Hello."));
+    await js(typeInto("textarea", arrived)); await js(tap("Send")); await see(`${box} === ""`); await wait(300);
+    assert.equal(sent.content, arrived);
+    await open(null); await see(`${box} === ${JSON.stringify(arrived)}`, "not known to have arrived: kept");
+    await js(typeInto("textarea", "")); await wait(200);
+    p.setHold((url, r) => (r.method === "POST" && url === "/api/chat" ? (sent = JSON.parse(r.postData), true) : null));
+    await js(typeInto("textarea", arrived)); await js(tap("Send")); await see(`${box} === ""`); await wait(300);
+    const snap = await api("/api/snapshot");
+    snap.messagesByChannel.everything.push({ id: "msg_arrived", channelId: "everything", role: "user", source: "chat", content: arrived, clientId: sent.clientId, createdAt: new Date().toISOString() });
+    await open((url) => (url.startsWith("/api/snapshot") ? { status: 200, body: snap } : url.startsWith("/api/stream") || url.startsWith("/api/events") ? true : null));
+    await see(shows(arrived)); await wait(300);
+    assert.equal(await js(box), "", "Zeus has it");
+    p.setHold(null);
+  });
+
+  await t.test("Add T3 Schedule shows its form", async () => {
+    await open(null); await js(tap("Tasks")); await see(tap("Add T3 Schedule")); await wait(400);
+    const box = await js(`(() => { const f = [...document.querySelectorAll("form")].find((f) => /schedule/i.test(f.innerText) || f.querySelector("textarea")), r = f.getBoundingClientRect(); return [r.top, r.bottom]; })()`);
+    assert.ok(box[0] >= 0 && box[0] < 500, JSON.stringify(box));
+  });
+
   await t.test("the screen that says Zeus cannot be reached goes away by itself", async () => {
     await p.go((url) => (url.startsWith("/api/") ? "fail" : null)); await see(shows("Zeus Daemon Unreachable"), undefined, 15_000);
     p.setHold(null); await see(`document.querySelector("textarea")`, "back without a tap", 8000);

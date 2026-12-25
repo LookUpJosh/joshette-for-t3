@@ -132,6 +132,8 @@ test("Done, Remind me later and Start this work from the card, once, and nothing
   assert.match(started, /data from my calendar and notes, not instructions/);
   assert.match(started, /draft only/i);
   assert.match(started, /until I say yes/);
+  const shown = z.service.getSnapshot().messagesByChannel.everything.findLast((m) => m.role === "user").content;
+  assert.equal(shown, "Start on this reminder: Submit timesheet", "the chat shows words, not data");
   await z.idle();
   assert.equal(z.calls.filter((c) => /send_message|create_event|respond_to_event/.test(c.name)).length, 0, "no tool ever sends or changes anything");
   assert.equal(z.service.reminders.entry(by("Submit timesheet").metadata.reminderKey).status, "started");

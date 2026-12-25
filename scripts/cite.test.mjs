@@ -67,7 +67,7 @@ w.openCall = () => {
   app?.unmount(); app = createRoot(document.getElementById("root")); w.taken = [];
   const ref = { current: null }, nothing = () => {};
   app.render(<div style={{ height: "100vh" }}><FeedView snapshot={SNAPSHOT} channel={SNAPSHOT.channels.find(c => c.id === "everything")} messages={SNAPSHOT.messagesByChannel.everything}
-    inCall callAttachmentsRef={ref} callIndicatorRef={nothing} callControlsRef={nothing} onReact={async () => ({})}
+    inCall callAttachmentsRef={ref} callIndicatorRef={el => { w.slot = el; }} callControlsRef={nothing} onReact={async () => ({})}
     onSendInCall={async text => { const t = await ref.current(); w.taken.push({ text, quotes: t?.quotes }); t?.settle(!w.fail); if (w.fail) throw Error("No"); }} /></div>);
 };
 w.busy = on => stream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify({ ...SNAPSHOT, coordinator: { ...SNAPSHOT.coordinator, busy: on } }) }));
@@ -391,6 +391,12 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     await run("fail = false; document.querySelector('[aria-label=Send]').click()"); await until("taken.length === 2"); await wait(200);
     assert.deepEqual(await run("taken[1]"), { text: "About this", quotes: [{ text: "own words", by: "user", messageId: "mine" }] });
     assert.equal(await run("drafts().length"), 0);
+  });
+
+  await t.test("a long note during a call stays clear of the message box", async () => {
+    const [note, bar] = await run(`(() => { slot.innerHTML = '<div style="height:64px;flex-shrink:0"></div><div id="note" style="max-width:20rem;font-size:12.5px;line-height:1.25">' + "The microphone could not be opened, so your words are kept in the message box. ".repeat(4) + '</div>';
+      return [document.getElementById("note").getBoundingClientRect().bottom, document.querySelector("[data-composer]").getBoundingClientRect().top]; })()`);
+    assert.ok(note <= bar, `${note} is below ${bar}`);
   });
 
   await t.test("in a session the cited reply goes to that session, and quotes in it show as quotes", async () => {

@@ -216,8 +216,20 @@ test("a question in the final reply is answered from Zeus, in the right session,
   assert.deepEqual(results.map(r => r.status).sort(), ["fulfilled", "rejected"]);
   assert.deepEqual(f.sent, [{ threadId: "work", message: "Yes, keep it private." }]);
   assert.equal(f.pending().length, 0);
+  assert.match(f.service.store.findCard(card.id).card.body, /Did you make it private\?[\s\S]*Answered from Zeus/, "what was asked stays readable");
   f.service.store.flush();
   assert.doesNotMatch(fs.readFileSync(path.join(f.dir, "state.json"), "utf8"), /keep it private\.|ghp_/);
+});
+
+test("a project's own channel says that the session asks something", async t => {
+  const f = fixture(t);
+  const own = f.service.store.createChannel({ name: "project", linkedProjectId: "p" });
+  await f.service.syncFromT3();
+  f.world.finish(ASK);
+  await f.service.syncFromT3();
+  const [post] = f.service.store.getState().messagesByChannel[own.id].filter(m => m.cards?.length);
+  assert.match(post.content, /asks: .*Did you make it private/);
+  assert.match(post.cards[0].title, /with a question/);
 });
 
 test("a plain question closes when answered in T3, archived, or dismissed", async t => {

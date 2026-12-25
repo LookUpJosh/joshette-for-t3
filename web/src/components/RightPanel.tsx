@@ -42,6 +42,7 @@ export const RightPanel: React.FC<Props> = ({
 
   const { doc, problem } = useDocument(tab === "artifact" ? artifact : null);
 
+  const waiting = snapshot.pendingCards.filter((c) => c.kind !== "t3_question" || c.wait).length + snapshot.t3.pendingRequests.length;
   const activeThreads = snapshot.t3.threads.filter((t) => {
     const s = t.status.toLowerCase();
     return s === "running" || s === "working" || s === "in_progress" || t.hasPendingRequest;
@@ -127,13 +128,13 @@ export const RightPanel: React.FC<Props> = ({
                 style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               >
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Approvals
+                  Waiting for you
                 </div>
                 <div
                   className="mt-0.5 font-serif-duet text-2xl font-semibold"
-                  style={{ color: snapshot.pendingCards.filter(c => c.kind === "approval").length > 0 ? "var(--warn)" : "var(--ok)" }}
+                  style={{ color: waiting > 0 ? "var(--warn)" : "var(--ok)" }}
                 >
-                  {snapshot.pendingCards.filter(c => c.kind === "approval").length}
+                  {waiting}
                 </div>
               </div>
             </div>

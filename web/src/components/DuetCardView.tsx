@@ -359,7 +359,7 @@ export const DuetCardView: React.FC<Props> = ({
           <p className="mt-2 text-sm leading-relaxed whitespace-pre-line break-words">{card.body}</p>
         ) : isPending ? (
           <QuestionForm key={card.id} questions={questions} onSend={answers => onResolveCard(card.id, "respond", answers)} />
-        ) : <p className="mt-2 text-xs">{card.body}</p>}
+        ) : <p className="mt-2 text-xs leading-relaxed whitespace-pre-line break-words">{card.body}</p>}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {card.threadLink && (
             <a href={card.threadLink} target="_blank" rel="noreferrer"

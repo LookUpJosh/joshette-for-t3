@@ -7,12 +7,13 @@ import { useCallback, useSyncExternalStore } from "react";
 const kept = new Map<string, unknown>();
 const watchers = new Set<() => void>();
 const STORE = "zeus-drafts";
-type Saved = Record<string, { text?: string; sending?: string }>;
+type Draft = { text?: string; sending?: string; id?: string };
+type Saved = Record<string, Draft>;
 
 const read = (): Saved => {
   try { return JSON.parse(localStorage.getItem(STORE) ?? "{}") as Saved; } catch { return {}; }
 };
-const write = (key: string, patch: { text?: string; sending?: string }) => {
+const write = (key: string, patch: Draft) => {
   try {
     const all = read(), one = { ...all[key], ...patch };
     if (one.text || one.sending) all[key] = one;
@@ -37,12 +38,15 @@ export function useKept<T>(key: string, initial: T): [T, (next: T | ((cur: T) =>
 }
 
 const textKey = (key: string) => `text:${key}`;
+/** Words that came back because the page closed before Zeus said it had them, with the id they were sent under. */
+const unsure = new Map<string, { id: string; text: string }>();
 /** The first look at a draft after a reload. Words that were on their way then come back too: they may not have arrived. */
 const wake = (key: string) => {
   if (kept.has(textKey(key))) return;
-  const { text, sending } = read()[key] ?? {};
+  const { text, sending, id } = read()[key] ?? {};
   kept.set(textKey(key), [sending, text].filter(Boolean).join("\n"));
-  if (sending) write(key, { text: kept.get(textKey(key)) as string, sending: undefined });
+  if (sending && id) unsure.set(key, { id, text: sending });
+  if (sending) write(key, { text: kept.get(textKey(key)) as string, sending: undefined, id: undefined });
 };
 
 export function useDraft(key: string): [string, (next: string | ((cur: string) => string)) => void] {
@@ -55,14 +59,29 @@ export function useDraft(key: string): [string, (next: string | ((cur: string) =
 }
 
 /** Keeps words that are being sent until the server has them. Call the result when that is settled, either way. */
-export function holdSending(key: string, text: string): () => void {
-  write(key, { sending: text });
-  return () => write(key, { sending: undefined });
+export function holdSending(key: string, text: string, id?: string): () => void {
+  write(key, { sending: text, id });
+  return () => write(key, { sending: undefined, id: undefined });
+}
+
+/** Takes words out of the box again that turn out to have arrived after all: their message is in the chat. */
+export function dropArrived(key: string, arrived: (id: string) => boolean): void {
+  wake(key);
+  const sent = unsure.get(key);
+  if (!sent || !arrived(sent.id)) return;
+  unsure.delete(key);
+  const now = (kept.get(textKey(key)) as string) ?? "";
+  // Changed since: then it is the user's, and stays.
+  if (now !== sent.text && !now.startsWith(sent.text + "\n")) return;
+  const rest = now.slice(sent.text.length + 1);
+  setKept(textKey(key), "", rest);
+  write(key, { text: rest });
 }
 
 /** On sign-out: nothing typed stays behind. */
 export function forgetDrafts(): void {
   kept.clear();
+  unsure.clear();
   try { localStorage.removeItem(STORE); } catch { /* nothing stored */ }
 }
 

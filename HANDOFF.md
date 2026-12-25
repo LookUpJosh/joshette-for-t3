@@ -8,6 +8,8 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Prepared, not released:** 20.1 on `zeus/five-rounds`, round 1 of five test and fix rounds (see "New in 20.1"). It is live only once the user has said yes, it is merged into `main`, built there and Zeus restarted.
 
+**Candidate, not released:** `zeus/next` holds 20.1, every linked computer, instant alerts and better than Duet in one build (see "Candidate `zeus/next`").
+
 **Last task:** 20.0, highlight, copy and cite (see "New in 20.0"; it needs the iPhone list at the end of that section). Before it: 19.9, repeated "Finished" notices (see "New in 19.9"). Before it: 19.8, pictures from the PC in replies (see "New in 19.8"). Before it: 19.7, replies that never appeared in the chat (see "New in 19.7"). Earlier: 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
 **Git:** `main` holds everything up to 19.6: 17.12 to 19.0 as `1f44b1a`, then the merge commits of `zeus/chat-features`, `zeus/voice-audio` and `zeus/notifications`, then the 19.1 release commit, the 19.2 to 19.5 releases (19.4 merges `zeus/morning-reminders`) and 19.6. The user approved pushing `main` up to 19.6 on 2026-12-24, for that one push. 19.7 to 20.0 (20.0 merges `zeus/highlight-cite`) are committed locally only; ask before pushing them. The repo is public, so search the new commits for private details first, including words from real calls and chats. Never push `backup/` branches. Not merged: `zeus/visual-polish` (untested, overlaps the 18.9 fix). The branches stay for reference. `.duet-data/backups/` holds a copy of the state before each release.
@@ -48,10 +50,52 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Candidate `zeus/next`: 20.1, every linked computer and instant alerts together (not released; simulated only)
+
+One build of three finished branches, for one release after 20.1. Each merge is its own commit, so one can still be dropped: 591d467 (20.1, `73656fa`), 4a2bfe8 (`zeus/all-computers`, `8c7cbc1`), 09fa8a0 (`zeus/instant-alerts`, `70ea7a4`). It also holds `zeus/better-than-duet`, on which this branch was built. Fixes come after the merges; 122a333 and 4427ccc need all three.
+
+**What the merge broke, now fixed** (tests in `computers.test.mjs` and `together.test.mjs`):
+- **Short sessions on another computer were never told.** All computers shared one "newest seen" time. Each other computer now has its own, by its own clock, in `state.watch.computers`; an empty one means it had no sessions yet, so every later one is new. It is dropped once a link was gone for more than 10 minutes. **Do not compare times of two computers.** This PC's `watch.at` is only moved by this PC.
+- **Notices did not say which computer.** The words, the phone alert, search results and folded rows now do, for other computers only.
+- **A long session on a newer T3, read through an older one here, opened at the wrong end.** The T3 here removes the field that tells where the page starts and refuses a start of -1. `wholePage` then reads again from item 0. If the very first item is missing, the session says earlier messages are not shown.
+- **Menu:** a long project name hid the computer. The project name is shortened first.
+
+**Fixed after an independent review of e3e79e5**
+- **A question on another computer survives its link being removed and made again**, also a link that is missing from T3's list for a moment. `removed` sets the card aside (`metadata.unlinked` holds its words), `takeUpAgain` opens it at the first look after the link is back, and the usual checks close it if it was answered. Told again only if the link was gone for more than 10 minutes or the first alert had not gone out. A card set aside stays in the live list for up to 30 days.
+- **Opening a very old message** (search results and tapped quotes) loads a page on each side of it (`GET /channels/:id/older?around=` and `?after=`), not everything in between. `stretch` in `olderMessages.ts` is that part of the chat; it grows both ways and becomes the normal list when it reaches the live messages. While it is open the end of the list is **not** the newest message (`elsewhereRef`): nothing follows it, and the arrow stays. Sending and the arrow go through `toNewest`.
+- **Ids that start with `pc~` are Zeus's own.** A session or project that a T3 lists under such an id is left out, and an id that names two computers is refused. **Never give a listed id through unchecked.**
+- **Computer names** go through `plainName` where T3's list is read: one line, 40 characters, no Markdown.
+- **Same project or session id on two computers:** if a card from the model does not say which, nothing starts and the reply asks. `environmentId: "here"` means this PC. T3 tools that the model calls directly are not covered; there it has only the instructions.
+- **Search runs in steps of about 8 ms** (`searchSteps`), newest first, and stops when the page no longer waits. With 60,000 messages a hard search still takes up to 0.9 s, but holds nothing up. Reading the history file for the first time does: 0.04 s with 12,000, 0.2 s with 60,000. After that, new messages are added to what was read.
+- **Folding:** only cards titled "Finished: …". One whose summary says plainly that the work was not done (`saysNotDone`) keeps its own card. It knows clear English phrases only.
+- **A T3 event during a slow refresh** made Zeus check every 0.1 s until it ended. Now one check follows.
+- Two suspicions did not hold: a mic warning is never hidden behind the live words (test in `call-words`), and T3 numbers a session's items without gaps.
+
+**Measured**
+- What Zeus is sent with 78 open tasks and 80 sessions, then 80 more on a laptop: chat 15,659 to 18,550 characters, a call 11,020 to 12,725. An unchanged next turn adds nothing. A laptop going away costs 4,824 (chat) or 2,278 (call) once.
+- Loading, `scripts/bench/load.mjs`, 7 rounds, middle value, chat on screen. The spread between two runs of one build is as large as the differences, so read it as "no slower", not as faster:
+
+| | 20.1 (two runs) | this (two runs) | this, 80 more sessions on a laptop |
+|---|---|---|---|
+| First open, good 4G | 1683, 1231 ms | 1308, 1256 ms | 1067 ms |
+| Later open, good 4G | 1386, 933 ms | 986, 836 ms | 776 ms |
+| First open, weak 4G | 2498, 2054 ms | 2451, 2172 ms | 2058 ms |
+| Later open, weak 4G | 1630, 1328 ms | 1395, 1318 ms | 1324 ms |
+
+  Measured before the fixes after the review. The program is 5 KB larger. The second typeface is no longer fetched at the start in that test, because folded cards don't show the line that uses it.
+- Saved data: a 20.0 folder opens here, and one from here opens in 20.1, with messages, tasks, channels, documents and settings unchanged.
+
+**Found, not fixed**
+- **Going back to 20.1 with a computer linked:** 20.1 can't open that computer's sessions ("Thread not found"). A question card from there may also close, and then stays closed here although the session still waits: 20.1 closes it if T3 answers "no questions" for a session it doesn't know. If T3 refuses instead, the card is kept (both tried with the fake T3; which one the real T3 does is not known). The question can still be answered in T3.
+- **`VOICE_VERSION` is 21.0** in this build.
+- Events come only from the T3 on this PC. Alerts from another computer still wait for the regular look, about every 8 s.
+
+**Not proven:** the iPhone; a real link, with Zeus's own sign-in and with two T3 versions (the rules above were read in T3's code and copied into the fake T3); the real T3 update.
+
 ## Not released: better than Duet (branch `zeus/better-than-duet`, simulated only; not confirmed on the iPhone)
 
 Six things people asked of Claude Duet in reviews and issues, each in its own commit and independent of the others.
-- **Search from the menu** (`SearchSheet.tsx`, `web/src/searchText.ts`, `searchChat` in `store/history.ts`, `GET /api/search`): every kept message in every channel, live and history, plus channels, sessions and documents by name. It wants every word and matches a word while it is typed; `searchMessages`, which Zeus's threads use, is unchanged. A tap sets `jump` in `App.tsx`; `goTo` in `FeedView.tsx` (also behind tapped quotes) fetches older pages and `holdInPlace` keeps the message where it is for 2.5 s while pictures load. While a jump is under way `useNewLine` does not scroll to the New line.
+- **Search from the menu** (`SearchSheet.tsx`, `web/src/searchText.ts`, `searchChat` in `store/history.ts`, `GET /api/search`): every kept message in every channel, live and history, plus channels, sessions and documents by name. It wants every word and matches a word while it is typed; `searchMessages`, which Zeus's threads use, is unchanged. A tap sets `jump` in `App.tsx`; `goTo` in `FeedView.tsx` (also behind tapped quotes) opens the part of the chat around the message and `holdInPlace` keeps the message where it is for 2.5 s while pictures load. While a jump is under way `useNewLine` does not scroll to the New line.
 - **Live words in a call** (`heard` in `VoiceModeOverlay.tsx`): the newest two lines of what was understood, under the call mark, only while listening. Hidden from screen readers.
 - **Codes are spelled out** (`server/src/spokenCodes.ts`): IDs, codes, phone numbers, long numbers and commit hashes. Applied only inside `synthesizeSpeech`, so everything that compares texts keeps the digits. Amounts, years, versions and short PR numbers stay.
 - **"Hold on" and "hang up"** (`web/src/callOrders.ts`, `endTurn` in `VoiceModeOverlay.tsx`): only when that is all that was said. After "hold on" nothing is sent, call news waits, and the mic is reopened for up to 2 minutes of silence (`holdUntilRef`). "Hang up", "end the call" and goodbyes play two falling notes and close the call. Typed words are never taken as orders.

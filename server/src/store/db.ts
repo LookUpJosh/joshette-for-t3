@@ -27,8 +27,10 @@ export interface PersistedDuetState {
   usageWarned?: import("../duet/usage.js").UsageWarned;
   watch?: {
     at: string;
-    /** The newest session seen on each other computer, by that computer's clock. A later one is new. */
+    /** The newest session seen on each other computer, by that computer's clock. A later one is new. Empty: it had none yet. */
     computers?: Record<string, string>;
+    /** When a computer went out of T3's list of links. */
+    unlinked?: Record<string, string>;
     threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
   };
   push?: import("../duet/push.js").PushState;
@@ -513,12 +515,18 @@ export class DuetStore {
     return full;
   }
 
+  /** Closed only because its computer is not linked, which may change. After a month it counts as closed. */
+  private setAside(card: DuetCard): boolean {
+    const at = (card.metadata?.unlinked as { at?: string } | undefined)?.at;
+    return Boolean(at) && Date.now() - Date.parse(at!) < 30 * 86_400_000;
+  }
+
   /** Only the newest messages stay in state.json. The rest go to the history file, never away. */
   private moveToHistory(channelId: string): void {
     const list = this.state.messagesByChannel[channelId], cut = list.length - LIVE_MESSAGES;
     if (cut <= 0) return;
     // Anything still changing or waiting for the user has to stay within reach.
-    const stays = (m: DuetMessage, index: number) => index >= cut || m.streaming || m.late || m.deliveryStatus === "waiting" || m.cards?.some((c) => c.status === "pending");
+    const stays = (m: DuetMessage, index: number) => index >= cut || m.streaming || m.late || m.deliveryStatus === "waiting" || m.cards?.some((c) => c.status === "pending" || this.setAside(c));
     const old = list.filter((m, i) => !stays(m, i));
     try {
       this.history.add(channelId, old);
@@ -624,6 +632,11 @@ export class DuetStore {
     Object.assign(found.card, patch);
     this.scheduleSave();
     return found.card;
+  }
+
+  /** Cards closed because their computer was unlinked. */
+  cardsSetAside(): DuetCard[] {
+    return Object.values(this.state.messagesByChannel).flatMap((list) => list.flatMap((m) => (m.cards ?? []).filter((c) => c.status === "resolved" && c.metadata?.unlinked)));
   }
 
   getAllPendingCards(): DuetCard[] {

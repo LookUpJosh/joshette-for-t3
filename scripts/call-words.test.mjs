@@ -23,6 +23,17 @@ test("the user's words show while they talk, over a breath, and go once they are
     sent: ["Can you check the garden plan for Friday"] });
 });
 
+test("a warning about the mic is never hidden behind the user's own words", real, async (t) => {
+  const seen = await onACall(t, `
+    await call();
+    say("Can you check"); await wait(80);
+    const before = heard();
+    mic.onerror({ error: "not-allowed" });
+    await until(() => document.querySelector("[role=alert]"), 3000);
+    return { before, after: heard(), warned: document.querySelector("[role=alert]")?.textContent };`);
+  assert.deepEqual(seen, { before: "Can you check", after: null, warned: "Allow the microphone for Zeus, then tap the mic." });
+});
+
 test("only the whole of what was said counts as hold on or hang up", () => {
   for (const said of ["Hold on.", "Wait", "okay hold on a second", "Hang on, let me think.", "One sec", "um, give me a minute please", "Wait a minute, Zeus", "let me think about that", "Hold on one second"]) assert.equal(callOrder(said), "wait", said);
   for (const said of ["Hang up.", "Okay, you can hang up now.", "End the call please", "Bye", "Thanks, bye bye", "Alright goodbye Zeus", "That's all, thank you, bye", "Okay talk to you later", "Good night"]) assert.equal(callOrder(said), "end", said);

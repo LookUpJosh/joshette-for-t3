@@ -238,6 +238,11 @@ export class SessionPush {
     }
   }
 
+  /** Whether an alert about this card has not gone out yet. */
+  isQueued(cardId: string): boolean {
+    return Boolean(this.store.getState().push?.queue.some(job => job.notice.questionId === cardId));
+  }
+
   cancelQuestion(cardId: string) {
     const data = this.store.getState().push;
     if (!data) return;

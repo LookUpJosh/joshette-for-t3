@@ -46,6 +46,8 @@ import { holdSending, useDraft, useKept } from "../drafts";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 import { foldRuns } from "../sessionRuns";
+import { returnSummary, timeLine } from "../returnSummary";
+import { ReturnSummary, TimeLine } from "./ReturnSummary";
 import { RunHeader, SessionRun } from "./SessionRun";
 import { holdInPlace, holdQuotes, showMessage, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
@@ -205,7 +207,31 @@ export const FeedView: React.FC<Props> = ({
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
   const openRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o, ...run.map((m) => m.id)]));
   const closeRun = (run: DuetMessage[]) => setOpenRuns((o) => new Set([...o].filter((id) => !run.some((m) => m.id === id))));
-  const withLine = (id: string, row: React.ReactElement) => (id === lineId ? [<NewLine key="new-line" />, row] : [row]);
+  // On return after a while, what needs the reader stands first under the line. It is worked out from what was there then.
+  const summary = useMemo(() => returnSummary(messages, lineId, foldBefore.at), [lineId, foldBefore.at, messages.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const summaryCards = useMemo(() => new Set(summary?.waiting.map((c) => c.id)), [summary]);
+  const liveCard = (id: string) => { for (const m of messages) { const c = m.cards?.find((x) => x.id === id); if (c) return c; } return null; };
+  const showSummary = () => scrollRef.current?.querySelector("[data-return-summary]")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  const times = useMemo(() => {
+    const lines = new Map<string, string>();
+    messages.forEach((m, i) => { const label = timeLine(messages[i - 1]?.createdAt, m.createdAt); if (label) lines.set(m.id, label); });
+    return lines;
+  }, [messages]);
+  // The time goes under the line and the summary: it belongs to the history that starts there.
+  const timeOf = (id: string) => {
+    const label = times.get(id) ?? (id === lineId && summary ? timeLine(undefined, messages.find((m) => m.id === id)?.createdAt ?? "") : null);
+    return label ? [<TimeLine key={`time-${id}`} label={label} />] : [];
+  };
+  const withLine = (id: string, row: React.ReactElement) => [
+    ...(id === lineId ? [] : timeOf(id)),
+    ...(id === lineId ? [<NewLine key="new-line" />] : []),
+    ...(id === lineId && summary ? [
+      <ReturnSummary key="return-summary" summary={summary} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label}
+        renderCard={(c) => { const card = liveCard(c.id) ?? c; return <DuetCardView card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact} />; }} />,
+    ] : []),
+    ...(id === lineId ? timeOf(id) : []),
+    row,
+  ];
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
 
@@ -802,6 +828,7 @@ export const FeedView: React.FC<Props> = ({
                       onOpenSession={onOpenSession}
                       onOpenArtifact={onOpenArtifact}
                       onPinArtifact={onPinArtifact}
+                      onShowQuestion={summaryCards.has(card.id) ? showSummary : undefined}
                       onAskAboutSession={(tid, title) =>
                         sendOrSay(onSend(
                           card.status === "failed"

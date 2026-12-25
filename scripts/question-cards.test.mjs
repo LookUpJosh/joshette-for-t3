@@ -344,6 +344,7 @@ test("a tapped choice from the session's list keeps its name on the card; typed 
   const other = w.asked("Which folder?", { requestId: "reply:r1c" });
   w.service.answerCard(other.id, "ans-000002", { reply: "the secret one" }, "the secret one");
   assert.equal(other.answer.label, "Your reply");
+  await until(() => other.answer.state === "sent");
 });
 
 test("a question from another computer says which one, on the open card, while sending and once closed", (t) => {

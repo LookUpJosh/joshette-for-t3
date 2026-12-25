@@ -19,7 +19,9 @@ async function report(receipt) {
 // arrives late cannot bring an old number back. Without the feature, or without the number, nothing happens.
 // Looking up the newest `rev`, comparing, keeping the new one and setting the icon are one step: two alerts handled
 // at once, or an alert and the open app, take turns. The lock is shared with the page. Where a browser has no
-// locks, the worker's own alerts still take turns among themselves.
+// locks, the worker's own alerts still take turns among themselves. A lock that refuses, or that is never given,
+// must not leave the number stuck: after a few seconds the step is done without it, and never twice.
+const LOCK_WAIT_MS = 4000;
 let badgeTurn = Promise.resolve();
 function setBadge(count, rev) {
   if (!Number.isInteger(count) || count < 0 || typeof rev !== "number" || !self.navigator?.setAppBadge) return Promise.resolve();
@@ -30,8 +32,15 @@ function setBadge(count, rev) {
     await kept?.put("/badge-rev", new Response(String(rev))).catch(() => {});
     await (count ? self.navigator.setAppBadge(count) : self.navigator.clearAppBadge());
   };
-  if (self.navigator.locks?.request) return self.navigator.locks.request("zeus-badge", step);
-  return badgeTurn = badgeTurn.then(step, step);
+  const inTurn = () => (badgeTurn = badgeTurn.then(step, step));
+  if (!self.navigator.locks?.request) return inTurn();
+  let work, timer;
+  const once = () => (work ??= inTurn());
+  const stop = new AbortController();
+  const late = new Promise(r => { timer = setTimeout(r, LOCK_WAIT_MS, "late"); });
+  return Promise.race([Promise.resolve().then(() => self.navigator.locks.request("zeus-badge", { signal: stop.signal }, once)), late])
+    .then(how => { if (how === "late" && !work) stop.abort(); }, () => {})
+    .then(() => { clearTimeout(timer); return once(); });
 }
 
 self.addEventListener("push", event => {

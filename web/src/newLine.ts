@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { DuetMessage } from "../../server/src/types";
 import { api } from "./api";
+import { onComeBack, present } from "./presence";
 
 /**
  * The "New" line: where the reader left off. It is placed once, when a chat opens, before the first message from
@@ -147,7 +148,8 @@ export function useNewLine(
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       const list = listRef.current;
-      if (!list || document.hidden) return;
+      // A screen nobody is at has shown nothing to anybody: see presence.ts.
+      if (!list || document.hidden || !present()) return;
       const box = list.getBoundingClientRect();
       const visibleBottom = box.bottom - (parseFloat(getComputedStyle(list).paddingBottom) || 0) + 12;
       const byId = new Map(latest.current.live.map((m) => [m.id, m]));
@@ -170,7 +172,10 @@ export function useNewLine(
     const list = listRef.current;
     list?.addEventListener("scroll", report, { passive: true });
     document.addEventListener("visibilitychange", report);
+    // Back at the screen: what is on it counts as read at once.
+    const stop = onComeBack(report);
     return () => {
+      stop();
       list?.removeEventListener("scroll", report);
       document.removeEventListener("visibilitychange", report);
       window.clearTimeout(timer.current);

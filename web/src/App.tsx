@@ -34,6 +34,7 @@ import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
 import { useBadge, useViewing } from "./badge";
+import { holdPresent, watchPresence } from "./presence";
 import { restAudioInBackground } from "./audioRest";
 import { isIOSDevice } from "./voiceOutput";
 import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
@@ -84,6 +85,7 @@ export const App: React.FC = () => {
   const chatGone = activeNav.kind === "channel" && activeNav.channelId !== "everything" && snapshot !== null &&
     !snapshot.channels.some((c) => c.id === activeNav.channelId);
   useEffect(() => { if (chatGone) setActiveNav({ kind: "channel", channelId: "everything" }); }, [chatGone]);
+  useEffect(() => watchPresence(), []);
   useBadge(snapshot?.badge);
   useViewing(activeNav.kind === "channel" ? activeNav.channelId : null,
     authState === "authenticated" && snapshot !== null && snapshot.settings.notifyOnReply !== false, api.viewing);
@@ -103,6 +105,8 @@ export const App: React.FC = () => {
   const [documentId, setDocumentId] = useState<string | null>(null);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  // In a call the person is there without touching anything.
+  useEffect(() => (voiceModeOpen ? holdPresent() : undefined), [voiceModeOpen]);
   const voiceOpenRef = useRef(false);
   voiceOpenRef.current = voiceModeOpen;
   const [callSettingsOpen, setCallSettingsOpen] = useState(false);

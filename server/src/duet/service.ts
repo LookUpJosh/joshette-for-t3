@@ -637,6 +637,9 @@ export class DuetService {
 
       let projects = this.projects;
       let threads: T3Thread[];
+      // Before the list is asked for: a session made while this check is under way is not in the list, and must
+      // still count as newer than this check when the next one finds it.
+      this.listingAt = new Date().toISOString();
       if (shouldRefreshProjects) {
         const [freshProjects, freshThreads] = await Promise.all([
           client.listProjects(),
@@ -721,6 +724,7 @@ export class DuetService {
       if (client === this.client) this.computers.tick(includeStaticMetadata);
     } finally {
       this.syncInFlight = false;
+      this.listingAt = undefined;
       if (this.changeWaiting && !this.ticking) this.scheduleNextTick();
     }
   }
@@ -1188,9 +1192,13 @@ export class DuetService {
     }
   }
 
+  /** When this computer's sessions were last asked for, while that check runs. */
+  private listingAt: string | undefined;
+
   private async watchOutcomes(threads: T3Thread[], pending: Set<string>, computer?: string): Promise<void> {
     const state = this.store.getState();
-    const now = new Date().toISOString();
+    // The time the list was asked for, not the time it is looked at: see `syncFromT3`.
+    const now = (!computer && this.listingAt) || new Date().toISOString();
     let dirty = !state.watch;
     const firstEver = !state.watch;
     const watch = state.watch ??= { at: now, threads: {} };

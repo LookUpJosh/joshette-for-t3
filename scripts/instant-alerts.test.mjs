@@ -39,7 +39,9 @@ async function bench(t, settings = {}) {
   const cards = async (kind = "session_event") => (await (await fetch(`${site}/api/snapshot`, { headers: { cookie } })).json())
     .messagesByChannel.everything.flatMap((m) => m.cards ?? []).filter((c) => c.kind === kind);
   const told = async (title) => (await cards()).filter((c) => c.title.includes(title)).length;
-  return { t3, site, ctl, cards, told, up, headers: () => ({ cookie }),
+  /** Zeus has looked at T3's sessions once. What is there before that is old to it, by design. */
+  const firstCheck = () => until(() => { try { return Boolean(JSON.parse(fs.readFileSync(path.join(dir, "data", "state.json"), "utf8")).watch); } catch { return false; } }, 20_000, "Zeus never looked at the sessions");
+  return { t3, site, ctl, cards, told, up, firstCheck, headers: () => ({ cookie }),
     listening: () => until(async () => (await ctl()).streams === 3, 15_000, "Zeus does not hear T3's events") };
 }
 const work = (title, status = "running", texts = []) => ({ session: { title, status, texts } });
@@ -127,6 +129,7 @@ test("a T3 without events is asked once and watched with the regular checks", as
   const page = new AbortController();
   t.after(() => page.abort());
   void fetch(`${z.site}/api/events`, { headers: z.headers(), signal: page.signal }).then((r) => r.text()).catch(() => {});
+  await z.firstCheck();
   const { threadId } = await z.ctl(work("Old way"));
   await z.ctl(finish("Old way"));
   await until(() => z.told("Old way"), 9000, "the regular checks did not find the end");
@@ -174,4 +177,34 @@ test("sessions, long threads and scheduled tasks read the same from both T3 vers
     assert.equal((await c.readThread(threadId, { limit: 100 })).items.length, 31);
     assert.equal((await c.listScheduledTasks())[0].prompt, "Look at the weather");
   }
+});
+
+test("a short session that begins while a check is under way is still told, and nothing old is told after a restart", async (t) => {
+  const z = await bench(t);
+  await until(async () => (await z.ctl()).eventCalls.length === 3, 10_000, "Zeus did not ask for events");
+  const page = new AbortController();
+  t.after(() => page.abort());
+  void fetch(`${z.site}/api/events`, { headers: z.headers(), signal: page.signal }).then((r) => r.text()).catch(() => {});
+  await z.firstCheck();
+  // One that Zeus has known for a while.
+  await z.ctl(work("Known"));
+  await z.ctl(finish("Known"));
+  await until(() => z.told("Known"), 9000, "an ordinary end was not told");
+  // T3 hands Zeus its list, and at that moment a session begins and ends. The check goes on for a while yet.
+  await z.ctl({ slowMs: 400, afterList: [{ title: "In between", status: "completed", texts: ["All done."] }] });
+  await until(async () => Object.values((await z.ctl()).threads).some((x) => x.title === "In between"), 9000, "the session was not made");
+  await z.ctl({ slowMs: 0 });
+  await until(() => z.told("In between"), 12_000, "a session that began during a check was never told");
+  await wait(4500);
+  assert.deepEqual(await Promise.all(["Known", "In between"].map(z.told)), [1, 1], "each once");
+
+  // Zeus stops and starts again, twice, the second time while T3 is slow. Nothing it had told is told again.
+  for (const slowMs of [0, 400]) {
+    await z.ctl({ slowMs, restart: true });
+    await z.up();
+    void fetch(`${z.site}/api/events`, { headers: z.headers(), signal: page.signal }).then((r) => r.text()).catch(() => {});
+    await wait(9000);
+    assert.deepEqual(await Promise.all(["Known", "In between"].map(z.told)), [1, 1], "nothing old after a restart");
+  }
+  await z.ctl({ slowMs: 0 });
 });

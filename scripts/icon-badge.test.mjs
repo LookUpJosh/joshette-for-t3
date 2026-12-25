@@ -12,6 +12,7 @@ import { SessionPush } from "../server/src/duet/push.ts";
 import { DuetService } from "../server/src/duet/service.ts";
 import { showBadge } from "../web/src/badge.ts";
 import { zeus as realZeus, phone as realPhone, browser, wait } from "./lib/realZeus.mjs";
+import { lab } from "./lib/lab.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const device = (name) => ({ endpoint: `https://web.push.apple.com/${name}`, keys: { p256dh: randomBytes(65).toString("base64url"), auth: randomBytes(16).toString("base64url") } });
@@ -51,7 +52,7 @@ function fakeCaches() {
 /** Locks as a browser gives them, shared by a page and its worker. */
 function fakeLocks() {
   let last = Promise.resolve();
-  return { request: (_name, work) => (last = last.then(work, work)) };
+  return { request: (_name, a, b) => { const work = b ?? a; return (last = last.then(work, work)); } };
 }
 
 function worker({ badges = true, caches = fakeCaches(), locks } = {}) {
@@ -69,7 +70,9 @@ function worker({ badges = true, caches = fakeCaches(), locks } = {}) {
       matchAll: async () => pages.map((name) => ({ postMessage: (m) => told.push([name, m]) })) },
     registration: { showNotification: async (title, options) => { shown.push({ title, ...options }); } },
   };
-  const context = vm.createContext({ self, caches, Response, URL, Date, JSON, Promise, Number, String, encodeURIComponent,
+  // The worker's few seconds of patience with a lock are a few hundredths here.
+  const context = vm.createContext({ self, caches, Response, URL, Date, JSON, Promise, Number, String, encodeURIComponent, AbortController,
+    setTimeout: (fn, ms, ...more) => setTimeout(fn, Math.min(ms, 60), ...more), clearTimeout,
     fetch: async () => ({ ok: true }) });
   vm.runInContext(fs.readFileSync(path.join(process.cwd(), "web/public/push-worker.js"), "utf8"), context);
   const push = (payload) => {
@@ -627,4 +630,258 @@ test("a phone put away without saying so: the alert waits for it, then goes out 
   service.setViewing("phone-page", null);
   await sleep(100);
   assert.deepEqual(sent, [third.id, fourth.id]);
+});
+
+test("a lock that refuses, or that is never given, does not leave the number stuck, and the step is never done twice", async () => {
+  const refusing = { request: async () => { throw new DOMException("no", "SecurityError"); } };
+  const never = { request: () => new Promise(() => {}) };
+  // Given only long after the wait is over, although it was called off.
+  const tardy = { request: (_name, _options, work) => new Promise((r) => setTimeout(r, 200)).then(work) };
+  for (const [how, locks] of [["refuses", refusing], ["is never given", never], ["comes far too late", tardy]]) {
+    const w = worker({ locks });
+    await w.push({ id: "1", title: "Done", body: "", badge: 2, badgeRev: 10 });
+    assert.equal(w.icon.now, 2, "the worker sets the number when the lock " + how);
+    assert.equal(w.shown.length, 1);
+    await showBadge({ count: 0, rev: 11 }, w.navigator, w.caches, 60);
+    assert.equal(w.icon.now, null, "and so does the page");
+    await w.push({ id: "old", title: "Done", body: "", badge: 5, badgeRev: 9 });
+    assert.equal(w.icon.now, null, "the older number is still ignored");
+    await sleep(350);
+    assert.deepEqual(w.icon.calls, [2, 0], "each change was made once, when the lock " + how);
+  }
+  // A lock that works is used, and waited for as long as it takes within the time allowed.
+  const slow = { request: (_name, _options, work) => new Promise((r) => setTimeout(r, 20)).then(work) };
+  const fine = worker({ locks: slow });
+  await Promise.all([fine.push({ id: "b", title: "Done", body: "", badge: 3, badgeRev: 12 }), fine.push({ id: "a", title: "Done", body: "", badge: 2, badgeRev: 11 })]);
+  assert.deepEqual(fine.icon.calls, [3]);
+});
+
+test("somebody is at the screen only after a touch, a key, a pointer movement or coming to the app; a call counts throughout", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const { present, noteActivity, onComeBack, holdPresent, IDLE_MS } = await import("../web/src/presence.ts?fresh=" + Math.random());
+  assert.equal(IDLE_MS, 5 * 60_000);
+  let back = 0;
+  const stop = onComeBack(() => { back++; });
+  assert.equal(present(), true, "opening the app is something a person did");
+  t.mock.timers.tick(IDLE_MS - 1000);
+  assert.equal(present(), true);
+  noteActivity();
+  assert.equal(back, 0, "someone who never left has not come back");
+  t.mock.timers.tick(IDLE_MS + 1);
+  assert.equal(present(), false, "five minutes without a sign");
+  noteActivity();
+  assert.equal(present(), true);
+  assert.equal(back, 1, "what waited for them hears of it at once, once");
+  // A call: nobody touches the screen for a long time.
+  const end = holdPresent();
+  t.mock.timers.tick(30 * 60_000);
+  assert.equal(present(), true, "in a call the person is there");
+  end();
+  assert.equal(present(), true, "and still just after it");
+  t.mock.timers.tick(IDLE_MS + 1);
+  assert.equal(present(), false);
+  stop();
+  noteActivity();
+  assert.equal(back, 1);
+});
+
+test("the real app on a desktop left open with nobody there: a reply is not marked read and the phone is told; back at the screen it counts as read at once", { skip: !browser && "no browser" }, async (t) => {
+  const z = await lab(t);
+  const p = await realPhone(z);
+  await p.cdp("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  // The page's clock can be moved on, to make minutes pass in which nobody touched anything.
+  await p.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `window.__later = 0; { const real = Date.now.bind(Date); Date.now = () => real() + window.__later; }` });
+  const shows = (text) => `[...document.querySelectorAll("[data-msg]")].some((m) => m.textContent.includes(${JSON.stringify(text)}))`;
+  const count = () => z.store.badge().count;
+  const said = () => z.hits.filter((h) => h.url === "/viewing").map((h) => h.body.channelId);
+  const alerts = () => z.sent.map((a) => a.title);
+  await p.go(null);
+  assert.ok(await p.until(`Boolean(document.querySelector('[aria-label="Open settings"]'))`), "the app is up");
+  assert.ok(await p.until(`true`) && await (async () => { for (let i = 0; i < 100 && !said().length; i++) await wait(50); return said().at(-1) === "everything"; })(), "it says it shows the main chat");
+
+  // Someone is there: as in 19.1, a reply at the end of the chat is read as it arrives, and the phone hears nothing.
+  z.reply("First reply.");
+  assert.ok(await p.until(shows("First reply.")));
+  for (let i = 0; i < 100 && count(); i++) await wait(50);
+  assert.equal(count(), 0, "read by the person at the screen");
+  await wait(300);
+  assert.deepEqual(alerts(), []);
+
+  // Six minutes in which nobody touched anything. The window is still open and visible.
+  await p.js(`window.__later += 6 * 60_000; 1`);
+  z.reply("Second reply.");
+  assert.ok(await p.until(shows("Second reply.")), "the page shows it, and scrolls to it by itself");
+  await wait(2500);
+  assert.equal(count(), 1, "nobody saw it, so it is not read");
+  assert.ok(!z.hits.slice(-20).some((h) => /\/read$/.test(h.url) && h.body?.messageId === z.store.getState().messagesByChannel.everything.at(-1).id), "and the page did not say it was");
+  // Within its next regular report the page says that nobody is there, and the phone is told.
+  for (let i = 0; i < 600 && !alerts().length; i++) await wait(50);
+  assert.deepEqual(alerts(), ["New reply"], "the phone is told");
+  assert.equal(z.sent[0].badge, 1);
+  assert.equal(said().at(-1), null, "the page said it shows the chat to nobody");
+
+  // Back at the screen: one key.
+  const before = z.hits.length;
+  await p.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+  await p.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+  for (let i = 0; i < 60 && count(); i++) await wait(50);
+  assert.equal(count(), 0, "what is on screen counts as read at once");
+  assert.ok(z.hits.slice(before).some((h) => h.url === "/viewing" && h.body.channelId === "everything"), "and the page shows the chat to somebody again");
+  // A real movement of the pointer counts too; the page moving under a still pointer does not.
+  await p.js(`window.__later += 6 * 60_000; 1`);
+  z.reply("Third reply.");
+  assert.ok(await p.until(shows("Third reply.")));
+  await wait(1500);
+  assert.equal(count(), 1);
+  await p.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 400, y: 300 });
+  await p.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 420, y: 310 });
+  for (let i = 0; i < 60 && count(); i++) await wait(50);
+  assert.equal(count(), 0);
+  assert.deepEqual(alerts().length, 1, "read before its own alert went out: no second alert");
+});
+
+test("while an alert waits, a check that changes nothing writes nothing to disk", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-badge-"));
+  const store = new DuetStore(dir), service = new DuetService(store), sent = [];
+  t.after(async () => { service.stop(); await sleep(50); store.flush(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  store.updateSettings({ browserNotifications: true });
+  service.push.send = async (_sub, payload) => { sent.push(JSON.parse(payload).id); };
+  service.push.subscribe(device("phone"));
+  store.badge();
+  await sleep(3);
+  service.setViewing("desk-page", "everything");
+  const held = store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Held." });
+  service.alertReply("everything", held);
+  await sleep(50);
+  assert.equal(store.getState().push.queue.length, 1);
+  assert.match(fs.readFileSync(path.join(dir, "state.json"), "utf8"), new RegExp(held.id), "the waiting alert is on disk, for a restart");
+  let writes = 0;
+  const flush = store.flush.bind(store);
+  store.flush = () => { writes++; flush(); };
+  for (let i = 0; i < 10; i++) await service.push.drain();
+  assert.equal(writes, 0, "ten regular checks with one alert waiting");
+  // Something does change: a second alert.
+  service.alertReply("everything", store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Held too." }));
+  await sleep(50);
+  assert.equal(writes, 1, "a change is written, once");
+  for (let i = 0; i < 5; i++) await service.push.drain();
+  assert.equal(writes, 1);
+  store.flush = flush;
+  service.push.graceMs = 0;
+  service.setViewing("desk-page", null);
+  await sleep(80);
+  assert.equal(sent.length, 2, "and both still go out");
+});
+
+test("a device's alert history holds what was sent or given up, not replies that were read first; a test alert reads its own line", async (t) => {
+  const { store, push, zeus } = setup(t);
+  const phone = device("phone");
+  push.subscribe(phone);
+  const history = () => store.getState().push.devices[0].history;
+  store.updateSettings({ notifyOnSessionComplete: true });
+  push.enqueue({ id: "finished-1", title: "Done", body: "", threadId: "t", failed: false });
+  assert.deepEqual(history(), [], "written, not yet sent: no line");
+  await push.drain();
+  assert.deepEqual(history().map((a) => [a.id, a.kind, Boolean(a.accepted)]), [["finished-1", "finished", true]]);
+  assert.ok(history()[0].queued <= history()[0].accepted, "with the time it was written");
+
+  // Twenty-five replies, each read on the computer before its alert went out.
+  for (let i = 0; i < 25; i++) {
+    const m = zeus("Reply " + i);
+    push.enqueue({ id: m.id, title: "New reply", body: "Open Zeus to read it.", threadId: "", failed: false, kind: "reply", reply: { channelId: "everything", messageId: m.id } });
+    store.setLastRead("everything", m.id);
+    await push.drain();
+  }
+  assert.deepEqual(history().map((a) => a.id), ["finished-1"], "the real alert has not been pushed out of the short history");
+  // Given up for another reason: it has a line that says why.
+  store.updateSettings({ notifyOnSessionComplete: false });
+  push.enqueue({ id: "finished-2", title: "Done", body: "", threadId: "t", failed: false });
+  await push.drain();
+  assert.deepEqual(history().map((a) => [a.id, a.skipped]), [["finished-1", undefined], ["finished-2", "turned off"]]);
+
+  // "Send test": while it is on its way another alert goes out to the same device.
+  store.updateSettings({ notifyOnSessionComplete: true });
+  let during = true;
+  push.send = async (_sub, payload) => {
+    if (JSON.parse(payload).title === "Test alert" && during) {
+      during = false;
+      push.enqueue({ id: "finished-3", title: "Done", body: "", threadId: "t", failed: false });
+      await push.drain();
+    }
+  };
+  const result = await push.test(phone.endpoint);
+  assert.equal(result.last.kind, "test", "it reports on its own alert");
+  assert.ok(result.last.accepted);
+  assert.deepEqual(history().map((a) => a.kind), ["finished", "finished", "finished", "test"]);
+  // One that fails says so on its own line too.
+  push.send = async () => { throw Object.assign(new Error("x"), { statusCode: 500 }); };
+  await assert.rejects(push.test(phone.endpoint), /Push provider failed \(500\)/);
+  assert.deepEqual([history().at(-1).kind, history().at(-1).error, history().at(-1).accepted], ["test", "500", undefined]);
+});
+
+test("with the internet or the provider out, an alert is tried again ever more slowly until it is too old, and goes out once", async (t) => {
+  const { store, push } = setup(t);
+  const phone = device("phone"), tries = [], sent = [];
+  let fail = () => Object.assign(new Error("fetch failed"), {});
+  push.send = async (_sub, payload) => { tries.push(Date.now()); const e = fail(); if (e) throw e; sent.push(JSON.parse(payload).id); };
+  push.retryMs = 30;
+  push.retryMaxMs = 240;
+  push.subscribe(phone);
+  store.updateSettings({ notifyOnSessionComplete: true });
+  const queue = () => store.getState().push.queue;
+  const history = () => store.getState().push.devices[0]?.history ?? [];
+  push.enqueue({ id: "a", title: "Done", body: "", threadId: "t", failed: false });
+  await push.drain();
+  // Checks come much more often than the tries: a try is not made before its time.
+  for (let i = 0; i < 20; i++) { await push.drain(); await sleep(5); }
+  assert.ok(tries.length >= 2 && tries.length <= 4, "tries so far: " + tries.length);
+  await sleep(1300);
+  assert.ok(tries.length >= 7, "it goes on trying by itself, well past five tries: " + tries.length);
+  assert.equal(queue().length, 1, "and is still waiting");
+  assert.deepEqual(history(), [], "nothing is written down while it may still go out");
+  const gaps = tries.slice(1).map((at, i) => at - tries[i]);
+  assert.ok(gaps[0] >= 25 && gaps[1] >= 50 && gaps[2] >= 100, "each wait is longer than the last: " + gaps);
+  assert.ok(gaps.slice(4).every((g) => g >= 200 && g < 600), "up to a longest wait: " + gaps);
+  // The provider is back.
+  fail = () => null;
+  await sleep(400);
+  assert.deepEqual(sent, ["a"]);
+  const done = tries.length;
+  for (let i = 0; i < 5; i++) await push.drain();
+  await sleep(300);
+  assert.equal(tries.length, done, "sent once, and never again");
+  assert.equal(queue().length, 0);
+  assert.deepEqual(history().map((a) => [a.id, Boolean(a.accepted), a.error]), [["a", true, undefined]]);
+
+  // Busy (429) and broken (503) are waited out too. A plain refusal (400) is final at once.
+  for (const [code, kept] of [[429, 1], [503, 1], [400, 0]]) {
+    fail = () => Object.assign(new Error("x"), { statusCode: code });
+    push.enqueue({ id: "c" + code, title: "Done", body: "", threadId: "t", failed: false });
+    await push.drain();
+    assert.equal(queue().length, kept, "after a " + code);
+    fail = () => null;
+    await sleep(120);
+  }
+  assert.deepEqual(sent, ["a", "c429", "c503"]);
+  assert.deepEqual(history().at(-1).error, "400");
+
+  // Too old: it is dropped, and its line says what stood in the way.
+  fail = () => Object.assign(new Error("fetch failed"), {});
+  push.enqueue({ id: "old", title: "Done", body: "", threadId: "t", failed: false });
+  await push.drain();
+  queue()[0].expires = Date.now() + 100;
+  await sleep(500);
+  assert.equal(queue().length, 0);
+  assert.deepEqual([history().at(-1).id, history().at(-1).skipped, history().at(-1).error], ["old", "expired", "network"]);
+
+  // The provider says the device is gone: it stops at once, for everything that waits for it.
+  fail = () => Object.assign(new Error("gone"), { statusCode: 410 });
+  push.enqueue({ id: "g1", title: "Done", body: "", threadId: "t", failed: false });
+  push.enqueue({ id: "g2", title: "Done", body: "", threadId: "t", failed: false });
+  const at = tries.length;
+  await push.drain();
+  await sleep(300);
+  assert.equal(tries.length, at + 1, "one try, no more");
+  assert.equal(store.getState().push.devices.length, 0);
+  assert.equal(queue().length, 0);
 });

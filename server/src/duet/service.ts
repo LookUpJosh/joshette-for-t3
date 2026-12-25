@@ -1860,6 +1860,8 @@ export class DuetService {
       source: params.source ?? "chat",
       content: "",
       streaming: true,
+      // A call's turn reaches the disk later than T3, so nothing can be said about it.
+      ...(isVoice ? {} : { unsent: params.extraDirective || params.skipUserEcho ? [] : params.waited?.map((m) => m.id) ?? [userMsg!.id] }),
       activities: [{ id: uid("act"), label: "Getting ready", status: "running" }],
     });
 
@@ -2038,6 +2040,7 @@ export class DuetService {
       };
       this.liveTurns.add(turn);
       this.followTurn(coordId, turn, before);
+      this.store.updateMessage(channelId, assistantMsg.id, { unsent: undefined });
       reachedT3 = true;
       try {
         if (uploadedForT3.length > 0) {

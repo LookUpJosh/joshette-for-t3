@@ -53,8 +53,8 @@ test("the note about a start says where the time went, and whether the bundle wa
 });
 
 /** One request without the unpacking that fetch does. */
-const raw = (z, url, encoding, onData) => new Promise((resolve) => {
-  const req = http.get(z.site + url, { headers: { cookie: z.cookie, ...(encoding ? { "accept-encoding": encoding } : {}) } }, (res) => {
+const raw = (z, url, encoding, onData, more) => new Promise((resolve) => {
+  const req = http.get(z.site + url, { headers: { cookie: z.cookie, ...more, ...(encoding ? { "accept-encoding": encoding } : {}) } }, (res) => {
     if (onData) { res.on("data", onData); res.on("error", () => {}); return resolve({ res, stop: () => req.destroy() }); }
     const parts = []; res.on("data", (d) => parts.push(d)); res.on("end", () => resolve({ res, body: Buffer.concat(parts) }));
   });
@@ -119,11 +119,14 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
       stop();
       // A phone that still shows the newest state gets no second copy; one that is behind gets all of it.
       const newest = [...text.matchAll(/id: (\S+)\nevent: snapshot/g)].at(-1)[1];
-      for (const [have, answer] of [[newest, /^event: snapshot_same/], [id, /^id: \S+\nevent: snapshot\n/]]) {
+      for (const [have, answer] of [[newest, /^id: \S+\nevent: snapshot_same/], [id, /^id: \S+\nevent: snapshot\n/]]) {
         let got = ""; const again = await raw(z, `/api/events?plain=1&have=${have}`, encoding, (d) => { got += d; });
         assert.equal(again.res.headers["content-encoding"], undefined);
         await until(() => answer.test(got) || got.length > 200); assert.match(got, answer); again.stop();
       }
+      // A browser that retries by itself repeats the old address. The screen has moved on since, so it gets all of it.
+      let got = ""; const retry = await raw(z, `/api/events?plain=1&have=${newest}`, encoding, (d) => { got += d; }, { "last-event-id": id });
+      await until(() => got.length > 200); assert.match(got, /^id: \S+\nevent: snapshot\n/); retry.stop();
     }
   });
 

@@ -131,7 +131,7 @@ test("an action or a state Zeus made up is said, and lists of notes are kept", a
 test("a due date in words becomes the day it meant, and a moment is the day it is here", () => {
   // 2026-12-24 is a Thursday.
   for (const [text, want] of [["tomorrow", "2026-12-25"], ["Today 5pm", "2026-12-24 5pm"], ["by Friday", "2026-12-25"], ["Monday, 9 AM", "2026-12-28 9 AM"], ["tonight", "2026-12-24 tonight"],
-    ["2026-12-31", "2026-12-31"], ["next week", "next week"], ["Friday, Jan 8", "Friday, Jan 8"], ["Friday the 8th", "Friday the 8th"], ["before Christmas", "before Christmas"]]) assert.equal(settleDueDate(text, "2026-12-24"), want);
+    ["2026-12-31", "2026-12-31"], ["Friday next week", "2027-01-01"], ["Sunday next week, noon", "2027-01-03 noon"], ["Friday after next", "Friday after next"], ["today's close", "2026-12-24 close"], ["next week", "next week"], ["Friday, Jan 8", "Friday, Jan 8"], ["Friday the 8th", "Friday the 8th"], ["before Christmas", "before Christmas"]]) assert.equal(settleDueDate(text, "2026-12-24"), want);
   const day = (dueAt) => loopCandidates([{ id: "l", title: "Rent", status: "open", dueAt }], "2026-12-24", "America/Chicago")[0]?.dueDate;
   assert.equal(day("2026-12-26T02:00:00Z"), "2026-12-25");
   assert.equal(day("2026-12-26"), "2026-12-26");
@@ -165,4 +165,15 @@ test("a whole reply: the document is complete, and a card that cannot be read is
   assert.equal(d.store.getState().artifacts.find((a) => a.title === "Runbook").content, ["One", F + "sh", "ls", F, "Two"].join("\n"));
   assert.equal(cards.length, 1);
   assert.match(cleanText, /^Here\.\s+\*\*Not saved:\*\* a card to approve[\s\S]*```duet-detail\nMore/);
+});
+
+test("code in the chat after a document is not part of the document", () => {
+  const doc = '```duet-artifact\n{"title":"T"}\nThe text\n```\n';
+  assert.deepEqual(run("artifact", doc + "Run this:\n```\nnpm start\n```\nBye"), [['{"title":"T"}\nThe text'], "Run this:\n```\nnpm start\n```\nBye"]);
+  assert.deepEqual(run("artifact", doc + "\nRun this\n\n```\nnpm start\n```\n\nBye")[1], "Run this\n```\nnpm start\n```\nBye");
+  for (const inner of ["Steps:\n```\nnpm start\n```\nThe end", "Steps\n\n```\none\n```\n\nThen:\n\n```\ntwo\n```"]) {
+    assert.deepEqual(run("artifact", "```duet-artifact\n" + inner + "\n```\nBye"), [[inner], "Bye"]);
+  }
+  const two = "Steps:\n```\none\n```\nThe end";
+  assert.deepEqual(run("artifact", "```duet-artifact\n" + two + "\n```\nRun this:\n```\nnpm start\n```\nBye"), [[two], "Run this:\n```\nnpm start\n```\nBye"]);
 });

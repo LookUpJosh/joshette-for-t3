@@ -6,6 +6,8 @@ Updated 2026-12-24. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Live: voice 20.0**, on the user's PC at `127.0.0.1:4310`, reached from the phone through `tailscale serve`. The version shows in voice settings (the empty circle at the top during a call). The live build matches `main`. The installed iPhone app keeps running its old version until it is fully closed and reopened. The 19.0 icon (added below the clock) is still the one to use; 19.1 needs no new icon.
 
+**Prepared, not released:** 20.1 on `zeus/five-rounds`, round 1 of five test and fix rounds (see "New in 20.1"). It is live only once the user has said yes, it is merged into `main`, built there and Zeus restarted.
+
 **Last task:** 20.0, highlight, copy and cite (see "New in 20.0"; it needs the iPhone list at the end of that section). Before it: 19.9, repeated "Finished" notices (see "New in 19.9"). Before it: 19.8, pictures from the PC in replies (see "New in 19.8"). Before it: 19.7, replies that never appeared in the chat (see "New in 19.7"). Earlier: 19.4 released the morning reminders (see "Morning reminders"; the Google read was checked against the real T3 after release, result below if recorded). Before it: 19.1, a release that combined four branches (see "New in 19.1"): the New line, documents in a sheet, spoken replies that no longer go silent on links, and spoken notices for waiting T3 questions. Simulated only so far; the user checks the list at the end of that section on the iPhone. Before it, 19.0 (no blur over the top icons) was still waiting for the iPhone result. Keep everything under "Must not regress".
 
 **Git:** `main` holds everything up to 19.6: 17.12 to 19.0 as `1f44b1a`, then the merge commits of `zeus/chat-features`, `zeus/voice-audio` and `zeus/notifications`, then the 19.1 release commit, the 19.2 to 19.5 releases (19.4 merges `zeus/morning-reminders`) and 19.6. The user approved pushing `main` up to 19.6 on 2026-12-24, for that one push. 19.7 to 20.0 (20.0 merges `zeus/highlight-cite`) are committed locally only; ask before pushing them. The repo is public, so search the new commits for private details first, including words from real calls and chats. Never push `backup/` branches. Not merged: `zeus/visual-polish` (untested, overlaps the 18.9 fix). The branches stay for reference. `.duet-data/backups/` holds a copy of the state before each release.
@@ -58,13 +60,50 @@ Six things people asked of Claude Duet in reviews and issues, each in its own co
 - Tests: `search-chats`, `call-words`, `spoken-codes`, `session-runs`, `task-updates`. `scripts/lib/callPage.mjs` runs the real app in a call on a pretend iPhone whose speech is scripted.
 - **Only the iPhone can show:** that the keyboard comes up with the search, that live words keep up with speech, that the mic really reopens during a long "hold on", and that the ending notes are heard.
 
+## New in 20.1: round 1 of five (simulated only; not confirmed on the iPhone)
+
+**Opening the app**
+- `web/index.html` holds a starting screen (`#start`) that shows before any file has come; fonts and styles no longer hold up the page (`stylesLater` in `vite.config.ts`). Files under `/assets` are kept by the phone for good and sent packed; `index.html` is never kept. The build makes `.br` and `.gz` copies.
+- `/api/events` is packed too, flushed after each event (`server/src/compress.ts`). `?plain=1` turns that off, and the app falls back to it by itself. A snapshot has an id; a phone that comes back names the one it shows (`?have=`) and gets `snapshot_same`. **A browser's own retry repeats the old address, so `have` is ignored when `Last-Event-ID` is there.** Every answer must carry an id.
+- The newest 24 messages are drawn first, the rest in steps (`olderMessages.ts`). One `app-open` line per start in `voice-events.log` says where the time went.
+- `node scripts/bench/load.mjs <folder>` measures it. Median of 5 with a processor 4 times slower and 485 KB of state, 19.9 to 20.1: weak 4G first open 2860 to 184 ms until something shows, 6388 to 1882 ms until the chat; later open 344 to 252 and 3814 to 988 ms; good 4G later open 1367 to 772 ms and 1450 to 41 KB.
+
+**Messages**
+- A message accepted just before Zeus dies is sent after the restart. `unsent` on the unfinished reply lists what T3 has not heard; it is cleared in the same save that records the turn. Calls do not have this.
+- Session messages: shown once, long ones read whole (`wholeItem`), over 64,000 characters refused instead of cut. A failure gives words, files and quotes back and says why, also when the session is no longer on screen. A second tap on Send does not press Stop or the microphone that take its place (`justSent`).
+- Tapping a quote from far back stays there (`leave` in `followLatest.ts`).
+- "Zeus Daemon Unreachable" goes away by itself.
+- A label such as "Question:" inside a report is not a question for the user (`askedInReply` in `waits.ts`): the same label again in other parts marks a report, and in a long reply a label has to ask for the user's choice. A finished session's preview starts at the reply's own summary, else after titles and file paths.
+
+**By hand**
+- Tasks can be edited (`TaskEditor.tsx`), and deleting one asks first. The server refuses a second open task with the same name in a channel, and notes over 800 characters.
+- Documents: an unsaved edit is kept on the device (`docDraft.ts`), in Make and in the sheet alike. A save names the version it began from (`base`), and the server refuses it when there is a newer one.
+- Escape closes the top-most panel only (`useEscape.ts`).
+
+**Calls:** a finished phrase is not held back, a sentence that ends in bold is spoken at once, the first sentence goes to the voice service ahead of the next ones, and words that could not be sent go back to the message box.
+
+**Tests:** `scripts/by-hand.test.mjs` and `scripts/loading.test.mjs` run the real server and page (`scripts/lib/realZeus.mjs`). Tests do not open a line to the voice service any more; an idle one used to keep `reactions.test.mjs` from ending. The full suite takes about 3.5 minutes with `--test-concurrency=4`. `scripts/bench/zeus.mjs` is a Zeus with a fake T3 to try things on, `phone.mjs` drives it.
+
+**Left for round 2**
+- A page closed after the server took a message, before the answer: the words are in the box again although they are in the chat.
+- Typed text that is not kept: a task edit over a reload, a custom answer to a question, the New Session prompt, Make's New form.
+- A task's notes changed by Zeus and by hand at once: the hand wins without a word.
+- Nothing shows that Zeus is away while the app is open; a sent message is nowhere for 6 to 12 s.
+- "Connecting" has no end when Zeus accepts the connection but never answers.
+- Escape in the task form, the delete question and the side menu; the T3 banner's empty space and raw reason; "Session completed" over that same session; Make shows unsaved text without saying so; line breaks in task notes; Copy and Cite drop list numbers.
+- A hard kill within 0.4 s of a saved change can lose it. A cancelled call turn leaves its words without a note. A session's older messages take the new model's name.
+
+**Only the iPhone can show:** the starting screen and how fast it opens; replies growing live; calls (speed, talk-over, voice); that a double tap on Send in a session is harmless; the task form with the keyboard open; quotes still there after closing and opening the app.
+
+**Back to 20.0:** check out `de2809b` in the main checkout, build, restart. Saved data needs no change: 20.0 ignores the new fields.
+
 ## New in 20.0: highlight, copy and cite (simulated only; not confirmed on the iPhone)
 
 - **Hold to react is gone.** A long press now selects text the phone's own way. `HoldDetector`, `data-hold` and "Select text" were removed. Each message has a small React control under it (`ReactButton`, `.duet-react`); session messages still have none.
 - **Cite** (`web/src/cite.ts`, `components/Quotes.tsx`, `quotes.css`): anything inside `data-cite="<message id>"` with `data-cite-by` can be cited. `CiteButton` shows just above the message box, or under the top controls when the end of the highlight is down there. It acts on `touchend` and stays while pressed, so it works even if the phone drops the highlight first. Alt+Q does the same. One highlight over several messages gives one quote for each.
 - **The controls cannot be highlighted** (user screenshot on 19.7: the message box, arrow and tabs were blue): everything inside `data-controls` (top bar, tabs, message box with its buttons and arrow, session header, reaction picker) has `user-select` and `-webkit-touch-callout` off, in `quotes.css`. Put `data-controls` on any new bar. Text boxes are set to `text` outright, because Safari breaks typing in a box that takes over `none`. Cite places itself by the highlighted words only (`markedBox`), not by where a dragged highlight ends.
 - **Copy** gives plain text only (a `copy` listener in `CiteButton`): no buttons, hidden words or colours.
-- **Quotes** live next to the typed text, so they are lost when it is. At most 6, each cut at 3000 characters, and the quote says so. A failed send gives them back. In a call they go with the next thing said (`CallAttachments.quotes`).
+- **Quotes** are kept like the typed text (since 20.1: per chat or session, over other screens and a reload). At most 6 in a message, each cut at 3000 characters, and the quote says so. A failed send gives them back. In a call they go with the next thing said (`CallAttachments.quotes`).
 - **Server** (`server/src/duet/quotes.ts`, also bundled for the web: no Node APIs): `DuetMessage.quotes` is kept apart from `content`. `withQuotes` puts them in front of the user's words for the agent, every line marked with `>`, with the message id. Whose message it was comes from the server's copy. A session gets the same text, and `splitQuotes` reads it back to show quotes there; **changing that wording stops old session messages from showing as quotes**.
 - **Tapping a quote** goes to the message, fetching older pages if needed (`find` in `olderMessages.ts`).
 - **While a reply is being written**, a bubble whose changing part is highlighted waits until the highlight is gone (`useSteadyWords`). Whether its pictures are still coming waits with it (`Words.live`), so a highlight outlasts the end of a reply with a picture. Component maps for Markdown must stay fixed module-level objects: an inline one replaces the text and clears highlights. Spoken replies no longer redraw their paragraphs with every update.

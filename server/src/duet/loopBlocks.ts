@@ -80,7 +80,9 @@ export function applyLoopBlocks(store: DuetStore, text: string, channelId: strin
       // Without an id the title only says which task is meant. It may be shortened, so it is no new name.
       const named = f.newTitle || (f.id === target.id ? store.splitChannelTitle(title).title : "");
       if (named) patch.title = named.slice(0, 200);
-      store.updateLoop(target.id, patch);
+      // A task the user wrote by hand is theirs word for word. Once a model has changed anything but its state, it no longer is.
+      const reworded = Object.keys(patch).some((k) => k !== "status");
+      store.updateLoop(target.id, reworded && target.source === "manual" ? { ...patch, source: "chat" } : patch);
       saved = true;
     } else if (!title) {
       problems.push("a task change without a title");

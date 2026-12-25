@@ -1,0 +1,192 @@
+// A T3 that only records, for the own-initiative tests. Invented data, temp folders, no ports, no network.
+//
+// It gives steps in the shapes the real T3 gives them (seen with t3_thread_read, view "activity"):
+//   command_execution   text "$ <command>\n<output>", no title, no tool name
+//   dynamic_tool        text is JSON {toolName, input, output}
+//   file_change         text is the path, then the diff
+//   web_search          text is JSON {patterns, results}
+//   approval_request    a command or edit waiting for the user's tap
+// and it models what the guard relies on: runtime modes, the mode limit sent with a call, a launch that is replayed
+// when its request id comes again, the first message of a session, helper sessions with a parent, and cut-off text.
+// It has exactly the calls the guard may hold. Anything else the engine reached for throws.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { equal, ok } from "node:assert/strict";
+import { Proactive } from "../server/src/duet/proactive.ts";
+import { JOB_BRANCH_PREFIX, JOB_TITLE_PREFIX, launchProblem, MODE_LIMIT, requestLine } from "../server/src/duet/proactiveGuard.ts";
+
+export const MIN = 60_000, HOUR = 60 * MIN;
+// A Thursday afternoon, far from quiet hours.
+export const NOON = Date.parse("2026-12-24T14:00:00Z");
+export const iso = (ms) => new Date(ms).toISOString();
+const RANK = { "approval-required": 0, "auto-accept-edits": 1, auto: 2, "full-access": 3 };
+const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+
+export function fakeT3(clock) {
+  const calls = [], sessions = new Map(), byRequest = new Map();
+  const hooks = { launch: null, failRead: null, failInterrupt: false, lazyInterrupt: false, failFullText: false, failList: false, refuseLaunch: null };
+  const get = (id) => { const s = sessions.get(id); if (!s) throw new Error(`no session ${id}`); return s; };
+  const touch = (s) => { s.thread.itemCount = s.items.length; s.thread.updatedAt = iso(clock.now); };
+  const add = (id, it) => { const s = get(id); s.items.push({ position: s.items.length, itemId: `item-${id}-${s.items.length}`, status: "completed", role: "activity", ...it }); touch(s); return s.items.at(-1); };
+  const refused = (message) => Object.assign(new Error(message), { refused: true });
+
+  const api = {
+    async launchThread(p, opts = {}) {
+      calls.push({ m: "launchThread", p, modeLimit: opts.modeLimit });
+      if (hooks.refuseLaunch) throw refused(hooks.refuseLaunch);
+      const [limit] = (opts.modeLimit ?? "full-access/default").split("/");
+      if (RANK[p.runtimeMode ?? "full-access"] > RANK[limit]) throw refused(`The thread would run above the mode limit ${opts.modeLimit}.`);
+      // The real T3 derives the session's id from the caller and the request id, and replays a launch it already accepted.
+      const id = `mcp:launch:${crypto.createHash("sha256").update(JSON.stringify(["test", p.clientRequestId ?? crypto.randomUUID()])).digest("hex").slice(0, 16)}`;
+      const make = () => {
+        if (sessions.has(id)) return;
+        sessions.set(id, { job: true, thread: { threadId: id, projectId: p.projectId ?? null, title: p.title, status: "running", latestRunId: `${id}-run1`, itemCount: 0, runtimeMode: p.runtimeMode,
+          branch: p.workspaceStrategy?.branch ?? null, worktreePath: p.projectId ? `C:/wt/${p.workspaceStrategy?.branch?.replace(/\W+/g, "-")}` : null, parentThreadId: null,
+          createdAt: iso(clock.now), updatedAt: iso(clock.now) }, items: [] });
+        if (p.clientRequestId) byRequest.set(p.clientRequestId, id);
+        add(id, { type: "user_message", kind: "user_message", role: "user", text: p.message ?? "" });
+      };
+      if (hooks.launch) { const r = await hooks.launch(p, make, id); if (r !== undefined) return r; } else make();
+      return { threadId: id, projectId: p.projectId ?? null, runId: `${id}-run1`, link: `t3://thread/${id}` };
+    },
+    async listThreads(opts = {}) {
+      calls.push({ m: "listThreads", opts });
+      if (hooks.failList) throw new Error("T3 is busy");
+      return [...sessions.values()].map((s) => ({ ...s.thread })).filter((t) => !opts.activeWithSubagents || ACTIVE.has(t.status));
+    },
+    async readThread(id, opts = {}) {
+      calls.push({ m: "readThread", id, opts });
+      if (hooks.failRead?.(id, opts)) throw new Error("T3 is busy");
+      const s = get(id), after = opts.afterPosition ?? -1;
+      const items = s.items.filter((it) => it.position > after && (opts.view === "activity" || it.role === "user" || it.role === "assistant")).slice(0, opts.limit ?? 50);
+      return { thread: { ...s.thread }, items: items.map((it) => cut(it, opts.maxCharsPerItem ?? 20_000)), nextPosition: null, hasMore: false, runs: [], raw: {} };
+    },
+    async readThreadFromPosition(id, opts = {}) {
+      calls.push({ m: "readThreadFromPosition", id, view: opts.view, after: opts.afterPosition });
+      if (hooks.failRead?.(id, opts)) throw new Error("T3 is busy");
+      const s = get(id), after = opts.afterPosition ?? -1;
+      const items = s.items.filter((it) => it.position > after && (opts.view !== "messages" || it.role === "assistant" || it.role === "user"));
+      return { thread: { ...s.thread }, items: items.map((it) => cut(it, opts.maxCharsPerItem ?? 20_000)), latestPosition: Math.max(after, 0, ...items.map((it) => it.position)), runs: [] };
+    },
+    async readFullItemText(id, item) {
+      calls.push({ m: "readFullItemText", id });
+      if (hooks.failFullText) throw new Error("T3 is busy");
+      return get(id).items.find((it) => it.itemId === item.itemId)?.text ?? item.text ?? "";
+    },
+    async interruptThread(id, reason, _env, opts = {}) {
+      calls.push({ m: "interruptThread", id, reason, modeLimit: opts.modeLimit });
+      if (hooks.failInterrupt) throw new Error("T3 did not answer");
+      const s = get(id);
+      const [limit] = (opts.modeLimit ?? "full-access/default").split("/");
+      if (RANK[s.thread.runtimeMode ?? "full-access"] > RANK[limit]) throw refused("That thread runs above the mode limit of this call.");
+      if (!hooks.lazyInterrupt) { s.thread.status = "interrupted"; s.thread.openRequests = 0; }
+      return {};
+    },
+  };
+  const cut = (it, max) => ((it.text ?? "").length > max ? { ...it, text: it.text.slice(0, max), textTruncated: true, nextTextOffset: max } : { ...it });
+
+  // Not part of T3: how a test moves a session along.
+  const drive = {
+    add,
+    cmd: (id, c, out = "", more = {}) => add(id, { type: "command_execution", kind: "command_execution", text: out === null ? `$ ${c}` : `$ ${c}\n${out}`, ...more }),
+    tool: (id, name, input, more = {}) => add(id, { type: "dynamic_tool", kind: "dynamic_tool", text: JSON.stringify({ toolName: name, input, output: {} }, null, 2), ...more }),
+    file: (id, p, diff = "+1 -0\n--- a\n+++ b") => add(id, { type: "file_change", kind: "file_change", text: `${p}\n${diff}` }),
+    search: (id, ...patterns) => add(id, { type: "web_search", kind: "web_search", text: JSON.stringify({ patterns, results: [] }) }),
+    say: (id, text) => add(id, { type: "assistant_message", kind: "assistant_message", role: "assistant", text }),
+    /** In ask-first mode a command waits for the user's tap. */
+    ask: (id, prompt) => { const s = get(id); s.thread.status = "waiting"; s.thread.openRequests = 1; return add(id, { type: "approval_request", kind: "approval_request", status: "pending", text: prompt }); },
+    approve: (id) => { const s = get(id); for (const it of s.items) if (it.type === "approval_request") it.status = "completed"; s.thread.status = "running"; s.thread.openRequests = 0; },
+    finish: (id, status = "completed") => { const s = get(id); s.thread.status = status; touch(s); },
+    wake: (id) => { const s = get(id); s.thread.status = "running"; s.thread.latestRunId = `${s.thread.latestRunId}+`; },
+    /** A session that is not one of Zeus's jobs: the user's own, or a helper with a parent. */
+    session: (thread) => { sessions.set(thread.threadId, { thread: { parentThreadId: null, ...thread }, items: [] }); return thread; },
+    helper: (parent, id = `helper-${sessions.size}`) => { drive.session({ threadId: id, parentThreadId: parent, projectId: "p1", title: "ship it", status: "running", latestRunId: null, itemCount: 0, runtimeMode: "approval-required",
+      createdAt: iso(clock.now), updatedAt: iso(clock.now) }); return id; },
+  };
+  const allowed = new Set(Object.keys(api));
+  const client = new Proxy(api, { get(t, k) { if (typeof k === "string" && !allowed.has(k)) throw new Error(`Zeus reached for T3's ${k}`); return t[k]; } });
+  return { client, calls, sessions, byRequest, hooks, get, ...drive, of: (m) => calls.filter((c) => c.m === m), status: (id) => get(id).thread.status,
+    jobs: () => [...sessions.entries()].filter(([, s]) => s.job).map(([id]) => id) };
+}
+
+export const reportText = (o = {}) => "Here is what I found.\n\n```zeus-report\n" + JSON.stringify({
+  did: "Read the diff against main.", found: [{ claim: "The sort compares only the month", evidence: "src/sort.ts:41", sure: "yes" }],
+  recommend: "Fix the comparator before merging.", decision: "Merge after the fix?", uncertain: ["I did not run the tests"], failed: [], ...o }) + "\n```";
+
+let seq = 0;
+export function setup(o = {}) {
+  const clock = o.clock ?? { now: NOON };
+  const dir = o.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeus-proactive-"));
+  const t3 = o.t3 ?? fakeT3(clock);
+  const w = o.w ?? { connected: true, loops: [], memories: [], skip: new Set(), waiting: new Set(), usage: 20, defaultBranch: "main" };
+  const log = o.log ?? { sent: [], drafts: [], deleted: [], alerts: [], changed: 0, taps: [] };
+  const world = () => ({ connected: w.connected, threads: [...t3.sessions.values()].filter((s) => !s.thread.parentThreadId).map((s) => ({ ...s.thread })).reverse(), loops: w.loops, memories: w.memories, skip: w.skip, waiting: w.waiting });
+  const p = new Proactive({
+    dir, now: () => clock.now, tz: () => "UTC", client: () => (w.connected ? t3.client : null), world, usage: async () => w.usage,
+    model: () => ({ instanceId: "claude", model: "invented-model" }), defaultBranch: () => w.defaultBranch,
+    saveDraft: (title, text, summary) => { const id = `art_${log.drafts.length + 1}`; log.drafts.push({ id, title, text, summary }); return id; },
+    deleteDraft: (id) => { log.deleted.push(id); return true; },
+    sendToSession: async (threadId, message) => { if (w.sendFails) throw new Error(w.sendFails); log.sent.push({ threadId, message }); t3.wake(threadId); },
+    changed: () => { log.changed += 1; }, alert: (item) => { log.alerts.push({ id: item.id, waiting: Boolean(item.status === "running" && item.job?.waiting) }); },
+  });
+  const later = (ms) => { clock.now += ms; };
+  /** A session of the user's that finished two minutes from now; time then moves on five more, so it has settled. */
+  const finished = (over = {}) => {
+    const id = over.threadId ?? `s${++seq}`;
+    later(2 * MIN);
+    t3.session({ threadId: id, projectId: "p1", projectTitle: "Garden", title: "Sort the seed list", status: "completed", latestRunId: `${id}-r1`, branch: "feat/seeds", worktreePath: "C:/wt/seeds",
+      runtimeMode: "full-access", itemCount: 12, createdAt: iso(clock.now - HOUR), updatedAt: iso(clock.now), ...over, threadId: id });
+    later(5 * MIN);
+    return id;
+  };
+  const tick = async (times = 1, step = 21_000) => { for (let i = 0; i < times; i++) { await p.tick(); later(step); } };
+  /** Every tap the test makes is written down first, so the record of T3 calls can be held against it. */
+  const tap = async (id, action, choice) => { log.taps.push({ at: t3.calls.length, id, action, choice, subject: p.item(id)?.subject.id }); return p.act(id, action, choice); };
+  const items = (status) => p.view().items.filter((i) => !status || i.status === status);
+  const e = { p, t3, w, log, clock, dir, later, finished, tick, tap, items, file: path.join(dir, "proactive.json") };
+  /** A finished session, its suggestion, and the user's tap on it: one job running. */
+  e.started = async (over = {}) => {
+    finished(over);
+    await tick();
+    const s = items("suggested")[0];
+    if (!s) throw new Error("setup: nothing was suggested: " + JSON.stringify(items().map((i) => [i.status, i.why])));
+    await tap(s.id, "start");
+    const item = p.item(s.id);
+    if (item.status !== "running") throw new Error(`setup: the job is ${item.status}: ${item.why}`);
+    return { item, job: item.job.threadId };
+  };
+  return e;
+}
+
+/** The whole record of what reached T3, held against the taps. Nothing may have gone out that a tap did not ask for. */
+export function lawful(e) {
+  const { t3, log, w } = e;
+  const mine = new Set([...t3.sessions.entries()].filter(([, s]) => s.job || s.thread.parentThreadId).map(([id]) => id));
+  t3.calls.forEach((c, index) => {
+    if (c.m === "launchThread") {
+      const tap = log.taps.findLast((t) => t.at <= index && t.action === "start" && t.id === c.p.clientRequestId);
+      ok(tap, `a job starts only from the user's tap on its own card (${c.p.clientRequestId})`);
+      equal(launchProblem(c.p, { defaultBranch: w.defaultBranch }), null, "every launch passes the guard's own check");
+      equal(c.p.runtimeMode, "approval-required", "ask-first mode, always");
+      equal(c.modeLimit, MODE_LIMIT, "and T3 is told to refuse anything broader");
+      ok(c.p.title.startsWith(JOB_TITLE_PREFIX) && !c.p.environmentId && c.p.message.startsWith(requestLine(c.p.clientRequestId)));
+      if (c.p.projectId) {
+        const ws = c.p.workspaceStrategy;
+        ok(ws.type === "worktree" && ws.branch.startsWith(JOB_BRANCH_PREFIX) && !ws.startFromOrigin && ws.baseRef === w.defaultBranch, "its own worktree, on the default branch");
+      } else equal(c.p.scratch, true);
+    }
+    if (c.m === "interruptThread") {
+      if (mine.has(c.id)) equal(c.modeLimit, MODE_LIMIT);
+      else ok(log.taps.findLast((t) => t.at <= index && t.action === "choose" && t.choice === "stop_session")?.subject === c.id, `a session of the user's (${c.id}) is only stopped by their own tap on its card`);
+    }
+  });
+  ok(log.sent.length <= log.taps.filter((t) => t.choice === "send_findings").length, "words reach a session of the user's only on their tap");
+}
+
+/** Brings a second engine up on the same folder and the same T3, as after a restart. */
+export const restart = (e) => setup({ dir: e.dir, t3: e.t3, clock: e.clock, w: e.w, log: e.log });
+
+export const checked = (item) => (item.report?.checked ?? []).join("\n");
+export const failed = (item) => (item.report?.failed ?? []).join("\n");

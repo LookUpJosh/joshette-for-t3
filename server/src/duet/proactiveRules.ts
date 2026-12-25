@@ -1,5 +1,6 @@
 /**
- * What Zeus notices on its own, and what it then does about it: start, suggest, ask, leave alone or nothing.
+ * What Zeus notices on its own, and what it then does about it: suggest, ask, leave alone or nothing. It never starts
+ * anything here: a job starts only from the user's tap on its suggestion.
  *
  * Plain rules over plain facts, with no I/O, so every decision can be tested with invented data. A thing is noticed
  * from what the server can read itself: a session's status, run and last change, a pull request's check state, a
@@ -15,7 +16,9 @@ import { classify } from "./reminderRules.js";
 export type Kind = "review" | "diagnose" | "prepare" | "stalled";
 /** Most pressing first: when several things are noticed at once, they are decided in this order. */
 export const KINDS: Kind[] = ["diagnose", "review", "prepare", "stalled"];
-export type Mode = "off" | "suggest" | "on";
+/** There is no mode in which Zeus starts work by itself. */
+export type Mode = "off" | "suggest";
+export const isMode = (v: unknown): v is Mode => v === "off" || v === "suggest";
 
 export const KIND_WORDS: Record<Kind, { name: string; plural: string; offer: string }> = {
   review: { name: "Review", plural: "reviews", offer: "Check its work" },
@@ -27,16 +30,16 @@ export const KIND_WORDS: Record<Kind, { name: string; plural: string; offer: str
 export interface ProactiveSettings {
   mode: Mode;
   paused: boolean;
-  /** Jobs Zeus may start by itself in one day, and at once. */
+  /** Jobs that may be started in one day, and run at once. A tap past either is refused. */
   perDay: number;
   atOnce: number;
-  /** "22:00". Nothing starts by itself and no alert goes out between the two. */
+  /** "22:00". No alert goes out between the two. */
   quietFrom: string;
   quietTo: string;
-  /** Percent of a usage limit from which Zeus only suggests. */
+  /** Percent of a usage limit from which a suggestion says that starting it spends more. */
   usageLimit: number;
   stalledMin: number;
-  /** A job is stopped after this many minutes. */
+  /** A job is stopped after this many minutes of running. Waiting for the user is counted apart. */
   maxMinutes: number;
   /** One phone alert for a finished report. */
   alerts: boolean;
@@ -48,6 +51,8 @@ export const DEFAULT_SETTINGS: ProactiveSettings = {
 
 /** However many the user taps, never more than this run at once. */
 export const HARD_AT_ONCE = 3;
+/** A job that waits this long for the user's answer in T3 is stopped. */
+export const WAIT_LIMIT_MS = 2 * 3_600_000;
 export const SETTLE_MS = 2 * 60_000;
 export const FRESH_MS = 6 * 3_600_000;
 export const COOL_MS = 6 * 3_600_000;
@@ -83,14 +88,15 @@ export interface Signal {
   subject: Subject;
   /** Zeus's own sentence about the fact. Any title in it is in quotes. */
   noticed: string;
-  /** False when the thing exists because a model wrote it down (a task from chat). Such a thing never starts work by itself. */
+  /** False when the thing exists because a model wrote it down or changed it (a task from chat). The suggestion says so. */
   firsthand: boolean;
   /** Words to match parked topics against. Never shown. */
   text: string;
 }
 
-export type ItemStatus = "suggested" | "asking" | "starting" | "running" | "done" | "failed" | "stopped" | "held" | "dismissed" | "expired";
-export const OPEN: ReadonlySet<ItemStatus> = new Set(["suggested", "asking", "starting", "running"]);
+/** `stopping`: T3 was asked to stop it and has not shown that it ended. */
+export type ItemStatus = "suggested" | "asking" | "starting" | "running" | "stopping" | "done" | "failed" | "stopped" | "held" | "dismissed" | "expired";
+export const OPEN: ReadonlySet<ItemStatus> = new Set(["suggested", "asking", "starting", "running", "stopping"]);
 
 /** As much of an item as the rules need. */
 export interface ItemFacts {
@@ -100,7 +106,7 @@ export interface ItemFacts {
   subject: Pick<Subject, "id">;
   createdAt: string;
   startedAt?: string;
-  startedBy?: "zeus" | "user";
+  startedBy?: "user";
 }
 
 export interface Learned {
@@ -108,11 +114,7 @@ export interface Learned {
   no: number;
   /** Above 0: that many yes in a row. Below: that many no in a row. */
   run: number;
-  /** The user's own word for this kind: start these yourself, or always ask first. */
-  trust?: "auto" | "ask";
   mutedUntil?: string;
-  /** The user was offered "start these yourself" and said no. Not offered again until the next run of yes. */
-  offerDeclinedAt?: number;
 }
 export const NEW_LEARNED: Learned = { yes: 0, no: 0, run: 0 };
 
@@ -242,25 +244,15 @@ export function parkedBy(text: string, parked: string[], notes: string[]): strin
 // ---------- learning ----------
 
 export function learn(l: Learned, what: "yes" | "no", now: number): Learned {
-  if (what === "yes") return { ...l, yes: l.yes + 1, run: Math.max(l.run, 0) + 1, offerDeclinedAt: l.run < 0 ? undefined : l.offerDeclinedAt };
+  if (what === "yes") return { ...l, yes: l.yes + 1, run: Math.max(l.run, 0) + 1 };
   const run = Math.min(l.run, 0) - 1;
-  return {
-    ...l, no: l.no + 1, run,
-    // Two no's take back "start these yourself". Zeus never gives it back to itself.
-    trust: run <= -2 && l.trust === "auto" ? undefined : l.trust,
-    mutedUntil: run <= -4 ? new Date(now + MUTE_MS).toISOString() : l.mutedUntil,
-  };
+  return { ...l, no: l.no + 1, run, mutedUntil: run <= -4 ? new Date(now + MUTE_MS).toISOString() : l.mutedUntil };
 }
 
-/** How a kind stands right now: starts by itself, asks first, or is left alone. */
-export function standing(l: Learned, mode: Mode, now: number): "auto" | "ask" | "muted" {
-  if (l.mutedUntil && Date.parse(l.mutedUntil) > now) return "muted";
-  if (mode === "on") return l.trust === "ask" || l.run <= -2 ? "ask" : "auto";
-  return l.trust === "auto" ? "auto" : "ask";
+/** How a kind stands right now: suggested, or left alone for a while. What is learned never makes anything start. */
+export function standing(l: Learned, now: number): "ask" | "muted" {
+  return l.mutedUntil && Date.parse(l.mutedUntil) > now ? "muted" : "ask";
 }
-
-/** After three yes in a row while only suggesting, Zeus may offer once to start these itself. */
-export const mayOffer = (l: Learned, mode: Mode) => mode === "suggest" && l.trust !== "auto" && l.run >= 3 && !l.offerDeclinedAt;
 
 // ---------- deciding ----------
 
@@ -277,11 +269,11 @@ export interface Ctx {
   usage: number | null;
 }
 
-export type Level = "start" | "suggest" | "ask" | "hold" | "none";
+/** There is no level that starts anything. */
+export type Level = "suggest" | "ask" | "hold" | "none";
 export interface Verdict {
   level: Level;
-  code: "off" | "paused" | "offline" | "repeat" | "busy" | "cooling" | "crowded" | "parked" | "muted" | "stalled" | "suggest-mode" | "ask-first" | "secondhand" |
-    "quiet-hours" | "day-limit" | "at-once" | "usage" | "usage-unknown" | "ok";
+  code: "off" | "paused" | "repeat" | "busy" | "cooling" | "crowded" | "parked" | "muted" | "stalled" | "secondhand" | "usage" | "ok";
   /** In words, for the user. Empty when there is nothing to explain. */
   why: string;
 }
@@ -294,11 +286,12 @@ export function inQuietHours(now: number, tz: string, from: string, to: string):
 /** The review and the diagnosis of one session are the same look at it. */
 const family = (k: Kind) => (k === "diagnose" ? "review" : k);
 
+/** Jobs started today. One whose start lies ahead of the clock counts too, so setting the clock back wins nothing. */
 export function startedToday(items: ItemFacts[], now: number, tz: string): number {
   const today = dayInZone(now, tz);
-  return items.filter((i) => i.startedBy === "zeus" && i.startedAt && dayInZone(Date.parse(i.startedAt), tz) === today).length;
+  return items.filter((i) => { const at = Date.parse(i.startedAt ?? ""); return Number.isFinite(at) && (at > now || dayInZone(at, tz) === today); }).length;
 }
-export const runningNow = (items: ItemFacts[]) => items.filter((i) => i.status === "running" || i.status === "starting").length;
+export const runningNow = (items: ItemFacts[]) => items.filter((i) => i.status === "running" || i.status === "starting" || i.status === "stopping").length;
 
 export function decide(s: Signal, c: Ctx): Verdict {
   const v = (level: Level, code: Verdict["code"], why = ""): Verdict => ({ level, code, why });
@@ -312,30 +305,25 @@ export function decide(s: Signal, c: Ctx): Verdict {
 
   const parked = parkedBy(s.text, c.parked, c.parkedNotes);
   if (parked) return v("hold", "parked", `Parked: ${parked}.`);
-  const learned = c.learned[s.kind] ?? NEW_LEARNED, stands = standing(learned, set.mode, c.now);
-  if (stands === "muted") return v("hold", "muted", `You turned down my last ${KIND_WORDS[s.kind].plural}, so I am leaving these alone for now.`);
+  const learned = c.learned[s.kind] ?? NEW_LEARNED;
+  if (standing(learned, c.now) === "muted") return v("hold", "muted", `You turned down my last ${KIND_WORDS[s.kind].plural}, so I am leaving these alone for now.`);
   if (c.items.filter((i) => i.status === "suggested" || i.status === "asking").length >= MAX_OPEN) return v("none", "crowded");
 
   // Stopping a session is never Zeus's to decide, so this one is always a question.
   if (s.kind === "stalled") return v("ask", "stalled");
-  if (stands === "ask") {
-    return set.mode === "on"
-      ? v("suggest", "ask-first", learned.trust === "ask" ? "You asked me to check with you first for these." : `You said no to my last two ${KIND_WORDS[s.kind].plural}, so I am asking first.`)
-      : v("suggest", "suggest-mode");
-  }
-  if (!s.firsthand) return v("suggest", "secondhand", "I wrote this task down from a conversation, so I ask before acting on it.");
-  if (!c.connected) return v("suggest", "offline", "T3 is not reachable right now.");
-  if (inQuietHours(c.now, c.tz, set.quietFrom, set.quietTo)) return v("suggest", "quiet-hours", `It is quiet hours (${set.quietFrom} to ${set.quietTo}), so I did not start.`);
-  if (startedToday(c.items, c.now, c.tz) >= set.perDay) return v("suggest", "day-limit", `I have already started ${set.perDay} things today, which is my limit.`);
-  if (runningNow(c.items) >= set.atOnce) return v("suggest", "at-once", "I am already working on something else.");
-  if (c.usage === null) return v("suggest", "usage-unknown", "I could not read how much usage is left, so I did not start.");
-  if (c.usage >= set.usageLimit) return v("suggest", "usage", `Usage is at ${Math.round(c.usage)}%, above my ${set.usageLimit}% limit for starting things myself.`);
-  return v("start", "ok");
+  if (!s.firsthand) return v("suggest", "secondhand", "This task was written down or changed in a conversation, not by you.");
+  if (c.usage !== null && c.usage >= set.usageLimit) return v("suggest", "usage", `Usage is at ${Math.round(c.usage)}%, above the ${set.usageLimit}% you set. Starting this spends more of it.`);
+  return v("suggest", "ok");
 }
 
-/** What a tap on Start is still held to. The soft limits are the user's to overrule. */
-export function userStartProblem(c: Pick<Ctx, "connected" | "items">): string | null {
+/** What a tap on Start is held to: the switch, the connection and the user's own two limits. */
+export function userStartProblem(c: Pick<Ctx, "connected" | "items" | "settings" | "now" | "tz">): string | null {
+  const set = c.settings;
+  if (set.mode === "off") return "I am switched off, so I start nothing. Switch me to Suggest first.";
+  if (set.paused) return "I am paused, so I start nothing. Resume me first.";
   if (!c.connected) return "T3 is not reachable right now.";
-  if (runningNow(c.items) >= HARD_AT_ONCE) return `${HARD_AT_ONCE} things are already running. Wait for one to finish, or stop one.`;
+  const at = Math.min(set.atOnce, HARD_AT_ONCE);
+  if (runningNow(c.items) >= at) return `${at === 1 ? "One job is" : `${at} jobs are`} already running, which is the limit you set. Wait for it to finish, or stop one.`;
+  if (startedToday(c.items, c.now, c.tz) >= set.perDay) return `${set.perDay} ${set.perDay === 1 ? "job has" : "jobs have"} been started today, which is the limit you set. Raise it under How I work if you want this one.`;
   return null;
 }

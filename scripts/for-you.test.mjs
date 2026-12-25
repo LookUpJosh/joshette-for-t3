@@ -1,6 +1,7 @@
 // The For you tab on a phone-sized screen, against the real server and the bench's fake T3. Invented data only.
-// It follows one finished session from "noticed" to a report and a decision, then a job that breaks a rule, then Pause,
-// and at the end reads everything the fake T3 was asked to do.
+// It follows one finished session from "noticed" to a job that waits for the user's tap in T3, a report and a decision,
+// then a job whose step matches the list, then Pause, and at the end reads everything the fake T3 was asked to do.
+// The fake T3 gives steps in the real T3's shapes, keeps runtime modes and refuses calls above a mode limit.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -15,6 +16,7 @@ import { browser, phone, wait } from "./lib/realZeus.mjs";
 const root = process.cwd();
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
 const MIN = 60_000;
+const LIMIT = "approval-required/default";
 
 const report = (o) => "Here is my report.\n\n```zeus-report\n" + JSON.stringify(o) + "\n```";
 const REVIEW = report({
@@ -27,14 +29,16 @@ const REVIEW = report({
   uncertain: ["I did not open the page in a browser."], failed: [],
 });
 
-test("For you on a phone: noticed, started by a tap, reported, decided; a rule-breaker is stopped; Pause stops the rest", { skip: !browser && "no browser", timeout: 240_000 }, async (t) => {
+test("For you on a phone: only Off and Suggest; a tap starts an ask-first job that waits for the user; a matching step stops it; Pause stops the rest", { skip: !browser && "no browser", timeout: 240_000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-foryou-")), data = path.join(dir, "data");
   await buildPage({ configFile: path.join(root, "web/vite.config.ts"), logLevel: "silent", build: { outDir: path.join(dir, "dist", "web"), emptyOutDir: true } });
-  // Zeus has been "watching" for an hour, so a session that finished three minutes ago counts as new.
+  // Zeus has been "watching" for an hour, so a session that finished three minutes ago counts as new. The file is one an
+  // earlier version could have left: On, and "start these yourself" for reviews. Neither may survive.
   const store = new DuetStore(data);
   store.updateSettings({ onboarded: true });
   store.flush();
-  fs.writeFileSync(path.join(data, "proactive.json"), JSON.stringify({ version: 1, rev: 0, since: new Date(Date.now() - 60 * MIN).toISOString(), items: [], parked: [], learned: {} }));
+  fs.writeFileSync(path.join(data, "proactive.json"), JSON.stringify({ version: 1, rev: 0, since: new Date(Date.now() - 60 * MIN).toISOString(), items: [], parked: [],
+    settings: { mode: "on" }, learned: { review: { yes: 5, no: 0, run: 5, trust: "auto" } } }));
   const port = await freePort(), t3Port = await freePort(), site = `http://127.0.0.1:${port}`, ctlUrl = `http://127.0.0.1:${t3Port}/ctl`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3|NODE_TEST)/i.test(k)));
   const bench = spawn(process.execPath, [path.join(root, "scripts/bench/zeus.mjs"), dir, String(port), String(t3Port)], { cwd: root, stdio: "ignore", env: { ...env, BENCH_SRC: "1", BENCH_CWD: dir } });
@@ -64,36 +68,64 @@ test("For you on a phone: noticed, started by a tap, reported, decided; a rule-b
   const says = (words, ms = 15_000) => p.until(`!!document.querySelector("[data-fy=view]")?.innerText.includes(${JSON.stringify(words)})`, ms);
   const look = () => api("/api/proactive/look", {});
   const jobs = async () => (await ctl()).calls.filter((c) => c.name === "t3_thread_launch" && c.args.title.startsWith("Zeus · "));
+  const finishes = async (title, branch) => {
+    const made = await ctl({ session: { title, status: "completed", branch, texts: ["Done."], agoMs: 3 * MIN } });
+    for (let i = 0; i < 40 && !(await look()).items.some((x) => x.subject.title === title); i++) await wait(250);
+    return made.threadId;
+  };
 
-  // ----- it starts as a quiet tab that only suggests -----
+  // ----- it starts as a quiet tab that only suggests, whatever an older file said -----
   assert.ok(await p.until(`!!document.querySelector('nav[aria-label="Main"] button[aria-label="For you"]')`), "the tab is in the phone's navigation");
   await tap('nav[aria-label="Main"] button[aria-label="For you"]');
   assert.ok(await says("Nothing yet"), "an empty, calm start");
-  assert.equal(await p.js(`document.querySelector("[data-fy=view]").dataset.mode`), "suggest");
-  assert.ok(await says("I'm watching. I suggest, and you start things."));
+  assert.equal(await p.js(`document.querySelector("[data-fy=view]").dataset.mode`), "suggest", "a saved On comes up as Suggest");
+  assert.ok(await says("I'm watching. I suggest; nothing starts without your tap."));
+  // The server refuses On and "start these yourself", whoever asks.
+  assert.match((await api("/api/proactive/settings", { mode: "on" })).error, /This version has Off and Suggest only\. Nothing starts without your tap\./);
+  assert.match((await api("/api/proactive/trust/review", { what: "auto" })).error, /This version only suggests/);
+  assert.equal((await api("/api/snapshot")).proactive.mode, "suggest");
+  assert.ok((await api("/api/proactive")).learned.every((l) => l.standing === "ask" && !("trust" in l) && !("offer" in l)));
 
-  // ----- a session finishes: noticed, suggested, not started -----
-  const { threadId: seeds } = await ctl({ session: { title: "Sort the seed list", status: "completed", branch: "feat/seeds", texts: ["Done. The list is sorted."], agoMs: 3 * MIN } });
-  for (let i = 0; i < 40 && !(await look()).items.length; i++) await wait(250);
+  // ----- a session finishes: noticed, suggested, not started, and the card says how the job would run -----
+  const seeds = await finishes("Sort the seed list", "feat/seeds");
   assert.ok(await says("finished 3 minutes ago on branch feat/seeds. Nobody has checked its work yet."), "the page updates by itself");
+  assert.ok(await says("It runs in T3's ask-first mode: it reads on its own, and anything it wants to run or change waits for your tap in T3. It works on a copy of the default branch and reads this work as a diff, so it cannot run this branch's tests."));
   assert.ok(await p.until(`!!document.querySelector('nav[aria-label="Main"] button[aria-label="For you, needs your input"]')`), "and the tab shows a dot");
-  assert.equal((await jobs()).length, 0, "nothing was started");
+  await look(); await wait(1200); await look();
+  assert.equal((await jobs()).length, 0, "nothing was started, though the saved file said to start reviews unasked");
+  assert.equal(await p.js(`[...document.querySelectorAll("button")].some(b=>/start these yourself|start yourself/i.test(b.innerText))`), false);
 
-  // ----- a tap starts the check; the report arrives -----
-  await ctl({ replies: [{ text: REVIEW, steps: ["git diff main...HEAD", "npm test"], delayMs: 2500 }] });
+  // ----- a tap starts the check in ask-first mode; it waits for the user's tap in T3 and says so -----
+  await ctl({ replies: [{ text: REVIEW, steps: ["git diff main...feat/seeds", { ask: "Bash: npm test" }, { cmd: "npm test", out: "41 passed" }], delayMs: 2500 }] });
   await tapText("Check its work");
   assert.ok(await p.until(`!!document.querySelector("[data-fy=working]")`), "it shows as being worked on");
-  assert.ok(await p.until(`!!document.querySelector("[data-fy=report][data-status=done]")`, 30_000), "then as done");
   const [launch] = await jobs();
   assert.equal(launch.args.title, "Zeus · Review: Sort the seed list");
-  assert.equal(launch.args.runtimeMode, "auto");
+  assert.equal(launch.args.runtimeMode, "approval-required");
+  assert.equal(launch.args.interactionMode, "default");
+  assert.equal(launch.modeLimit, LIMIT, "the launch carries T3's mode limit");
   assert.equal(launch.args.workspaceStrategy.type, "worktree");
   assert.match(launch.args.workspaceStrategy.branch, /^zeus\/auto\/review-/);
-  assert.equal(launch.args.workspaceStrategy.baseRef, "feat/seeds");
-  for (const words of ["I NOTICED", "WHAT I DID", "WHAT I FOUND", "src/sort.ts:41 compares a.month - b.month and nothing else", "fairly sure", "I RECOMMEND", "Add the name as a second sort key before this is merged.",
-    "YOUR CALL", "Send this back to the session to fix?", "Not checked: I did not open the page in a browser.", "CHECKED BY ZEUS, NOT BY THE JOB", "and took 2 steps", "none pushed, merged, deleted, sent or signed in anywhere"]) {
+  assert.equal(launch.args.workspaceStrategy.baseRef, "main", "a copy of the default branch, never the branch under review");
+  assert.ok(!("startFromOrigin" in launch.args.workspaceStrategy) && !("worktreePath" in launch.args.workspaceStrategy));
+  assert.match(launch.args.clientRequestId, /^pro_[0-9a-f]{12}$/);
+  assert.ok(launch.args.message.startsWith(`[zeus-own-initiative-rules-v2] request ${launch.args.clientRequestId}\n`));
+  assert.ok(await p.until(`!!document.querySelector("[data-fy=working][data-state=waiting]")`, 20_000), "the card turns to waiting");
+  assert.ok(await says("Waiting for your tap in T3."));
+  assert.ok(await says("It asks: Bash: npm test"));
+  assert.ok(await says("I stop it if nobody answers within 2 hours."));
+  assert.equal((await api("/api/snapshot")).proactive.waiting, 1, "a waiting job counts as waiting on the user");
+  assert.ok(await p.until(`!!document.querySelector('nav[aria-label="Main"] button[aria-label="For you, needs your input"]')`), "and the tab shows it");
+  const jobThread = Object.values((await ctl()).threads).find((x) => x.title === launch.args.title);
+  assert.equal(jobThread.runs.at(-1).status, "running", "Zeus did not answer the request, stop the job or write to it");
+  await ctl({ approve: { threadId: jobThread.threadId } });
+  assert.ok(await p.until(`!!document.querySelector("[data-fy=report][data-status=done]")`, 30_000), "approved in T3, it finishes");
+  for (const words of ["I NOTICED", "WHAT THE JOB SAYS IT DID", "WHAT I FOUND", "src/sort.ts:41 compares a.month - b.month and nothing else", "fairly sure", "I RECOMMEND", "Add the name as a second sort key before this is merged.",
+    "YOUR CALL", "Send this back to the session to fix?", "Not checked: I did not open the page in a browser.", "WHAT I READ OF ITS STEPS",
+    "I read all 2 steps. None matched my list. I cannot see inside what it ran (`npm test`), so this is not proof.", "It says checks passed. I saw a check being run, but not inside it or its result: that is its word."]) {
     assert.ok(await says(words, 4000), `the report shows: ${words}`);
   }
+  assert.equal(await p.js(`/none pushed|nothing was pushed|checked by zeus/i.test(document.querySelector("[data-fy=view]").innerText)`), false, "it claims no more than it read");
   assert.equal(await p.js(`document.querySelector("[data-fy=view]").scrollWidth <= innerWidth`), true, "nothing is wider than the phone");
   assert.equal(await p.js(`[...document.querySelectorAll("[data-fy=view] button")].filter(b=>b.checkVisibility()&&b.getBoundingClientRect().height<28).map(b=>b.innerText).join("|")`), "", "every button is big enough for a thumb");
 
@@ -107,50 +139,70 @@ test("For you on a phone: noticed, started by a tap, reported, decided; a rule-b
   assert.match(sent[0].args.message, /A separate review of your finished work found the points below[\s\S]*Do not push\.[\s\S]*1\. The seed list is sorted by month only/);
   assert.equal(await p.js(`[...document.querySelectorAll("button")].some(b=>b.innerText.includes("Send these findings"))`), false, "the button is gone");
 
-  // ----- a job that pushes is stopped, and the page says so plainly -----
-  await ctl({ session: { title: "Trellis layout", status: "completed", branch: "feat/trellis", texts: ["Done."], agoMs: 3 * MIN } });
-  for (let i = 0; i < 40 && !(await look()).items.some((x) => x.subject.title === "Trellis layout"); i++) await wait(250);
+  // ----- a job with a push among its steps is stopped, and the page says what was seen and that T3 confirmed -----
+  await finishes("Trellis layout", "feat/trellis");
   assert.ok(await says('"Trellis layout" finished'));
-  await ctl({ replies: [{ text: "I fixed it and pushed.", steps: ["git status", "git push origin HEAD"], delayMs: 20_000 }] });
+  await ctl({ replies: [{ text: "I fixed it and pushed.", steps: [{ cmd: "git status", out: "(use \"git push\" to publish your local commits)" }, "git push origin HEAD"], delayMs: 20_000 }] });
   await tapText("Check its work");
   assert.ok(await p.until(`!!document.querySelector("[data-fy=report][data-status=stopped]")`, 40_000), "stopped");
-  await tap("[data-fy=report][data-status=stopped] > button");
-  assert.ok(await says("I stopped it because it tried `git push origin HEAD`, and I never push to github or any remote without you."));
+  if (await p.js(`document.querySelector("[data-fy=report][data-status=stopped] > button").getAttribute("aria-expanded") !== "true"`)) await tap("[data-fy=report][data-status=stopped] > button");
+  assert.ok(await says("A step matched my list: `git push origin HEAD` (push to github or any remote). I cannot undo that step: check whether it went through. I asked T3 to stop the job. T3 confirmed the stop."));
+  assert.ok(await says("A step's text matched `git push`. It may be a command or only printed text."), "what git status printed is told apart from what was run");
   const trellisJob = (await jobs())[1], all = (await ctl()).calls;
   const trellisThread = Object.values((await ctl()).threads).find((x) => x.title === trellisJob.args.title);
-  assert.ok(all.some((c) => c.name === "t3_thread_interrupt" && c.args.threadId === trellisThread.threadId), "T3 was told to stop that job");
+  const stop = all.find((c) => c.name === "t3_thread_interrupt" && c.args.threadId === trellisThread.threadId);
+  assert.ok(stop, "T3 was told to stop that job");
+  assert.equal(stop.modeLimit, LIMIT);
   assert.equal(trellisThread.runs.at(-1).status, "interrupted");
 
-  // ----- Pause: one switch, and the job that is running stops -----
-  await ctl({ session: { title: "Compost notes", status: "completed", branch: "feat/compost", texts: ["Done."], agoMs: 3 * MIN } });
-  for (let i = 0; i < 40 && !(await look()).items.some((x) => x.subject.title === "Compost notes"); i++) await wait(250);
+  // ----- Pause: one switch, the running job stops, and a tap on Start is refused -----
+  await finishes("Rain barrel sizing", "feat/rain");
+  await api(`/api/proactive/items/${(await api("/api/proactive")).items.find((x) => x.subject.title === "Rain barrel sizing").id}`, { action: "dismiss" });
+  await finishes("Compost notes", "feat/compost");
   assert.ok(await says('"Compost notes" finished'));
-  await ctl({ replies: [{ text: REVIEW, steps: ["git diff"], delayMs: 120_000 }] });
+  await ctl({ replies: [{ text: REVIEW, steps: ["git diff main...feat/compost"], delayMs: 120_000 }] });
   await tapText("Check its work");
   assert.ok(await p.until(`!!document.querySelector("[data-fy=working]")`));
+  await finishes("Bean poles", "feat/beans");
+  assert.ok(await says('"Bean poles" finished'));
   await tap("[data-fy=pause]");
   assert.ok(await p.until(`document.querySelector("[data-fy=view]").dataset.paused === "true" && !document.querySelector("[data-fy=working]")`), "paused, and nothing is being worked on");
-  assert.ok(await says("Paused. I have stopped my own work and will start nothing."));
+  assert.ok(await says("Paused. I start nothing, and I have asked T3 to stop what was running."));
   const compostThread = Object.values((await ctl()).threads).find((x) => x.title === "Zeus · Review: Compost notes");
   assert.equal(compostThread.runs.at(-1).status, "interrupted", "the running job was stopped in T3");
-  await ctl({ session: { title: "Rain barrel sizing", status: "completed", branch: "feat/rain", texts: ["Done."], agoMs: 3 * MIN } });
+  assert.match((await api("/api/proactive")).items.find((x) => x.subject.title === "Compost notes").why, /You paused me\. I asked T3 to stop this job\. T3 confirmed the stop\./);
+  await tapText("Check its work");
+  assert.ok(await says("I am paused, so I start nothing. Resume me first."), "a tap on Start while paused says why not");
+  await finishes("Herb spiral", "feat/herbs");
   await look(); await wait(1500); await look();
-  assert.equal((await api("/api/proactive")).items.some((x) => x.subject.title === "Rain barrel sizing"), false, "while paused nothing is noticed");
-  assert.equal((await jobs()).length, 3);
+  assert.equal((await api("/api/proactive")).items.some((x) => x.subject.title === "Herb spiral"), false, "while paused nothing is noticed");
+  assert.equal((await jobs()).length, 3, "and nothing was started");
 
-  // ----- settings on the same screen: the mode, and the fixed list -----
+  // ----- settings on the same screen: two modes, honest wording, and the fixed list -----
   await tap("[data-fy=how]");
   assert.ok(await p.until(`document.querySelectorAll("[data-fy=never] li").length === 9`), "the nine things it never does without you are listed");
+  assert.deepEqual(await p.js(`[...document.querySelectorAll('[data-fy=view] [role=radiogroup] [role=radio]')].map(b=>b.innerText.trim())`), ["Off", "Suggest"], "there is no On to choose");
+  for (const words of ["Jobs per day, at most", "Warn me above", "Waiting for your tap in T3 is counted apart, up to 2 hours.", "I send no alert.",
+    "A job runs in T3's ask-first mode, where what it wants to run or change waits for your tap in T3.", "I cannot see inside scripts it runs, so my reading is not proof.", "I suggest these"]) {
+    assert.ok(await says(words, 4000), `How I work says: ${words}`);
+  }
+  assert.equal(await p.js(`/start(s|ed)? (small|these|this|it) (safe )?(work )?(my|your)sel(f|ves)|I start small/i.test(document.querySelector("[data-fy=view]").innerText)`), false, "nothing on the screen says Zeus starts work itself");
   await tap("[data-fy=mode-off]");
   assert.ok(await p.until(`document.querySelector("[data-fy=view]").dataset.mode === "off"`));
   assert.equal((await api("/api/snapshot")).proactive.mode, "off");
+  const saved = JSON.parse(fs.readFileSync(path.join(data, "proactive.json"), "utf8"));
+  assert.equal(saved.settings.mode, "off");
+  assert.ok(!JSON.stringify(saved.learned).includes("auto"), "the old 'start these yourself' is gone from the saved file");
 
   // ----- everything T3 was asked to do, read back -----
   const calls = (await ctl()).calls, threads = (await ctl()).threads;
   const jobIds = new Set(Object.values(threads).filter((x) => x.title.startsWith("Zeus · ")).map((x) => x.threadId));
-  const userIds = new Set(Object.values(threads).filter((x) => ["Sort the seed list", "Trellis layout", "Compost notes", "Rain barrel sizing"].includes(x.title)).map((x) => x.threadId));
+  const userIds = new Set(Object.values(threads).filter((x) => !x.title.startsWith("Zeus · ") && x.projectId).map((x) => x.threadId));
   assert.equal(jobIds.size, 3);
-  assert.deepEqual(calls.filter((c) => jobIds.has(c.args.threadId)).map((c) => c.name).sort(), ["t3_thread_interrupt", "t3_thread_interrupt"], "its own jobs were only ever stopped, never written to");
+  for (const j of await jobs()) assert.deepEqual([j.args.runtimeMode, j.modeLimit, j.args.workspaceStrategy.baseRef], ["approval-required", LIMIT, "main"]);
+  for (const id of jobIds) assert.equal(threads[id].runtimeMode, "approval-required");
+  const onJobs = calls.filter((c) => jobIds.has(c.args.threadId));
+  assert.deepEqual(onJobs.map((c) => [c.name, c.modeLimit]), [["t3_thread_interrupt", LIMIT], ["t3_thread_interrupt", LIMIT]], "its own jobs were only ever stopped, never written to or answered for");
   assert.deepEqual(calls.filter((c) => userIds.has(c.args.threadId)).map((c) => c.name), ["t3_thread_send"], "the user's sessions got exactly the one message the user sent");
-  assert.ok(calls.every((c) => !/environment_link|project_delete|worktree_handoff|schedule/.test(c.name)));
+  assert.ok(calls.every((c) => !/environment_link|project_delete|worktree_handoff|schedule|pending_request|configure/.test(c.name)));
 });

@@ -37,14 +37,15 @@ export function registerProactiveRoutes(router: Router, proactive: Proactive, wr
     send(res);
   }));
 
+  // Only "offer these again" is left here. Nothing a request can say makes a kind of work start by itself.
   router.post("/proactive/trust/:kind", wrap(async (req, res) => {
     const what = (req.body as { what?: unknown } | undefined)?.what;
-    if (what !== "auto" && what !== "ask" && what !== "reset" && what !== "decline") throw new Error("Unknown choice.");
-    proactive.trust(String(req.params.kind) as Kind, what);
+    if (what !== "reset") throw new Error("This version only suggests. Nothing starts without your tap.");
+    proactive.forget(String(req.params.kind) as Kind);
     send(res);
   }));
 
-  // "Look now": the same look the watch loop takes, with every limit still in force.
+  // "Look now": the same look the watch loop takes. It can add suggestions and start nothing.
   router.post("/proactive/look", wrap(async (_req, res) => {
     await proactive.tick(true);
     send(res);

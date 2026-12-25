@@ -56,6 +56,7 @@ import { channelItems, CoordinatorContextManager, documentLines } from "./contex
 import { versionList, withoutVersions } from "./documents.js";
 import { Proactive } from "./proactive.js";
 import { JOB_TITLE_PREFIX } from "./proactiveGuard.js";
+import { defaultBranchOf } from "./gitDefault.js";
 import { windowApplies } from "./usageRules.js";
 
 /** T3 takes no place below 0. Without one it reads from the start. */
@@ -201,13 +202,16 @@ export class DuetService {
         const { providerInstanceId, model } = this.getSnapshot().coordinator;
         return providerInstanceId && model ? { instanceId: providerInstanceId, model } : undefined;
       },
+      defaultBranch: (projectId) => defaultBranchOf(this.projects.find((p) => p.id === projectId)?.workspaceRoot),
       saveDraft: (title, content, summary) => this.store.createArtifact({ title, type: "doc", content, summary, pinnedToSidebar: false }).id,
       deleteDraft: (id) => this.store.deleteArtifact(id),
       sendToSession: async (threadId, message) => { await this.sendToSession(threadId, message); },
       changed: () => this.emitSnapshot(),
       // Like a question's alert, it says nothing of the work itself on a lock screen.
       alert: (item) => {
-        this.push.enqueue({ id: item.id, title: "Zeus has something for you", body: "Open For you to read the report.", threadId: "", failed: item.status !== "done" });
+        const waits = item.status === "running" && item.job?.waiting;
+        this.push.enqueue({ id: waits ? `${item.id}:waiting` : item.id, title: "Zeus has something for you", body: waits ? "A job you started is waiting for your tap in T3." : "Open For you to read the report.",
+          threadId: "", failed: !waits && item.status !== "done" });
         void this.push.drain();
       },
     });
@@ -3064,6 +3068,11 @@ export class DuetService {
   private async executeApprovalAction(action: DuetApprovalAction): Promise<string> {
     if (!this.client) throw new Error("Not connected to T3 Code");
     const p = action.payload;
+    // A job from For you is steered only there. No approval card and no standing rule reaches its session.
+    const target = typeof p.threadId === "string" ? p.threadId : "";
+    if (target && (this.proactive.owns(target) || this.threads.find((t) => t.threadId === target)?.title.startsWith(JOB_TITLE_PREFIX))) {
+      throw new Error("That is one of the jobs in For you. Stop it there; I do not message or stop it from chat.");
+    }
     switch (action.type) {
       case "launch_session": {
         const res = await this.client.launchThread({

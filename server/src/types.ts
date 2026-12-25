@@ -53,6 +53,8 @@ export interface T3Thread {
   pullRequests?: T3PullRequestRef[];
   hasPendingRequest?: boolean;
   pendingRequestCount?: number;
+  /** T3's own count of requests open on the thread, approvals included. Set only when T3 sends one. */
+  openRequests?: number;
   /** What the user has to answer, in words. Set while the session waits on them. */
   waitingFor?: string;
   createdAt?: string;

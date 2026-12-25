@@ -56,11 +56,12 @@ export class T3McpClient {
     this.authorization = `Bearer ${accessToken}`;
   }
 
-  private buildHeaders(): Record<string, string> {
+  private buildHeaders(extra?: Record<string, string>): Record<string, string> {
     const headers: Record<string, string> = {
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
       authorization: this.authorization,
+      ...extra,
     };
     if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
     if (this.protocolVersion) headers["mcp-protocol-version"] = this.protocolVersion;
@@ -100,10 +101,10 @@ export class T3McpClient {
     }
   }
 
-  private async postRaw(body: unknown, timeoutMs = 30_000): Promise<JsonRpcEnvelope[]> {
+  private async postRaw(body: unknown, timeoutMs = 30_000, extraHeaders?: Record<string, string>): Promise<JsonRpcEnvelope[]> {
     const res = await fetch(this.endpoint, {
       method: "POST",
-      headers: this.buildHeaders(),
+      headers: this.buildHeaders(extraHeaders),
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -177,6 +178,8 @@ export class T3McpClient {
     args: Record<string, unknown> = {},
     timeoutMs = 30_000,
     retryOnSessionError = true,
+    /** Sent with this one call, for example T3's mode limit. */
+    extraHeaders?: Record<string, string>,
   ): Promise<T> {
     await this.ensureInitialized();
     const id = `duet-${this.nextId++}`;
@@ -190,6 +193,7 @@ export class T3McpClient {
           params: { name, arguments: args },
         },
         timeoutMs,
+        extraHeaders,
       );
       const env = responses.find((r) => r.id === id) ?? responses[responses.length - 1];
       if (!env) {
@@ -241,7 +245,7 @@ export class T3McpClient {
       ) {
         this.initialized = false;
         this.sessionId = null;
-        return this.callTool<T>(name, args, timeoutMs, false);
+        return this.callTool<T>(name, args, timeoutMs, false, extraHeaders);
       }
       throw err;
     }
@@ -497,7 +501,7 @@ export class T3McpClient {
   async readFullItemText(
     threadId: string,
     item: T3TimelineItem,
-    opts: { environmentId?: string; maxChunks?: number } = {},
+    opts: { environmentId?: string; maxChunks?: number; view?: "messages" | "activity" } = {},
   ): Promise<string> {
     let text = item.text ?? "";
     if (!item.textTruncated || !item.itemId || typeof item.nextTextOffset !== "number") {
@@ -509,7 +513,7 @@ export class T3McpClient {
 
     for (let i = 0; i < maxChunks && offset !== null; i++) {
       const page = await this.readThread(threadId, {
-        view: "messages",
+        view: opts.view ?? "messages",
         itemId: item.itemId,
         textOffset: offset,
         maxCharsPerItem: 50_000,
@@ -550,7 +554,7 @@ export class T3McpClient {
     };
     clientRequestId?: string;
     environmentId?: string;
-  }): Promise<{ threadId: string; projectId: string | null; runId: string | null; link?: string }> {
+  }, opts: { /** T3 refuses the call if it would start anything broader than this, e.g. "approval-required/default". */ modeLimit?: string } = {}): Promise<{ threadId: string; projectId: string | null; runId: string | null; link?: string }> {
     const args: Record<string, unknown> = {
       title: params.title,
     };
@@ -564,7 +568,7 @@ export class T3McpClient {
     if (params.clientRequestId) args.clientRequestId = params.clientRequestId;
     if (params.environmentId) args.environmentId = params.environmentId;
 
-    const res = await this.callTool<Record<string, unknown>>("t3_thread_launch", args, 45_000);
+    const res = await this.callTool<Record<string, unknown>>("t3_thread_launch", args, 45_000, true, modeLimitHeader(opts.modeLimit));
     return {
       threadId: String(res.threadId ?? ""),
       projectId: typeof res.projectId === "string" ? res.projectId : null,
@@ -588,13 +592,13 @@ export class T3McpClient {
     return this.callTool<Record<string, unknown>>("t3_thread_send", args, 30_000);
   }
 
-  async interruptThread(threadId: string, reason?: string, environmentId?: string): Promise<unknown> {
+  async interruptThread(threadId: string, reason?: string, environmentId?: string, opts: { modeLimit?: string } = {}): Promise<unknown> {
     return this.callTool("t3_thread_interrupt", {
       threadId,
       stop: true,
       ...(reason ? { reason } : {}),
       ...(environmentId ? { environmentId } : {}),
-    });
+    }, 30_000, true, modeLimitHeader(opts.modeLimit));
   }
 
   async configureThread(
@@ -856,6 +860,9 @@ export class T3McpClient {
 // Normalization Helpers (resilient across T3 Code versions)
 // ============================================================
 
+/** T3 reads `T3-Mode-Limit: <runtimeMode>/<interactionMode>` and only ever narrows what the call may do. */
+const modeLimitHeader = (limit: string | undefined) => (limit ? { "t3-mode-limit": limit } : undefined);
+
 function normalizeThread(t: Record<string, unknown>): T3Thread {
   const prs = Array.isArray(t.pullRequests)
     ? (t.pullRequests as Array<Record<string, unknown>>).map((pr) => ({
@@ -896,6 +903,7 @@ function normalizeThread(t: Record<string, unknown>): T3Thread {
     snoozed: Boolean(t.snoozed),
     parentThreadId: typeof t.parentThreadId === "string" ? t.parentThreadId : null,
     itemCount: typeof t.itemCount === "number" ? t.itemCount : undefined,
+    ...(typeof t.pendingRequestCount === "number" ? { openRequests: t.pendingRequestCount } : {}),
     pullRequests: prs,
     createdAt: typeof t.createdAt === "string" ? t.createdAt : undefined,
     updatedAt: typeof t.updatedAt === "string" ? t.updatedAt : undefined,

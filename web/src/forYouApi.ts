@@ -20,6 +20,7 @@ export const forYouApi = {
   act: (id: string, action: ItemAction, choice?: OptionId) => call(`/api/proactive/items/${encodeURIComponent(id)}`, "POST", { action, choice }),
   park: (words: string) => call("/api/proactive/parked", "POST", { words }),
   unpark: (id: string) => call(`/api/proactive/parked/${encodeURIComponent(id)}`, "DELETE"),
-  trust: (kind: Kind, what: "auto" | "ask" | "reset" | "decline") => call(`/api/proactive/trust/${kind}`, "POST", { what }),
+  /** Lets a kind that was left alone be suggested again. Nothing here makes a kind start by itself. */
+  offerAgain: (kind: Kind) => call(`/api/proactive/trust/${kind}`, "POST", { what: "reset" }),
   look: () => call("/api/proactive/look", "POST"),
 };

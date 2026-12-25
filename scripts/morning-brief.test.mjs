@@ -238,3 +238,37 @@ test("when Google cannot be read the brief still arrives, and says so in one lin
   y.service.googleCalendar.refresh = async () => ({ ok: false, code: "timeout" });
   assert.ok(!(await y.service.runMorningBrief()).failed);
 });
+
+test("a message written while the brief reads the calendar is answered first, and the brief still comes", async (t) => {
+  const z = zeus(t, { reply: (n) => `Reply ${n}` });
+  let read; z.service.googleCalendar.refresh = () => new Promise((r) => { read = r; });
+  const brief = z.service.runMorningBrief();
+  await until(() => read);
+  const chat = z.service.postChatMessage({ channelId: "everything", content: "One thing first" });
+  read();
+  const [msg] = await Promise.all([brief, chat]);
+  assert.ok(!msg.failed);
+  assert.equal(z.runs.length, 2);
+  const feed = z.store.getState().messagesByChannel.everything;
+  assert.ok(feed.some((m) => m.source === "morning_brief" && m.role === "assistant" && m.content && !m.streaming));
+});
+
+test("a brief or wrap-up that cannot start says so, and a scheduled wrap-up is tried again", async (t) => {
+  const z = zeus(t, { reply: () => "The day." }), said = [];
+  z.service.events.on("event", (e) => { if (e.type === "toast") said.push(`${e.payload.title}: ${e.payload.body}`); });
+  z.service.setActiveSseClients(1); z.service.syncFromT3 = async () => { throw new Error("T3 is away"); };
+  await assert.rejects(z.service.runMorningBrief());
+  assert.deepEqual(said, ["Morning Brief failed: T3 is away"]);
+  mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 24, 18, 1, 0) });
+  t.after(() => mock.timers.reset());
+  z.store.updateSettings({ morningBriefEnabled: false, eodWrapEnabled: true, eodWrapTime: "18:00", lastEodWrapDate: "2026-12-23" });
+  const date = () => z.store.getState().settings.lastEodWrapDate;
+  await z.service.checkScheduledProactiveJobs(); await until(() => date() === "2026-12-23");
+  z.service.syncFromT3 = async () => {};
+  await z.service.checkScheduledProactiveJobs(); await new Promise((r) => setTimeout(r, 100));
+  assert.equal(z.runs.length, 0, "not at once");
+  mock.timers.setTime(new Date(2026, 11, 24, 18, 7, 0).getTime());
+  await z.service.checkScheduledProactiveJobs(); await until(() => z.runs.length === 1);
+  await z.idle();
+  assert.equal(date(), "2026-12-24");
+});

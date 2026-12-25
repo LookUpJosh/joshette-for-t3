@@ -114,6 +114,9 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** For copying: a picture's address works nowhere else, so its description takes its place. */
+export const picturesNamed = (text: string) => text.replace(/!\[([^\]]*)\]\(\/api\/uploads\/[^)]*\)/g, (_, what: string) => (what ? `[Picture: ${what}]` : "[Picture]"));
+
 export const FeedView: React.FC<Props> = ({
   snapshot,
   channel,
@@ -175,6 +178,8 @@ export const FeedView: React.FC<Props> = ({
   const { followingRef, away, onScroll, follow, leave } = useFollowLatest(scrollRef, channel.id);
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
   const { messages, olderIds } = history;
+  // News about a session does not make the last reply an old one: its suggestions stay.
+  const newestOwn = messages.findLastIndex((m) => m.source !== "proactive");
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
   const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId);
   const withLine = (id: string, row: React.ReactElement) => (id === lineId ? [<NewLine key="new-line" />, row] : [row]);
@@ -311,7 +316,7 @@ export const FeedView: React.FC<Props> = ({
   };
 
   const handleCopyMessage = (msg: DuetMessage) => {
-    void navigator.clipboard.writeText([msg.content, msg.detail].filter(Boolean).join("\n\n"));
+    void navigator.clipboard.writeText(picturesNamed([msg.content, msg.detail].filter(Boolean).join("\n\n")));
     setCopiedMsgId(msg.id);
     window.setTimeout(() => {
       setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
@@ -403,7 +408,8 @@ export const FeedView: React.FC<Props> = ({
     .map((p) => p.uploaded)
     .filter((a): a is DuetAttachment => Boolean(a));
   const canSend =
-    snapshot.connected &&
+    // With T3 away the message waits in Zeus. A call has nowhere to keep it.
+    (snapshot.connected || !inCall) &&
     !sending &&
     !hasUploading &&
     (Boolean(input.trim()) || readyAttachments.length > 0 || quotes.length > 0);
@@ -680,7 +686,7 @@ export const FeedView: React.FC<Props> = ({
 
           {/* Messages */}
           {messages.flatMap((msg, index) => withLine(msg.id, keptRows.row(msg, () => {
-            const latest = index === messages.length - 1;
+            const latest = index === newestOwn;
             const mine = msg.role === "user";
             const badgeRow = (
               <ReactionBadges

@@ -37,6 +37,7 @@ test("the reported update: a due date under the name \"due\" is saved, and is st
 
 test("other names for the due date work, and the right name wins", async t => {
   const d = desk(t);
+  await d.say({ action: "add", title: "Rent" });
   for (const key of ["dueDate", "due_date", "due_at", "deadline", "DueAt"]) {
     await d.say({ action: "update", title: "Rent", [key]: `by ${key}` });
     assert.equal(d.task("Rent")[0].dueAt, `by ${key}`);
@@ -72,9 +73,9 @@ test("a similar title never closes or renames the wrong task", async t => {
   await d.say({ action: "done", title: "Call the bank about the loan today" });
   assert.equal(d.store.getState().loops.filter((l) => l.status === "done").length, 0, "it fits two");
   const { cleanText } = await d.say({ action: "done", title: "Call" });
-  assert.match(cleanText, /Not saved.*no open task called “Call”/);
+  assert.match(cleanText, /Not saved.*“Call”, because more than one task fits/);
   await d.say({ action: "update", title: "Order seeds", dueAt: "May 1" });
-  assert.equal(d.task("Order seeds for spring")[0].dueAt, "May 1", "it fits one, and keeps its name");
+  assert.equal(d.task("Order seeds for spring")[0].dueAt.slice(4), "-05-01", "it fits one, and keeps its name");
 });
 
 test("the main chat can change a channel's task by the title it sees, or by its id", async t => {
@@ -131,7 +132,9 @@ test("an action or a state Zeus made up is said, and lists of notes are kept", a
 test("a due date in words becomes the day it meant, and a moment is the day it is here", () => {
   // 2026-12-24 is a Thursday.
   for (const [text, want] of [["tomorrow", "2026-12-25"], ["Today 5pm", "2026-12-24 5pm"], ["by Friday", "2026-12-25"], ["Monday, 9 AM", "2026-12-28 9 AM"], ["tonight", "2026-12-24 tonight"],
-    ["2026-12-31", "2026-12-31"], ["Friday next week", "2027-01-01"], ["Sunday next week, noon", "2027-01-03 noon"], ["Friday after next", "Friday after next"], ["today's close", "2026-12-24 close"], ["next week", "next week"], ["Friday, Jan 8", "Friday, Jan 8"], ["Friday the 8th", "Friday the 8th"], ["before Christmas", "before Christmas"]]) assert.equal(settleDueDate(text, "2026-12-24"), want);
+    ["2026-12-31", "2026-12-31"], ["Friday next week", "2027-01-01"], ["Sunday next week, noon", "2027-01-03 noon"], ["Friday after next", "Friday after next"], ["today's close", "2026-12-24 close"], ["next week", "next week"], ["Friday, Jan 8", "Friday, Jan 8"], ["Friday the 8th", "Friday the 8th"], ["before Christmas", "before Christmas"],
+    ["in 3 days", "2026-12-27"], ["in a week at 5pm", "2026-12-31 5pm"], ["in two weeks", "2027-01-07"], ["next Friday", "2027-01-01"], ["next Monday, noon", "2026-12-28 noon"], ["Jan 8", "2027-01-08"], ["December 24th", "2026-12-24"],
+    ["8 March 2028", "2028-03-08"], ["May 1, 9:30 am", "2027-05-01 9:30 am"], ["Feb 30", "Feb 30"], ["in 3 days or so", "in 3 days or so"], ["May be later", "May be later"]]) assert.equal(settleDueDate(text, "2026-12-24"), want);
   const day = (dueAt) => loopCandidates([{ id: "l", title: "Rent", status: "open", dueAt }], "2026-12-24", "America/Chicago")[0]?.dueDate;
   assert.equal(day("2026-12-26T02:00:00Z"), "2026-12-25");
   assert.equal(day("2026-12-26"), "2026-12-26");
@@ -176,4 +179,26 @@ test("code in the chat after a document is not part of the document", () => {
   }
   const two = "Steps:\n```\none\n```\nThe end";
   assert.deepEqual(run("artifact", "```duet-artifact\n" + two + "\n```\nRun this:\n```\nnpm start\n```\nBye"), [[two], "Run this:\n```\nnpm start\n```\nBye"]);
+});
+
+test("closing by id with a short title keeps the name, and a name another task has is refused", async t => {
+  const d = desk(t);
+  await d.say([{ action: "add", title: "Call the bank about the loan" }, { action: "add", title: "Rent" }]);
+  const { id } = d.task("Call the bank about the loan")[0];
+  await d.say({ action: "update", id, title: "Call the bank", priority: "high" });
+  assert.deepEqual(d.task("Call the bank about the loan").map((l) => l.priority), ["high"], "it only says which one");
+  assert.match((await d.say({ action: "update", id, title: "Rent" })).cleanText, /Not saved.*another task has it/);
+  await d.say({ action: "done", id, title: "Call bank" });
+  assert.equal(d.task("Call the bank about the loan")[0].status, "done");
+  await d.say({ action: "update", id: d.task("Rent")[0].id, title: "Rent for May" });
+  assert.equal(d.task("Rent for May").length, 1);
+});
+
+test("what a task change could not keep is said", async t => {
+  const d = desk(t);
+  assert.match((await d.say({ action: "update", title: "Nobody knows this", dueAt: "2027-01-01" })).cleanText, /no open task called “Nobody knows this”/);
+  assert.equal(d.store.getState().loops.length, 0, "a change never makes a new task");
+  const { cleanText } = await d.say({ action: "add", title: "Rent", priority: "someday", owner: "the cat", dueAt: "2027-02-30", notes: "x".repeat(900) });
+  for (const said of [/priority “someday”/, /owner “the cat”/, /2027-02-30.*not in the calendar/, /up to 800 characters/]) assert.match(cleanText, said);
+  assert.deepEqual([d.task("Rent")[0].dueAt, d.task("Rent")[0].notes.length], [undefined, 800]);
 });

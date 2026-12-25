@@ -460,6 +460,13 @@ export class DuetStore {
     }
   }
 
+  /** Zeus finished something in this channel. Whoever has it open reads it at once, which takes the mark off again. */
+  addUnread(channelId: string): void {
+    const ch = this.state.channels.find((c) => c.id === channelId);
+    if (ch) ch.unreadCount += 1;
+    this.scheduleSave();
+  }
+
   /** Moves the saved read position forward to `messageId`. It never moves back. True when it changed. */
   setLastRead(channelId: string, messageId: string): boolean {
     const ch = this.state.channels.find((c) => c.id === channelId);
@@ -519,6 +526,7 @@ export class DuetStore {
       console.error("[Zeus] Could not write the history, so nothing was moved:", err instanceof Error ? err.message : err);
       return;
     }
+    for (const m of list.slice(0, cut)) m.apart = true;
     this.state.messagesByChannel[channelId] = list.filter(stays);
   }
 
@@ -813,6 +821,12 @@ export class DuetStore {
     const near = all.filter((l) => l.status !== "done" && ` ${norm(l.title)} `.includes(words));
     const mine = near.filter((l) => home && l.channelId === home);
     return near.length === 1 ? near[0] : mine.length === 1 ? mine[0] : null;
+  }
+
+  /** Whether part of a title fits more than one open task, so that nobody can say which is meant. */
+  fitsSeveralLoops(query: string): boolean {
+    const norm = (s: string) => s.toLowerCase().replace(/[\s"'“”‘’]+/g, " ").trim(), q = ` ${norm(this.splitChannelTitle(query).title)} `;
+    return this.state.loops.filter((l) => l.status !== "done" && ` ${norm(l.title)} `.includes(q)).length > 1;
   }
 
   deleteLoop(id: string): boolean {

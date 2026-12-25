@@ -1,3 +1,4 @@
+import { impossibleDay } from "./dueDate.js";
 import { replaceBlocks } from "./fences.js";
 import type { DuetStore } from "../store/db.js";
 import type { DuetLoop } from "../types.js";
@@ -71,6 +72,14 @@ export function applyLoopBlocks(store: DuetStore, text: string, channelId: strin
       return;
     }
     if (f.status && !patch.status) problems.push(`“${f.status.slice(0, 40)}” is not a state a task can have`);
+    const about = title ? ` for “${title.slice(0, 80)}”` : "";
+    if (f.priority && !patch.priority) problems.push(`the priority “${f.priority.slice(0, 40)}”${about}, which I don't know`);
+    if (f.owner && !patch.owner) problems.push(`the owner “${f.owner.slice(0, 40)}”${about}, which I don't know`);
+    if ((f.notes?.length ?? 0) > 800) problems.push(`the end of the notes${about}, which can have up to 800 characters`);
+    if (patch.dueAt && impossibleDay(patch.dueAt)) {
+      problems.push(`the due date ${patch.dueAt}${about}, which is not in the calendar`);
+      delete patch.dueAt;
+    }
     if (closing) patch.status = "done";
     if (action === "reopen") patch.status = "open";
     const lookDone = closing || action === "reopen" || patch.status !== undefined;
@@ -78,14 +87,20 @@ export function applyLoopBlocks(store: DuetStore, text: string, channelId: strin
 
     if (target) {
       // Without an id the title only says which task is meant. It may be shortened, so it is no new name.
-      const named = f.newTitle || (f.id === target.id ? store.splitChannelTitle(title).title : "");
-      if (named) patch.title = named.slice(0, 200);
+      const plain = store.splitChannelTitle(title).title, lower = (s: string) => s.toLowerCase().replace(/\s+/g, " ").replace(/(?:…|\.{3})$/, "").trim();
+      const others = Object.keys(f).some((k) => !["id", "title", "action", "newTitle"].includes(k));
+      // With an id, a title is a new name, unless it only repeats part of the old one next to another change.
+      const repeats = closing || action === "reopen" || (others && lower(target.title).includes(lower(plain)));
+      const named = f.newTitle || (f.id === target.id && !repeats ? plain : "");
+      const taken = named && patch.status !== "done" && store.getState().loops.some((l) => l !== target && l.status !== "done" && l.channelId === target.channelId && lower(l.title) === lower(named));
+      if (taken) problems.push(`the new name “${named.slice(0, 80)}”, because another task has it`);
+      else if (named) patch.title = named.slice(0, 200);
       store.updateLoop(target.id, patch);
       saved = true;
     } else if (!title) {
       problems.push("a task change without a title");
-    } else if (closing) {
-      problems.push(`no open task called “${title.slice(0, 80)}”`);
+    } else if (changing) {
+      problems.push(store.fitsSeveralLoops(title) ? `a change to “${title.slice(0, 80)}”, because more than one task fits that name` : `no open task called “${title.slice(0, 80)}”`);
     } else {
       const named = store.splitChannelTitle(title);
       store.addLoop({

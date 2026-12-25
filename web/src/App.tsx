@@ -28,6 +28,7 @@ import { SessionView } from "./components/SessionView";
 import { Sidebar, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
+import { changedElsewhere } from "./olderMessages";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
 import { restAudioInBackground } from "./audioRest";
@@ -310,6 +311,7 @@ export const App: React.FC = () => {
       try {
         const msg = JSON.parse((ev as MessageEvent).data) as DuetMessage;
         if (closed) return;
+        for (const tell of changedElsewhere) tell(msg);
         setSnapshot((prev) => {
           if (!prev) return prev;
           const list = prev.messagesByChannel[msg.channelId] ?? [];
@@ -427,6 +429,14 @@ export const App: React.FC = () => {
     },
     [snapshot?.channels],
   );
+
+  // What Zeus finishes in the chat that is on screen has been seen.
+  const openChannel = activeNav.kind === "channel" ? snapshot?.channels.find((c) => c.id === activeNav.channelId) : undefined;
+  useEffect(() => {
+    if (!openChannel?.unreadCount || document.hidden) return;
+    const timer = window.setTimeout(() => void api.markChannelRead(openChannel.id).catch(() => {}), 800);
+    return () => window.clearTimeout(timer);
+  }, [openChannel?.id, openChannel?.unreadCount]);
 
   /** A document card in the chat opens the document over the chat, which stays where it was. */
   const handleOpenArtifact = useCallback((artifactId: string) => setDocumentId(artifactId), []);
@@ -1148,11 +1158,6 @@ export const App: React.FC = () => {
           onLaunch={async (payload) => {
             const res = await api.launchThread(payload);
             setSnapshot(res.snapshot);
-            pushToast({
-              title: "T3 Code session launched",
-              body: payload.title,
-              tone: "success",
-            });
             if (res.launched?.threadId) {
               setActiveNav({ kind: "session", threadId: res.launched.threadId });
             }

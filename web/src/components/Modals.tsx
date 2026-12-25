@@ -58,6 +58,18 @@ export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memo
 /** A problem is said at the top of a long window, where someone who just tapped a button lower down would miss it. */
 const intoView = (el: HTMLElement | null) => el?.scrollIntoView({ block: "center" });
 
+/** Saves when the user is done, not at every digit: "30" begins with a 3, which is too few. */
+const MinutesField: React.FC<{ value: number; onSave: (min: number) => void; className: string; style: React.CSSProperties }> = ({ value, onSave, ...look }) => {
+  const [typed, setTyped] = useState<string | null>(null);
+  const done = () => {
+    const min = Math.min(240, Math.max(5, Math.round(Number(typed)) || value));
+    if (typed !== null && min !== value) onSave(min);
+    setTyped(null);
+  };
+  return <input type="number" min={5} max={240} value={typed ?? value} aria-label="Minutes between check-ins" onChange={(e) => setTyped(e.target.value)} onBlur={done}
+    onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} {...look} />;
+};
+
 const ModalShell: React.FC<{
   title: string;
   subtitle?: string;
@@ -128,6 +140,7 @@ interface NewSessionModalProps {
       branch?: string;
       startFromOrigin?: boolean;
     };
+    clientRequestId?: string;
   }) => Promise<void>;
 }
 
@@ -157,6 +170,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [interactionMode, setInteractionMode] = useState<"default" | "plan">("default");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The same launch tried again carries the same id, so an answer that got lost cannot start it twice. */
+  const attempt = useRef({ what: "", id: "" });
 
   const selectedProvider = snapshot.t3.capabilities.find((c) => c.instanceId === providerKey);
 
@@ -176,7 +191,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
     setError(null);
     try {
       const isScratch = projectId === "__scratch__" || !projectId;
-      await onLaunch({
+      const launch: Parameters<typeof onLaunch>[0] = {
         title: title.trim(),
         projectId: isScratch ? undefined : projectId,
         scratch: isScratch,
@@ -200,7 +215,10 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 startFromOrigin: true,
               }
             : { type: "root" },
-      });
+      };
+      const what = JSON.stringify(launch);
+      if (attempt.current.what !== what) attempt.current = { what, id: `zeus-launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` };
+      await onLaunch({ ...launch, clientRequestId: attempt.current.id });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1827,18 +1845,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="flex items-center gap-2 text-xs">
                     <span style={{ color: "var(--text-muted)" }}>Every (minutes):</span>
-                    <input
-                      type="number"
-                      min={5}
-                      max={240}
+                    <MinutesField
                       value={snapshot.settings.proactiveCheckInIntervalMin}
-                      onChange={(e) =>
-                        runAction("ci-int", () =>
-                          onUpdateSettings({
-                            proactiveCheckInIntervalMin: Math.max(5, Number(e.target.value) || 15),
-                          }),
-                        )
-                      }
+                      onSave={(min) => runAction("ci-int", () => onUpdateSettings({ proactiveCheckInIntervalMin: min }))}
                       className="w-20 rounded-lg border px-2 py-1 text-xs outline-none"
                       style={{
                         background: "var(--bg-elevated)",

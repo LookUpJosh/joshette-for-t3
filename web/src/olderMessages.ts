@@ -13,6 +13,9 @@ const MORE_ROWS = 40;
 /** Adding messages above during a flick would cut the flick short. */
 const CALM_MS = 140;
 
+/** Told about a message that changed but is not in the live list. */
+export const changedElsewhere = new Set<(m: DuetMessage) => void>();
+
 /** One list by time. A live message wins over an older copy of itself. */
 export function mergeMessages(older: DuetMessage[], live: DuetMessage[]): DuetMessage[] {
   if (!older.length) return live;
@@ -47,7 +50,10 @@ export class KeptRows<T> {
  * Older messages, fetched as the reader nears the top and let go once they are back at the newest. The line being
  * read keeps its place: Safari does not do that by itself.
  */
-export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channelId: string, live: DuetMessage[], followingRef: RefObject<boolean>, lastRead?: string) {
+export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channelId: string, whole: DuetMessage[], followingRef: RefObject<boolean>, lastRead?: string) {
+  // An old card that still waits stays in the live list alone. Shown there, it would stand at the top with nothing
+  // above it to scroll to, so it comes in with the messages of its own time.
+  const live = useMemo(() => (whole.some((m) => m.apart) ? whole.filter((m) => !m.apart) : whole), [whole]);
   const [older, setOlder] = useState<DuetMessage[]>([]);
   const [more, setMore] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -72,10 +78,16 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     if (gone.length) setOlder((o) => [...o, ...gone]);
   }
   const filling = rows < live.length;
-  const messages = useMemo(() => (filling ? live.slice(-rows) : mergeMessages(older, live)), [older, live, filling, rows]);
+  const apart = useMemo(() => new Set(whole.filter((m) => m.apart).map((m) => m.id)), [whole]);
+  const from = older.find((m) => !apart.has(m.id));
+  const messages = useMemo(() => {
+    if (filling) return live.slice(-rows);
+    const alone = apart.size ? whole.filter((m) => apart.has(m.id) && (!more || older.some((o) => o.id === m.id) || (from && m.createdAt >= from.createdAt))) : [];
+    return mergeMessages(older, alone.length ? [...alone, ...live] : live);
+  }, [older, live, whole, apart, from, more, filling, rows]);
 
   const state = useRef({ channelId, first: "", more, any: false, full: false, messages });
-  state.current = { channelId, first: older[0]?.id ?? "", more, any: older.length > 0, full: live.length >= FULL, messages };
+  state.current = { channelId, first: from?.id ?? "", more, any: older.length > 0, full: live.length >= FULL, messages };
   const busy = useRef(false), scrolledAt = useRef(0), letGo = useRef(0);
 
   /** Change what is above without moving what is on screen. */
@@ -161,6 +173,12 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
 
   /** A reaction changed a message that is no longer live. */
   const replace = useCallback((m: DuetMessage) => setOlder((o) => (o.some((x) => x.id === m.id) ? o.map((x) => (x.id === m.id ? m : x)) : o)), []);
+
+  // The same from another open page.
+  useEffect(() => {
+    changedElsewhere.add(replace);
+    return () => void changedElsewhere.delete(replace);
+  }, [replace]);
 
   return {
     messages, onScroll, replace, find,

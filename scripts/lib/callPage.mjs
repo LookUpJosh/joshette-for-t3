@@ -53,7 +53,7 @@ const wav = seconds => {
   return v.buffer;
 };
 /** Zeus as the test wants it. \`z.snap\` is what the server would say now; \`z.show()\` sends it to the phone. */
-const z = window.z = { snap: SNAPSHOT, chats: [], spoken: [], stops: 0, chat: null, speak: null, line: true, streams: [] };
+const z = window.z = { snap: SNAPSHOT, chats: [], spoken: [], stops: 0, chat: null, speak: null, line: true, streams: [], asked: [], answer: null };
 z.send = (type, data) => { if (z.line) z.streams.at(-1).dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); };
 z.show = (patch = {}) => { z.snap = { ...z.snap, ...patch }; z.send("snapshot", z.snap); };
 z.busy = busy => z.show({ voiceCoordinator: { ...z.snap.voiceCoordinator, busy }, coordinator: { ...z.snap.coordinator, busy: false } });
@@ -72,8 +72,11 @@ window.fetch = async (url, init) => {
   const at = String(url).split("?")[0], body = init?.body && JSON.parse(init.body);
   if (at === "/api/chat") { const how = await z.chat?.(body); if (how === "fail") throw new TypeError("Failed to fetch"); z.chats.push(body.content); return how ?? json({ accepted: true }); }
   if (at.endsWith("/interrupt")) { z.stops++; z.busy(false); return json({ ok: true }); }
+  z.asked.push([at, body]);
+  const own = await z.answer?.(at, body); if (own) return own;
   if (at === "/api/auth/status") return json({ authenticated: true, envManaged: false });
   if (at === "/api/snapshot" || at === "/api/voice/warm" || at === "/api/settings") return json(z.snap);
+  if (at === "/api/usage") return json({ error: "none" }, 500);
   if (at === "/api/voice/start-sound") return new Response(wav(0.4));
   if (at === "/api/voice/speak") { if (z.speak?.(body.text) === "fail") return json({ error: "no" }, 502); z.spoken.push(body.text); return new Response(wav(0.7)); }
   return json({});

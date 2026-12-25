@@ -161,6 +161,7 @@ export class DuetService {
   /** The reminders chosen for the brief being written, so its reply can be turned into cards. */
   private briefPlan: BriefPlan | null = null;
   private briefRunning = false;
+  private wrapTries = { day: "", count: 0, at: 0 };
   private briefTries = { day: "", count: 0, at: 0, missedSaid: false, waitSaid: false };
 
   /** Zeus's own copies of pictures that replies name by their path on this PC. */
@@ -1253,8 +1254,18 @@ export class DuetService {
         if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
           const targetMin = hh * 60 + mm;
           if (nowMin >= targetMin && nowMin <= targetMin + 15) {
+            const before = settings.lastEodWrapDate, tries = this.wrapTries;
+            if (tries.day !== today) Object.assign(tries, { day: today, count: 0, at: 0 });
+            if (tries.count >= 3 || now.getTime() - tries.at < 5 * 60_000) return;
+            tries.count += 1;
+            tries.at = now.getTime();
             this.store.updateSettings({ lastEodWrapDate: today });
-            void this.runEndOfDayWrapUp().catch((err) => console.warn("[Zeus] Scheduled EOD wrap-up failed:", err));
+            // One that failed is due again, as long as its time has not passed.
+            const again = () => { this.store.updateSettings({ lastEodWrapDate: before }); };
+            void this.runEndOfDayWrapUp().then((msg) => { if (msg.failed) again(); }, (err) => {
+              again();
+              console.warn("[Zeus] Scheduled EOD wrap-up failed:", err);
+            });
             return;
           }
         }
@@ -2448,6 +2459,8 @@ export class DuetService {
         streaming: false,
       });
 
+      if (!isVoice) this.store.addUnread(channelId);
+
       // Emit final reply immediately so chat feed updates cleanly with zero sync delay
       this.emitSnapshot(true);
       if (isVoice) {
@@ -2701,6 +2714,7 @@ export class DuetService {
       if (at && turn.source !== "voice" && (!now || at > now.createdAt)) this.store.placeMessage(channelId, id, at);
     }
     this.contextManager.markOwnReply(threadId, id);
+    if (content && turn.source !== "voice") this.store.addUnread(channelId);
     const waiter = this.lateWaiters.get(id);
     if (waiter) waiter();
     else if (turn.brief && !problem) this.store.updateSettings({ lastMorningBriefDate: formatLocalDate(new Date()) });
@@ -2966,7 +2980,7 @@ export class DuetService {
           this.saveNow();
         }
         try {
-          execResult = await this.executeApprovalAction(action);
+          execResult = await this.executeApprovalAction(action, uid("auto"));
         } catch (err) {
           status = "failed";
           execResult = err instanceof Error ? err.message : String(err);
@@ -3013,12 +3027,13 @@ export class DuetService {
     return { cleanText: cleanText.trim(), cards, reactions, saved };
   }
 
-  private async executeApprovalAction(action: DuetApprovalAction): Promise<string> {
+  private async executeApprovalAction(action: DuetApprovalAction, cardId?: string): Promise<string> {
     if (!this.client) throw new Error("Not connected to T3 Code");
     const p = action.payload;
     switch (action.type) {
       case "launch_session": {
         const res = await this.client.launchThread({
+          ...(cardId ? { clientRequestId: `zeus-${cardId}` } : {}),
           title: String(p.title || "Duet Session"),
           projectId: typeof p.projectId === "string" ? p.projectId : undefined,
           scratch: Boolean(p.scratch),
@@ -3268,7 +3283,7 @@ export class DuetService {
         });
       }
       this.answering.add(card.id);
-      const resultText = (await this.executeApprovalAction(card.action).finally(() => this.answering.delete(card.id))) + still;
+      const resultText = (await this.executeApprovalAction(card.action, card.id).finally(() => this.answering.delete(card.id))) + still;
       this.store.updateCard(card.id, {
         status: "approved",
         body: resultText,
@@ -3288,11 +3303,26 @@ export class DuetService {
   // Morning Brief & Proactive Check-In
   // ============================================================
 
+  /** Until Zeus's chat turn is free. What the user sends has been waiting longer, so it goes first. */
+  private async whenFree(): Promise<void> {
+    while (this.coordinatorBusy && !this.stopped) await sleep(100);
+  }
+
+  /** Something the user asked for, or expects at this hour, must not end without a word. */
+  private async orSay<T>(what: string, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (err) {
+      this.emitToast(`${what} failed`, err instanceof Error ? err.message : String(err), "error");
+      throw err;
+    }
+  }
+
   async runMorningBrief(): Promise<DuetMessage> {
     if (this.briefRunning) throw new Error("The morning brief is already being written.");
     this.briefRunning = true;
     try {
-      return await this.composeMorningBrief();
+      return await this.orSay("Morning Brief", () => this.composeMorningBrief());
     } finally {
       this.briefRunning = false;
       this.briefPlan = null;
@@ -3320,6 +3350,8 @@ export class DuetService {
 
     // Read Google first. A read that fails costs the brief nothing: it still arrives, and says the calendar couldn't be read.
     await this.googleCalendar.refresh("brief").catch(() => {});
+    // That can take a while, and the user may have written something meanwhile.
+    await this.whenFree();
 
     // Reminders: Zeus picks them from the calendar copy, open loops and notes, and the reply is turned into cards.
     const state = this.store.getState();
@@ -3379,6 +3411,10 @@ export class DuetService {
   }
 
   async runEndOfDayWrapUp(): Promise<DuetMessage> {
+    return this.orSay("EOD Wrap-Up", () => this.composeEndOfDayWrapUp());
+  }
+
+  private async composeEndOfDayWrapUp(): Promise<DuetMessage> {
     if (!this.client) throw new Error("Not connected to T3 Code");
     await this.syncFromT3(true);
     const today = new Date().toLocaleDateString("en-US", {

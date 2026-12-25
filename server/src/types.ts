@@ -300,6 +300,8 @@ export interface DuetMessage {
   failed?: boolean;
   /** Zeus stopped waiting, but T3 may still finish. The reply takes this message's place when it does. */
   late?: boolean;
+  /** Still in the live list although the messages around it have moved to the history, as with a card that waits. */
+  apart?: boolean;
   /** Written detail behind a short spoken line. Shown in the chat, never read aloud. */
   detail?: string;
   /** Short replies the user can send with one tap. */

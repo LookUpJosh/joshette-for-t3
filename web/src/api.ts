@@ -342,6 +342,7 @@ export const api = {
       branch?: string;
       startFromOrigin?: boolean;
     };
+    clientRequestId?: string;
   }) =>
     req<{ launched: { threadId: string }; snapshot: DuetWorkspaceSnapshot }>("/api/t3/threads/launch", {
       method: "POST",

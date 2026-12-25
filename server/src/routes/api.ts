@@ -18,6 +18,7 @@ import {
 } from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
 import type { DuetAttachment, DuetSettings, DuetWorkspaceSnapshot, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
+import { impossibleDay } from "../duet/dueDate.js";
 import { withoutVersions } from "../duet/documents.js";
 import { eventWriter } from "../compress.js";
 import { readQuotes, withQuotes } from "../duet/quotes.js";
@@ -131,6 +132,10 @@ function pickRulePatch(raw: unknown): Partial<StandingRule> {
 }
 
 /** Cutting a message would lose its end without a word. */
+const realDay = (text: string) => {
+  if (impossibleDay(text)) throw new Error(`${text.trim().slice(0, 40)} is not in the calendar.`);
+  return text;
+};
 const refuseTooLong = (text: string) => {
   if (text.length > 64_000) throw new Error(`This message has ${text.length.toLocaleString("en-US")} characters and Zeus can send 64,000 at most. Split it, or attach it as a file.`);
 };
@@ -881,7 +886,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         status,
         priority,
         owner,
-        dueAt: typeof body.dueAt === "string" ? body.dueAt.trim().slice(0, 80) : undefined,
+        dueAt: typeof body.dueAt === "string" ? realDay(body.dueAt).trim().slice(0, 80) : undefined,
         threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 120) : undefined,
         projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 120) : undefined,
         ...ownChannel(body.channelId),
@@ -914,7 +919,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       if (typeof body.status === "string" && VALID_LOOP_STATUSES.has(body.status)) patch.status = body.status;
       if (typeof body.priority === "string" && VALID_LOOP_PRIORITIES.has(body.priority)) patch.priority = body.priority;
       if (typeof body.owner === "string" && VALID_LOOP_OWNERS.has(body.owner)) patch.owner = body.owner;
-      if (typeof body.dueAt === "string") patch.dueAt = body.dueAt.trim().slice(0, 80) || undefined;
+      if (typeof body.dueAt === "string") patch.dueAt = realDay(body.dueAt).trim().slice(0, 80) || undefined;
       const loop = duet.store.updateLoop(String(req.params.id), patch);
       if (!loop) throw new Error("That task is not there any more.");
       res.json({ loop, snapshot: duet.getSnapshot() });

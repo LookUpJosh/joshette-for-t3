@@ -279,3 +279,12 @@ test("what was said in a call is on disk a moment later, and is not sent again a
   assert.notEqual(user.deliveryStatus, "waiting");
   assert.match(zeus.content, /restarted before this was sent to T3/);
 });
+
+test("a reply in a channel marks it as unread, a spoken one does not", async t => {
+  const x = chief(t, { status: "completed", items: [reply("Done.")] });
+  await x.ask();
+  assert.equal(x.store.getState().channels.find(c => c.id === "everything").unreadCount, 1);
+  const y = chief(t, { status: "completed", source: "voice", items: [reply("Done.")] });
+  await y.ask();
+  assert.equal(y.store.getState().channels.find(c => c.id === "everything").unreadCount, 0);
+});

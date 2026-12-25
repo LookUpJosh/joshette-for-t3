@@ -19,6 +19,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { canAlwaysAllow } from "../../../server/src/duet/standingRules";
 import type { DuetCard } from "../../../server/src/types";
 
 interface Props {
@@ -476,7 +477,7 @@ export const DuetCardView: React.FC<Props> = ({
             <Check className="h-3.5 w-3.5" />
             Allow once
           </button>
-          <button
+          {card.action && canAlwaysAllow(card.action.type) && <button
             disabled={busy}
             onClick={() => void runAction("always_allow")}
             className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-80 disabled:opacity-50"
@@ -484,7 +485,7 @@ export const DuetCardView: React.FC<Props> = ({
           >
             <ShieldCheck className="h-3.5 w-3.5" />
             Always allow (Add Rule)
-          </button>
+          </button>}
           <button
             disabled={busy}
             onClick={() => void runAction("deny")}

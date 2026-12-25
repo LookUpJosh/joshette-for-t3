@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DuetStore, uid } from "../store/db.js";
+import { searchChat, type ChatHit } from "../store/history.js";
 import { T3McpClient, T3McpError } from "../t3/mcpClient.js";
 import { asksAboutUsage, dueWarnings, readUsage, usageText, warningText, type UsageReport } from "./usage.js";
 import { autoConnectLocalT3, connectRemoteT3, discoverLocalT3Server, getT3HomeDir, type T3McpAccessLevel } from "../t3/oauth.js";
@@ -412,6 +413,15 @@ export class DuetService {
   olderMessages(channelId: string, before?: string): { messages: DuetMessage[]; more: boolean } {
     const live = new Set((this.store.getState().messagesByChannel[channelId] ?? []).map((m) => m.id));
     return this.store.history.page(channelId, before, (m) => m.id === before || (!live.has(m.id) && !isInternalSessionEvent(m)));
+  }
+
+  /** The user's own search through every message ever kept, in all channels. */
+  searchChats(query: string): ChatHit[] {
+    const byId = new Map<string, DuetMessage>(), { messagesByChannel, channels } = this.store.getState();
+    for (const { id } of channels) {
+      for (const m of [...this.store.history.all(id), ...(messagesByChannel[id] ?? [])]) if (!m.streaming && !isInternalSessionEvent(m)) byId.set(m.id, m);
+    }
+    return searchChat([...byId.values()], query);
   }
 
   /** How Zeus's threads search all messages. Only when they run on this computer, and from a built Zeus. */

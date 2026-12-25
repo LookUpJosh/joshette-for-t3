@@ -174,3 +174,20 @@ export function showMessage(list: HTMLElement, el: HTMLElement): void {
   el.animate?.([{ outlineColor: "var(--accent)" }, { outlineColor: "var(--accent)", offset: 0.6 }, { outlineColor: "transparent" }].map((f) =>
     ({ ...f, outlineStyle: "solid", outlineWidth: "2px", outlineOffset: "3px" })), 1800);
 }
+
+const HOLD_MS = 2500;
+/** Pictures and cards above a message just shown keep growing for a moment. Keeps it where it is until then, or a touch. */
+export function holdInPlace(list: HTMLElement, el: HTMLElement): void {
+  const away = () => el.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  const inside = list.firstElementChild, at = away(), events = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+  if (!inside || typeof ResizeObserver === "undefined") return;
+  const watch = new ResizeObserver(() => { if (el.isConnected) list.scrollTop += away() - at; });
+  const stop = () => {
+    window.clearTimeout(timer);
+    watch.disconnect();
+    for (const e of events) list.removeEventListener(e, stop);
+  };
+  const timer = window.setTimeout(stop, HOLD_MS);
+  watch.observe(inside);
+  for (const e of events) list.addEventListener(e, stop, { passive: true });
+}

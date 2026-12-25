@@ -42,7 +42,7 @@ import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type Picke
 import { holdSending, useDraft, useKept } from "../drafts";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { showMessage, useQuotes } from "../cite";
+import { showMessage, holdInPlace, useQuotes } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
 interface PendingAttachment {
@@ -91,6 +91,9 @@ interface Props {
   onOpenBrainSettings: () => void;
   onToggleRightPanel: () => void;
   onOpenVoiceMode: () => void;
+  /** A message to open the chat at, from the search. */
+  jump?: { channelId: string; messageId: string; at: string } | null;
+  onJumped?: () => void;
   /** A call is live in this channel. */
   inCall: boolean;
   /** Where the call puts its indicator and its mic and end buttons. */
@@ -130,6 +133,8 @@ export const FeedView: React.FC<Props> = ({
   onOpenNewSession,
   onOpenMake,
   onOpenVoiceMode,
+  jump,
+  onJumped,
   inCall,
   callIndicatorRef,
   callControlsRef,
@@ -171,7 +176,10 @@ export const FeedView: React.FC<Props> = ({
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId);
   const { messages, olderIds } = history;
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
-  const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId);
+  const jumpHere = jump?.channelId === channel.id ? jump : null;
+  const jumpingRef = useRef(false);
+  jumpingRef.current = Boolean(jumpHere);
+  const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId, jumpingRef);
   const withLine = (id: string, row: React.ReactElement) => (id === lineId ? [<NewLine key="new-line" />, row] : [row]);
 
   useGrowingBox(textareaRef, input, { scrollRef, nearBottomRef: followingRef, overlayRef: composerRef });
@@ -228,17 +236,26 @@ export const FeedView: React.FC<Props> = ({
   const quotesRef = useRef(quotes);
   quotesRef.current = quotes;
 
-  /** Jumps to the message a quote came from, fetching older ones if it is not on screen any more. */
-  const showQuoted = async ({ messageId, at }: DuetQuote) => {
+  /** Goes to a message, fetching older ones if it is not on screen any more. */
+  const goTo = async (messageId: string, at: string | undefined, missing: string) => {
     const list = scrollRef.current, was = followingRef.current;
     if (!list || !messageId) return;
     followingRef.current = false;
     const known = await history.find(messageId, at);
     const el = known && list.querySelector<HTMLElement>(`[data-msg="${CSS.escape(messageId)}"]`);
-    if (el) return showMessage(list, el);
+    if (el) {
+      followingRef.current = false;
+      showMessage(list, el);
+      return holdInPlace(list, el);
+    }
     followingRef.current = was;
-    setDictationError("The original message could not be found.");
+    setDictationError(missing);
   };
+  const showQuoted = ({ messageId, at }: DuetQuote) => goTo(messageId ?? "", at, "The original message could not be found.");
+  // After the chat's own effects, which open it at its end or at the "New" line.
+  useEffect(() => {
+    if (jumpHere) void goTo(jumpHere.messageId, jumpHere.at, "That message could not be found.").finally(() => onJumped?.());
+  }, [jumpHere]);
 
   /** A tap on a message shows its buttons. */
   const onTap = (e: React.MouseEvent, id: string) => {

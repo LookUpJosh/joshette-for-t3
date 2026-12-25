@@ -2,6 +2,7 @@ import { ChatFade } from "./components/ChatFade";
 import { DuetCardView } from "./components/DuetCardView";
 import { checkPush, configurePush, pushEnabled } from "./api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { emitCallNotice, type CallNotice } from "./callNews";
@@ -25,7 +26,8 @@ import {
 import { PluginsSheet } from "./components/PluginsSheet";
 import { RightPanel } from "./components/RightPanel";
 import { SessionView } from "./components/SessionView";
-import { Sidebar, type ActiveNav } from "./components/Sidebar";
+import { SearchSheet } from "./components/SearchSheet";
+import { Sidebar, userSessions, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
 import { useThemePreference, type ThemePreference } from "./theme";
@@ -92,6 +94,8 @@ export const App: React.FC = () => {
   const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [jump, setJump] = useState<{ channelId: string; messageId: string; at: string } | null>(null);
 
   // Toasts & native background notifications
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -609,10 +613,11 @@ export const App: React.FC = () => {
       void api.toggleGroup(groupId).then(setSnapshot);
     },
     onChangeTheme: handleChangeTheme,
-    onOpenCommandPalette: () => {
+    // Drawn within the tap, so the iPhone lets the search box open the keyboard.
+    onOpenSearch: () => flushSync(() => {
       setMobileMenuOpen(false);
-      setCommandPaletteOpen(true);
-    },
+      setSearchOpen(true);
+    }),
   };
 
   return (
@@ -920,6 +925,8 @@ export const App: React.FC = () => {
                 setActiveNav({ kind: "channel", channelId: "everything" });
                 setVoiceModeOpen(true);
               }}
+              jump={jump}
+              onJumped={() => setJump(null)}
               inCall={chatInCall}
               callIndicatorRef={setCallIndicatorSlot}
               callControlsRef={setCallControlsSlot}
@@ -1246,6 +1253,22 @@ export const App: React.FC = () => {
             });
             return res.token;
           }}
+        />
+      )}
+
+      {searchOpen && (
+        <SearchSheet
+          snapshot={snapshot}
+          sessions={userSessions(snapshot)}
+          onClose={() => setSearchOpen(false)}
+          onShowMessage={(hit) => {
+            setSearchOpen(false);
+            setJump({ channelId: hit.channelId, messageId: hit.id, at: hit.createdAt });
+            handleSelectNav({ kind: "channel", channelId: hit.channelId });
+          }}
+          onOpenChannel={(channelId) => { setSearchOpen(false); handleSelectNav({ kind: "channel", channelId }); }}
+          onOpenSession={(threadId) => { setSearchOpen(false); handleSelectNav({ kind: "session", threadId }); }}
+          onOpenDocument={(id) => { setSearchOpen(false); handleOpenArtifact(id); }}
         />
       )}
 

@@ -326,6 +326,9 @@ body,
   background-color: var(--code-inline-bg);
 }
 
+/* The box has its own clear button. */
+.duet-search-box::-webkit-search-cancel-button { display: none; }
+
 ::selection {
   background: var(--accent-soft);
   color: var(--text-primary);

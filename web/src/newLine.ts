@@ -69,6 +69,8 @@ export function useNewLine(
   channelId: string,
   live: DuetMessage[],
   marker: string | undefined,
+  /** True while the chat is being opened at a message the reader asked for, so the line must not take them elsewhere. */
+  jumpingRef?: RefObject<boolean>,
 ) {
   const [opened, setOpened] = useState(() => openChat(channelId, live, marker));
   const latest = useRef({ live, marker, channelId });
@@ -99,7 +101,7 @@ export function useNewLine(
     if (!list || !opened.lineId) return;
     const place = (): boolean => {
       const line = list.querySelector<HTMLElement>("[data-new-line]");
-      if (!line) return false;
+      if (!line || jumpingRef?.current) return false;
       const box = list.getBoundingClientRect(), style = getComputedStyle(list);
       const top = lineScrollTop({
         lineTop: line.getBoundingClientRect().top - box.top + list.scrollTop,
@@ -115,7 +117,7 @@ export function useNewLine(
     let settled = false;
     const stop = () => { settled = true; };
     const timer = window.setTimeout(stop, SETTLE_MS);
-    const keep = () => { if (!settled) place(); };
+    const keep = () => { if (jumpingRef?.current) stop(); if (!settled) place(); };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
     if (list.firstElementChild) observer?.observe(list.firstElementChild);
     const events = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
@@ -125,7 +127,7 @@ export function useNewLine(
       observer?.disconnect();
       for (const e of events) list.removeEventListener(e, stop);
     };
-  }, [opened, listRef, followingRef]);
+  }, [opened, listRef, followingRef, jumpingRef]);
 
   // Save how far the reader has got, without moving the line.
   const reported = useRef({ channelId: "", id: "" });

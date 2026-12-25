@@ -138,7 +138,8 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
       const { channelId: now, messages: list, first } = state.current;
       if (now !== open) return false;
       if (list.some((m) => m.id === id)) return true;
-      if (!sentAt || !list.length || list[0].createdAt <= sentAt) return false;
+      // Two messages can carry the same moment, so only an earlier one says it is too late.
+      if (!sentAt || !list.length || list[0].createdAt < sentAt) return false;
       await load();
       if (state.current.first === first) return false;
     }

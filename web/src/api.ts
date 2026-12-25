@@ -12,6 +12,7 @@ import type {
   T3TimelineItem,
 } from "../../server/src/types";
 
+import type { ChatHit } from "../../server/src/store/history";
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
 
@@ -103,6 +104,7 @@ export const api = {
   getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),
   olderMessages: (channelId: string, before?: string) =>
     req<{ messages: DuetMessage[]; more: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older${before ? `?before=${encodeURIComponent(before)}` : ""}`),
+  search: (q: string, signal?: AbortSignal) => req<{ hits: ChatHit[] }>(`/api/search?q=${encodeURIComponent(q)}`, { signal }),
   /** Totals come from the server. It only needs to know when the day began here. */
   usage: () => req<UsageReport>(`/api/usage?dayStart=${new Date().setHours(0, 0, 0, 0)}`),
   calendarStatus: () => req<CalendarStatus & CalendarExtras>("/api/calendar/status"),

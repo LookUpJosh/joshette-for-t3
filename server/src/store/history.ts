@@ -96,3 +96,32 @@ export function searchMessages(messages: DuetMessage[], query: string, limit = 8
   return scored.sort((a, b) => b.score - a.score || b.message.createdAt.localeCompare(a.message.createdAt)).slice(0, limit)
     .map(({ message, excerpt }) => ({ message, excerpt }));
 }
+
+/** A result as the phone gets it. */
+export interface ChatHit { id: string; channelId: string; role: DuetMessage["role"]; source: DuetMessage["source"]; createdAt: string; excerpt: string }
+
+/**
+ * What the user's own search box shows. Unlike `searchMessages` it matches while a word is still being typed and
+ * wants every word, because a person adds words to narrow things down. The exact words come first, then the newest.
+ */
+export function searchChat(messages: DuetMessage[], query: string, limit = 40): ChatHit[] {
+  const all = [...new Set(wordsOf(query))], useful = all.filter((w) => !COMMON.has(w)), terms = useful.length ? useful : all;
+  if (!terms.length) return [];
+  const phrase = query.toLowerCase().replace(/\s+/g, " ").trim();
+  const hits: Array<ChatHit & { exact: boolean }> = [];
+  for (const message of messages) {
+    // As it reads in the chat, without Markdown's own signs.
+    const text = textOf(message).replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/[*`#|]+/g, " ").replace(/\s+/g, " ").trim(), low = text.toLowerCase();
+    if (!terms.every((t) => low.includes(t))) continue;
+    const words = wordsOf(low);
+    if (!terms.every((t) => words.some((w) => w.startsWith(t)))) continue;
+    const exact = low.includes(phrase), first = terms.map((t) => low.search(new RegExp(`(?<![\\p{L}\\p{N}])${t}`, "u"))).filter((i) => i >= 0);
+    let from = Math.max(0, (exact ? low.indexOf(phrase) : Math.min(...first)) - 40);
+    // Start at a word, not in the middle of one.
+    if (from) from = low.indexOf(" ", from) + 1;
+    hits.push({ id: message.id, channelId: message.channelId, role: message.role, source: message.source, createdAt: message.createdAt, exact,
+      excerpt: (from ? "…" : "") + text.slice(from, from + 180).trim() + (text.length > from + 180 ? "…" : "") });
+  }
+  return hits.sort((a, b) => Number(b.exact) - Number(a.exact) || b.createdAt.localeCompare(a.createdAt)).slice(0, limit)
+    .map(({ exact: _, ...hit }) => hit);
+}

@@ -371,6 +371,14 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  router.get(
+    "/search",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ hits: duet.searchChats(String(req.query.q ?? "").slice(0, 200)) });
+    }),
+  );
+
   // Full snapshot
   router.get("/snapshot", (_req, res) => {
     res.setHeader("Cache-Control", "no-store");

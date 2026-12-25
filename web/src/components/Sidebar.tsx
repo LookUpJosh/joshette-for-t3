@@ -14,13 +14,14 @@ import {
   Palette,
   Pin,
   Plus,
+  Search,
   Settings,
   Sparkles,
   Sun,
   Terminal,
   Ticket,
 } from "lucide-react";
-import type { DuetWorkspaceSnapshot } from "../../../server/src/types";
+import type { DuetWorkspaceSnapshot, T3Thread } from "../../../server/src/types";
 import type { ThemePreference } from "../theme";
 import { AppearanceControl } from "./AppearanceControl";
 import { DuetEmblem, TreeBranch } from "./DuetEmblem";
@@ -41,7 +42,7 @@ interface Props {
   onOpenSettings: (tab?: "connection" | "brain" | "rules" | "proactive" | "memory") => void;
   onToggleGroup: (groupId: string) => void;
   onChangeTheme: (pref: ThemePreference) => void;
-  onOpenCommandPalette: () => void;
+  onOpenSearch: () => void;
 }
 
 const INTERNAL_COORDINATOR_TITLES = new Set([
@@ -100,6 +101,10 @@ function projectIconNode(idx: number) {
   return <Icon className="h-4 w-4" />;
 }
 
+/** The user's own sessions: not Zeus's threads, nor the helpers other sessions start. */
+export const userSessions = (snapshot: DuetWorkspaceSnapshot): T3Thread[] => snapshot.t3.threads.filter((t) =>
+  !isInternalCoordinatorThread(t, snapshot.coordinator.threadId, snapshot.voiceCoordinator?.threadId ?? null) && !isSubAgentChildThread(t.threadId));
+
 export const Sidebar: React.FC<Props> = ({
   snapshot,
   activeNav,
@@ -108,6 +113,7 @@ export const Sidebar: React.FC<Props> = ({
   onOpenNewSession,
   onOpenNewChannel,
   onOpenSettings,
+  onOpenSearch,
   onChangeTheme,
 }) => {
   const [projectsExpanded, setProjectsExpanded] = useState(true);
@@ -125,16 +131,7 @@ export const Sidebar: React.FC<Props> = ({
   const coordId = snapshot.coordinator.threadId;
   const voiceCoordId = snapshot.voiceCoordinator?.threadId ?? null;
 
-  // Exclude Zeus's internal coordinator/voice threads AND nested delegated sub-agent threads
-  const activeThreads = useMemo(
-    () =>
-      snapshot.t3.threads.filter(
-        (t) =>
-          !isInternalCoordinatorThread(t, coordId, voiceCoordId) &&
-          !isSubAgentChildThread(t.threadId),
-      ),
-    [snapshot.t3.threads, coordId, voiceCoordId],
-  );
+  const activeThreads = useMemo(() => userSessions(snapshot), [snapshot.t3.threads, coordId, voiceCoordId]);
 
   // Map each T3 project to its user sessions and sort active projects to the top
   const projectRows = useMemo(() => {
@@ -213,6 +210,16 @@ export const Sidebar: React.FC<Props> = ({
 
       {/* Scrollable Navigation Tree */}
       <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-4">
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          className="mb-2 flex h-11 w-full items-center gap-2.5 rounded-full px-4 text-left text-[15px] transition active:scale-[0.99]"
+          style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}
+        >
+          <Search className="h-[17px] w-[17px] shrink-0" />
+          Search
+        </button>
+
         {/* Highlighted "Everything" Main Channel Pill */}
         <button
           type="button"

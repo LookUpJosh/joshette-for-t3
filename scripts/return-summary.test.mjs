@@ -46,6 +46,10 @@ test("it says only what the cards show", () => {
   assert.equal(words(sum(approval, approval[1].id)), "In the last 2 hours, 1 session finished and 1 thing is waiting on you.");
   const checks = [read, msg(90, { kind: "session_event", status: "failed", title: "PR #12 checks failed", threadId: "t" }), finished(80, "A")];
   assert.equal(words(sum(checks, checks[1].id)), "In the last 2 hours, 1 session finished and 1 pull request check failed.");
+  // A session that ended saying it could not do the work is not counted as finished, and nothing is called clear.
+  const notDone = [read, finished(120, "A"), msg(90, { kind: "session_event", status: "completed", title: "Finished: Deploy", threadId: "d", body: "I could not deploy: the build fails.\nNext: Review the result in T3 Code." })];
+  assert.equal(words(sum(notDone, notDone[1].id)), "In the last 2 hours, 1 session finished and 1 says the work was not done.");
+  assert.deepEqual(sum(notDone, notDone[1].id).finished.map((m) => m.cards[0].title), ["Finished: A"]);
   // A question from before the line still waits, and is counted.
   const older = [question(900, "Still open?"), read, finished(90, "A")];
   assert.equal(words(sum(older, older[2].id)), "In the last 2 hours, 1 session finished and 1 is waiting on you.");

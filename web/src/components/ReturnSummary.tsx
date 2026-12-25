@@ -25,7 +25,7 @@ export const ReturnSummary: React.FC<{
   const [all, setAll] = useState(false);
   const card = (m: DuetMessage) => m.cards!.find((c) => c.kind === "session_event")!;
   const finished = summary.finished, shown = all ? finished : finished.slice(-NAMED);
-  const failed = [...summary.stopped, ...summary.checks];
+  const failed = [...summary.stopped, ...summary.notDone, ...summary.checks];
   return (
     <section data-return-summary className="zr" aria-label="Since you last read this chat">
       <p className="zr-says">
@@ -38,7 +38,7 @@ export const ReturnSummary: React.FC<{
             const c = card(m), w = sessionCardWords(c);
             return (
               <button key={m.id} type="button" disabled={!c.threadId} onClick={() => c.threadId && onOpenSession(c.threadId)} className="zr-stop">
-                <span className="zr-mark" style={{ color: "var(--err)" }}><AlertTriangle className="h-[18px] w-[18px]" /></span>
+                <span className="zr-mark" style={{ color: c.status === "failed" ? "var(--err)" : "var(--warn)" }}><AlertTriangle className="h-[18px] w-[18px]" /></span>
                 <span className="min-w-0 flex-1">
                   <span className="zr-stop-top"><span className="zr-stop-title">{w.title}</span><time dateTime={m.createdAt}>{whenSaid(m.createdAt)}</time></span>
                   <span className="zr-stop-why">{w.outcome}</span>

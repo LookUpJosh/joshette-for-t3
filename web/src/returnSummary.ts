@@ -1,4 +1,5 @@
 import type { DuetCard, DuetMessage } from "../../server/src/types";
+import { saysNotDone } from "./sessionRuns";
 
 // What Zeus says first when the reader comes back to a chat with a lot in it. Every number is counted from the cards in
 // the chat, and the time is how long ago the first unread one arrived. Nothing is said that the cards don't show: Zeus
@@ -15,6 +16,8 @@ export interface ReturnSummary {
   /** Sessions that stopped, and pull request checks that failed. */
   stopped: DuetMessage[];
   checks: DuetMessage[];
+  /** Sessions that ended saying outright that the work was not done. They are never counted as finished. */
+  notDone: DuetMessage[];
   /** Finished notices, oldest first, and how many different sessions they are. */
   finished: DuetMessage[];
   finishedSessions: number;
@@ -36,13 +39,13 @@ export function returnSummary(messages: DuetMessage[], lineId: string | null, up
   const fresh = messages.slice(from).filter(there);
   const sinceMs = now - Date.parse(fresh[0]?.createdAt ?? "");
   if (!(sinceMs >= AWAY_FROM_MS)) return null;
-  const finished = fresh.filter(isFinished);
+  const ended = fresh.filter(isFinished), notDone = ended.filter((m) => saysNotDone(card(m)!.body)), finished = ended.filter((m) => !notDone.includes(m));
   const failed = fresh.filter((m) => card(m)?.status === "failed");
   const stopped = failed.filter((m) => !/^PR #\d+ checks failed$/.test(card(m)!.title)), checks = failed.filter((m) => !stopped.includes(m));
   // A question asked before the line still waits.
   const waiting = messages.filter(there).flatMap((m) => m.cards ?? []).filter(needsReader);
-  if (!finished.length && !failed.length && !fresh.some((m) => m.cards?.some(needsReader))) return null;
-  return { sinceMs, waiting, stopped, checks, finished, finishedSessions: new Set(finished.map((m) => card(m)!.threadId ?? m.id)).size };
+  if (!ended.length && !failed.length && !fresh.some((m) => m.cards?.some(needsReader))) return null;
+  return { sinceMs, waiting, stopped, checks, notDone, finished, finishedSessions: new Set(finished.map((m) => card(m)!.threadId ?? m.id)).size };
 }
 
 /** "40 minutes", "6 hours", "2 days". */
@@ -60,6 +63,7 @@ export function summarySentence(s: ReturnSummary): { text: string; strong?: bool
   const parts: string[] = [];
   if (s.finishedSessions) parts.push(`${n(s.finishedSessions, "session", "sessions")} finished`);
   if (s.stopped.length) parts.push(s.finishedSessions ? `${s.stopped.length} stopped` : `${n(s.stopped.length, "session", "sessions")} stopped`);
+  if (s.notDone.length) parts.push(`${s.notDone.length} ${s.notDone.length === 1 ? "says" : "say"} the work was not done`);
   if (s.checks.length) parts.push(`${n(s.checks.length, "pull request check", "pull request checks")} failed`);
   const w = s.waiting.length, questions = s.waiting.every((c) => c.kind === "t3_question");
   const waits = w ? `${w} ${parts.length && questions ? "" : questions ? (w === 1 ? "question " : "questions ") : (w === 1 ? "thing " : "things ")}${w === 1 ? "is" : "are"} waiting on you` : "";
@@ -67,7 +71,7 @@ export function summarySentence(s: ReturnSummary): { text: string; strong?: bool
   const list = (items: string[]) => items.length < 3 ? items.join(" and ") : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
   if (!w) {
     // "Nothing is waiting" is only said when nothing stopped or failed either.
-    return [...lead, { text: `${list(parts)}.${s.stopped.length || s.checks.length ? "" : " Nothing is waiting on you."}` }];
+    return [...lead, { text: `${list(parts)}.${s.stopped.length || s.checks.length || s.notDone.length ? "" : " Nothing is waiting on you."}` }];
   }
   if (!parts.length) return [...lead, { text: waits, strong: true }, { text: "." }];
   const before = parts.length < 2 ? `${parts[0]} and ` : `${parts.join(", ")}, and `;

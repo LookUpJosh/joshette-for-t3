@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Circle, ExternalLink, HelpCircle, RefreshCw } from "lucide-react";
 import type { DuetCard } from "../../../server/src/types";
-import { sessionCardWords } from "../../../server/src/duet/outcome";
+import { linesAbove, sessionCardWords } from "../../../server/src/duet/outcome";
 import { api } from "../api";
 import { whenSaid } from "../searchText";
 import { Markdown } from "./Markdown";
@@ -9,7 +9,7 @@ import { tableComponents } from "./MarkdownTable";
 
 /**
  * A session that finished or stopped, in a few lines: its name, when, the outcome in its own first sentence, anything it took
- * back, and where it stands. A tap opens the whole reply with its headings and lists.
+ * back, and where it stands. A tap opens the whole reply with its headings and lists; what that says is not said above it too.
  */
 export const SessionCard: React.FC<{
   card: DuetCard;
@@ -28,6 +28,9 @@ export const SessionCard: React.FC<{
   const running = card.status === "running";
   // Neither clearly clean nor clearly a problem: no tick and no amber, only the session's words.
   const unclear = !w.stopped && !running && !asking && !w.doubt && card.status === "completed" && w.sort !== "clean";
+  // The text under the line, once there is one.
+  const body = !open ? null : kept ? reply : w.rest ?? null;
+  const above = useMemo(() => linesAbove({ outcome: w.outcome, caveat: w.caveat, next: w.next }, body, unclear), [w.outcome, w.caveat, w.next, body, unclear]);
 
   const toggle = () => {
     const next = !open;
@@ -65,8 +68,8 @@ export const SessionCard: React.FC<{
         </span>
         {asking && <span className="zs-caveat">Ended with a question for you. It is waiting under Needs you.</span>}
         {/* With no later sentence to show, the outcome is itself the one that may take it back. */}
-        <span className={`zs-outcome ${w.doubt && !w.caveat && !asking ? "zs-outcome-doubt" : ""}`}>{w.outcome}</span>
-        {w.caveat && <span className={unclear ? "zs-also" : "zs-caveat"}>{w.caveat}</span>}
+        {above.outcome && <span className={`zs-outcome ${w.doubt && !w.caveat && !asking ? "zs-outcome-doubt" : ""}`}>{w.outcome}</span>}
+        {above.caveat && <span className={unclear ? "zs-also" : "zs-caveat"}>{w.caveat}</span>}
         {(w.standing || more) && (
           <span className="zs-standing">
             <span>{w.standing}</span>
@@ -87,7 +90,7 @@ export const SessionCard: React.FC<{
           {kept && state === "gone" && <p className="zs-note">The full reply isn't here any more. See the session for it.</p>}
           {reply !== null && <div className="zs-reply duet-prose"><Markdown components={tableComponents}>{reply}</Markdown></div>}
           {!kept && w.rest && <p className="zs-rest">{w.rest}</p>}
-          {w.next && <p className="zs-next"><b>Next</b> {w.next}</p>}
+          {above.next && <p className="zs-next"><b>Next</b> {w.next}</p>}
         </div>
       )}
       {(open || w.stopped || !more) && actions}

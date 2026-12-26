@@ -113,6 +113,30 @@ export function sessionCardWords(card: CardLike): SessionCardWords {
     ...(!meta.reply && found && whole.length > outcome.length + (found.caveat?.length ?? 0) + 12 ? { rest: summary.trim() } : {}) };
 }
 
+/** Bare words, so that a sentence without its Markdown is found in the reply it was taken from. */
+const bare = (text: string) => " " + text.replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/[*_`]/g, "").replace(/[^\p{L}\p{N}\p{M}]+/gu, " ").trim();
+/** How far into the text, in characters, the reader still has a sentence before their eyes: about five lines on a phone. */
+const IN_SIGHT = 200;
+
+/**
+ * Which of a card's own lines still say something once the text below them is open. The card's lines are sentences of that
+ * text, so above it they would only be read twice. One stays: a problem from further down, which is why the card is amber.
+ * Without a text to show (`body` null: closed, still loading, or gone) every line stays.
+ */
+export function linesAbove(w: Pick<SessionCardWords, "outcome" | "caveat" | "next">, body: string | null, plain: boolean): { outcome: boolean; caveat: boolean; next: boolean } {
+  if (body === null) return { outcome: true, caveat: Boolean(w.caveat), next: Boolean(w.next) };
+  // An outcome of two sentences may have had a list's number or a heading between them.
+  const all = bare(body), said = bare(sentences(body).join(" "));
+  const at = (line: string) => {
+    const words = bare(line);
+    if (words === " ") return body.indexOf(line.trim());
+    const i = all.indexOf(words);
+    return i >= 0 ? i : said.indexOf(words);
+  };
+  const problem = w.caveat ? at(w.caveat) : -1;
+  return { outcome: at(w.outcome) < 0, caveat: Boolean(w.caveat) && (problem < 0 || (!plain && problem > IN_SIGHT)), next: Boolean(w.next) && at(w.next!) < 0 };
+}
+
 /**
  * The other computer a card's session is on, in the words the card was written with. Undefined when T3 is linked to no
  * other computer, or the session is on the PC Zeus runs on.

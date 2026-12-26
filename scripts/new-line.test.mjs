@@ -8,6 +8,7 @@ import { build } from "esbuild";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
 import { findNewLine, lastSeenId, lineCleared, lineScrollTop, openChat } from "../web/src/newLine.ts";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 const msg = (id, role = "assistant", more = {}) => ({ id, channelId: "everything", role, source: "chat", content: `text ${id}`, createdAt: id, ...more });
 const folder = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-newline-")); t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); return dir; };
@@ -162,7 +163,7 @@ test("the line opens near the top with a lot to read, at the end with a little, 
   const js = (await build({ stdin: { contents: page, resolveDir: "web/src", loader: "tsx" }, bundle: true, write: false, format: "iife",
     define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -170,7 +171,7 @@ test("the line opens near the top with a lot to read, at the end with a little, 
     ws?.send(JSON.stringify({ id: 9, method: "Browser.close" }));
     await Promise.race([gone, new Promise((r) => setTimeout(r, 3000))]);
     proc.kill();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {

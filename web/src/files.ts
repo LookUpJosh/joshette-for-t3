@@ -67,6 +67,17 @@ function upload(key: string, item: PendingAttachment): Promise<DuetAttachment | 
   return work;
 }
 
+/**
+ * What a paste holds: its files, and whether words came with them. Then the browser puts the words in the box, so the
+ * paste must not be stopped. A file copied on a computer brings its own name along, and that is not something written.
+ */
+export function pasted(data: DataTransfer | null): { files: File[]; words: boolean } {
+  const files = Array.from(data?.items ?? []).flatMap((item) => (item.kind === "file" ? item.getAsFile() ?? [] : []));
+  const names = new Set(files.map((f) => f.name));
+  const words = (data?.getData("text/plain") ?? "").split(/\r?\n/).some((line) => line.trim() && !names.has(line.trim().split(/[\\/]/).pop()!));
+  return { files, words };
+}
+
 const MOST = 8;
 /** Says so when not all of them fit in one message. */
 export function addFiles(key: string, list: FileList | File[]): string | null {

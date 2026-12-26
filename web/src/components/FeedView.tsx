@@ -44,7 +44,7 @@ import { ChannelItems } from "./ChannelItems";
 import { ReactionSaver, emojiName } from "../reactions";
 import { ReactButton, ReactionBadges, ReactionPicker, ReactionStatus, type PickerAnchor } from "./Reactions";
 import { draftNow, giveBack, holdSending, useDraft, withoutSent } from "../drafts";
-import { addFiles as addTo, dropFile, readyFiles, takeFiles, takeFilesForCall, useFiles } from "../files";
+import { addFiles as addTo, dropFile, pasted, readyFiles, takeFiles, takeFilesForCall, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 import { askingCard, foldRuns } from "../sessionRuns";
@@ -595,19 +595,10 @@ export const FeedView: React.FC<Props> = ({
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const pastedFiles: File[] = [];
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].kind === "file") {
-        const file = items[i].getAsFile();
-        if (file) pastedFiles.push(file);
-      }
-    }
-    if (pastedFiles.length > 0) {
-      e.preventDefault();
-      void addFiles(pastedFiles);
-    }
+    const { files, words } = pasted(e.clipboardData);
+    if (!files.length) return;
+    if (!words) e.preventDefault();
+    void addFiles(files);
   };
 
   const handleDrop = (e: React.DragEvent) => {

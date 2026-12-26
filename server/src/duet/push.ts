@@ -71,6 +71,8 @@ export class SessionPush {
   watchedUntil: (channelId: string) => number = () => 0;
   /** After a restart nobody has said yet what they show. An alert that was waiting gives them this long to say so. */
   graceMs = 25_000;
+  /** Until then nobody can be expected to have said what they show, because Zeus has only just started. */
+  private settling = 0;
   /** The wait after a try that did not get through. It doubles each time, up to `retryMaxMs`. */
   retryMs = 5000;
   retryMaxMs = 5 * 60_000;
@@ -79,6 +81,12 @@ export class SessionPush {
   /** The queue as it was last written to disk, so a check that changes nothing writes nothing. */
   private written = "";
   constructor(private store: DuetStore, private send = defaultSend()) {}
+
+  /**
+   * Zeus has started. The pages that are open say again within `graceMs` which chat they show. Until then a reply's
+   * alert waits like one for a chat on screen, or it would go out to a user who is looking at that very reply.
+   */
+  started() { this.settling = Date.now() + this.graceMs; }
 
   stop() { clearTimeout(this.wake); }
 
@@ -320,6 +328,11 @@ export class SessionPush {
     if (device && why !== "seen") this.givenUp(device, job.notice, { skipped: why, ...(error ? { error } : {}) }, false, job.queued);
   }
 
+  /** Two alerts nobody could tell apart, which open the same chat. A question has its own card to open, so it never counts. */
+  private sameWords(a: Notice, b: Notice): boolean {
+    return Boolean(a.reply && b.reply && a.reply.channelId === b.reply.channelId && a.title === b.title && a.body === b.body);
+  }
+
   /** What of the queue is worth a write: which alerts wait, for whom, and what is known of each. */
   private queueMark(queue: PushState["queue"]): string {
     return queue.map(j => `${j.notice.id}/${j.endpoint.length}${j.endpoint.slice(-12)}/${j.held ? 1 : 0}/${j.attempts}`).join("|");
@@ -363,7 +376,7 @@ export class SessionPush {
               : notice.reply ? settings.notifyOnReply !== false
               : notice.failed ? settings.notifyOnSessionError : settings.notifyOnSessionComplete)) {
           if (notice.reply) {
-            const until = Math.min(expires, Math.max(this.watchedUntil(notice.reply.channelId), job.held ? this.born + this.graceMs : 0));
+            const until = Math.min(expires, Math.max(this.watchedUntil(notice.reply.channelId), job.held ? this.born + this.graceMs : 0, this.settling));
             if (until > Date.now()) {
               if (!job.held) { job.held = true; this.store.scheduleSave(); }
               next = Math.min(next, until);
@@ -377,8 +390,11 @@ export class SessionPush {
           }
           try {
             save();
+            // After an outage several replies in one chat wait with the same words. The one that gets through says it for all.
+            const same = data.queue.filter(other => other !== job && other.endpoint === endpoint && (job.attempts || other.attempts) && this.sameWords(notice, other.notice));
             await this.deliver(device, notice, Math.max(1, Math.ceil((expires - Date.now()) / 1000)), false, job.queued);
             console.info("[Zeus] Push provider accepted", notice.id);
+            data.queue = data.queue.filter(q => !same.includes(q));
           } catch (e) {
             const code = (e as { statusCode?: number }).statusCode;
             console.warn("[Zeus] Push rejected", notice.id, code ?? "network");

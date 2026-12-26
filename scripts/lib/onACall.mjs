@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import { DuetStore } from "../../server/src/store/db.ts";
 import { DuetService } from "../../server/src/duet/service.ts";
 import { browser } from "./realZeus.mjs";
+import { clearAway, NO_SIGN_IN } from "./browser.mjs";
 
 // An iPhone's speech recognition as far as a call depends on it: it opens after a moment, gives words as they come, and
 // ends by itself at a breath or when nothing is said. The page scripts it through `window.say` and `window.breath`.
@@ -76,7 +77,7 @@ export async function onACall(t, script, settings = {}, before = "") {
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)).replace("RUN", () => script), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${before}</script><script>${phone.replace("METER", () => JSON.stringify(fs.readFileSync("web/public/voice-meter.js", "utf8")))}</script><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--autoplay-policy=no-user-gesture-required",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--autoplay-policy=no-user-gesture-required",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
@@ -85,7 +86,7 @@ export async function onACall(t, script, settings = {}, before = "") {
     ws?.send(JSON.stringify({ id: 9, method: "Browser.close" }));
     await Promise.race([gone, new Promise(r => setTimeout(r, 3000))]);
     proc.kill(); store.flush();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {

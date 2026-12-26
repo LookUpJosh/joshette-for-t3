@@ -890,7 +890,7 @@ test("a saved queue of either kind is read, waits its time, and an alert the pho
   const first = setup(t), phone = device("phone");
   first.push.subscribe(phone);
   const replies = ["One", "Two", "Three"].map((x) => first.zeus(x));
-  const job = (m, more) => ({ notice: { id: m.id, title: "New reply", body: "", threadId: "", failed: false, kind: "reply", reply: { channelId: "everything", messageId: m.id } },
+  const job = (m, more) => ({ notice: { id: m.id, title: "New reply", body: "To " + m.id, threadId: "", failed: false, kind: "reply", reply: { channelId: "everything", messageId: m.id } },
     endpoint: phone.endpoint, expires: Date.now() + 60_000, attempts: 1, ...more });
   // One of a build that called it `next`, one of a build that calls it `retryAt`, and one from before either.
   first.store.getState().push.queue = [job(replies[0], { next: Date.now() + 250 }), job(replies[1], { retryAt: Date.now() + 250 }), job(replies[2], {})];
@@ -921,4 +921,98 @@ test("an end-of-day wrap-up is one on the icon, though it is in two chats", (t) 
   store.setLastRead("ch_morning_brief", store.getState().messagesByChannel.ch_morning_brief.at(-1).id);
   assert.equal(service.getSnapshot().badge.count, 0);
   service.stop();
+});
+
+test("after an outage the replies of one chat are one alert, and other alerts still go out each by itself", async (t) => {
+  const { store, push, zeus } = setup(t), garden = store.createChannel({ name: "garden" }).id, sent = [];
+  let out = true;
+  push.send = async (sub, payload) => { if (out) throw new Error("fetch failed"); sent.push([sub.endpoint.split("/").pop(), JSON.parse(payload)]); };
+  push.retryMs = push.retryMaxMs = 60;
+  push.subscribe(device("phone"));
+  push.subscribe(device("tablet"));
+  store.updateSettings({ notifyOnSessionComplete: true, notifyOnNeedsInput: true });
+  const reply = async (text, channelId = "everything") => {
+    const m = zeus(text, {}, channelId);
+    push.enqueue({ id: m.id, title: "New reply", body: "Open Zeus to read it.", threadId: "", failed: false, kind: "reply", reply: { channelId, messageId: m.id } });
+    await push.drain();
+  };
+  for (const text of ["One.", "Two.", "Three.", "Four."]) await reply(text);
+  await reply("Roses.", garden);
+  // Two questions say the same words, but each opens its own card.
+  for (const id of ["q1", "q2"]) {
+    zeus("A question.", { cards: [{ id, kind: "t3_question", status: "pending", title: "Q", createdAt: new Date().toISOString() }] });
+    push.enqueue({ id, questionId: id, title: "T3 question", body: "Open Zeus to answer a pending question.", threadId: "", failed: false });
+  }
+  push.enqueue({ id: "f1", title: "Session finished", body: "Beds", threadId: "t1", failed: false });
+  await push.drain();
+  assert.deepEqual(sent, []);
+  out = false;
+  for (let i = 0; i < 60 && store.getState().push.queue.length; i++) { await sleep(20); await push.drain(); }
+  await sleep(200);
+  assert.equal(store.getState().push.queue.length, 0);
+  for (const name of ["phone", "tablet"]) {
+    const got = sent.filter(([to]) => to === name).map(([, a]) => a);
+    assert.deepEqual(got.map((a) => a.questionId ?? a.channelId ?? a.id).sort(), ["everything", "f1", garden, "q1", "q2"].sort(), name);
+    assert.equal(got.at(-1).badge, 7, "the number still counts every one of them");
+  }
+  // With no outage each reply has its own alert, as before.
+  sent.length = 0;
+  await reply("Five.");
+  await reply("Six.");
+  assert.equal(sent.filter(([to]) => to === "phone").length, 2);
+});
+
+test("a reply that comes right after a restart waits until the open pages have said what they show, then goes out once or not at all", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-badge-")), store = new DuetStore(dir), service = new DuetService(store), sent = [];
+  t.after(async () => { service.stop(); await sleep(50); store.flush(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  store.updateSettings({ browserNotifications: true });
+  service.push.send = async (_sub, payload) => { sent.push(JSON.parse(payload).id); };
+  service.tryAutoConnectLocal = async () => {};
+  service.detectTailscaleHttpsUrl = async () => {};
+  service.viewingMs = 600;
+  service.push.graceMs = 500;
+  service.push.subscribe(device("phone"));
+  store.badge();
+  await sleep(3);
+  await service.start();
+  const reply = () => { const m = store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "Checked." }); service.alertReply("everything", m); return m; };
+  // The app is open on this chat, but its next report is still to come.
+  const first = reply();
+  await sleep(150);
+  assert.deepEqual(sent, [], "nobody has had the time to say what they show");
+  service.setViewing("phone-page", "everything");
+  store.setLastRead("everything", first.id);
+  await sleep(600);
+  assert.deepEqual(sent, [], "it was on screen and read");
+  assert.equal(store.getState().push.queue.length, 0);
+
+  // Another start, and this time nobody is there.
+  service.setViewing("phone-page", null);
+  service.push.started();
+  const second = reply();
+  await sleep(150);
+  assert.deepEqual(sent, []);
+  await sleep(600);
+  assert.deepEqual(sent, [second.id], "it goes out by itself, once");
+  // Later on nothing waits.
+  const third = reply();
+  await sleep(60);
+  assert.deepEqual(sent, [second.id, third.id]);
+});
+
+test("a chat with unread replies is deleted on one device: the others are told the new number at once", async (t) => {
+  const z = await lab(t), garden = z.store.createChannel({ name: "garden" }).id;
+  z.reply("Roses are fine.", garden);
+  z.reply("Main chat.");
+  const stop = new AbortController(), res = await fetch(`${z.site}/api/events`, { headers: { cookie: z.cookie }, signal: stop.signal });
+  let heard = "";
+  void (async () => { for await (const part of res.body) heard += Buffer.from(part).toString("utf8"); })().catch(() => {});
+  z.closing.push(async () => stop.abort());
+  for (let i = 0; i < 100 && !/"badge":\{"count":2/.test(heard); i++) await sleep(20);
+  assert.match(heard, /"badge":\{"count":2/, "the other device starts with two");
+  heard = "";
+  const gone = await fetch(`${z.site}/api/channels/${garden}`, { method: "DELETE", headers: { cookie: z.cookie, origin: z.site } });
+  assert.equal((await gone.json()).badge.count, 1);
+  for (let i = 0; i < 50 && !heard.includes('"badge"'); i++) await sleep(20);
+  assert.match(heard, /"badge":\{"count":1/, "and hears of one without asking");
 });

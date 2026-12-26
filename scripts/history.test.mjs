@@ -10,6 +10,7 @@ import { LIVE_MESSAGES, MessageHistory, PAGE, searchMessages } from "../server/s
 import { DuetService } from "../server/src/duet/service.ts";
 import { channelItems } from "../server/src/duet/contextBuilder.ts";
 import { KeptRows, mergeMessages, slidOff } from "../web/src/olderMessages.ts";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 const root = process.cwd();
 const at = (i) => new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString();
@@ -239,7 +240,7 @@ async function inPage(t, what) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-history-"));
   const js = (await build({ stdin: { contents: page.replace("top = h.top;", "top = h.top; window.retry = h.retry;"), resolveDir: "web/src", loader: "tsx" }, bundle: true, write: false, format: "iife", define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><style>*{overflow-anchor:none}body{margin:0}#box{height:700px;overflow-y:auto}</style><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -247,7 +248,7 @@ async function inPage(t, what) {
     ws?.send(JSON.stringify({ id: 9, method: "Browser.close" }));
     await Promise.race([gone, new Promise((r) => setTimeout(r, 3000))]);
     proc.kill();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {

@@ -28,6 +28,29 @@ for (const name of ["checker", "first"]) {
   });
 }
 
+// The endings the independent check of 21.3 made up, after a sentence that is fine, and more of the same shapes.
+test("a plain failure is never clean because of the words around it: a report, a log, a server, \"for\" and \"after\"", () => {
+  const amber = ["The report shows 3 failures.", "The log shows 4 errors.", "The test run reports 2 failures.", "CI shows the build failing.", "After the change the build fails.", "On the phone the page crashes.",
+    "When I run it the import fails.", "During the upload the server crashes.", "If you open settings the app crashes.", "The check for duplicates fails.", "The test for empty input fails.", "Logging in fails for all users.",
+    "The report job crashes now.", "It reports a failure on every run.", "The linter flags 40 errors in the new file.", "The server refuses connections now.", "The numbers in the report are wrong.", "I deleted the production table by mistake.",
+    "The page for admins is broken now.", "The list is empty after saving.", "Listing the files fails now.", "The import for March failed.", "The page works for guests and fails for admins.", "Fixed it but tests fail now.",
+    "When offline it fails every time.", "The report shows failures in three modules.", "Logs show the worker crashes on start."];
+  const notClean = ["The logs list a crash at startup.", "The deploy shows an error.", "The dashboard shows errors for every tile.", "The run detected data loss in two tables.", "The build rejects the new config.", "The nightly report is late."];
+  for (const before of ["", "I updated the queries and the page is in place. "]) {
+    for (const s of amber) assert.equal(sortOf(before + s), "problem", before + s);
+    for (const s of notClean) assert.notEqual(sortOf(before + s), "clean", before + s);
+  }
+});
+
+test("a clean ending that counts no errors, or tells what the work does with them, stays clean", () => {
+  for (const s of ["Import finished, all rows loaded, checksums verified, 0 errors.", "The report shows 0 failures.", "The report shows no errors and the build is green.", "The log lists zero warnings and the suite passes.",
+    "The upload now retries after a failed request.", "When a request fails it is retried and the page stays usable.", "The form shows a message when the upload fails.", "It logs each failure with its cause now.",
+    "The parser reports the missing column by name now.", "The API rejects invalid emails and all tests pass.", "The import recovers from network errors now.", "Added a test for empty input and it passes.",
+    "The app handles failed payments now.", "The check for broken links passes.", "The report for failed builds is live.", "Fixed the crash on startup. All tests pass.", "It handles errors and retries on timeout."]) assert.equal(sortOf(s), "clean", s);
+  // Few of the words the rules go by, or two ways to take it: a plain card, and never amber.
+  for (const s of ["Backup finished: 1,480 of 1,480 files copied, checksums verified, 0 errors.", "The dashboard lists failed jobs now and the tests pass.", "The API refuses requests without a token now."]) assert.equal(sortOf(s), "unclear", s);
+});
+
 test("skipped tests alone are no problem wherever they stand; a skip whose reason is a problem is", () => {
   for (const reply of ["All 96 tests pass, 3 skipped.", "3 skipped, 96 passed. The feature is in.", "The feature is in.\n\n- 96 passed\n- 3 skipped"]) assert.equal(sortOf(reply), "clean", reply);
   assert.equal(sortOf("96 tests pass. 3 were skipped because the database container would not start."), "problem");

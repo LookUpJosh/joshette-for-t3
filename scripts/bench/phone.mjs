@@ -10,6 +10,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { NO_SIGN_IN } from "../lib/browser.mjs";
 const [folder, cmd, ...rest] = process.argv.slice(2);
 const dir = path.resolve(folder), profile = path.join(dir, "browser"), portFile = path.join(profile, "DevToolsActivePort");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -29,7 +30,7 @@ if (cmd !== "keep") {
   process.exit(r.ok ? 0 : 1);
 }
 fs.rmSync(portFile, { force: true });
-spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required",
+spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required",
   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "about:blank"], { stdio: "ignore", detached: true }).unref();
 for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(150);
 await sleep(300);

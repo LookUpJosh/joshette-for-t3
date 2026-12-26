@@ -152,11 +152,16 @@ const taps = `${lib}
   let playing = 0; const realPlay = HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play = function () { if (!this.srcObject) { playing = now(); this.addEventListener("ended", () => { playing = 0; }, { once: true }); } return realPlay.call(this); };
   await call();
   const long = "This reply goes on for quite a while, so that a tap in the middle of it is easy to place.";
-  for (const [name, lag, when] of NATIVE_MODE ? [["first reply, middle", 0, "mid"], ["second reply, middle", 0, "mid"], ["third reply, middle", 0, "mid"], ["fourth, end mark late", 9000, "mid"]]
+  for (const [name, lag, when] of NATIVE_MODE ? [["first reply, middle", 0, "mid"], ["second reply, middle", 0, "mid"], ["third reply, middle", 0, "mid"], ["fourth, end mark late", 9000, "mid"], ["loading, no sound yet", 0, "load"], ["in the short first piece", 0, "first"], ...[60, 150, 250].map(w => ["after its last piece ended", 0, w])]
     : [["middle of a reply", 0, "mid"], ["middle, end mark late", 9000, "mid"], ...[0, 3500].flatMap(l => [30, 150, 300, 500].map(w => ["after the last sound", l, w]))]) {
     await settle(); await talk([["what is next on my list", 0]], "."); const id = "t" + ++turnNo, n = sent.length, s0 = stops.length;
-    piece(id, 0, "Yep.", false); piece(id, 1, when === "mid" ? long : "The garden plan is next.", false); setTimeout(() => piece(id, 2, "", true), lag);
-    if (NATIVE_MODE) await until(() => player.native && !player.native.paused && player.native.duration > 4 && player.native.currentTime > 1.5, 12000);
+    voiceDelay = when === "load" ? 1500 : 0; piece(id, 0, "Yep.", false); voiceDelay = when === "load" ? 1500 : 0; piece(id, 1, isNaN(when) ? long : "The garden plan is next.", false); setTimeout(() => piece(id, 2, "", true), lag);
+    if (NATIVE_MODE) {
+      if (when === "load") await wait(700);
+      else if (when === "first") { const a0 = now(); await until(() => player.native && !player.native.paused && player.native.duration < 2 && player.native.currentTime > 0.3 && now() - a0 > 30, 12000); }
+      else if (when === "mid") await until(() => player.native && !player.native.paused && player.native.duration > 4 && player.native.currentTime > 1.5, 12000);
+      else { await until(() => player.native && !player.native.paused && player.native.duration > 2, 12000); await until(() => !player.isSpeaking(), 12000); await wait(when); }
+    }
     else { await until(() => player.getOutputLevel() > 0.05, 9000); await wait(1500);
       if (when !== "mid") { let end = now(); while (now() - end < when) { if (player.getOutputLevel() > 0.02) end = now(); await wait(3); } } }
     const label = micB().ariaLabel, a = player.native, place = NATIVE_MODE ? a.currentTime.toFixed(1) + " of " + a.duration.toFixed(1) + " s, playing " + !a.paused : ""; micB().click(); await wait(1500);
@@ -198,6 +203,8 @@ const states = `${lib}
   /** Whatever the last step left: a call with an open mic and nothing said. */
   const ready = async () => {
     chatFails = false; snap({ connected: true }); await wait(200);
+    // Since 21.2 words that were not sent go to the message box, where they take the call button's place.
+    const field = document.querySelector("textarea"); if (field?.value) { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, ""); field.dispatchEvent(new Event("input", { bubbles: true })); await wait(100); }
     if (!inCall()) button("Talk to Zeus").click();
     for (let i = 0; i < 3 && !window.mic?.open; i++) {
       if (stage() === "Thinking") piece("r" + ++turnNo, 0, "Okay.", true);

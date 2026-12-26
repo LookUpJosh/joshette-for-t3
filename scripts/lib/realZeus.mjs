@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { build as buildPage } from "vite";
 import { DuetStore } from "../../server/src/store/db.ts";
+import { clearAway, NO_SIGN_IN } from "./browser.mjs";
 
 const root = process.cwd();
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -27,7 +28,7 @@ export async function zeus(t, seed) {
   t.after(async () => {
     for (const close of closing) await close();
     const gone = new Promise((r) => proc.once("exit", r)); proc.kill("SIGKILL"); await gone;
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   for (let i = 0; ; i++) { try { if ((await fetch(`${site}/api/health`)).ok) break; } catch { if (i > 150) throw new Error("no server"); } await wait(100); }
   const { accessToken } = JSON.parse(fs.readFileSync(path.join(data, "auth.json"), "utf8"));
@@ -44,7 +45,7 @@ export const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microso
  */
 export async function phone(z) {
   const profile = path.join(z.dir, "browser");
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "about:blank"], { stdio: "ignore" });
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "about:blank"], { stdio: "ignore" });
   let port;
   for (let i = 0; i < 100 && !port; i++) { await wait(150); try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { /* starting */ } }
   let page;

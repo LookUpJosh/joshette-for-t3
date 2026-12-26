@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
 import { hiddenEdges } from "../web/src/components/MarkdownTable.tsx";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 test("a box that slides sideways has fades only at the edges with more behind them", () => {
   assert.deepEqual(hiddenEdges(0, 300, 300), { left: false, right: false }, "fits: nothing");
@@ -176,7 +177,7 @@ async function drive(t, scheme, body) {
   const js = (await build({ stdin: { contents: page, resolveDir: path.resolve("web/src"), loader: "tsx" }, bundle: true, write: false, format: "iife", outdir: dir,
     loader: { ".css": "empty" }, define: { "process.env.NODE_ENV": '"production"' } })).outputFiles.find((f) => f.path.endsWith(".js")).text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${styles}</style><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -184,7 +185,7 @@ async function drive(t, scheme, body) {
     ws?.send(JSON.stringify({ id: 9, method: "Browser.close" }));
     await Promise.race([gone, new Promise((r) => setTimeout(r, 3000))]);
     proc.kill();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {

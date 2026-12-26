@@ -8,6 +8,7 @@ import { build } from "esbuild";
 import { build as buildStyles } from "vite";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
@@ -110,7 +111,7 @@ test("the newest message ends above the message box, whatever the keyboard did",
     bundle: true, write: false, format: "iife", loader: { ".svg": "dataurl", ".png": "dataurl" }, external: ["*.css"],
     define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
     "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
     "--allow-file-access-from-files", "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
@@ -121,7 +122,7 @@ test("the newest message ends above the message box, whatever the keyboard did",
     await Promise.race([gone, new Promise(r => setTimeout(r, 3000))]);
     proc.kill();
     store.flush();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {
@@ -142,7 +143,9 @@ test("the newest message ends above the message box, whatever the keyboard did",
   await call("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
   await call("Emulation.setFocusEmulationEnabled", { enabled: true });
   await call("Page.bringToFront");
-  const answer = await call("Runtime.evaluate", { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true });
+  // Asked again if the page was still on its way in: that question is lost with the empty page before it.
+  let answer;
+  while (!answer) answer = await call("Runtime.evaluate", { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true });
   assert.equal(answer.exceptionDetails, undefined, answer.exceptionDetails?.exception?.description);
   const { gaps, reader } = answer.result.value, all = JSON.stringify(gaps);
   assert.equal(Object.keys(gaps).length, 14, all);

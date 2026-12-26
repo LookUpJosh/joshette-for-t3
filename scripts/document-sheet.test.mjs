@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { findBlock } from "../web/src/docPlace.ts";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 test("the same block is found again after the text changed", () => {
   const blocks = (...t) => t.map((text) => ({ text, tag: "P" }));
@@ -157,7 +158,7 @@ test("the sheet covers the chat, keeps the reader's line when the text changes, 
     /* The Tailwind utilities the sheet uses, with their usual meaning. */
     .fixed{position:fixed}.absolute{position:absolute}.inset-0{inset:0}.inset-x-0{left:0;right:0}.bottom-0{bottom:0}
     .flex{display:flex}.flex-col{flex-direction:column}.flex-1{flex:1 1 0%}.min-h-0{min-height:0}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}</style><body><div id="root"></div><script>window.onerror = (m, s, l, c, e) => { window.__err = String(e && e.stack || m); };</script><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--window-size=400,800",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--window-size=400,800",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -165,7 +166,7 @@ test("the sheet covers the chat, keeps the reader's line when the text changes, 
     ws?.send(JSON.stringify({ id: 9, method: "Browser.close" }));
     await Promise.race([gone, new Promise((r) => setTimeout(r, 3000))]);
     proc.kill();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {

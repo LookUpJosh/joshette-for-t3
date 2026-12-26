@@ -6,6 +6,7 @@ import { DEFAULT_VOICE_ID, resolveVoiceId } from "../voice.js";
 import { loadReactions, withReaction } from "../duet/reactions.js";
 import { recordVersion, restoreVersion } from "../duet/documents.js";
 import { isInternalSessionEvent } from "../duet/internalThreads.js";
+import { ARTIFACT_TYPES } from "../types.js";
 import type {
   DuetAttachment,
   DuetCard,
@@ -305,7 +306,7 @@ Welcome to your **Make** workspace. Living artifacts created during conversation
 const inWords = (v: unknown): string => typeof v === "string" ? v : v === undefined || v === null ? "" : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join("\n") : JSON.stringify(v);
 const readable = (a: MakeArtifact): MakeArtifact => ({
   ...a, title: inWords(a.title) || "Untitled Artifact", summary: inWords(a.summary), content: inWords(a.content),
-  type: ["doc", "html", "brief", "plan", "digest"].includes(a.type) ? a.type : "doc",
+  type: ARTIFACT_TYPES.includes(a.type) ? a.type : "doc",
   ...(Array.isArray(a.versions) ? { versions: a.versions.map((v) => ({ ...v, title: inWords(v.title), content: inWords(v.content) })) } : {}),
 });
 

@@ -40,7 +40,7 @@ import { api, newId } from "../api";
 import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 import { giveBack, holdSending, keptNow, setKept, useDraft, withoutSent } from "../drafts";
-import { addFiles, dropFile, readyFiles, takeFiles, useFiles } from "../files";
+import { addFiles, dropFile, pasted, readyFiles, takeFiles, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { splitQuotes } from "../../../server/src/duet/quotes";
 import { dropArrivedDraft, freshKey, holdQuotes, showMessage, triedBefore, useQuotes, useSteadyWords } from "../cite";
@@ -267,20 +267,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
   const removePending = (localId: string) => dropFile(box, localId);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const clipItems = e.clipboardData?.items;
-    if (!clipItems) return;
-    const files: File[] = [];
-    for (let i = 0; i < clipItems.length; i++) {
-      const item = clipItems[i];
-      if (item.kind === "file") {
-        const f = item.getAsFile();
-        if (f) files.push(f);
-      }
-    }
-    if (files.length > 0) {
-      e.preventDefault();
-      void queueFiles(files);
-    }
+    const { files, words } = pasted(e.clipboardData);
+    if (!files.length) return;
+    if (!words) e.preventDefault();
+    queueFiles(files);
   };
 
   const toggleVoice = () => {

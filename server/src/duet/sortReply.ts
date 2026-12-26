@@ -17,6 +17,15 @@ export interface Sorted {
 const TROUBLE = "fail\\w*|errors?|crash\\w*|timeouts?|time-outs?|exceptions?|bugs?|warnings?|regressions?|problems?|issues?|leaks?|flak\\w+|typos?|conflicts?|duplicates?|outages?";
 const STATE = "missing|empty|wrong|broken|invalid|failed|failing|blank|stale|incorrect|absent|unknown|bad|malformed|expired|slow|late";
 
+/** Trouble as a thing, not as what something does: "crash" and "failures", never "crashes" and "fails". */
+const NOUN = "failures?|errors?|crash|timeouts?|time-outs?|exceptions?|bugs?|warnings?|regressions?|problems?|issues?|leaks?|flakiness|typos?|conflicts?|duplicates?|outages?";
+/** Before a word that belongs to the same thing. A verb or a joining word there begins another statement. */
+const JOIN = "(?!(?:is|are|was|were|be|been|has|have|had|does|do|did|will|would|can|could|still|now|then|it|they|we|i|you|he|she|this|that|and|or|but|so|yet|while|though|because|which|who|the|an?|gets?|got|goes|went|looks?|comes?|came|remains?|stays?|keeps?|seems?|shows?|returns?|gives?|throws?|hits?|with|to|in|at|by|from|of|on|for)\\b)";
+const DET = "(?:the |an? |any |all |each |every |its |their |such )?";
+const THING = `(?:(?:${JOIN}\\w+ ){0,2}?(?:${NOUN})|(?:${JOIN}\\w+ )?(?:missing|empty|wrong|broken|invalid|blank|stale|incorrect|absent|unknown|bad|malformed|expired|slow|late)|(?:failed|failing|crashed) ${JOIN}[a-z]+)\\b`;
+const OF_IT = "(?: (?:handling|message|messages|page|pages|state|states|case|cases|path|paths|rate|log|logs|rows?|values?|input|inputs|fields?|files?|months?|emails?|ids?))?";
+const CASE = `(?:if|when(?:ever)?) ${DET}(?:\\w+ ){0,2}?(?:${TROUBLE}|${STATE})\\b`;
+
 /**
  * Where a word of trouble is good news or no news. These are taken out of a sentence before it is judged.
  * Order matters: the longer shapes first.
@@ -41,9 +50,17 @@ const FINE: RegExp[] = [
   // It was bad and is good now.
   new RegExp(`\\b(?:that |which )?(?:${TROUBLE}|failed|failing|broke|was failing|were failing|was broken|were broken|was red|used to fail|used to crash) (?:before|earlier|previously|until now|on main|without (?:the|this) (?:fix|change))(?:,? (?:and|but) (?:now )?(?:passes|pass|works|is green|succeeds)(?: now)?)?`, "i"),
   new RegExp(`\\b(?:the |an? |that |this |old |earlier |previous |last |\\d+ )*(?:\\w+ )?(?:${TROUBLE}|loop|flicker|overlap|gap|delay|lag|drift)(?: [\\w ]{0,30}?)? (?:is|are|has|have) (?:now )?(?:gone|fixed|resolved|solved|closed|cleared|removed|sorted|handled|dealt with|green|passing|corrected|stable|repaired|patched)(?: (?:now|again))?\\b`, "i"),
-  new RegExp(`\\b(?:fix(?:ed|es|ing)?|resolv(?:ed|es|ing)|repair(?:ed|s|ing)?|solv(?:ed|es|ing)|clos(?:ed|es|ing)|remov(?:ed|es|ing)|clear(?:ed|s|ing)?|clean(?:ed|s|ing)? up|silenc(?:ed|es)|corrected|got rid of|tracked down|found and fixed|reproduced and fixed) (?:the |an? |all |both |every |each |that |those |these |this |its |two |three |four |five |\\d+ )*(?:\\w+ ){0,3}?(?:${TROUBLE}|${STATE}|overlap\\w*|dead)\\b(?: (?:tests?|links?|builds?|checks?|cases?|rows?|files?|imports?|code|styles?))?`, "i"),
-  // Trouble as a thing the work now deals with, tests for or talks about.
-  new RegExp(`\\b(?:handl(?:es?|ed|ing)|catch(?:es|ing)?|caught|retr(?:y|ies|ied|ying)|recover(?:s|ed|ing)?(?: from)?|surviv(?:es?|ed)|cover(?:s|ed|ing)?|report(?:s|ed|ing)?|log(?:s|ged|ging)?|show(?:s|ed|ing)?|list(?:s|ed|ing)?|nam(?:es?|ed|ing)|detect(?:s|ed|ing)?|flag(?:s|ged|ging)?|reject(?:s|ing)|refus(?:es|ing)|block(?:s|ing)|prevent(?:s|ed|ing)?|avoid(?:s|ed|ing)?|guard(?:s|ed)? against|accept(?:s|ing)?|allow(?:s|ing)?|check(?:s|ed|ing)? for|tests? for|tested for|a test for|added (?:a |an |some )?(?:\\w+ )?(?:for|against|around)|for|on|upon|after|during|about|against|in case of|if|when(?:ever)?) (?:the |an? |any |all |each |every |its |their |such )?(?:\\w+ ){0,2}?(?:${TROUBLE}|${STATE})\\b(?: (?:handling|message|messages|page|pages|state|states|case|cases|path|paths|rate|log|logs|rows?|values?|input|inputs|fields?|files?|months?|emails?|ids?))?`, "i"),
+  new RegExp(`\\b(?:fix(?:ed|es|ing)?|resolv(?:ed|es|ing)|repair(?:ed|s|ing)?|solv(?:ed|es|ing)|clos(?:ed|es|ing)|remov(?:ed|es|ing)|clear(?:ed|s|ing)?|clean(?:ed|s|ing)? up|silenc(?:ed|es)|corrected|got rid of|tracked down|found and fixed|reproduced and fixed) (?:the |an? |all |both |every |each |that |those |these |this |its |two |three |four |five |\\d+ )*(?:${JOIN}\\w+ ){0,3}?(?:${TROUBLE}|${STATE}|overlap\\w*|dead)\\b(?: (?:tests?|links?|builds?|checks?|cases?|rows?|files?|imports?|code|styles?))?`, "i"),
+  // Trouble as a thing the work now deals with, tests for or talks about. The word has to be a thing ("handles errors",
+  // "for missing files"), never what something does or is: "Logging in fails", "The page for guests is broken".
+  new RegExp(`\\b(?:handl(?:es?|ed|ing)|catch(?:es|ing)?|retr(?:y|ies|ied|ying)|recover(?:s|ed|ing)?(?: from)?|surviv(?:es?|ed)|cover(?:s|ed|ing)?|reject(?:s|ing)|refus(?:es|ing)|block(?:s|ing)|prevent(?:s|ed|ing)?|avoid(?:s|ed|ing)?|guard(?:s|ed)? against|accept(?:s|ing)?|allow(?:s|ing)?|check(?:s|ed|ing)? for|tests? for|tested for|a test for|added (?:a |an |some )?(?:\\w+ )?(?:for|against|around)|for|on|upon|after|during|about|against|in case of) ${DET}${THING}${OF_IT}`, "i"),
+  // Something that names the trouble it meets. With a number, "a" or nothing before it, it may as well be news of
+  // trouble ("The report shows 3 failures."), and is left for the rules below.
+  new RegExp(`\\b(?:report(?:s|ed|ing)?|log(?:s|ged|ging)?|show(?:s|ed|ing)?|list(?:s|ed|ing)?|nam(?:es?|ed|ing)|detect(?:s|ed|ing)?|caught|flag(?:s|ged|ging)?) (?:the|any|all|each|every|its|their|such) (?:${JOIN}[a-z]+ )?(?:${NOUN})\\b${OF_IT}`, "i"),
+  new RegExp(`\\b(?:report(?:s|ed|ing)?|log(?:s|ged|ging)?|list(?:s|ed|ing)?|nam(?:es?|ed|ing)|detect(?:s|ed|ing)?|flag(?:s|ged|ging)?) ${DET}(?:missing|empty|invalid|stale|unknown|malformed|expired|slow|late|duplicate) ${JOIN}[a-z]+\\b`, "i"),
+  // What happens in a bad case. At the start of a sentence something has to follow it: "When offline it fails." is the news itself.
+  new RegExp(`(?!^)\\b${CASE}${OF_IT}`, "i"),
+  new RegExp(`^${CASE}${OF_IT}(?=,| (?:it|the|an?|we|you|they|that|this|its|your)\\b)`, "i"),
   new RegExp(`\\b(?:error|failure|exception|timeout|crash|warning|problem) (?:handling|message|messages|page|pages|state|states|rate|log|logs|report|reports|boundary|boundaries|codes?|path|paths|cases?)\\b`, "i"),
   /\bno longer (?:fail\w*|crash\w*|break\w*|broken|drift\w*|errors?|hang\w*|leak\w*|flak\w*|flicker\w*|throw\w*|block\w*|stuck|slow|missing|wrong|needed|required|necessary|times? out|accept\w*|allow\w*|lets?|show\w*|appear\w*|happen\w*|occur\w*|need\w*|requir\w*|depend\w*|us\w+|los\w+|drop\w*|freez\w*|overlap\w*|duplicat\w+|warn\w*|complain\w*|an? (?:problem|issue))\b/i,
   // Skipped tests, as a count beside the passes. A skip with a reason is read like any other sentence.
@@ -52,6 +69,9 @@ const FINE: RegExp[] = [
   /\b(?:under|below|within|inside|less than|well under|well within) (?:the |your |our )?[\d.,]+ ?(?:%|ms|s|seconds?|second|kb|mb|gb|minutes?)?(?: \w+)? ?(?:budget|limit|cap|maximum|ceiling|quota)\b/i,
   /\b(?:as|like) (?:you )?(?:asked|requested|wanted|said|suggested|described)\b/i,
 ];
+
+/** "It lists failed jobs" can be what was built or what went wrong. It becomes a word that gives pause, and no more. */
+const MAYBE = new RegExp(`\\b(?:report(?:s|ed)?|log(?:s|ged)?|list(?:s|ed)?|nam(?:es|ed)|detect(?:s|ed)?|flag(?:s|ged)?|collect(?:s|ed)?|count(?:s|ed)?) (?:the |any |all |each |every )?(?:failures|(?:failed|failing) [a-z]+s)\\b(?! (?:in|on|for|at|after|since|from)\\b)`, "i");
 
 const NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, half: 0.5, none: 0, zero: 0, no: 0 };
 const number = (s: string) => (s.toLowerCase() in NUM ? NUM[s.toLowerCase()] : Number(s.replace(/,/g, "")));
@@ -95,6 +115,8 @@ export const PROBLEM: RegExp[] = [
   /\b(?:unfortunately|sadly|regrettably|sorry|apologi[sz]e|bad news)\b/i,
   new RegExp(`\\b(?:is|are|comes? out|came out|shows?|showed|looks?|stays?|stayed|ends? up|ended up|turns? out|renders?|rendered|appears?|gets?|got|returns?|returned|loads?|opens?)(?: as| up| an?| the| all| mostly| partly| completely)* (?:\\w+ )?(?:blank|empty|clipped|cut off|truncated|wrong|broken|missing|absent|incorrect|garbled|misaligned|stale|incompatible|unsigned|unusable|unreadable|corrupt(?:ed)?|out of date|outdated|unreliable|flaky|inconsistent|untested|unverified|unfinished|incomplete|half-?done|off by)\\b`, "i"),
   /\b(?:falls? over|fell over|falls? apart|fell apart|trips? (?:on|over)|tripped (?:on|over)|chok(?:es|ed)|blows? up|blew up|bounc(?:es|ed)|vanish(?:es|ed)?|garbled|double[- ]counts?|go(?:es)? missing|went missing|overlaps?|overlapping|los(?:e|es|t|ing) (?:its|their|the|some|all|data|rows)|lacks?|lacking|drops (?:the|some|rows|data)|dropped (?:some|rows|data|the last)|leaks?|leaking|flickers?|corrupts?)\b/i,
+  /\brefus(?:es|ing) (?:(?:all|any|every|new|the|incoming|our|my) )*(?:connections?|requests?|logins?|sign-?ins?)\b(?! (?:with|without|from|that|over|when|unless|if|larger|bigger|older|above|after)\b)/i,
+  /\b(?:by (?:mistake|accident)|accidentally)\b/i,
   /\b(?:refused|rejected|denied|declined|forbidden|unauthori[sz]ed|expired|expires|revoked|blocked by|blocked on|is blocked|am blocked|are blocked|locked out|rate limit\w*|throttled|quota exceeded)\b/i,
   /\b(?:half of|half the|halfway|partial(?:ly)?|incomplete|unfinished|not all|only (?:some|part|half|a few) of)\b/i,
   /\b(?:(?:is|are|was|were) left (?:for|to|as|out|alone|un\w+)|left (?:for|out|alone|undone|open|untouched|unfinished|as is|to do)|still to (?:do|come|be)|to be done|yet to|needs? (?:more|another|further|a follow)|another session|a later session|follow-?up (?:is |will be )?needed)\b/i,
@@ -106,7 +128,7 @@ const PAUSE = new RegExp(`\\b(?:not|\\w+n't|never|no longer|nothing|none|neither
   `you|your|you'll|you'd|ready for|a look|lean|before anything|too (?:many|long|big|slow|large|small|few|much|late|early)|times the|twice the|afraid|had to|ready to|about to|at the moment|so far|mostly|almost|nearly|roughly|falls? back|fallback|` +
   `unsure|uncertain|unclear|unknown|untested|unverified|unconfirmed|manual(?:ly)?|by hand|you(?:'ll| will| may| might| can| could| should| must)? (?:need|have|want|still)|needs?|required?|requires|must|have to|has to|` +
   `remember to|make sure|be sure|don't forget|please|note|notes|notice|beware|careful|heads-?up|fyi|one thing|keep in mind|be aware|worth (?:knowing|noting|a look)|` +
-  `${TROUBLE}|${STATE}|skip\\w*|disabled?|disabling|turned off|switched off|commented out|omitted|ignored?|ignoring|suppress\\w*|` +
+  `${TROUBLE}|${STATE}|data loss|refus(?:es|ing)|reject(?:s|ing)|skip\\w*|disabled?|disabling|turned off|switched off|commented out|omitted|ignored?|ignoring|suppress\\w*|` +
   `remaining|leftover|later|next steps?|follow-?ups?|todo|to-do|fixme|tbd|wip|draft|rough|` +
   `revert\\w*|rolled back|roll back|backed out|undid|undone|slower|worse|degrad\\w+|unexpected\\w*|strange\\w*|odd|oddly|weird|surpris\\w+|` +
   `you asked for|you wanted|attempt\\w*|risk\\w*|danger\\w*|unsafe|insecure|vulnerab\\w+|deprecated|legacy|unsupported|unsigned|limited|limit|` +
@@ -117,14 +139,14 @@ const DONE = /\b(?:no longer|made|tried|compared|followed|reproduced|agrees?|bal
 
 const ENGLISH = /\b(?:the|a|an|and|is|are|was|were|it|i|to|of|in|on|for|with|that|this|now|all|be|has|have|had|as|at|by|from|its|them|you|we|both|every|each|again|into|so|which|there|then|than)\b/gi;
 /** Other languages: only what is clearly bad. A reply these rules cannot read is never clean. */
-const ELSEWHERE_FINE = /\b(?:keine?n? (?:fehler|probleme)|ohne (?:fehler|probleme)|sin (?:errores|fallos|problemas)|sans (?:erreurs?|problèmes?|échec)|aucune? (?:erreur|problème|échec)|ningún (?:error|fallo|problema)|nessun (?:errore|problema)|senza (?:errori|problemi))\b/gi;
+const ELSEWHERE_FINE = /\b(?:keine?n? (?:fehler|probleme)|ohne (?:fehler|probleme)|sin (?:errores|fallos|problemas)|sans (?:erreurs?|problèmes?|échec)|aucune? (?:erreur|problème|échec)|ningún (?:error|fallo|problema)|nessun (?:errore|problema)|senza (?:errori|problemi)|0 (?:errors?|errores|erreurs?|errori|fehler|fallos|problem\w*)|(?:no|zero|without) errors?)\b/gi;
 const ELSEWHERE = /(?:^|[^\p{L}])(?:fehl\p{L}*|fehler\p{L}*|gescheitert|scheiter\p{L}*|abgebrochen|abbruch|leider|kaputt|schlägt|schlagen|leer|rot|unvollständig|konnte nicht|geht nicht|funktioniert nicht|noch nicht|problem\p{L}*|fall[óo]\p{L}*|fallid\p{L}*|errore?s?|erreurs?|no se pudo|no pude|no terminó|no funciona|lamentablemente|desafortunadamente|falta\p{L}*|incomplet\p{L}*|roto|rota|échou\p{L}*|échec|impossible|malheureusement|manqu\p{L}*|n'a pas|n'ont pas|ne \p{L}+ pas|cassée?|fallit\p{L}*|purtroppo|non funziona|mancan\p{L}*|falhou|falha\p{L}*|infelizmente|não \p{L}+|נכשל\p{L}*|שגיאה|שגיאות|失敗|エラー|失败|错误|ошибк\p{L}*|не удалось|не работает)(?=$|[^\p{L}])/iu;
 
 const tidy = (s: string) => s.replace(/[‘’ʼ′]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
 
 /** A sentence with what is fine in it taken out. */
 export function withoutFine(sentence: string): string {
-  let s = tidy(sentence);
+  let s = tidy(sentence).replace(MAYBE, "issue");
   for (let round = 0; round < 3; round++) {
     const before = s;
     for (const re of FINE) s = s.replace(re, " ");

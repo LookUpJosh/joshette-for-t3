@@ -130,6 +130,25 @@ test("a document an older Zeus stored in a wrong shape opens, and an old long ti
   assert.equal(res.status, 200, await res.text());
 });
 
+test("a document of the kind \"dashboard\" keeps its kind: written by Zeus, made in the app, changed, and after a restart", async (t) => {
+  const z = await api(t);
+  await z.says(block("artifact", JSON.stringify({ title: "Garden", type: "dashboard" }) + "\n---\n# Beds"));
+  const byZeus = z.store.getState().artifacts[0];
+  assert.equal(byZeus.type, "dashboard");
+  await z.says(block("artifact", JSON.stringify({ id: byZeus.id, type: "dashboard", title: "Garden" }) + "\n---\n# Beds and paths"));
+  const { artifact } = await z.post("/artifacts", { title: "Shed", type: "dashboard", content: "Tools" });
+  z.store.flush();
+  const again = new DuetStore(z.dir), kind = (id) => again.getState().artifacts.find((a) => a.id === id);
+  assert.deepEqual([kind(byZeus.id).type, kind(byZeus.id).content, kind(artifact.id).type], ["dashboard", "# Beds and paths", "dashboard"]);
+  // Every kind the prompt offers is one that is kept.
+  const prompt = fs.readFileSync(new URL("../server/src/duet/contextBuilder.ts", import.meta.url), "utf8"), offered = /"type":"([a-z|]+)","summary"/.exec(prompt)[1].split("|");
+  for (const type of offered) {
+    await z.says(block("artifact", JSON.stringify({ title: "One " + type, type }) + "\n---\nText"));
+    assert.equal(z.store.getState().artifacts.find((a) => a.title === "One " + type).type, type);
+  }
+  again.flush();
+});
+
 test("an approval block that does not say what for makes no card", async (t) => {
   const z = zeus(t), out = await z.says("Here.\n\n" + block("approval", [{}, { title: { a: 1 }, summary: "Order seeds" }]));
   assert.deepEqual(out.cards.map((c) => c.title), ["Order seeds"]);

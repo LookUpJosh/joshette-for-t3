@@ -37,6 +37,14 @@ test("comparisons, arrows, menus and tags keep their meaning, in the server and 
     ["See https://a.b/c->d now", "See now"],
     ["Read the [docs](https://a.b/c_(d)) today", "Read the docs today"],
     ["> A quote that is kept", "A quote that is kept"],
+    ["Array<string> is the type", "Array of string is the type"],
+    ["Map<string, Array<number>> holds it", "Map of string, Array of number holds it"],
+    ["Email <me@example.com> now", "Email me@example.com now"],
+    ["I <3 this", "I love this"],
+    ["Thank you! <3", "Thank you!"],
+    // Still comparisons.
+    ["Now 5 < 10 and keep it <3 seconds", "Now 5 less than 10 and keep it less than 3 seconds"],
+    ["If a<b and c> d it stops", "If a less than b and c more than d it stops"],
   ]) {
     assert.equal(clean(text), want);
     assert.equal(splitIntoSpeechChunks(text).map(clean).join(" "), want, "said in parts");

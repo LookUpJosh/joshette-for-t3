@@ -361,7 +361,9 @@ export interface DuetMessage {
   updatedAt?: string;
 }
 
-export type MakeArtifactType = "brief" | "doc" | "dashboard" | "plan" | "digest" | "html";
+/** Every kind a document can have. The prompt offers these, and saved ones are kept as they are. */
+export const ARTIFACT_TYPES = ["doc", "brief", "plan", "digest", "dashboard", "html"] as const;
+export type MakeArtifactType = (typeof ARTIFACT_TYPES)[number];
 
 /** What a document looked like just before an edit replaced it. */
 export interface MakeArtifactVersion {

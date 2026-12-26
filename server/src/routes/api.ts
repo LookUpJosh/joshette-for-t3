@@ -17,6 +17,7 @@ import {
   stripDangerousKeys,
 } from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
+import { ARTIFACT_TYPES } from "../types.js";
 import type { DuetAttachment, DuetSettings, DuetWorkspaceSnapshot, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
 import { impossibleDay } from "../duet/dueDate.js";
 import { withoutVersions } from "../duet/documents.js";
@@ -26,7 +27,7 @@ import { COMPARE_LABELS, VoiceCompare } from "../voiceCompare.js";
 import { DEFAULT_VOICE_ID, getVoiceConfig, resolveVoiceId, synthesizeSpeech, transcribeAudio, warmVoiceTts } from "../voice.js";
 
 const MAX_SSE_CLIENTS = 32;
-const VALID_ARTIFACT_TYPES = new Set<MakeArtifactType>(["doc", "brief", "plan", "digest", "dashboard", "html"]);
+const VALID_ARTIFACT_TYPES = new Set<MakeArtifactType>(ARTIFACT_TYPES);
 const VALID_RULE_MODES = new Set<StandingRule["mode"]>(["auto_allow", "always_ask"]);
 const VALID_RULE_ACTIONS = new Set<StandingRule["actionType"]>([
   "launch_session",
@@ -782,7 +783,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.delete(
     "/channels/:channelId",
     wrap(async (req, res) => {
-      duet.store.deleteChannel(String(req.params.channelId));
+      duet.deleteChannel(String(req.params.channelId));
       res.json(duet.getSnapshot());
     }),
   );

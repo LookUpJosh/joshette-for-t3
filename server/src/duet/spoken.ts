@@ -15,6 +15,11 @@ function signs(text: string): string {
     // A placeholder like <name>, and a type like Array<string>.
     .replace(/(^|[\s("'])<([a-z][\w-]*(?: [\w-]+){0,2})>(?=$|[\s.,;:!?)"'])/gim, "$1$2")
     .replace(/(\w)<([\w[\], ]+)>(?!\s*\w)/g, "$1 of $2")
+    // The same with more of the sentence after it: "Array<string> is the type". Not "a<b and c> d", which compares.
+    .replace(/\b([a-z_]\w+)<([a-z_][\w[\]]*(?:(?:, ?| of )[a-z_][\w[\]]*)*)>(?=\s)/gi, "$1 of $2")
+    // A heart, and not "keep it <3".
+    .replace(/\b(I|we|they) <3(?= \p{L})/giu, "$1 love")
+    .replace(/((?:\b(?:[Tt]hanks|[Tt]hank you|[Cc]heers|[Ww]elcome|[Ll]ove(?: \w+)?|you|[Bb]ye|[Nn]ight)|[!.]))[ \t]*<3(?=$|[\s.,;:!?)])(?![ \t]+[\p{Ll}\p{N}])/gmu, "$1")
     // The way through a menu: Settings > Rules.
     .replace(/([\p{L}\p{N})*_"”])[ \t]+>[ \t]+(?=[*_"“]*\p{Lu})/gu, "$1, ")
     .replace(/([^\s<>])[ \t]*(<=|>=|≤|≥|<(?!-\D)|>)[ \t]*(?=[^\s<>=])/g, (_all, before: string, sign: string) =>
@@ -38,6 +43,9 @@ function wordsOf(raw: string): string {
   text = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:->|[^\s)\]>])*\)?/gi, "");
   text = text.replace(/\]\([^)\s]*\)?/g, "");
   text = text.replace(/\bwww\.(?:->|[^\s)\]>])+/gi, "");
+
+  // An address for mail in angle brackets is said as it is.
+  text = text.replace(/(\w?)<([^\s<>@]+@[^\s<>@]+\.[a-z]{2,})>/gi, (_all, before: string, address: string) => `${before && before + " "}${address}`);
 
   text = text.replace(/`([^`]+)`/g, (_all, inner: string) => code(inner));
   text = signs(text.replace(HTML, " "));

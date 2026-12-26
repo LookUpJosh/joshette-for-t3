@@ -33,6 +33,7 @@ import { GENERAL_SENTENCE, SentenceWriter, acceptSentence, commandNotes, readApp
 import { OutcomeReader, afterCheck, verdictSentence, type Verdict } from "./outcomeCheck.js";
 import { bareOption, splitQuestions, type QuestionSplit } from "./questionParts.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
+import { ARTIFACT_TYPES } from "../types.js";
 import type {
   DuetApprovalAction,
   DuetAttachment,
@@ -267,6 +268,7 @@ export class DuetService {
 
   async start(): Promise<void> {
     this.watchStopped = this.stopped = false;
+    this.push.started();
     // Alerts that were waiting when Zeus stopped.
     void this.push.drain().catch(() => {});
     void this.detectTailscaleHttpsUrl();
@@ -543,6 +545,11 @@ export class DuetService {
   /** The user has seen up to this message. Other devices hear of it at once. */
   markRead(channelId: string, messageId: string): void {
     if (this.store.setLastRead(channelId, messageId)) this.emitSnapshot();
+  }
+
+  /** Its unread messages no longer count, so every other device hears of it at once, for the number on its icon too. */
+  deleteChannel(channelId: string): void {
+    if (this.store.deleteChannel(channelId)) this.emitSnapshot();
   }
 
   /** The chat each device has on screen, by a name the page makes up for itself, and when it last said so. */
@@ -3438,7 +3445,7 @@ export class DuetService {
         // A model can put anything here. What the app cannot show must not get into a document.
         const text = (k: string) => { const v = raw[k]; return typeof v === "string" ? v : Array.isArray(v) ? v.filter((x) => typeof x === "string").join("\n") : undefined; };
         const kind = text("type")?.trim().toLowerCase();
-        const meta = { id: text("id"), title: text("title"), summary: text("summary"), type: (["html", "brief", "plan", "digest"].includes(kind ?? "") ? kind : "doc") as MakeArtifactType };
+        const meta = { id: text("id"), title: text("title"), summary: text("summary"), type: ARTIFACT_TYPES.find((k) => k === kind) ?? "doc" };
         const body = (existingType?: string) => ((existingType ?? meta.type) === "html" ? bodyRaw : withPictures(bodyRaw)).slice(0, 500_000);
         // An id names a document Zeus made before: it is changed in place, never copied.
         const existing = typeof meta.id === "string" ? this.store.getState().artifacts.find((a) => a.id === meta.id) : undefined;

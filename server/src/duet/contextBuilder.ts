@@ -11,6 +11,7 @@ import type {
 import { computerTimeZone, dayInZone } from "./dates.js";
 import { HERE, idForModel, whereIs } from "../t3/computerIds.js";
 import { quoteHint } from "./quotes.js";
+import { QUIET_RULE } from "./quiet.js";
 
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
 
@@ -537,6 +538,7 @@ export class CoordinatorContextManager {
       "```duet-approval",
       '{"title":"Short title","recommendation":"Why","actionType":"launch_session|send_message|interrupt_session|schedule_task","summary":"What happens","payload":{"threadId":"...","projectId":"...","title":"...","message":"..."}}',
       "A schedule_task payload needs `prompt` (what to do at that time) and `schedule`: {\"type\":\"fixed_time\",\"timeOfDay\":\"09:00\",\"weekdays\":[1]} (0 is Sunday; leave weekdays out for every day), {\"type\":\"interval\",\"everyMs\":3600000} or {\"type\":\"once\",\"runAt\":\"2027-01-15T09:00:00-06:00\"}.",
+      `End the prompt of a recurring check-in (never of a brief, a summary or a reminder) with this: "${QUIET_RULE}"`,
       "```",
       `- Track or close commitments / follow-ups (never drop a ball):`,
       "```duet-loop",

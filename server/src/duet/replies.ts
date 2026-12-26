@@ -23,6 +23,8 @@ export interface ReplyTurn {
   brief?: boolean;
   /** The end-of-day wrap-up, for its card. */
   wrap?: boolean;
+  /** A scheduled check-in, which says nothing when it has no news. */
+  quiet?: boolean;
   /** Its actions have begun. After a crash they are offered again, never run again. */
   acting?: boolean;
   /** Commands this turn left running, whose end can start a run of its own. */

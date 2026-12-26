@@ -43,6 +43,8 @@ export interface PersistedDuetState {
   push?: import("../duet/push.js").PushState;
   /** Which replies have reached the chat, by thread. */
   replies?: Record<string, import("../duet/replies.js").ReplyLedger>;
+  /** Routines started with "Run now", by session, until they are told: these always show that they ran. */
+  askedRuns?: Record<string, number>;
   /** Where a session ended before a message with files went to it: T3 takes no id with files. */
   fileSends?: Array<{ id: string; base: number }>;
   /** Forms carried out lately, and what each one made, so that one sent again after a restart does not make it twice. */

@@ -62,6 +62,7 @@ import { dealtWith, DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedI
 import { Pictures, picturesElsewhere } from "./pictures.js";
 import { applyLoopBlocks } from "./loopBlocks.js";
 import { replaceBlocks } from "./fences.js";
+import { NOTHING_NEW, QUIET_RULE, isParked, isQuiet, withoutMarker } from "./quiet.js";
 import { isOver, readSchedule, sayWhen } from "./schedules.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { summaryOf, versionList, withoutVersions } from "./documents.js";
@@ -1541,9 +1542,24 @@ export class DuetService {
           this.store.flush();
           continue;
         }
+        // Asked once, when a session ends. Null: T3 did not answer, so it is asked again like a missing reply.
+        const parked = !failed && !recovery && done.latestRunId ? await this.isParked(done) : false;
+        if (parked === null && (prev?.attempts ?? 0) < 2) {
+          watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
+          if (!computer) this.outcomeWaiting = true;
+          continue;
+        }
         // A child session's questions go to the session that started it.
         const mayAsk = !failed && !t.parentThreadId && state.settings.notifyOnNeedsInput;
-        const reply = !recovery && (enabled() || mayAsk) ? await this.fetchFinalReply(done) : null;
+        let reply = !recovery && (parked ? mayAsk : enabled() || mayAsk) ? await this.fetchFinalReply(done) : null;
+        // A routine the user started themselves always shows that it ran.
+        const nothingNew = !failed && isQuiet(reply), wasAsked = this.takeAskedRun(t.threadId, !parked && Boolean(reply));
+        if (nothingNew && wasAsked) reply = NOTHING_NEW;
+        if (parked ? !(reply && askedInReply(reply)) : nothingNew && !wasAsked) {
+          // Only a pause until its background work is done, or a scheduled check-in without news. The next run is told as ever.
+          watch.threads[key] = { ...next, handled: done.latestRunId ?? undefined };
+          continue;
+        }
         const snippet = recovery ? recovery.notice.replace(". ", ". Next: ") : reply && plainSummary(reply);
         if ((enabled() || mayAsk) && !snippet && (prev?.attempts ?? 0) < 2) {
           watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
@@ -1580,6 +1596,28 @@ export class DuetService {
       if (!computer) watch.at = now;
       this.store.scheduleSave();
     }
+  }
+
+  /** Whether a session that has just ended only waits for its own background commands. Null when T3 did not say. */
+  private async isParked(t: T3Thread): Promise<boolean | null> {
+    if (!this.client) return false;
+    try {
+      // The wait is among the last steps, or it was not the reason to stop.
+      const { items } = await this.client.readThreadFromPosition(t.threadId, {
+        view: "activity", afterPosition: Math.max(0, (t.itemCount ?? 0) - 40), pageLimit: 100, maxCharsPerItem: 4000,
+      });
+      return isParked(items, t.latestRunId!);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether the user started this session's routine with "Run now" and has not heard of it yet. */
+  private takeAskedRun(threadId: string, told: boolean): boolean {
+    const asked = this.store.getState().askedRuns, at = asked?.[threadId];
+    if (at === undefined) return false;
+    if (told) delete asked![threadId];
+    return Date.now() - at < 24 * 3_600_000;
   }
 
   private async fetchFinalReply(t: T3Thread): Promise<string | null> {
@@ -1864,7 +1902,7 @@ export class DuetService {
           return;
         }
         this.lastCheckInFingerprint = fingerprint;
-        void this.runProactiveCheckIn().catch((err) => console.warn("[Zeus] Proactive check-in failed:", err));
+        void this.runProactiveCheckIn(true).catch((err) => console.warn("[Zeus] Proactive check-in failed:", err));
       }
     }
   }
@@ -2419,6 +2457,8 @@ export class DuetService {
     skipUserEcho?: boolean;
     /** The end-of-day wrap-up. */
     wrap?: boolean;
+    /** A scheduled check-in: it is in the chat only when it has something to say. */
+    quiet?: boolean;
     clientId?: string;
     /** Already in the chat: messages that waited for this turn. */
     waited?: DuetMessage[];
@@ -2456,7 +2496,7 @@ export class DuetService {
       });
     }
 
-    const assistantMsg = this.store.addMessage({
+    const draft: Omit<DuetMessage, "id" | "createdAt"> = {
       channelId,
       role: "assistant",
       source: params.source ?? "chat",
@@ -2465,7 +2505,12 @@ export class DuetService {
       // What was said in a call is never sent again by itself: nobody may be there any more to hear the answer.
       ...(isVoice ? { unsent: [] } : { unsent: params.extraDirective || params.skipUserEcho ? [] : params.waited?.map((m) => m.id) ?? [userMsg!.id] }),
       activities: [{ id: uid("act"), label: "Getting ready", status: "running" }],
-    });
+    };
+    // A scheduled check-in is in the chat only once it has something to say. Until then no change to it finds a message.
+    const assistantMsg: DuetMessage = params.quiet ? { ...draft, id: uid("msg"), createdAt: new Date().toISOString() } : this.store.addMessage(draft);
+    const settle = (patch: Partial<DuetMessage>) => params.quiet
+      ? this.store.addMessage({ ...draft, unsent: undefined, ...patch, id: assistantMsg.id })
+      : this.store.updateMessage(channelId, assistantMsg.id, patch);
 
     // On disk before the phone is told it was accepted. A call does not wait for that, but is saved right after.
     if (isVoice) this.saveTurn(true);
@@ -2643,7 +2688,7 @@ export class DuetService {
       turn = {
         // A new thread begins at place 0.
         key: "", base: before.items.length || baselineMaxPos ? baselineMaxPos : -1, channelId, messageId: assistantMsg.id, userMessageId: userMsg?.id ?? "", source: params.source, at: Date.now(),
-        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}), ...(params.wrap ? { wrap: true } : {}),
+        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}), ...(params.wrap ? { wrap: true } : {}), ...(params.quiet ? { quiet: true } : {}),
       };
       this.liveTurns.add(turn);
       this.followTurn(coordId, turn, before);
@@ -2778,7 +2823,7 @@ export class DuetService {
       };
 
       // Stream progress by paging from baselineMaxPos all the way to the tail until terminal state
-      let finalText = "";
+      let finalText = "", lastWords = "";
       let activities: DuetToolActivity[] = [{ id: uid("act"), label: "Thinking…", status: "running" }];
       let sawRunning = false;
       let pollCount = 0;
@@ -2841,7 +2886,7 @@ export class DuetService {
         const extracted = extractAssistantAndActivities(scopedItems);
         if (extracted.activities.length > 0) activities = extracted.activities;
         if (extracted.assistantText) {
-          finalText = extracted.assistantText;
+          finalText = lastWords = extracted.assistantText;
           if (isVoice) {
             // A turn can speak before a tool call and again after it. Finish each message, then start the next at 0.
             for (; voiceMessageIndex < extracted.assistantTexts.length - 1; voiceMessageIndex++) {
@@ -2992,6 +3037,16 @@ export class DuetService {
         return userMsg ?? assistantMsg;
       }
 
+      const nothing = isQuiet(lastWords) || isQuiet(finalText);
+      if (params.quiet && !problem && !parsed.cards.length && nothing) {
+        await this.refreshAfterChange();
+        this.emitSnapshot();
+        return assistantMsg;
+      }
+      // Its reply is still to come, and is told then if there is news in it.
+      if (params.quiet && late) return assistantMsg;
+      if (params.source === "checkin") parsed.cleanText = withoutMarker(parsed.cleanText) || (nothing && !parsed.cards.length ? NOTHING_NEW : "");
+
       const finalCleanContent =
         [
           parsed.cleanText || (parsed.cards.length > 0 ? "Prepared the following update:" : parsed.saved ? "Saved." : ""),
@@ -3032,7 +3087,7 @@ export class DuetService {
         ...a,
         status: problem && a.status !== "done" ? ("error" as const) : ("done" as const),
       }));
-      const updated = this.store.updateMessage(channelId, assistantMsg.id, {
+      const updated = settle({
         content: withPictures(finalCleanContent),
         ...(problem ? { failed: true } : {}),
         ...(late ? { late: true } : {}),
@@ -3079,7 +3134,12 @@ export class DuetService {
           } satisfies VoiceSentencePayload,
         });
       }
-      const updated = this.store.updateMessage(channelId, assistantMsg.id, {
+      if (params.quiet && turn && !turn.done) {
+        // T3 may have it. If a reply with news comes, it is told then.
+        console.warn("[Zeus] Lost touch with T3 Code during a scheduled check-in:", errMsg);
+        return assistantMsg;
+      }
+      const updated = settle({
         content: turn?.done || !reachedT3 ? (unreached ? "**This was not sent.** T3 Code cannot be reached." : `**This was not sent.** T3 Code gave this reason: ${errMsg}`) : `**I lost touch with T3 Code while sending this, so it may or may not have arrived.** If it did, the reply will appear here.${unreached ? "" : `\n\n${errMsg}`}`,
         failed: true,
         ...(turn && !turn.done ? { late: true } : {}),
@@ -3282,6 +3342,15 @@ export class DuetService {
       status, items: steps, hasReply: reply.hasReply, voice: false,
       provider: cap?.provider === "claudeAgent" ? `Claude (${cap.label})` : cap?.label || instance || "The model",
     });
+    if (turn.source === "checkin" && !problem) {
+      const nothing = !reply.cards.length && isQuiet(part.texts.at(-1)?.text);
+      if (nothing && turn.quiet) {
+        turn.done = true;
+        this.emitSnapshot();
+        return;
+      }
+      reply.content = nothing ? NOTHING_NEW : withoutMarker(reply.content);
+    }
     const words = [reply.content || (part.continued ? "I answered this together with your next message." : ""), problem].filter(Boolean).join("\n\n");
     const whole = alone && plan && !problem && words;
     if (whole) plan.commit();
@@ -3332,6 +3401,11 @@ export class DuetService {
       const reply = await this.readReply(record.channelId, raw, record);
       record.done = true;
       const stopped = !["completed", "idle"].includes(String(run?.status ?? "completed").toLowerCase());
+      // A check-in that T3 runs in this thread. Without news it is told only when the user started it.
+      const nothing = !stopped && !reply.cards.length && isQuiet(part.texts.at(-1)?.text);
+      const wasAsked = this.takeAskedRun(threadId, true);
+      if (nothing && !wasAsked) return;
+      reply.content = nothing ? NOTHING_NEW : withoutMarker(reply.content);
       const content = [reply.content, stopped && reply.content ? "**This stopped before it was finished.**" : ""].filter(Boolean).join("\n\n");
       if (!content) return;
       const at = part.texts.at(-1)?.createdAt;
@@ -4323,15 +4397,19 @@ export class DuetService {
     return msg;
   }
 
-  async runProactiveCheckIn(): Promise<DuetMessage> {
+  /** `scheduled`: Zeus started it by itself, so without news it says nothing. One the user asked for always answers. */
+  async runProactiveCheckIn(scheduled = false): Promise<DuetMessage> {
     if (!this.client) throw new Error("Not connected to T3 Code");
     await this.syncFromT3(false);
-    const prompt = `Run a quick proactive check-in across my T3 Code sessions and open loops. Highlight only what changed, what's currently running, anything stalled or waiting for input, and suggest the single highest-leverage next step. Keep it crisp and scannable.`;
+    const prompt = `Run a quick proactive check-in across my T3 Code sessions and open loops. Highlight only what changed, what's currently running, anything stalled or waiting for input, and suggest the single highest-leverage next step. Keep it crisp and scannable.${scheduled ? `
+
+This check-in runs by itself on a schedule; the user did not ask for it. Sessions that simply keep running, finished sessions (they have their own notice) and what you already said are not news. ${QUIET_RULE}` : ""}`;
     return this.sendChatMessage({
       channelId: "everything",
       content: prompt,
       source: "checkin",
       skipUserEcho: true,
+      ...(scheduled ? { quiet: true } : {}),
     });
   }
 
@@ -4691,7 +4769,12 @@ export class DuetService {
 
   async runScheduledTaskNow(id: string) {
     const client = this.requireClient();
-    const res = await client.runScheduledTaskNow(id);
+    const res = await client.runScheduledTaskNow(id) as { threadId?: unknown; thread?: { threadId?: unknown; id?: unknown } | null } | null;
+    const threadId = res?.threadId ?? res?.thread?.threadId ?? res?.thread?.id;
+    if (typeof threadId === "string") {
+      (this.store.getState().askedRuns ??= {})[threadId] = Date.now();
+      this.store.scheduleSave();
+    }
     await this.refreshAfterChange();
     return res;
   }

@@ -72,6 +72,11 @@ Updated 2026-12-25. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Seen, not fixed:** an event shown in two chats and read only in the one that is then deleted counts as unread again in the other (from the code, not tried). A "dashboard" document is shown as Markdown, as before 21.5, also when its text is HTML.
 
+### Undo under a toast, and Edge clearing up
+
+- **Undo could not be tapped: a real bug, not the bench.** The toast "A session has a question" comes up over the new card's own buttons and stays 5.2 s; Undo is there for 5 s. A tap on the middle of Undo hit the toast. Now a question's toast goes away while its card is on screen, and any other toast moves up until it lies over no control of a question card (`useToastPlace.ts`, `liftClear` in `keepClear.ts`). The bottom bar in the bench's error came only from Playwright scrolling about in search of a free spot. Test: `scripts/toast-clear.test.mjs`.
+- **Edge clearing up.** Edge 159 starts a sign-in helper (`msedgewebview2`, folder `OneAuth`) in every test profile. Closing in the first 3 seconds failed 5 times out of 5. `--disable-sync` keeps the helper from starting. Every browser start in `scripts/` must pass `NO_SIGN_IN` from `scripts/lib/browser.mjs`, and folders go with `clearAway`; `scripts/browser-folder.test.mjs` fails otherwise. No leftover is ever ignored. `CHROME_PATH` is no longer needed.
+
 ## New in 21.5 (live since 2026-12-25, 6:52 PM Central, `b11caf58`; rounds 4 and 5 and four approved changes on top of 21.4, `1b53c388`; not pushed; simulated only, nothing confirmed on the iPhone, a real T3 or a real model)
 
 `VOICE_VERSION` is `"21.5"`. The merge commit is the tip of `zeus/five-rounds`; its parents are `e08de5b` (round 5) and `1b53c388` (`main`, 21.4 live).

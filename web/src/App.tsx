@@ -9,6 +9,7 @@ import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "
 import type { DuetMessage, DuetQuote, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { emitCallNotice, type CallNotice } from "./callNews";
 import { api, ApiAuthError, newId, type ToastNotice } from "./api";
+import { useToastPlace } from "./useToastPlace";
 import { forgetDrafts } from "./drafts";
 import { takeForCall } from "./cite";
 import { AuthGate } from "./components/AuthGate";
@@ -185,6 +186,9 @@ export const App: React.FC = () => {
       }
     }
   }, []);
+
+  const dropToasts = useCallback((ids: string[]) => setToasts((prev) => prev.filter((t) => !ids.includes(t.id))), []);
+  const toastPlace = useToastPlace(toasts, dropToasts);
 
   // Verify authentication status on mount & hashchange (supports #pair= / #token= / ?pair=, scrubbed immediately)
   useEffect(() => {
@@ -1475,8 +1479,10 @@ export const App: React.FC = () => {
       {/* Toast Notifications */}
       {toasts.length > 0 && (
         <div
+          ref={toastPlace.ref}
+          data-toasts
           className="pointer-events-none fixed right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
-          style={{ bottom: "calc(var(--nav-bottom) + var(--nav-space) + 4.5rem)" }}
+          style={{ bottom: "calc(var(--nav-bottom) + var(--nav-space) + 4.5rem)", transform: toastPlace.lift ? `translateY(-${toastPlace.lift}px)` : undefined }}
         >
           {toasts.map((t) => (
             <div

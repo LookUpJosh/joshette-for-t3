@@ -8,6 +8,7 @@ import { build } from "esbuild";
 import { build as buildStyles } from "vite";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
@@ -77,7 +78,7 @@ window.run = async (dark, search) => {
 
 const open = async (t, dir, file, { kind, dark, search = "" }) => {
   const height = kind === "new" ? 812 - CLOCK : 812, profile = path.join(dir, `profile-${kind}-${dark}-${search.length}`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--disable-background-timer-throttling",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + profile, "--no-first-run", "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files", "about:blank"], { stdio: "ignore" });
   let ws;
   const close = async () => {
@@ -118,7 +119,7 @@ const open = async (t, dir, file, { kind, dark, search = "" }) => {
 test("a new install shows everything at the same spot as before, on a strip iOS accepts", { skip: !browser && "no Edge or Chrome", timeout: 240_000 }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-clock-"));
   const store = new DuetStore(path.join(dir, "data")), service = new DuetService(store);
-  t.after(() => { store.flush(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
+  t.after(async () => { store.flush(); await clearAway(dir); });
   store.updateSettings({ onboarded: true });
   for (let i = 0; i < 12; i++) store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: "The plan covers the login page. ".repeat(i % 2 ? 9 : 1) });
   const snapshot = { ...service.getSnapshot(), connected: true };

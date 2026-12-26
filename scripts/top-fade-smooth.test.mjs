@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PNG } from "pngjs";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
@@ -33,7 +34,7 @@ ${fade.replace(/:root\[data-installed\][^{]*\{[^}]*\}/g, "").replace(/\.duet-top
 async function shoot(t, markup) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-fade-"));
   fs.writeFileSync(path.join(dir, "p.html"), markup);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--force-device-scale-factor=3",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--force-device-scale-factor=3",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -41,7 +42,7 @@ async function shoot(t, markup) {
     ws?.send(JSON.stringify({ id: 9, method: "Browser.close" }));
     await Promise.race([gone, new Promise((r) => setTimeout(r, 3000))]);
     proc.kill();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {

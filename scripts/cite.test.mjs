@@ -9,6 +9,7 @@ import { build as buildStyles } from "vite";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
 import { MAX_QUOTE_CHARS, withQuotes } from "../server/src/duet/quotes.ts";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 /**
  * Highlighting, copying and citing in the real app, in a desktop browser at the size of an iPhone. The mouse and the
@@ -101,7 +102,7 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)).replaceAll("THREAD", () => JSON.stringify(thread)), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", loader: { ".svg": "dataurl", ".png": "dataurl" }, external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
     "--allow-file-access-from-files", "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
@@ -111,7 +112,7 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     await Promise.race([gone, new Promise(r => setTimeout(r, 3000))]);
     proc.kill();
     store.flush();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
 import { stillFollowing } from "../web/src/followLatest.ts";
+import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
 
 test("only the reader moving up stops the chat from following", () => {
   const at = (top, height = 2000, view = 800) => ({ top, height, view });
@@ -56,7 +57,7 @@ test("late buttons, pictures and the keyboard never hide the end, and a reader i
   const js = (await build({ stdin: { contents: page, resolveDir: "web/src", loader: "tsx" }, bundle: true, write: false, format: "iife",
     define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -64,7 +65,7 @@ test("late buttons, pictures and the keyboard never hide the end, and a reader i
     ws?.send(JSON.stringify({ id: 9, method: "Browser.close" }));
     await Promise.race([gone, new Promise(r => setTimeout(r, 3000))]);
     proc.kill();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   let target;
   for (let i = 0; i < 100 && !target; i++) {

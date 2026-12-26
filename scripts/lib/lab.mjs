@@ -12,6 +12,7 @@ import { DuetService } from "../../server/src/duet/service.ts";
 import { createApiRouter } from "../../server/src/routes/api.ts";
 import { AuthManager, createHostAndOriginGuard, securityHeadersMiddleware } from "../../server/src/security.ts";
 import { compressJson, packedFiles, startPage } from "../../server/src/compress.ts";
+import { clearAway } from "./browser.mjs";
 
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
@@ -47,7 +48,7 @@ export async function lab(t) {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
     store.flush();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   const reply = (content, channelId = "everything") => {
     const msg = store.addMessage({ channelId, role: "assistant", source: "chat", content });

@@ -9,6 +9,8 @@ import { outcomeOf, sessionCardWords, sortReply } from "../server/src/duet/outco
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService, plainSummary } from "../server/src/duet/service.ts";
 import { DuetCardView } from "../web/src/components/DuetCardView.tsx";
+import * as outcomes from "../server/src/duet/outcome.ts";
+import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
 
 const REPLY = `Done. All changes are on the branch and the tests pass (212 passed, 0 failed, 3 skipped).
 
@@ -221,4 +223,110 @@ test("a session that ended with a question is marked as asking, in the project's
   assert.match(html, /data-session-card="asking"/);
   assert.match(html, /Ended with a question for you/);
   assert.doesNotMatch(html, /lucide-circle-check|lucide-check-circle/);
+});
+
+// ---- After 21.5: an opened card says nothing twice ----
+
+test("the lines above an opened reply are only those it does not say itself, and a problem from far down it", () => {
+  const above = (w, body, plain = false) => Object.entries(outcomes.linesAbove(w, body, plain)).filter(([, on]) => on).map(([name]) => name);
+  const far = `The importer reads all three formats.\n\n${"- Another page was moved over to the new builder.\n".repeat(8)}\nThe nightly export didn't run.`;
+  const w = { outcome: "The importer reads all three formats.", caveat: "The nightly export didn't run." };
+  assert.deepEqual(above(w, null), ["outcome", "caveat"], "closed, loading or gone: nothing is lost");
+  assert.deepEqual(above(w, far), ["caveat"]);
+  assert.deepEqual(above(w, far, true), [], "on a plain card it is a preview like the first line");
+  assert.deepEqual(above(w, "The importer reads all three formats. The nightly export didn't run."), []);
+  assert.deepEqual(above(w, "The reply was cut here."), ["outcome", "caveat"], "what the text does not have stays");
+  // The card's words have no Markdown, and may join two sentences or be cut.
+  assert.deepEqual(above({ outcome: "Done. See the build notes for my_file.ts." }, "**Done.**\n\n1. See the [build notes](https://example.test/a) for `my_file.ts`."), []);
+  assert.deepEqual(above({ outcome: "Done. The page is ready." }, "Done.\n\n## Result\n\nThe page is ready."), []);
+  assert.deepEqual(above({ outcome: "The importer now reads every…" }, "The importer now reads every column it finds."), []);
+  assert.deepEqual(above({ outcome: "👍" }, "👍"), []);
+  assert.deepEqual(above({ outcome: "5 tests failed." }, "15 tests failed."), ["outcome"], "a part of a number is not the number");
+  assert.deepEqual(above({ outcome: "It works.", next: "plug it in." }, "It works.\n\nNext: plug it in."), []);
+  assert.deepEqual(above({ outcome: "It works.", next: "plug it in." }, "It works. Nothing else."), ["next"]);
+});
+
+const PLAIN = { title: "Garden planner notes", first: "I looked through the garden planner and wrote down how the beds are stored.",
+  reply: "I looked through the garden planner and wrote down how the beds are stored.\n\n## Beds\n- Each bed has a name and a size.\n- The frost dates come from a table." };
+const NEAR = { title: "Auth refactor", first: "I refactored the auth module and all its callers.", why: "The migration didn’t run, so production is unchanged.",
+  reply: "I refactored the **auth module** and all its callers. The migration didn’t run, so production is unchanged." };
+const FAR = { title: "Report builder with a long name that wraps", first: "The report builder is rewritten and all its pages use it.", why: "The nightly export didn't run after the change.",
+  reply: `The report builder is rewritten and all its pages use it.\n\n${"- Another page was moved over to the new builder and looks the same.\n".repeat(8)}\nThe nightly export didn't run after the change.` };
+const CLEAN = { title: "Budget import parser tests", first: "Done. The tests pass.", reply: "Done. The tests pass." };
+const GONE = { title: "Photo sizes", first: "I made a list of the photos and their sizes.", reply: "I made a list of the photos and their sizes.\n\nThe list is in the notes." };
+
+test("on a phone: closed, a card shows its preview once; open, the whole reply once and no preview above it; and closed again", { timeout: 240_000, skip: !browser }, async (t) => {
+  let gone;
+  const z = await zeus(t, (store) => {
+    const service = new DuetService(store);
+    Object.assign(service, { syncFromT3: async () => {} });
+    service.push.enqueue = () => {};
+    for (const [i, x] of [PLAIN, NEAR, FAR, CLEAN, GONE].entries()) service.postThreadOutcomeEvent(thread({ threadId: `t${i}`, title: x.title }), false, plainSummary(x.reply), null, "r1", x.reply);
+    const all = store.getState().messagesByChannel.everything;
+    // A card from an older version, which has only the text it kept.
+    store.addMessage({ channelId: "everything", role: "assistant", source: "proactive", content: "x", cards: [{ id: "old", kind: "session_event", status: "completed", title: "Finished: Recipe search", threadId: "t9", projectTitle: "Recipe site",
+      createdAt: new Date().toISOString(), body: "I compared the two ways to search the recipes. The first one needs no server and the second one does. Both of them find a recipe by its name or by what is in it.\nNext: Review the result in T3 Code." }] });
+    gone = all.flatMap((m) => m.cards ?? []).find((c) => c.title.includes(GONE.title)).id;
+    store.setLastRead("everything", all.at(-1).id);
+  });
+  await t.test("in the browser", async () => {
+    const p = await phone(z);
+    const at = (title) => `[...document.querySelectorAll("[data-session-card]")].find((c) => c.querySelector(".zs-title")?.textContent === ${JSON.stringify(title)})`;
+    const look = async (title) => JSON.parse(await p.js(`JSON.stringify((() => { const c = ${at(title)}, line = (s) => c.querySelector(s)?.textContent;
+      return { kind: c.dataset.sessionCard, open: c.querySelector(".zs-head").getAttribute("aria-expanded"), text: c.textContent.replace(/\\s+/g, " "), head: c.querySelector(".zs-head").textContent.replace(/\\s+/g, " "), body: line(".zs-body"),
+        standing: line(".zs-standing"), time: !!line(".zs-time"), mark: !!c.querySelector(".zs-mark svg"), chevron: !!c.querySelector(".zs-standing svg"), buttons: [...c.querySelectorAll(".zs-btn")].map((b) => b.textContent) }; })())`));
+    const tap = (title) => p.js(`${at(title)}.querySelector(".zs-head").click()`);
+    const times = (text, words) => text.split(words).length - 1;
+    const old = { title: "Recipe search", first: "I compared the two ways to search the recipes.", body: ".zs-rest" };
+    const shots = process.env.SHOTS;
+    const shoot = async (name) => { if (shots) { await wait(500); fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await p.cdp("Page.captureScreenshot")).data, "base64")); } };
+
+    await p.go((url) => url.includes(`/api/cards/${gone}/reply`) ? { status: 404, body: { error: "gone" } } : null);
+    assert.ok(await p.until(`document.querySelectorAll("[data-session-card]").length === 6`), "all six cards");
+    for (const [x, kind] of [[PLAIN, "unclear"], [NEAR, "doubt"], [FAR, "doubt"], [CLEAN, "finished"], [old, "unclear"]]) {
+      const closed = await look(x.title);
+      assert.deepEqual([closed.kind, closed.open, closed.body, closed.chevron], [kind, "false", undefined, true], x.title);
+      assert.equal(times(closed.text, x.first), 1, `${x.title}: closed, the preview once`);
+      if (x.why) assert.equal(times(closed.head, x.why), 1, `${x.title}: closed, the reason once`);
+
+      await tap(x.title);
+      assert.ok(await p.until(`!!${at(x.title)}.querySelector("${x.body ?? ".zs-reply"}")`), `${x.title}: the text came`);
+      const open = await look(x.title);
+      assert.equal(times(open.text, x.first), 1, `${x.title}: open, the opening sentence once`);
+      assert.ok(!open.head.includes(x.first) && open.body.replace(/\s+/g, " ").includes(x.first), `${x.title}: in the reply, not above it`);
+      assert.ok(open.head.includes(x.title) && open.time && open.mark && open.chevron && open.standing, `${x.title}: the header stays`);
+      assert.deepEqual([open.kind, open.open, open.buttons], [kind, "true", ["See session", "Ask Zeus"]], x.title);
+      // Why it is amber stays on top only when it stands far down the reply.
+      if (x.why) assert.equal(times(open.head, x.why), x === FAR ? 1 : 0, `${x.title}: the reason above`);
+      if (x.why) assert.equal(times(open.body, x.why), 1, `${x.title}: the reason in the reply`);
+
+      await tap(x.title);
+      assert.deepEqual(await look(x.title), closed, `${x.title}: closed again, as it was`);
+      await tap(x.title);
+      assert.deepEqual(await look(x.title), open, `${x.title}: open again, as it was`);
+      await tap(x.title);
+    }
+
+    // With no reply to show, the card keeps the only words there are.
+    await tap(GONE.title);
+    assert.ok(await p.until(`${at(GONE.title)}.textContent.includes("isn't here any more")`));
+    assert.equal(times((await look(GONE.title)).head, GONE.first), 1);
+    await tap(GONE.title);
+
+    // Nothing is cut off or sticks out, on a small phone too, in both themes.
+    for (const width of [375, 320]) for (const scheme of ["light", "dark"]) for (const open of [false, true]) {
+      await p.cdp("Emulation.setDeviceMetricsOverride", { width, height: 812, deviceScaleFactor: 2, mobile: true });
+      await p.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+      for (const x of [PLAIN, NEAR, FAR, CLEAN]) {
+        if ((await look(x.title)).open !== String(open)) await tap(x.title);
+        await wait(60);
+        const seen = JSON.parse(await p.js(`JSON.stringify((() => { const c = ${at(x.title)}, box = c.getBoundingClientRect(), left = (s) => c.querySelector(s) && Math.round(c.querySelector(s).getBoundingClientRect().left);
+          return { out: [...c.querySelectorAll("*")].filter((e) => { const b = e.getBoundingClientRect(); return b.width && (b.left < box.left - 1 || b.right > box.right + 1); }).length, wide: c.scrollWidth > c.clientWidth || box.right > innerWidth,
+            lefts: [".zs-title", ".zs-standing", ".zs-reply", ".zs-btn"].map(left).filter((n) => n !== null) }; })())`));
+        assert.deepEqual([seen.out, seen.wide], [0, false], `${x.title} at ${width}`);
+        assert.ok(Math.max(...seen.lefts) - Math.min(...seen.lefts) <= 1, `${x.title} at ${width}: one left edge ${seen.lefts}`);
+        if (shots) { await p.js(`${at(x.title)}.style.scrollMarginTop = "190px"; ${at(x.title)}.scrollIntoView({ block: "start" })`); await shoot(`${x.title.split(" ")[0]}-${width}-${scheme}-${open ? "open" : "closed"}`); }
+      }
+    }
+  });
 });

@@ -143,7 +143,9 @@ test("the newest message ends above the message box, whatever the keyboard did",
   await call("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
   await call("Emulation.setFocusEmulationEnabled", { enabled: true });
   await call("Page.bringToFront");
-  const answer = await call("Runtime.evaluate", { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true });
+  // Asked again if the page was still on its way in: that question is lost with the empty page before it.
+  let answer;
+  while (!answer) answer = await call("Runtime.evaluate", { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true });
   assert.equal(answer.exceptionDetails, undefined, answer.exceptionDetails?.exception?.description);
   const { gaps, reader } = answer.result.value, all = JSON.stringify(gaps);
   assert.equal(Object.keys(gaps).length, 14, all);

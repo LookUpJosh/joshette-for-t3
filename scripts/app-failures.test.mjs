@@ -158,8 +158,10 @@ test("nothing typed is lost and the app comes back when Zeus fails", { skip: !br
   ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
   const answer = await new Promise(resolve => {
-    ws.addEventListener("message", e => { const m = JSON.parse(e.data); if (m.id === 1) resolve(m.result); });
-    ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true } }));
+    // The page may still be on its way in when it is first asked; that question is lost with the empty page before it.
+    const ask = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true } }));
+    ws.addEventListener("message", e => { const m = JSON.parse(e.data); if (m.id === 1) /context was destroyed|navigated/.test(m.error?.message) ? ask() : resolve(m.result); });
+    ask();
   });
   assert.equal(answer.exceptionDetails, undefined, answer.exceptionDetails?.exception?.description);
   assert.deepEqual(answer.result.value, {

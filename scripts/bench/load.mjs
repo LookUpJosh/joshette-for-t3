@@ -27,7 +27,7 @@ async function seedData() {
   fs.rmSync(path.join(dir, "data"), { recursive: true, force: true });
   const { DuetStore } = await import(pathToFileURL(path.join(dist, "server/store/db.js")).href);
   const store = new DuetStore(path.join(dir, "data")), state = store.getState(), at = (i) => new Date(Date.now() - (300 - i) * 600_000).toISOString();
-  store.updateSettings({ onboarded: true });
+  store.updateSettings({ onboarded: true, morningBriefEnabled: false });
   state.messagesByChannel.everything = Array.from({ length: 250 }, (_, i) => {
     const mine = i % 3 === 0, thread = id("mcp:thread");
     return { id: id("msg"), channelId: "everything", role: mine ? "user" : "assistant", source: "chat", content: mine ? text(160) : text(700), createdAt: at(i), updatedAt: at(i),

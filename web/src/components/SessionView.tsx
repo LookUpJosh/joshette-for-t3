@@ -1,3 +1,5 @@
+import { capabilitiesFor, howOld, otherComputer, placeOf } from "../computers";
+import { idForModel } from "../../../server/src/t3/computerIds";
 import { JumpToLatest } from "./JumpToLatest";
 import { DuetCardView } from "./DuetCardView";
 import { QuestionForm } from "./QuestionForm";
@@ -34,26 +36,16 @@ import type {
   T3Thread,
   T3TimelineItem,
 } from "../../../server/src/types";
-import { api } from "../api";
+import { api, newId } from "../api";
 import { useFollowLatest } from "../followLatest";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
-import { holdSending, useDraft, useKept } from "../drafts";
+import { giveBack, holdSending, keptNow, setKept, useDraft, withoutSent } from "../drafts";
+import { addFiles, dropFile, readyFiles, takeFiles, useFiles } from "../files";
 import { useEscape } from "../useEscape";
 import { splitQuotes } from "../../../server/src/duet/quotes";
-import { holdQuotes, showMessage, useQuotes, useSteadyWords } from "../cite";
+import { dropArrivedDraft, freshKey, holdQuotes, showMessage, triedBefore, useQuotes, useSteadyWords } from "../cite";
 import { CiteButton, QuoteDrafts, SentQuotes } from "./Quotes";
 
-interface PendingAttachment {
-  localId: string;
-  name: string;
-  type: "image" | "file";
-  sizeBytes: number;
-  previewUrl?: string;
-  uploading: boolean;
-  uploaded?: DuetAttachment;
-  error?: string;
-}
-const NO_FILES: PendingAttachment[] = [];
 
 interface OptimisticTurn {
   id: string;
@@ -69,6 +61,8 @@ const lastPosition = (items: T3TimelineItem[]) => items.reduce((max, it, i) => M
 interface Props {
   snapshot: DuetWorkspaceSnapshot;
   threadId: string;
+  /** A call is live, and has the mic. */
+  onCall: boolean;
   onAskDuet: (prompt: string) => void;
   onAfterMutation: () => Promise<void>;
   /** A message could not be sent, and this session is no longer on screen to say so. */
@@ -93,27 +87,31 @@ const Reply: React.FC<{ id?: string; text: string; status?: string }> = ({ id, t
   );
 };
 
-export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, onAfterMutation, onSendFailed }) => {
+export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAskDuet, onAfterMutation, onSendFailed }) => {
   const [view, setView] = useState<"messages" | "activity">("messages");
   const [thread, setThread] = useState<T3Thread | null>(
     snapshot.t3.threads.find((t) => t.threadId === threadId) ?? null,
   );
   const [items, setItems] = useState<T3TimelineItem[]>([]);
   const [pending, setPending] = useState<T3PendingRequest[]>([]);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   /** Why the last thing the user did here failed. It stays until they do something else. */
   const [actionError, setActionError] = useState<string | null>(null);
-  const [earlier, setEarlier] = useState(0);
+  const [earlier, setEarlier] = useState("");
   const [input, setInput] = useDraft(`session:${threadId}`);
-  const [freshSession, setFreshSession] = useState(false);
+  const [fresh, setFresh] = useDraft(freshKey(`session:${threadId}`));
+  const freshSession = Boolean(fresh), setFreshSession = (on: boolean) => setFresh(on ? "1" : "");
   const [sending, setSending] = useState(false);
   const [awaitingReply, setAwaitingReply] = useState(false);
   const [optimisticTurn, setOptimisticTurn] = useState<OptimisticTurn | null>(null);
 
   // Attachment & "+" popover state
   const [menuOpen, setMenuOpen] = useState(false);
-  const [pendingAttachments, setPendingAttachments] = useKept(`files:session:${threadId}`, NO_FILES);
+  const box = `session:${threadId}`;
+  const [pendingAttachments] = useFiles(box);
   const [listening, setListening] = useState(false);
 
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -137,17 +135,31 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
   const { followingRef, away, onScroll, follow } = useFollowLatest(timelineRef, `${threadId}:${view}`);
 
+  const loadingSinceRef = useRef(0);
+  /** By the clock. On a slow line the answer to the last one is still coming, and asking again would throw it away. */
+  const refresh = () => { if (!loadingSinceRef.current || Date.now() - loadingSinceRef.current > 20_000) void load(true); };
   const load = async (silent = false) => {
     const reqId = ++loadReqIdRef.current;
+    loadingSinceRef.current = Date.now();
     if (!silent) setLoading(true);
     try {
       const data = await api.getThreadDetail(threadId, view);
       if (reqId !== loadReqIdRef.current) return;
       setThread(data.thread);
       setItems(data.items);
-      setEarlier(Math.max(0, (data.totalItems ?? 0) - data.items.length));
+      const before = (data.totalItems ?? 0) - data.items.length, what = view === "messages" ? "messages" : "steps";
+      setEarlier(data.moreBefore ? `Earlier ${what} are not shown here.` : before > 0 ? `${before} earlier ${what} not shown here.` : "");
+      // Answered elsewhere: an answer typed here and not sent goes to the message box.
+      for (const { requestId } of pendingRef.current) {
+        if (data.pendingRequests.some((r) => r.requestId === requestId)) continue;
+        const key = `answer:${threadId}/${requestId}`, typed = Object.values(keptNow<Record<string, string>>(key, {})).filter((x) => x.trim()).join("\n");
+        setKept(key, {}, {});
+        if (typed) giveBack(`session:${threadId}`, typed);
+      }
       setPending(data.pendingRequests);
       setError(null);
+      // What is in the session was sent, whatever T3 answered.
+      if (dropArrivedDraft(`session:${threadId}`, (id) => data.items.some((it) => `${it.itemId} ${(it.raw as { messageId?: string } | undefined)?.messageId}`.includes(id)))) setActionError(null);
       setOptimisticTurn((prev) => {
         if (!prev) return null;
         return data.items.some((it, i) => it.role === "user" && (it.position ?? i) > prev.after) ? null : prev;
@@ -161,6 +173,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       if (reqId !== loadReqIdRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      if (reqId === loadReqIdRef.current) loadingSinceRef.current = 0;
       if (!silent && reqId === loadReqIdRef.current) setLoading(false);
     }
   };
@@ -178,11 +191,15 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
   }, [threadId, view]);
 
   const summaryThread = snapshot.t3.threads.find((t) => t.threadId === threadId) ?? thread;
+  const computer = otherComputer(snapshot, threadId);
+  const capabilities = capabilitiesFor(snapshot, threadId);
   const isRunning = ["running", "working", "in_progress", "streaming"].includes(
     (summaryThread?.status || "").toLowerCase(),
   );
   const needsUser = pending.length > 0 || Boolean(summaryThread?.hasPendingRequest);
   const isThinking = isRunning || sending || awaitingReply;
+  // The strip under the header says why, so the messages below do not say it again.
+  const computerGone = Boolean(computer?.problem && computer.problem !== "Checking");
   const showThinking = isThinking && !needsUser && !error;
   const stoppedBadly = !isThinking && ["failed", "error", "errored"].includes((thread?.status || summaryThread?.status || "").toLowerCase());
 
@@ -191,12 +208,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     const intervalMs = isThinking ? 2000 : 6000;
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      void load(true);
+      refresh();
     }, intervalMs);
     const onVisibility = () => {
-      if (!document.hidden) {
-        void load(true);
-      }
+      if (!document.hidden) refresh();
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
@@ -248,55 +263,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     };
   }, []);
 
-  const queueFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList).slice(0, 8 - pendingAttachments.length);
-    if (files.length === 0) return;
-
-    for (const file of files) {
-      const localId = `sess_att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const isImg = file.type.startsWith("image/");
-      const previewUrl = isImg ? URL.createObjectURL(file) : undefined;
-
-      setPendingAttachments((prev) => [
-        ...prev,
-        {
-          localId,
-          name: file.name || (isImg ? "photo.png" : "file"),
-          type: isImg ? "image" : "file",
-          sizeBytes: file.size,
-          previewUrl,
-          uploading: true,
-        },
-      ]);
-
-      try {
-        const uploaded = await api.uploadFile(file);
-        setPendingAttachments((prev) =>
-          prev.map((p) => (p.localId === localId ? { ...p, uploading: false, uploaded } : p)),
-        );
-      } catch (err) {
-        setPendingAttachments((prev) =>
-          prev.map((p) =>
-            p.localId === localId
-              ? {
-                  ...p,
-                  uploading: false,
-                  error: err instanceof Error ? err.message : "Upload failed",
-                }
-              : p,
-          ),
-        );
-      }
-    }
-  };
-
-  const removePending = (localId: string) => {
-    setPendingAttachments((prev) => {
-      const target = prev.find((p) => p.localId === localId);
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((p) => p.localId !== localId);
-    });
-  };
+  const queueFiles = (list: FileList | File[]) => { const note = addFiles(box, list); if (note) setActionError(note); };
+  const removePending = (localId: string) => dropFile(box, localId);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const clipItems = e.clipboardData?.items;
@@ -349,9 +317,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     rec.start();
   };
 
-  const readyAttachments = pendingAttachments.filter((p) => p.uploaded && !p.error);
   const hasUploading = pendingAttachments.some((p) => p.uploading);
-  const hasDraft = Boolean(input.trim() || readyAttachments.length > 0 || quotes.length > 0);
+  const hasDraft = Boolean(input.trim() || pendingAttachments.length > 0 || quotes.length > 0);
   const canSend = !sending && !hasUploading && hasDraft;
 
   const handleSend = async (e?: React.FormEvent) => {
@@ -369,16 +336,18 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
     }
 
     const trimmed = input.trim();
-    const attachmentsToSend = readyAttachments.map((p) => p.uploaded!);
-    const previewSnapshots = readyAttachments.map((p) => ({
-      name: p.name,
-      type: p.type,
-      previewUrl: p.uploaded?.url || p.previewUrl,
-    }));
-
     setActionError(null);
-    const cited = takeQuotes();
     setSending(true);
+    const missing = await readyFiles(box);
+    if (missing) {
+      setSending(false);
+      setActionError(missing);
+      return;
+    }
+    // The same message tried again carries the same id, also after a reload, so an answer that got lost cannot send it twice.
+    const before = triedBefore(box, trimmed), id = before ?? newId();
+    const taken = takeFiles(box, id), attachmentsToSend = taken.files, cited = takeQuotes();
+    const previewSnapshots = attachmentsToSend.map((p) => ({ name: p.name, type: p.type, previewUrl: p.url }));
     setAwaitingReply(true);
     follow();
     setOptimisticTurn({
@@ -388,12 +357,10 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       attachments: previewSnapshots,
       after: lastPosition(items),
     });
-    setInput("");
+    setInput((cur) => withoutSent(cur, trimmed));
     setFreshSession(false);
-    const sent = pendingAttachments;
-    setPendingAttachments([]);
-
-    const settled = holdSending(`session:${threadId}`, trimmed), quotesSettled = holdQuotes(`session:${threadId}`, cited);
+    const settled = holdSending(box, trimmed, id), quotesSettled = holdQuotes(box, cited, id);
+    const freshSettled = holdSending(freshKey(box), freshSession ? "1" : "", id);
     try {
       await api.sendToThread(
         threadId,
@@ -401,24 +368,29 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         freshSession,
         attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
         cited,
+        id,
+        Boolean(before),
       );
-      sent.forEach((p) => p.previewUrl && URL.revokeObjectURL(p.previewUrl));
       await load(true);
       // It was sent, whatever happens to this refresh.
       await onAfterMutation().catch(() => undefined);
     } catch (err) {
       if (goneRef.current) onSendFailed(thread?.title || "a session");
-      setActionError(`Not sent. ${err instanceof Error ? err.message : String(err)}`);
+      const lost = (err as { unsure?: boolean }).unsure;
+      const why = (err instanceof Error ? err.message : String(err)).replace(/^Not sent[.:]\s*/, "").replace(/^./, (c) => c.toUpperCase());
+      setActionError(lost ? "Zeus isn't reachable, so this may not have been sent. Try again: it will not go twice." : `Not sent. ${why}`);
       setOptimisticTurn(null);
       setAwaitingReply(false);
       // Not sent, so give the words and files back, ahead of anything typed since.
-      setInput(prev => [trimmed, prev].filter(Boolean).join("\n"));
-      setPendingAttachments((prev) => [...sent, ...prev]);
-      giveQuotesBack(cited);
-      setFreshSession(freshSession);
+      giveBack(box, trimmed, id);
+      taken.giveBack();
+      giveQuotesBack(cited, id);
+      giveBack(freshKey(box), freshSession ? "1" : "", id);
     } finally {
       settled();
       quotesSettled();
+      freshSettled();
+      taken.settled();
       sentAtRef.current = Date.now();
       setSending(false);
     }
@@ -504,7 +476,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
       >
         <div className="flex min-w-0 items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
           <span className="truncate font-medium" style={{ color: "var(--text-secondary)" }}>
-            {summaryThread?.projectTitle || "No project"}
+            {placeOf(summaryThread, "No project")}
           </span>
           {summaryThread?.branch && (
             <>
@@ -525,7 +497,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
 
         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:gap-2 sm:overflow-visible sm:pb-0">
           {/* Live Provider/Model Switcher */}
-          {snapshot.t3.capabilities.length > 0 && (
+          {capabilities.length > 0 && (
             <div
               className="flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs"
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
@@ -547,7 +519,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                     ? `${summaryThread.providerInstanceId || "t3"} · ${summaryThread.model}`
                     : "Default model"}
                 </option>
-                {snapshot.t3.capabilities
+                {capabilities
                   .filter((c) => c.models.length > 0)
                   .map((cap) => (
                     <optgroup key={cap.instanceId} label={cap.label || cap.instanceId}>
@@ -597,7 +569,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             type="button"
             onClick={() =>
               onAskDuet(
-                `Inspect T3 session "${summaryThread?.title || threadId}" (${threadId}) and give me a concise summary + recommended next step.`,
+                `Inspect T3 session "${summaryThread?.title || threadId}" (id: ${idForModel(threadId)}) and give me a concise summary + recommended next step.`,
               )
             }
             className="flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
@@ -625,12 +597,18 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               className="flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
               style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
             >
-              Open in T3
+              Open on computer
               <ExternalLink className="h-3 w-3" />
             </a>
           )}
         </div>
       </header>
+
+      {computerGone && computer && (
+        <div role="status" className="shrink-0 border-b px-4 py-2 text-xs sm:px-5" style={{ background: "var(--warn-soft)", borderColor: "var(--border-subtle)", color: "var(--warn)" }}>
+          {computer.label}: {computer.problem}. {howOld(computer)}.
+        </div>
+      )}
 
       {/* Pending Question Banner */}
       {pending.length > 0 && (
@@ -643,7 +621,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               <div className="text-xs font-semibold" style={{ color: "var(--warn)" }}>
                 Session is waiting for your answer: {req.title}
               </div>
-              <QuestionForm key={JSON.stringify([threadId, req.requestId])} questions={req.questions ?? []}
+              <QuestionForm key={JSON.stringify([threadId, req.requestId])} id={`${threadId}/${req.requestId}`} questions={req.questions ?? []}
                 onSend={async answers => {
                   await api.respondPendingRequest(threadId, req.requestId, answers);
                   setPending(prev => prev.filter(r => r.requestId !== req.requestId));
@@ -681,6 +659,8 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               Loading live T3 Code transcript…
             </div>
+          ) : error && computerGone && items.length === 0 ? (
+            <p className="py-6 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>Its messages show again when Zeus can reach {computer?.label}.</p>
           ) : error && items.length === 0 ? (
             <div
               className="rounded-xl border p-4 text-xs break-words"
@@ -693,13 +673,13 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
               className="rounded-xl border p-6 text-center text-xs"
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
             >
-              No messages in this T3 Code session yet. Send a prompt or photo below to kick it off.
+              Nothing in this session yet. Send a message or a photo below to start it.
             </div>
           ) : (
             <>
-              {earlier > 0 && (
+              {earlier && (
                 <p className="text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  {earlier} earlier {view === "messages" ? "messages" : "steps"} not shown here. Open the session in T3 to see them.
+                  {earlier} Open the session in T3 to see them.
                 </p>
               )}
               {items.map((it, idx) => {
@@ -854,7 +834,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
         <div data-composer className="relative mx-auto max-w-3xl">
           {(actionError || (error && items.length > 0)) && (
             <p role="alert" className="mb-2 rounded-xl px-3.5 py-2 text-[13px] break-words" style={{ background: "var(--err-soft)", color: "var(--err)" }}>
-              {actionError ?? `${error} These are the last messages Zeus could load.`}
+              {actionError ?? `${computerGone ? "" : `${error} `}These are the last messages Zeus could load.`}
             </p>
           )}
 
@@ -1003,7 +983,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
-                    setFreshSession((v) => !v);
+                    setFreshSession(!freshSession);
                   }}
                   className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: freshSession ? "var(--accent)" : "var(--text-secondary)" }}
@@ -1049,7 +1029,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
             />
 
             {/* Right Voice Dictation Button. Typed text gets the room instead. */}
-            {(listening || !input.trim()) && <button
+            {!onCall && (listening || !input.trim()) && <button
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}
@@ -1088,7 +1068,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onAskDuet, on
                 disabled={!canSend}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-35"
                 style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
-                title="Send to T3 session"
+                title="Send"
                 aria-label="Send"
               >
                 {hasUploading || sending ? (

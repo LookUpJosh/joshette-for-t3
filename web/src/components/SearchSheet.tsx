@@ -50,7 +50,7 @@ export const SearchSheet: React.FC<Props> = ({ snapshot, sessions, onClose, onSh
     const named = (name: string) => words.every((w) => name.toLowerCase().includes(w));
     return [
       ...snapshot.channels.filter((c) => named(c.name)).map((c) => ({ key: c.id, name: c.name, kind: "Channel", icon: c.id === "everything" ? Layers : Hash, open: () => onOpenChannel(c.id) })),
-      ...sessions.filter((s) => named(s.title)).map((s) => ({ key: s.threadId, name: s.title, kind: "Session", icon: Terminal, open: () => onOpenSession(s.threadId) })),
+      ...sessions.filter((s) => named(s.title)).map((s) => ({ key: s.threadId, name: s.title, kind: ["Session", s.computer].filter(Boolean).join(" · "), icon: Terminal, open: () => onOpenSession(s.threadId) })),
       ...snapshot.artifacts.filter((a) => named(a.title)).map((a) => ({ key: a.id, name: a.title, kind: "Document", icon: FileText, open: () => onOpenDocument(a.id) })),
     ].slice(0, MOST_PLACES);
   }, [q, snapshot.channels, snapshot.artifacts, sessions, onOpenChannel, onOpenSession, onOpenDocument]);
@@ -91,7 +91,7 @@ export const SearchSheet: React.FC<Props> = ({ snapshot, sessions, onClose, onSh
                 <button key={key} type="button" onClick={open} className="duet-hover-subtle flex min-h-12 w-full items-center gap-3 rounded-2xl px-2 py-1.5 text-left">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}><Icon className="h-[17px] w-[17px]" /></span>
                   <span className="min-w-0 flex-1 truncate text-[15px] font-medium">{name}</span>
-                  <span className="shrink-0 text-[12px]" style={{ color: "var(--text-muted)" }}>{kind}</span>
+                  <span className="max-w-[42%] shrink-0 truncate text-[12px]" style={{ color: "var(--text-muted)" }}>{kind}</span>
                 </button>
               ))}
             </div>

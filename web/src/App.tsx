@@ -1,19 +1,22 @@
+import { placeOf } from "./computers";
 import { ChatFade } from "./components/ChatFade";
 import { DuetCardView } from "./components/DuetCardView";
 import { checkPush, configurePush, pushEnabled } from "./api";
+import { HeldBack, inTurn } from "./outbox";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
-import type { DuetMessage, DuetWorkspaceSnapshot } from "../../server/src/types";
+import type { DuetMessage, DuetQuote, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { emitCallNotice, type CallNotice } from "./callNews";
-import { api, ApiAuthError, type ToastNotice } from "./api";
+import { api, ApiAuthError, newId, type ToastNotice } from "./api";
 import { forgetDrafts } from "./drafts";
+import { takeForCall } from "./cite";
 import { AuthGate } from "./components/AuthGate";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
-import { type CallAttachments, FeedView } from "./components/FeedView";
+import { CALL_UPLOAD_WAIT_MS, type CallAttachments, FeedView } from "./components/FeedView";
 import { useEscape } from "./useEscape";
 import { markStart, reportStart } from "./startup";
-import { DocumentSheet } from "./components/DocumentSheet";
+import { ListedDocumentSheet } from "./components/DocumentSheet";
 import { ForYouView } from "./components/ForYouView";
 import { GlassNav } from "./components/GlassNav";
 import { MakeView } from "./components/MakeView";
@@ -31,8 +34,12 @@ import { SearchSheet } from "./components/SearchSheet";
 import { Sidebar, userSessions, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
+import { rememberDocument } from "./documentText";
+import { changedElsewhere } from "./olderMessages";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
+import { useBadge, useViewing } from "./badge";
+import { holdPresent, watchPresence } from "./presence";
 import { restAudioInBackground } from "./audioRest";
 import { isIOSDevice } from "./voiceOutput";
 import { emitVoiceSentenceEvent, sharedVoicePlayer, type VoiceSentenceEvent } from "./voiceAudio";
@@ -44,6 +51,13 @@ const NO_MESSAGES: DuetMessage[] = [];
 const STREAM_OPEN_MS = 2500;
 const STREAM_FIRST_MS = 8000;
 
+
+/** What the bar says when T3 on the computer does not answer. Zeus keeps trying by itself, so it says so. */
+export function cantReach(error: string | null | undefined): string {
+  if (!error || /fetch failed|ECONN|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|timed? ?out|network|socket|aborted/i.test(error)) return "I can't reach your computer. Trying again\u2026";
+  return `I can't reach your computer: ${error}`;
+}
+
 export const App: React.FC = () => {
   const {
     preference: themePreference,
@@ -52,19 +66,53 @@ export const App: React.FC = () => {
   } = useThemePreference();
   const [authState, setAuthState] = useState<"checking" | "locked" | "authenticated">("checking");
   const [authError, setAuthError] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
+  const [snapshot, showSnapshot] = useState<DuetWorkspaceSnapshot | null>(null);
+  /** The live stream can bring a newer state before the answer to a tap is in. The older one must not undo it. */
+  const setSnapshot = useCallback((next: React.SetStateAction<DuetWorkspaceSnapshot | null>) => showSnapshot((prev) => {
+    const to = typeof next === "function" ? next(prev) : next;
+    return to?.made && prev?.made && to.made.run === prev.made.run && to.made.n < prev.made.n ? prev : to;
+  }), []);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** Nothing has come for a while, no error either. */
+  const [slowStart, setSlowStart] = useState(false);
   const [activeNav, setActiveNav] = useState<ActiveNav>(() => {
-    const threadId = new URLSearchParams(location.search).get("session");
+    const asked = new URLSearchParams(location.search), threadId = asked.get("session");
     return threadId ? { kind: "session", threadId } : {
     kind: "channel",
-    channelId: "everything",
+    // From a tap on a reply's alert: the chat the reply is in.
+    channelId: asked.get("channel") || "everything",
     };
   });  const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
+  // The same tap while the app is already open, on whatever chat: the alert worker says where to go.
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has("channel")) {
+      url.searchParams.delete("channel");
+      history.replaceState(null, "", url);
+    }
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+    const told = (e: MessageEvent) => {
+      const channelId = (e.data as { zeusOpenChat?: unknown } | null)?.zeusOpenChat;
+      if (typeof channelId === "string" && channelId) setActiveNav({ kind: "channel", channelId });
+    };
+    worker.addEventListener("message", told);
+    return () => worker.removeEventListener("message", told);
+  }, []);
+  // A chat that is not there, or no longer: the main one.
+  const chatGone = activeNav.kind === "channel" && activeNav.channelId !== "everything" && snapshot !== null &&
+    !snapshot.channels.some((c) => c.id === activeNav.channelId);
+  useEffect(() => { if (chatGone) setActiveNav({ kind: "channel", channelId: "everything" }); }, [chatGone]);
+  useEffect(() => watchPresence(), []);
+  useBadge(snapshot?.badge);
+  useViewing(activeNav.kind === "channel" ? activeNav.channelId : null,
+    authState === "authenticated" && snapshot !== null && snapshot.settings.notifyOnReply !== false, api.viewing);
 
   const [questionId, setQuestionId] = useState(() => new URLSearchParams(location.search).get("question"));
-  const questionCard = snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId);
+  // Once answered it is no longer pending, and the window says how it went.
+  const questionCard = !questionId ? undefined : snapshot?.pendingCards.find(card => card.kind === "t3_question" && card.id === questionId)
+    ?? Object.values(snapshot?.messagesByChannel ?? {}).flat().flatMap(m => m.cards ?? []).find(card => card.kind === "t3_question" && card.id === questionId);
   const closeQuestion = () => {
     setQuestionId(null);
     const url = new URL(location.href);
@@ -78,6 +126,8 @@ export const App: React.FC = () => {
   const [documentId, setDocumentId] = useState<string | null>(null);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  // In a call the person is there without touching anything.
+  useEffect(() => (voiceModeOpen ? holdPresent() : undefined), [voiceModeOpen]);
   const voiceOpenRef = useRef(false);
   voiceOpenRef.current = voiceModeOpen;
   const [callSettingsOpen, setCallSettingsOpen] = useState(false);
@@ -86,8 +136,10 @@ export const App: React.FC = () => {
   const [callControlsSlot, setCallControlsSlot] = useState<HTMLElement | null>(null);
   const [callMiniSlot, setCallMiniSlot] = useState<HTMLElement | null>(null);
   const lastChannelIdRef = useRef<string | null>(null);
-  const callSendRef = useRef<((text: string) => Promise<void>) | null>(null);
-  const callAttachmentsRef = useRef<(() => Promise<CallAttachments | null>) | null>(null);
+  /** Messages Zeus has not taken yet, shown in their chat so that they do not vanish while the phone is offline. */
+  const [notTaken, setNotTaken] = useState<Array<{ id: string; channelId: string; content: string; files: number; quotes?: DuetQuote[] }>>([]);
+  const callSendRef = useRef<((text: string, id?: string) => Promise<void>) | null>(null);
+  const callAttachmentsRef = useRef<((id: string) => Promise<CallAttachments | null>) | null>(null);
 
   // Modals
   const [newSessionOpen, setNewSessionOpen] = useState(false);
@@ -96,7 +148,7 @@ export const App: React.FC = () => {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [jump, setJump] = useState<{ channelId: string; messageId: string; at: string } | null>(null);
+  const [jump, setJump] = useState<{ channelId: string; messageId: string } | null>(null);
 
   // Toasts & native background notifications
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -315,6 +367,7 @@ export const App: React.FC = () => {
       try {
         const msg = JSON.parse((ev as MessageEvent).data) as DuetMessage;
         if (closed) return;
+        for (const tell of changedElsewhere) tell(msg);
         setSnapshot((prev) => {
           if (!prev) return prev;
           const list = prev.messagesByChannel[msg.channelId] ?? [];
@@ -344,7 +397,11 @@ export const App: React.FC = () => {
           tone?: ToastNotice["tone"];
           session?: boolean;
           questionId?: string;
+          threadId?: string;
         };
+        // The reply itself is on screen.
+        const at = activeNavRef.current;
+        if (payload.threadId && at.kind === "session" && at.threadId === payload.threadId && !document.hidden) return;
         pushToast({
           title: payload.title,
           body: payload.body,
@@ -433,6 +490,14 @@ export const App: React.FC = () => {
     [snapshot?.channels],
   );
 
+  // What Zeus finishes in the chat that is on screen has been seen.
+  const openChannel = activeNav.kind === "channel" ? snapshot?.channels.find((c) => c.id === activeNav.channelId) : undefined;
+  useEffect(() => {
+    if (!openChannel?.unreadCount || document.hidden) return;
+    const timer = window.setTimeout(() => void api.markChannelRead(openChannel.id).catch(() => {}), 800);
+    return () => window.clearTimeout(timer);
+  }, [openChannel?.id, openChannel?.unreadCount]);
+
   /** A document card in the chat opens the document over the chat, which stays where it was. */
   const handleOpenArtifact = useCallback((artifactId: string) => setDocumentId(artifactId), []);
 
@@ -506,14 +571,16 @@ export const App: React.FC = () => {
           const url = new URL(location.href);
           url.searchParams.delete("question");
           history.replaceState(null, "", url);
-          pushToast({ title: "Answer sent to T3", tone: "success", session: true });
+          pushToast({ title: "Answer sent", tone: "success", session: true });
         }
       } catch (err) {
         if (decision === "respond") throw err;
+        // Without an answer it may have worked: the card says so once Zeus is back.
+        const lost = err instanceof TypeError;
         pushToast({
-          title: "Action failed",
-          body: err instanceof Error ? err.message : String(err),
-          tone: "error",
+          title: lost ? "Zeus did not answer" : "Action failed",
+          body: lost ? "This may have gone through. The card shows it once Zeus is back." : err instanceof Error ? err.message : String(err),
+          tone: lost ? "warning" : "error",
         });
       }
     },
@@ -521,6 +588,12 @@ export const App: React.FC = () => {
   );
 
   // The screen that says Zeus cannot be reached goes away by itself once it can.
+  const starting = !snapshot && !loadError;
+  useEffect(() => {
+    if (!starting) return;
+    const timer = setTimeout(() => setSlowStart(true), 15_000);
+    return () => { clearTimeout(timer); setSlowStart(false); };
+  }, [starting]);
   const stuck = Boolean(loadError) && !snapshot && authState !== "locked";
   useEffect(() => {
     if (!stuck) return;
@@ -582,7 +655,7 @@ export const App: React.FC = () => {
             <DuetEmblem size={44} state="thinking" />
             <div className="absolute inset-x-0 top-[calc(50%+34px)] flex items-center justify-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
               <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
-              <span>Connecting to Zeus for T3…</span>
+              <span>{slowStart ? "Zeus has not answered yet. Still trying…" : "Connecting to Zeus for T3…"}</span>
             </div>
           </>
         )}
@@ -603,9 +676,7 @@ export const App: React.FC = () => {
     !(activeNav.kind === "channel" && activeNav.channelId !== "everything"));
   const needsYou = snapshot.pendingCards.length > 0 || snapshot.t3.pendingRequests.length > 0;
 
-  const defaultProjectIdForSession =
-    newSessionProjectId ??
-    (activeNav.kind === "channel" ? activeChannel?.linkedProjectId ?? null : null);
+  const defaultProjectIdForSession = activeNav.kind === "channel" ? activeChannel?.linkedProjectId ?? null : null;
 
   const hasUnreadOrPending =
     snapshot.pendingCards.length > 0 ||
@@ -687,7 +758,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {activeNav.kind === "channel" && (
+        {(activeNav.kind === "channel" || activeNav.kind === "tasks") && (
           <ChatFade edge="top" />
         )}
 
@@ -695,7 +766,7 @@ export const App: React.FC = () => {
         <header
           data-chat-bar
           data-controls
-          className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${
+          className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${voiceModeOpen && !chatInCall ? "max-[375px]:px-2 " : ""}${
             centeredTop && !(voiceModeOpen && !chatInCall)
               ? "grid grid-cols-[1fr_auto_1fr] *:first:justify-self-start *:last:justify-self-end"
               : "flex justify-between"
@@ -745,7 +816,7 @@ export const App: React.FC = () => {
               (activeNav.kind === "channel" && activeNav.channelId !== "everything");
 
             if (voiceModeOpen && !chatInCall) {
-              return <div ref={setCallMiniSlot} className="duet-glass pointer-events-auto flex h-14 items-center gap-1.5 rounded-full pr-1.5 pl-1" role="group" aria-label="Call in progress" />;
+              return <div ref={setCallMiniSlot} className="duet-glass pointer-events-auto relative flex h-14 items-center gap-1 rounded-full pr-1.5 pl-1" role="group" aria-label="Call in progress" />;
             }
 
             if (chatInCall) {
@@ -789,7 +860,7 @@ export const App: React.FC = () => {
                   ? "Needs your input"
                   : sessionThinking
                     ? "Thinking it through"
-                    : activeSession?.projectTitle || "T3 Session"
+                    : placeOf(activeSession, "T3 Session")
                 : snapshot.coordinator.busy
                   ? "Thinking it through"
                   : activeChannel?.description || "Channel";
@@ -850,7 +921,8 @@ export const App: React.FC = () => {
           <div className="duet-glass pointer-events-auto flex shrink-0 items-center gap-1 rounded-full p-[5px] pl-2.5">
             <button
               onClick={() => setPluginsOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95"
+              // The smallest screens have no room for it beside the call.
+              className={`${voiceModeOpen && !chatInCall ? "max-[359px]:hidden " : ""}flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95`}
               style={{ color: "var(--text-primary)" }}
               title="Plugins, T3 Providers & Connectors"
               aria-label="Open plugins and connectors"
@@ -861,7 +933,7 @@ export const App: React.FC = () => {
               onClick={() => setSettingsTab("connection")}
               className="duet-glass-flat flex h-[38px] w-[38px] items-center justify-center rounded-full text-[14px] font-semibold tracking-tight transition active:scale-95"
               style={{ color: "var(--text-primary)" }}
-              title="Settings, Profile & Standing Rules"
+              title="Settings"
               aria-label="Open settings"
             >
               {initials}
@@ -880,10 +952,10 @@ export const App: React.FC = () => {
               color: "var(--warn)",
             }}
           >
-            <span>
-              Not attached to T3 Code{snapshot.connectionError ? ` — ${snapshot.connectionError}` : "."}
+            <span className="min-w-0 flex-1 basis-40 break-words">
+              {cantReach(snapshot.connectionError)}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
               <button
                 onClick={() =>
                   void api
@@ -891,7 +963,7 @@ export const App: React.FC = () => {
                     .then(setSnapshot)
                     .catch((e) =>
                       pushToast({
-                        title: "Local T3 auto-attach failed",
+                        title: "Couldn't connect to your computer",
                         body: e instanceof Error ? e.message : String(e),
                         tone: "error",
                       }),
@@ -900,7 +972,7 @@ export const App: React.FC = () => {
                 className="rounded-full px-3 py-1 text-[11px] font-medium text-white"
                 style={{ background: "var(--accent)" }}
               >
-                Auto-Attach
+                Connect
               </button>
               <button
                 onClick={() => setSettingsTab("connection")}
@@ -921,17 +993,23 @@ export const App: React.FC = () => {
               channel={activeChannel}
               messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
               onSnapshot={setSnapshot}
-              onSend={async (content, source = "chat", attachments, quotes) => {
+              onSend={async (content, source = "chat", attachments, quotes, id = newId(), back) => {
                 const from = activeChannel;
+                // Most are taken at once, and those need no second bubble.
+                const slow = window.setTimeout(() => setNotTaken((list) => [...list, { id, channelId: from.id, content, files: attachments?.length ?? 0, quotes }]), 600);
                 try {
-                  await api.sendChat(from.id, content, source, attachments, quotes);
+                  await inTurn(from.id, async () => { await api.sendChat(from.id, content, source, attachments, quotes, undefined, id); }, back);
                 } catch (err) {
                   // The message box says why, but only while that chat is open.
                   const nav = activeNavRef.current;
-                  if (nav.kind !== "channel" || nav.channelId !== from.id) pushToast({ title: `Your message in ${from.name} was not sent`, body: "It is back in that chat's message box.", tone: "error" });
+                  if (!(err instanceof HeldBack) && (nav.kind !== "channel" || nav.channelId !== from.id)) pushToast({ title: `Your message in ${from.name} was not sent`, body: "It is back in that chat's message box.", tone: "error" });
                   throw err;
+                } finally {
+                  window.clearTimeout(slow);
+                  setNotTaken((list) => (list.some((m) => m.id === id) ? list.filter((m) => m.id !== id) : list));
                 }
               }}
+              notTaken={notTaken.filter((m) => m.channelId === activeChannel.id)}
               onRunMorningBrief={() => orTell(api.runMorningBrief)}
               onRunEndOfDayWrapUp={() => orTell(api.runEndOfDayWrapUp)}
               onRunCheckIn={() => orTell(api.runCheckIn)}
@@ -951,20 +1029,18 @@ export const App: React.FC = () => {
               jump={jump}
               onJumped={() => setJump(null)}
               inCall={chatInCall}
+              onCall={voiceModeOpen}
               callIndicatorRef={setCallIndicatorSlot}
               callControlsRef={setCallControlsSlot}
               callAttachmentsRef={callAttachmentsRef}
-              onSendInCall={async (text) => {
-                if (callSendRef.current) await callSendRef.current(text);
+              onSendInCall={async (text, id) => {
+                if (callSendRef.current) await callSendRef.current(text, id);
               }}
             />
           )}
 
           {activeNav.kind === "tasks" && (
-            <div
-              className="h-full"
-              style={{ paddingTop: "calc(var(--bar-top) + 4.25rem)" }}
-            >
+            <div className="h-full">
               <TasksView
                 snapshot={snapshot}
                 onResolveCard={handleResolveCard}
@@ -991,8 +1067,8 @@ export const App: React.FC = () => {
                   const res = await api.updateLoop(id, patch);
                   setSnapshot(res.snapshot);
                 })}
-                onEditLoop={async (id, patch) => {
-                  const res = await api.updateLoop(id, patch);
+                onEditLoop={async (id, patch, was) => {
+                  const res = await api.updateLoop(id, patch, was);
                   setSnapshot(res.snapshot);
                 }}
                 onDeleteLoop={(id) => orTell(async () => {
@@ -1002,7 +1078,7 @@ export const App: React.FC = () => {
                 onCreateScheduledTask={async (payload) => {
                   const res = await api.createScheduledTask(payload);
                   setSnapshot(res.snapshot);
-                  pushToast({ title: "Scheduled task created in T3 Code", tone: "success" });
+                  pushToast({ title: "Routine added", tone: "success" });
                 }}
                 onDeleteScheduledTask={(id) => orTell(async () => {
                   const next = await api.deleteScheduledTask(id);
@@ -1047,14 +1123,26 @@ export const App: React.FC = () => {
                   setRightArtifactId(id);
                 }}
                 onCreate={async (payload) => {
-                  const res = await api.createArtifact(payload);
-                  setSnapshot(res.snapshot);
-                  setActiveNav({ kind: "make", artifactId: res.artifact.id });
-                  setRightArtifactId(res.artifact.id);
-                  return res.artifact;
+                  // Zeus can write for a minute. Whoever has gone elsewhere meanwhile is told, and not pulled back.
+                  const from = activeNavRef.current;
+                  const stillHere = () => activeNavRef.current === from;
+                  try {
+                    const res = await api.createArtifact(payload);
+                    rememberDocument(res.artifact);
+                    setSnapshot(res.snapshot);
+                    if (stillHere()) {
+                      setActiveNav({ kind: "make", artifactId: res.artifact.id });
+                      setRightArtifactId(res.artifact.id);
+                    } else pushToast({ title: "Your document is ready", body: `“${res.artifact.title}” is in Make.`, tone: "success" });
+                    return res.artifact;
+                  } catch (err) {
+                    if (activeNavRef.current.kind !== "make") pushToast({ title: `“${payload.title}” was not made`, body: err instanceof Error ? err.message : String(err), tone: "error" });
+                    throw err;
+                  }
                 }}
-                onUpdate={async (id, patch, base) => {
-                  const res = await api.updateArtifact(id, patch, base);
+                onUpdate={async (id, patch, base, began) => {
+                  const res = await api.updateArtifact(id, patch, base, began);
+                  rememberDocument(res.artifact);
                   setSnapshot(res.snapshot);
                   return res.artifact;
                 }}
@@ -1076,9 +1164,10 @@ export const App: React.FC = () => {
                 key={activeNav.threadId}
                 snapshot={snapshot}
                 threadId={activeNav.threadId}
+                onCall={voiceModeOpen}
                 onAskDuet={(prompt) => {
                   setActiveNav({ kind: "channel", channelId: "everything" });
-                  void orTell(() => api.sendChat("everything", prompt, "chat"));
+                  void orTell(() => inTurn("everything", async () => { await api.sendChat("everything", prompt, "chat"); }));
                 }}
                 onAfterMutation={async () => {
                   const next = await api.syncNow();
@@ -1099,7 +1188,7 @@ export const App: React.FC = () => {
             onSelect={(tab) =>
               handleSelectNav(tab === "tasks" ? { kind: "tasks" } : tab === "foryou" ? { kind: "foryou" } : tab === "cards" ? { kind: "make" }
                 : { kind: "channel", channelId: voiceModeOpen ? "everything" : lastChannelIdRef.current ?? "everything" })}
-            onComputer={() => setRightPanelOpen((v) => !v)}
+            onComputer={() => { setRightArtifactId(null); setRightPanelOpen((v) => !v); }}
           />
         )}
       </main>
@@ -1124,15 +1213,24 @@ export const App: React.FC = () => {
       )}
 
       {documentId && (
-        <DocumentSheet
-          artifact={snapshot.artifacts.find((a) => a.id === documentId)}
+        <ListedDocumentSheet
+          id={documentId}
+          onKeep={async (doc) => {
+            const res = await api.createArtifact(doc);
+            rememberDocument(res.artifact);
+            setSnapshot(res.snapshot);
+            setDocumentId(res.artifact.id);
+          }}
+          listed={snapshot.artifacts.find((a) => a.id === documentId)}
           onClose={() => setDocumentId(null)}
-          onSave={async (id, patch, base) => {
-            const res = await api.updateArtifact(id, patch, base);
+          onSave={async (id, patch, base, began) => {
+            const res = await api.updateArtifact(id, patch, base, began);
+            rememberDocument(res.artifact);
             setSnapshot(res.snapshot);
           }}
           onRestore={async (id, versionId) => {
             const res = await api.restoreArtifact(id, versionId);
+            rememberDocument(res.artifact);
             setSnapshot(res.snapshot);
           }}
         />
@@ -1162,6 +1260,7 @@ export const App: React.FC = () => {
       {newSessionOpen && (
         <NewSessionModal
           snapshot={snapshot}
+          explicitProjectId={newSessionProjectId}
           defaultProjectId={defaultProjectIdForSession}
           onClose={() => {
             setNewSessionOpen(false);
@@ -1170,11 +1269,6 @@ export const App: React.FC = () => {
           onLaunch={async (payload) => {
             const res = await api.launchThread(payload);
             setSnapshot(res.snapshot);
-            pushToast({
-              title: "T3 Code session launched",
-              body: payload.title,
-              tone: "success",
-            });
             if (res.launched?.threadId) {
               setActiveNav({ kind: "session", threadId: res.launched.threadId });
             }
@@ -1208,7 +1302,7 @@ export const App: React.FC = () => {
           onConnectLocal={async () => {
             const next = await api.connectLocal();
             setSnapshot(next);
-            pushToast({ title: "Attached to local T3 Code", tone: "success" });
+            pushToast({ title: "Connected to your computer", tone: "success" });
           }}
           onConnectRemote={async (origin, code) => {
             const next = await api.connectRemote(origin, code);
@@ -1235,7 +1329,7 @@ export const App: React.FC = () => {
           onBindCoordinatorThread={async (threadId) => {
             const next = await api.bindCoordinatorThread(threadId);
             setSnapshot(next);
-            pushToast({ title: "Coordinator thread updated", tone: "success" });
+            pushToast({ title: "Zeus's own session updated", tone: "success" });
           }}
           onAddRule={async (rule) => {
             const res = await api.addRule(rule);
@@ -1276,9 +1370,8 @@ export const App: React.FC = () => {
             if (pushEnabled()) await configurePush(false);
             await api.authLogout();
             forgetDrafts();
-            setSettingsTab(null);
-            setSnapshot(null);
-            setAuthState("locked");
+            // A fresh page: a message that is still being tried here would put its words back later.
+            window.location.reload();
           }}
           onCreatePairing={async () => {
             return await api.authPair();
@@ -1302,7 +1395,7 @@ export const App: React.FC = () => {
           onClose={() => setSearchOpen(false)}
           onShowMessage={(hit) => {
             setSearchOpen(false);
-            setJump({ channelId: hit.channelId, messageId: hit.id, at: hit.createdAt });
+            setJump({ channelId: hit.channelId, messageId: hit.id });
             handleSelectNav({ kind: "channel", channelId: hit.channelId });
           }}
           onOpenChannel={(channelId) => { setSearchOpen(false); handleSelectNav({ kind: "channel", channelId }); }}
@@ -1355,10 +1448,12 @@ export const App: React.FC = () => {
           connected={snapshot.connected}
           onClose={() => setVoiceModeOpen(false)}
           onSnapshot={setSnapshot}
-          onSendVoice={async (text) => {
-            const taken = await callAttachmentsRef.current?.();
+          onSendVoice={async (text, id, signal) => {
+            // The main chat may not be on screen; what waits in its message box goes along all the same.
+            const taken = await (callAttachmentsRef.current?.(id) ?? takeForCall(callChannel.id, CALL_UPLOAD_WAIT_MS, id));
+            if (taken?.missed.length) pushToast({ title: `${taken.missed.map((n) => `“${n}”`).join(" and ")} did not go along`, body: "It could not be uploaded in time. It is still in the message box.", tone: "warning" });
             try {
-              await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes);
+              await api.sendChat(callChannel.id, text, "voice", taken?.attachments, taken?.quotes, signal, id);
               taken?.settle(true);
             } catch (err) {
               taken?.settle(false);
@@ -1381,7 +1476,7 @@ export const App: React.FC = () => {
 
       {questionId && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-3">
-          <section role="dialog" aria-modal="true" aria-label="T3 question"
+          <section role="dialog" aria-modal="true" aria-label="A question from a session"
             className="max-h-[85dvh] w-full max-w-lg overflow-auto rounded-2xl bg-[var(--bg-surface)] p-4">
             <button type="button" className="mb-2 rounded border px-3 py-1" onClick={closeQuestion}>Close</button>
             {questionCard ? <DuetCardView key={questionCard.id} card={questionCard}
@@ -1429,7 +1524,9 @@ export const App: React.FC = () => {
                     setQuestionId(t.questionId!);
                     setToasts(prev => prev.filter(item => item.id !== t.id));
                   }}>See what it needs</button>}
-                {t.body && (
+                {t.says ? (
+                  <div className="mt-0.5 line-clamp-4 text-[11px]" style={{ color: "var(--text-muted)" }}>{t.says}</div>
+                ) : t.body && (
                   <div className="mt-0.5 line-clamp-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
                     {t.body}
                   </div>

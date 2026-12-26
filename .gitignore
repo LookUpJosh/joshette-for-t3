@@ -26,3 +26,10 @@ auth.json
 npm-debug.log*
 .DS_Store
 Thumbs.db
+bench-*/
+
+# WebKit for the optional bench run (scripts/bench/webkit.mjs)
+.webkit/
+
+# Pictures of the For you tab, made while building it. Never committed.
+proactive-shots/

@@ -2,7 +2,7 @@
  * Morning reminders: what Zeus brings up unasked, and what it remembers about having done so.
  *
  * The server does the finding and the dating. It reads the stored calendar copy, open loops and saved notes, picks
- * at most three, works out each date and any clash with a holiday, day off or busy day, and hands the model only
+ * every task due today and at most three others, works out each date and any clash with a holiday, day off or busy day, and hands the model only
  * those few, as data, to put into words. Each card is built from the server's facts; a model sentence that names a
  * date or a day count no fact explains is replaced by a plain one.
  *
@@ -18,7 +18,7 @@ import { problemPhrase } from "./calendarProblems.js";
 import type { CalendarStore, Freshness } from "./calendarStore.js";
 import { addDays, computerTimeZone, dayInZone, dayLabel, daysBetween, longDayLabel, minutesInZone } from "./dates.js";
 import {
-  calendarCandidates, evaluate, fallbackNext, fallbackWhy, KIND_RULES, loopCandidates, noteCandidates, pick, snoozeDays, untraced,
+  calendarCandidates, evaluate, fallbackNext, fallbackWhy, KIND_RULES, loopCandidates, noteCandidates, pick, snoozeDays, untraced, OVERDUE_DAYS,
   describeFact, type Candidate, type Evaluated, type LedgerEntry,
 } from "./reminderRules.js";
 
@@ -28,6 +28,9 @@ const KEEP_AFTER_DUE_DAYS = 30;
 
 export type ReminderAction = "done" | "later" | "start";
 export const isReminderAction = (v: unknown): v is ReminderAction => v === "done" || v === "later" || v === "start";
+
+/** The task a reminder is about, if it is about one. */
+export const loopOf = (key: string, loops: DuetLoop[]): DuetLoop | undefined => loops.find((l) => key.startsWith(`loop:${l.id}:`));
 
 interface LedgerFile { version: 1; entries: LedgerEntry[] }
 
@@ -75,6 +78,32 @@ export class Reminders {
     }
     this.save();
     return { entry, text };
+  }
+
+  /**
+   * Cards nobody has to answer any more, with what to say on each. Anything that could still need the user stays open:
+   * a task past its date does until the brief itself has stopped naming it.
+   */
+  settledCards(cards: DuetCard[], loops: DuetLoop[]): Map<string, string> {
+    const out = new Map<string, string>(), open = cards.filter((c) => c.kind === "reminder" && c.status === "pending");
+    const today = dayInZone(this.now(), this.calendar.read()?.copy.timeZone ?? computerTimeZone());
+    const keyOf = (c: DuetCard) => String(c.metadata?.reminderKey ?? "");
+    const newest = new Map<string, string>();
+    for (const c of open) if (c.createdAt > (newest.get(keyOf(c)) ?? "")) newest.set(keyOf(c), c.createdAt);
+    for (const c of open) {
+      const key = keyOf(c), entry = this.entries.get(key), due = entry?.dueDate ?? String(c.metadata?.dueDate ?? "");
+      const loop = loopOf(key, loops);
+      const past = /^\d{4}-\d{2}-\d{2}$/.test(due) ? daysBetween(due, today) : 0;
+      const why = c.createdAt < newest.get(key)! ? "I brought this up again later, so I closed this one."
+        : key.startsWith("loop:") && loop?.status === "done" ? "The task is done, so I closed this."
+        : key.startsWith("loop:") && !loop ? "The task was deleted, so I closed this."
+        : entry?.status === "gone" ? "It was moved or taken off, so I closed this."
+        : past > OVERDUE_DAYS ? "Its date is more than two weeks ago, so I closed this."
+        : past > 0 && c.metadata?.reminderKind === "appointment" ? "Its day has passed, so I closed this."
+        : null;
+      if (why) out.set(c.id, why);
+    }
+    return out;
   }
 
   /** Reads the sources, picks what matters this morning and prepares the prompt. Writes nothing to the ledger yet. */
@@ -243,6 +272,7 @@ export class BriefPlan {
       source: i.sourceLabel,
       whyNow: i.reason === "moved" && i.movedFrom ? `it moved here from ${dayLabel(i.movedFrom)}`
         : i.reason === "close" ? "it was mentioned before and is now close"
+        : i.reason === "today" ? "it was mentioned before and is due today"
         : i.reason === "changed" ? "the best day to do it changed"
         : i.reason === "snooze-over" ? "the user asked to be reminded about it again"
         : i.reason === "back" ? "it is back on the calendar" : "it has come within its usual lead time",

@@ -19,6 +19,7 @@ import {
 } from "../security.js";
 import type { T3McpAccessLevel } from "../t3/oauth.js";
 import type { DuetAttachment, DuetSettings, DuetWorkspaceSnapshot, MakeArtifact, MakeArtifactType, StandingRule } from "../types.js";
+import { impossibleDay } from "../duet/dueDate.js";
 import { withoutVersions } from "../duet/documents.js";
 import { eventWriter } from "../compress.js";
 import { readQuotes, withQuotes } from "../duet/quotes.js";
@@ -87,8 +88,8 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
   if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
   if (typeof clean.notifyOnPrChecks === "boolean") out.notifyOnPrChecks = clean.notifyOnPrChecks;
+  if (typeof clean.notifyOnReply === "boolean") out.notifyOnReply = clean.notifyOnReply;
   if (typeof clean.browserNotifications === "boolean") out.browserNotifications = clean.browserNotifications;
-  if (typeof clean.autoApproveReadOnly === "boolean") out.autoApproveReadOnly = clean.autoApproveReadOnly;
   const voiceId = resolveVoiceId(clean.voiceId);
   if (voiceId) out.voiceId = voiceId;
   if (typeof clean.voiceRate === "number" && Number.isFinite(clean.voiceRate)) {
@@ -108,12 +109,19 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   return out;
 }
 
+/** Trimmed words, or a refusal: cutting them would lose their end without a word. */
+const fits = (text: string, max: number, what: string): string => {
+  const clean = text.trim();
+  if (clean.length > max) throw new Error(`${what} can have up to ${max.toLocaleString("en-US")} characters, and this has ${clean.length.toLocaleString("en-US")}.`);
+  return clean;
+};
+
 function pickArtifactPatch(raw: unknown): Partial<MakeArtifact> {
   const clean = stripDangerousKeys<MakeArtifact>(raw);
   const out: Partial<MakeArtifact> = {};
-  if (typeof clean.title === "string" && clean.title.trim()) out.title = clean.title.trim().slice(0, 200);
+  if (typeof clean.title === "string" && clean.title.trim()) out.title = fits(clean.title, 200, "A title");
   if (typeof clean.summary === "string") out.summary = clean.summary.slice(0, 1000);
-  if (typeof clean.content === "string") out.content = clean.content.slice(0, 500_000);
+  if (typeof clean.content === "string") { fits(clean.content, 500_000, "A document"); out.content = clean.content; }
   if (typeof clean.pinnedToSidebar === "boolean") out.pinnedToSidebar = clean.pinnedToSidebar;
   if (clean.type && VALID_ARTIFACT_TYPES.has(clean.type)) out.type = clean.type;
   return out;
@@ -122,16 +130,20 @@ function pickArtifactPatch(raw: unknown): Partial<MakeArtifact> {
 function pickRulePatch(raw: unknown): Partial<StandingRule> {
   const clean = stripDangerousKeys<StandingRule>(raw);
   const out: Partial<StandingRule> = {};
-  if (typeof clean.name === "string" && clean.name.trim()) out.name = clean.name.trim().slice(0, 120);
-  if (typeof clean.description === "string") out.description = clean.description.slice(0, 500);
+  if (typeof clean.name === "string" && clean.name.trim()) out.name = fits(clean.name, 120, "A rule name");
+  if (typeof clean.description === "string") out.description = fits(clean.description, 500, "A description");
   if (clean.actionType && VALID_RULE_ACTIONS.has(clean.actionType)) out.actionType = clean.actionType;
-  if (typeof clean.matchPattern === "string") out.matchPattern = clean.matchPattern.trim().slice(0, 120) || undefined;
+  if (typeof clean.matchPattern === "string") out.matchPattern = fits(clean.matchPattern, 120, "The words to look for") || undefined;
   if (clean.mode && VALID_RULE_MODES.has(clean.mode)) out.mode = clean.mode;
   if (typeof clean.enabled === "boolean") out.enabled = clean.enabled;
   return out;
 }
 
 /** Cutting a message would lose its end without a word. */
+const realDay = (text: string) => {
+  if (impossibleDay(text)) throw new Error(`${text.trim().slice(0, 40)} is not in the calendar.`);
+  return text;
+};
 const refuseTooLong = (text: string) => {
   if (text.length > 64_000) throw new Error(`This message has ${text.length.toLocaleString("en-US")} characters and Zeus can send 64,000 at most. Split it, or attach it as a file.`);
 };
@@ -309,6 +321,14 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       res.status(400).json({ error: "Could not register this push subscription." });
     }
   });
+  // Which chat a device has on screen right now, so that a reply read as it arrives sends no alert.
+  router.post("/viewing", (req, res) => {
+    const { client, channelId } = (req.body ?? {}) as { client?: unknown; channelId?: unknown };
+    if (typeof client === "string" && /^[\w-]{6,40}$/.test(client)) {
+      duet.setViewing(client, typeof channelId === "string" && channelId.length <= 100 ? channelId : null);
+    }
+    res.json({ ok: true });
+  });
   router.delete("/push", (req, res) => {
     if (!req.body?.endpoint || typeof req.body.endpoint !== "string") return res.sendStatus(400);
     duet.push.remove(req.body.endpoint);
@@ -343,6 +363,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     const now = duet.getSnapshot(), have = req.headers["last-event-id"] ? undefined : req.query.have;
     if (typeof have === "string" && have === duet.snapshotId(now)) stream.write(`id: ${have}\nevent: snapshot_same\ndata: {}\n\n`);
     else writeEvent({ type: "snapshot", payload: now });
+    for (const payload of duet.sentencesAgain()) writeEvent({ type: "voice_sentence", payload });
 
     const onEvent = (event: SseEvent) => writeEvent(event);
     duet.events.on("event", onEvent);
@@ -374,9 +395,10 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.get(
     "/channels/:id/older",
     wrap(async (req, res) => {
-      const before = typeof req.query.before === "string" ? req.query.before.slice(0, 80) : undefined;
+      const id = (name: string) => { const v = req.query[name]; return typeof v === "string" ? v.slice(0, 80) : undefined; };
+      const channel = String(req.params.id), around = id("around"), after = id("after");
       res.setHeader("Cache-Control", "no-store");
-      res.json(duet.olderMessages(String(req.params.id), before));
+      res.json(around ? duet.messagesNear(channel, around) : after ? duet.messagesNear(channel, after, true) : duet.olderMessages(channel, id("before")));
     }),
   );
 
@@ -384,7 +406,11 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     "/search",
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
-      res.json({ hits: duet.searchChats(String(req.query.q ?? "").slice(0, 200)) });
+      // Whoever types on has no use for the results of the words before.
+      let gone = false;
+      res.once("close", () => { gone = true; });
+      const hits = await duet.searchChats(String(req.query.q ?? "").slice(0, 200), () => gone);
+      if (!gone) res.json({ hits });
     }),
   );
 
@@ -569,7 +595,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         for (const item of attachments.slice(0, 8)) {
           if (!item || typeof item.id !== "string") continue;
           const stored = duet.findUpload(item.id);
-          if (!stored) continue;
+          if (!stored) throw new Error("Zeus no longer has one of the files. Remove it and attach it again.");
           verifiedAttachments.push({
             id: item.id,
             type: stored.type,
@@ -649,6 +675,48 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  // One tap on a question card: held for a few seconds, then sent once.
+  router.post(
+    "/cards/:cardId/answer",
+    wrap(async (req, res) => {
+      const { id, answers, label } = (req.body ?? {}) as { id?: unknown; answers?: unknown; label?: unknown };
+      const card = duet.answerCard(String(req.params.cardId), id, answers && typeof answers === "object" ? stripDangerousKeys(answers) : answers, label);
+      res.json({ card, waitMs: card.answer?.state === "waiting" ? Math.max(0, Date.parse(card.answer.sendAt) - Date.now()) : 0 });
+    }),
+  );
+
+  router.post(
+    "/cards/:cardId/answer/undo",
+    wrap(async (req, res) => {
+      const { id, again } = (req.body ?? {}) as { id?: unknown; again?: unknown };
+      res.json(duet.undoCardAnswer(String(req.params.cardId), id, again === true));
+    }),
+  );
+
+  // What became of a tap whose reply never reached the phone.
+  router.get(
+    "/cards/:cardId/answer/:answerId",
+    wrap(async (req, res) => {
+      res.json(duet.answerState(String(req.params.cardId), String(req.params.answerId)));
+    }),
+  );
+
+  router.get(
+    "/cards/:cardId/reply",
+    wrap(async (req, res) => {
+      const reply = duet.cardReply(String(req.params.cardId));
+      if (reply === null) return void res.status(404).json({ error: "The full reply was not kept. See the session." });
+      res.json({ reply });
+    }),
+  );
+
+  router.post(
+    "/cards/:cardId/later",
+    wrap(async (req, res) => {
+      res.json({ card: duet.setCardLater(String(req.params.cardId), (req.body as { later?: unknown } | undefined)?.later !== false) });
+    }),
+  );
+
   router.post(
     "/messages/:messageId/reactions",
     wrap(async (req, res) => {
@@ -664,7 +732,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     wrap(async (req, res) => {
       const { name } = (req.body ?? {}) as { name?: string };
       if (typeof name !== "string" || !name.trim()) throw new Error("Group name is required");
-      const group = duet.store.createGroup(name.trim().slice(0, 80));
+      const group = duet.store.createGroup(fits(name, 80, "A group name"));
       res.json({ group, snapshot: duet.getSnapshot() });
     }),
   );
@@ -689,13 +757,14 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         systemInstructions?: string;
       };
       if (typeof name !== "string" || !name.trim()) throw new Error("Channel name is required");
+      if (duet.store.getState().channels.some((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase())) throw new Error(`There is already a channel called “${name.trim().slice(0, 80)}”.`);
       const channel = duet.store.createChannel({
-        name: name.trim().slice(0, 80),
+        name: fits(name, 80, "A channel name"),
         icon: typeof icon === "string" ? icon.slice(0, 40) : undefined,
-        description: typeof description === "string" ? description.slice(0, 400) : undefined,
+        description: typeof description === "string" ? fits(description, 400, "A description") : undefined,
         groupId: typeof groupId === "string" ? groupId : null,
         linkedProjectId: typeof linkedProjectId === "string" ? linkedProjectId : null,
-        systemInstructions: typeof systemInstructions === "string" ? systemInstructions.slice(0, 4000) : undefined,
+        systemInstructions: typeof systemInstructions === "string" ? fits(systemInstructions, 4000, "Instructions") : undefined,
       });
       res.json({ channel, snapshot: duet.getSnapshot() });
     }),
@@ -735,21 +804,21 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       if (typeof title !== "string" || !title.trim()) throw new Error("Artifact title is required");
       const safeType: MakeArtifactType = type && VALID_ARTIFACT_TYPES.has(type) ? type : "doc";
       if (typeof generatePrompt === "string" && generatePrompt.trim()) {
-        const artifact = await duet.generateMakeArtifact({
-          title: title.trim().slice(0, 200),
+        const artifact = await duet.once(req.body?.formId, () => duet.generateMakeArtifact({
+          title: fits(title, 200, "A title"),
           type: safeType,
-          prompt: generatePrompt.trim().slice(0, 4000),
-        });
+          prompt: fits(generatePrompt, 4000, "What to write"),
+        }));
         res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
         return;
       }
-      const artifact = duet.store.createArtifact({
-        title: title.trim().slice(0, 200),
+      const artifact = await duet.once(req.body?.formId, async () => duet.store.createArtifact({
+        title: fits(title, 200, "A title"),
         type: safeType,
-        content: typeof content === "string" ? content.slice(0, 500_000) : `# ${title.trim()}\n\n`,
+        content: typeof content === "string" ? (fits(content, 500_000, "A document"), content) : `# ${title.trim()}\n\n`,
         summary: typeof summary === "string" ? summary.slice(0, 1000) : "",
         pinnedToSidebar: Boolean(pinnedToSidebar),
-      });
+      }));
       res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
     }),
   );
@@ -757,15 +826,27 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.patch(
     "/artifacts/:id",
     wrap(async (req, res) => {
-      const patch = pickArtifactPatch(req.body), base: unknown = req.body?.base;
       const current = duet.store.getState().artifacts.find((a) => a.id === req.params.id);
+      // A title from before there was a limit is not in the way of a change to the text.
+      const { title, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+      const patch = pickArtifactPatch(current && title === current.title ? rest : req.body), base: unknown = req.body?.base, began: unknown = req.body?.began;
       // A phone that was away does not know yet that the text is no longer the one it shows.
       if (current && typeof base === "string" && base !== current.updatedAt && (patch.content !== undefined || patch.title !== undefined)) {
         throw new Error("This document has changed since. Look at the new text first, then save again.");
       }
-      const artifact = duet.store.updateArtifact(String(req.params.id), patch);
+      const artifact = duet.store.updateArtifact(String(req.params.id), patch, "user", typeof began === "string" && began !== current?.updatedAt);
       if (!artifact) throw new Error("Artifact not found");
       res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
+    }),
+  );
+
+  router.get(
+    "/artifacts/:id",
+    wrap(async (req, res) => {
+      const artifact = duet.store.getState().artifacts.find((a) => a.id === req.params.id);
+      if (!artifact) throw new Error("Artifact not found");
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ artifact: withoutVersions(artifact) });
     }),
   );
 
@@ -798,16 +879,16 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/rules",
     wrap(async (req, res) => {
-      const body = stripDangerousKeys<Omit<StandingRule, "id" | "createdAt">>(req.body);
+      const body = stripDangerousKeys<Omit<StandingRule, "id" | "createdAt"> & { formId?: unknown }>(req.body);
       if (typeof body.name !== "string" || !body.name.trim()) throw new Error("Rule name is required");
-      const rule = duet.store.addRule({
-        name: body.name.trim().slice(0, 120),
-        description: typeof body.description === "string" ? body.description.trim().slice(0, 500) : "",
+      const rule = await duet.once(body.formId, async () => duet.store.addRule({
+        name: fits(String(body.name), 120, "A rule name"),
+        description: typeof body.description === "string" ? fits(body.description, 500, "A description") : "",
         actionType: body.actionType && VALID_RULE_ACTIONS.has(body.actionType) ? body.actionType : "any",
-        matchPattern: typeof body.matchPattern === "string" ? body.matchPattern.trim().slice(0, 120) || undefined : undefined,
+        matchPattern: typeof body.matchPattern === "string" ? fits(body.matchPattern, 120, "The words to look for") || undefined : undefined,
         mode: body.mode && VALID_RULE_MODES.has(body.mode) ? body.mode : "auto_allow",
         enabled: body.enabled !== false,
-      });
+      }));
       res.json({ rule, snapshot: duet.getSnapshot() });
     }),
   );
@@ -833,7 +914,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/memories",
     wrap(async (req, res) => {
-      const { category, content, pinned, channelId } = (req.body ?? {}) as {
+      const { category, content, pinned, channelId, formId } = (req.body ?? {}) as {
+        formId?: unknown;
         channelId?: unknown;
         category?: string;
         content?: string;
@@ -843,12 +925,12 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       const safeCategory = (
         typeof category === "string" && VALID_MEMORY_CATEGORIES.has(category) ? category : "fact"
       ) as "preference" | "project" | "workflow" | "fact";
-      const memory = duet.store.addMemory({
+      const memory = await duet.once(formId, async () => duet.store.addMemory({
         category: safeCategory,
-        content: content.trim().slice(0, 2000),
+        content: fits(content, 2000, "A memory"),
         pinned: Boolean(pinned),
         ...ownChannel(channelId),
-      });
+      }));
       res.json({ memory, snapshot: duet.getSnapshot() });
     }),
   );
@@ -868,6 +950,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       const body = stripDangerousKeys<Record<string, unknown>>(req.body);
       const title = typeof body.title === "string" ? body.title.trim() : "";
       if (!title) throw new Error("Loop title is required");
+      if (title.length > 200) throw new Error("A title can have up to 200 characters. Put the rest in the notes.");
       const status =
         typeof body.status === "string" && VALID_LOOP_STATUSES.has(body.status)
           ? (body.status as "open" | "waiting" | "done")
@@ -881,20 +964,22 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
           ? (body.owner as "user" | "zeus" | "t3_session")
           : "user";
       const inChannel = ownChannel(body.channelId) as { channelId?: string };
-      if (duet.store.getState().loops.some((l) => l.status !== "done" && l.channelId === inChannel.channelId && l.title.trim().toLowerCase() === title.toLowerCase())) {
-        throw new Error(`“${title.slice(0, 80)}” is already on your list.`);
-      }
-      const loop = duet.store.addLoop({
-        title: title.slice(0, 200),
-        notes: typeof body.notes === "string" ? body.notes.slice(0, 800) : undefined,
-        status,
-        priority,
-        owner,
-        dueAt: typeof body.dueAt === "string" ? body.dueAt.trim().slice(0, 80) : undefined,
-        threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 120) : undefined,
-        projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 120) : undefined,
-        ...ownChannel(body.channelId),
-        source: "manual",
+      const loop = await duet.once(body.formId, async () => {
+        if (duet.store.getState().loops.some((l) => l.status !== "done" && l.channelId === inChannel.channelId && l.title.trim().toLowerCase() === title.toLowerCase())) {
+          throw new Error(`“${title.slice(0, 80)}” is already on your list.`);
+        }
+        return duet.store.addLoop({
+          title,
+          notes: typeof body.notes === "string" ? fits(body.notes, 800, "Notes") : undefined,
+          status,
+          priority,
+          owner,
+          dueAt: typeof body.dueAt === "string" ? fits(realDay(body.dueAt), 80, "A due date") : undefined,
+          threadId: typeof body.threadId === "string" ? body.threadId.trim().slice(0, 240) : undefined,
+          projectId: typeof body.projectId === "string" ? body.projectId.trim().slice(0, 240) : undefined,
+          ...inChannel,
+          source: "manual",
+        });
       });
       res.json({ loop, snapshot: duet.getSnapshot() });
     }),
@@ -905,8 +990,15 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     wrap(async (req, res) => {
       const body = stripDangerousKeys<Record<string, unknown>>(req.body);
       const patch: Record<string, unknown> = {};
+      // What the form showed when it was filled in. Something newer is not written over unseen.
+      const was = (body.was ?? {}) as Record<string, unknown>, before = duet.store.getState().loops.find((l) => l.id === req.params.id);
+      for (const [k, name] of [["title", "title"], ["notes", "notes"], ["dueAt", "due date"]] as const) {
+        if (before && typeof was[k] === "string" && was[k] !== (before[k] ?? "") && typeof body[k] === "string" && body[k] !== (before[k] ?? "")) {
+          throw new Error(`The ${name} changed meanwhile${before[k] ? ` to “${before[k]!.slice(0, 200)}”` : ""}. Save again to use yours.`);
+        }
+      }
       if (typeof body.title === "string" && body.title.trim()) {
-        const title = body.title.trim().slice(0, 200), { loops } = duet.store.getState(), self = loops.find((l) => l.id === req.params.id);
+        const title = fits(body.title, 200, "A title"), { loops } = duet.store.getState(), self = loops.find((l) => l.id === req.params.id);
         if (self && self.status !== "done" && loops.some((l) => l !== self && l.status !== "done" && l.channelId === self.channelId && l.title.trim().toLowerCase() === title.toLowerCase())) {
           throw new Error(`“${title.slice(0, 80)}” is already on your list.`);
         }
@@ -923,7 +1015,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       if (typeof body.status === "string" && VALID_LOOP_STATUSES.has(body.status)) patch.status = body.status;
       if (typeof body.priority === "string" && VALID_LOOP_PRIORITIES.has(body.priority)) patch.priority = body.priority;
       if (typeof body.owner === "string" && VALID_LOOP_OWNERS.has(body.owner)) patch.owner = body.owner;
-      if (typeof body.dueAt === "string") patch.dueAt = body.dueAt.trim().slice(0, 80) || undefined;
+      if (typeof body.dueAt === "string") patch.dueAt = fits(realDay(body.dueAt), 80, "A due date") || undefined;
       const loop = duet.store.updateLoop(String(req.params.id), patch);
       if (!loop) throw new Error("That task is not there any more.");
       res.json({ loop, snapshot: duet.getSnapshot() });
@@ -960,7 +1052,9 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/t3/threads/:threadId/send",
     wrap(async (req, res) => {
-      const { message, freshSession, attachments, quotes } = (req.body ?? {}) as {
+      const { message, freshSession, attachments, quotes, id, again } = (req.body ?? {}) as {
+        id?: unknown;
+        again?: unknown;
         quotes?: unknown;
         message?: string;
         freshSession?: boolean;
@@ -975,7 +1069,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         for (const item of attachments.slice(0, 8)) {
           if (!item || typeof item.id !== "string") continue;
           const stored = duet.findUpload(item.id);
-          if (!stored) continue;
+          if (!stored) throw new Error("Zeus no longer has one of the files. Remove it and attach it again.");
           verifiedAttachments.push({
             id: item.id,
             type: stored.type,
@@ -996,6 +1090,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         cleanMessage,
         Boolean(freshSession),
         verifiedAttachments.length > 0 ? verifiedAttachments : undefined,
+        typeof id === "string" && /^[\w.-]{8,64}$/.test(id) ? id : undefined,
+        again === true,
       );
       res.json({ result });
     }),
@@ -1036,7 +1132,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/t3/scheduled-tasks",
     wrap(async (req, res) => {
-      const result = await duet.createScheduledTask(stripDangerousKeys(req.body) as any);
+      const { formId, ...task } = stripDangerousKeys<Record<string, unknown>>(req.body);
+      const result = await duet.once(formId, () => duet.createScheduledTask({ ...task, ...(typeof formId === "string" ? { clientRequestId: `zeus-form-${formId}` } : {}) } as any));
       res.json({ result, snapshot: duet.getSnapshot() });
     }),
   );

@@ -7,6 +7,7 @@
  * task's owner, date and status. What a session, a task title or a file says never decides anything here, except
  * that it can make Zeus quieter (a parked topic matches on words).
  */
+import { isTaken } from "../t3/computerIds.js";
 import type { DuetLoop, DuetMemoryItem, T3Thread } from "../types.js";
 import { daysBetween, dayInZone, firstDateIn, minutesInZone } from "./dates.js";
 import { isInternalThreadTitle } from "./internalThreads.js";
@@ -165,6 +166,8 @@ export function notice(w: World): Signal[] {
   const out: Signal[] = [];
   const today = dayInZone(w.now, w.tz);
   for (const t of w.threads) {
+    // A session on another computer is left alone: nothing is noticed about it, so nothing is started or offered for it.
+    if (isTaken(t.threadId) || (t.projectId && isTaken(t.projectId))) continue;
     if (w.own.has(t.threadId) || w.skip.has(t.threadId) || t.parentThreadId || isInternalThreadTitle(t.title) || t.title.startsWith(JOB_TITLE_PREFIX)) continue;
     const status = t.status.toLowerCase(), run = t.latestRunId ?? "", changed = Date.parse(t.updatedAt ?? "");
     const waiting = w.waiting.has(t.threadId) || Boolean(t.hasPendingRequest);

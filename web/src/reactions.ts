@@ -37,6 +37,9 @@ export function badges(list: DuetReaction[] | undefined): Badge[] {
   });
 }
 
+/** Zeus could not be reached, or the way to it broke. */
+const isLost = (err: unknown): boolean => err instanceof TypeError || [502, 503, 504].includes((err as { status?: number })?.status ?? 0);
+
 interface Wish { messageId: string; emoji: string; on: boolean }
 
 /**
@@ -51,6 +54,7 @@ export class ReactionSaver {
     private save: (messageId: string, emoji: string, on: boolean) => Promise<{ note?: string }>,
     private changed: () => void,
     private say: (messageId: string, text: string) => void,
+    private pauses = [1000, 3000],
   ) {}
 
   set(messageId: string, emoji: string, on: boolean): Promise<void> {
@@ -63,11 +67,12 @@ export class ReactionSaver {
     const run = (this.queues.get(messageId) ?? Promise.resolve()).then(async () => {
       if (!current()) return;
       try {
-        const { note } = await this.save(messageId, emoji, on);
+        const { note } = await this.saveOnce(messageId, emoji, on, current);
         if (note && current()) this.say(messageId, note);
-      } catch {
+      } catch (err) {
         if (current()) {
-          this.say(messageId, on ? "Couldn't save your reaction, so it was taken off."
+          // Without an answer nobody knows: Zeus may have it, and act on it.
+          this.say(messageId, isLost(err) ? "Zeus did not answer, so your reaction may not have been saved. It shows here once Zeus is back if it was." : on ? "Couldn't save your reaction, so it was taken off."
             : "Couldn't remove your reaction. It is still there.");
         }
       }
@@ -77,6 +82,19 @@ export class ReactionSaver {
     this.queues.set(messageId, run);
     void run.then(() => { if (this.queues.get(messageId) === run) this.queues.delete(messageId); });
     return run;
+  }
+
+  /** Saving the same reaction twice is one reaction, so a lost answer is simply asked for again. */
+  private async saveOnce(messageId: string, emoji: string, on: boolean, current: () => boolean): Promise<{ note?: string }> {
+    for (const pause of this.pauses) {
+      try {
+        return await this.save(messageId, emoji, on);
+      } catch (err) {
+        if (!isLost(err) || !current()) throw err;
+        await new Promise((resolve) => setTimeout(resolve, pause));
+      }
+    }
+    return this.save(messageId, emoji, on);
   }
 
   /** A message's reactions with the unsaved changes on top. */

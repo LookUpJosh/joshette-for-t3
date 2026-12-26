@@ -4,10 +4,12 @@ import type {
   DuetMemoryItem,
   DuetMessage,
   StandingRule,
+  T3LinkedEnvironment,
   T3Project,
   T3Thread,
 } from "../types.js";
 import { computerTimeZone, dayInZone } from "./dates.js";
+import { HERE, idForModel, whereIs } from "../t3/computerIds.js";
 import { quoteHint } from "./quotes.js";
 
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "starting", "streaming"]);
@@ -22,6 +24,8 @@ export interface BuildEnvelopeInput {
   reactions?: string[];
   projects: T3Project[];
   threads: T3Thread[];
+  /** The other computers T3 is linked to, if any. */
+  environments?: T3LinkedEnvironment[];
   memories: DuetMemoryItem[];
   rules: StandingRule[];
   loops?: DuetLoop[];
@@ -62,6 +66,7 @@ interface CoordinatorSessionState {
   lastRulesSig: string;
   lastLoopsSig: string;
   lastDocsSig: string;
+  lastComputersSig?: string;
   /** Last message ID already bridged into this thread per channel. */
   lastSeenMsgIdByChannel: Map<string, string>;
   /** Message IDs directly authored/handled by this coordinator thread so we never echo them back. */
@@ -78,8 +83,20 @@ const CHAT_IDLE_ROLLOVER_MS = 12 * 60 * 60 * 1000;
 const CHAT_IDLE_MIN_TURNS = 8;
 const CHAT_PREEXISTING_ITEMS_ROLLOVER = 80;
 
+/** Which computer something is on, for things that are not on this one. */
+const onPart = (x: { computer?: string; outOfDate?: boolean }) => (x.computer ? `, on ${x.computer}${x.outOfDate ? ", LAST KNOWN" : ""}` : "");
+
+/** How to work with other computers. Empty with none linked. */
+function computerNote(environments: T3LinkedEnvironment[] | undefined): string {
+  if (!environments?.length) return "";
+  return [
+    ...environments.map((e) => `- ${e.label} (environmentId: ${e.environmentId}): ${!e.problem ? "reachable" : e.problem === "Checking" ? "not checked yet" : `NOT AVAILABLE. ${e.problem}`}${e.access && e.access !== "full-access" ? `; ${e.access} link, so only sessions started from this PC can be changed` : ""}`),
+    `Projects and sessions with an environmentId are on that computer. Pass it with their id in every T3 tool call, and put it next to threadId or projectId in duet blocks: the same id can mean something else on this PC. If an id is listed for more than one computer, put environmentId "${HERE}" next to it in duet blocks when you mean this PC. Say which computer you mean. LAST KNOWN means nobody can tell now whether it is still so. Files can't be sent there.`,
+  ].join("\n");
+}
+
 function formatProjectLine(p: T3Project): string {
-  return `- ${p.title} (id: ${p.id}, root: ${p.workspaceRoot})`;
+  return `- ${p.title} (id: ${idForModel(p.id)}, root: ${p.workspaceRoot}${onPart(p)})`;
 }
 
 function formatPrPart(t: T3Thread): string {
@@ -95,11 +112,11 @@ function formatThreadLine(t: T3Thread, compact: boolean): string {
   const inputFlag = t.hasPendingRequest ? `, NEEDS INPUT${t.waitingFor ? ` (${t.waitingFor})` : ""}` : "";
   const prPart = formatPrPart(t);
   if (compact) {
-    return `- [${t.status}] "${t.title}" (id: ${t.threadId}, ${t.projectTitle ?? "scratch"}${inputFlag}${prPart})`;
+    return `- [${t.status}] "${t.title}" (id: ${idForModel(t.threadId)}, ${t.projectTitle ?? "scratch"}${onPart(t)}${inputFlag}${prPart})`;
   }
   const modelPart = t.model ? `, model: ${t.model}` : "";
   const linkPart = t.link ? `, link: ${t.link}` : "";
-  return `- [${t.status}] "${t.title}" (id: ${t.threadId}, project: ${t.projectTitle ?? t.projectId ?? "scratch"}${modelPart}${inputFlag}${prPart}${linkPart})`;
+  return `- [${t.status}] "${t.title}" (id: ${idForModel(t.threadId)}, project: ${t.projectTitle ?? (t.projectId ? whereIs(t.projectId).id : "scratch")}${onPart(t)}${modelPart}${inputFlag}${prPart}${linkPart})`;
 }
 
 /** Due within these days, or late, a task comes before any that is only marked important. */
@@ -135,7 +152,7 @@ export function formatOpenLoopLines(loops: DuetLoop[] | undefined, maxCount: num
         l.status,
         `owner:${l.owner}`,
         l.dueAt ? `due:${dueText(l.dueAt)}` : "",
-        l.threadId ? `thread:${l.threadId}` : "",
+        l.threadId ? `thread:${idForModel(l.threadId)}` : "",
         `id:${l.id}`,
       ]
         .filter(Boolean)
@@ -287,7 +304,10 @@ export class CoordinatorContextManager {
 
     const isBootstrap = !s.bootstrapped || shouldRollover;
 
-    const selectedProjects = input.projects.slice(0, isVoice ? 10 : 15);
+    // This PC's come first and could fill the list, so the others get room of their own.
+    const away = (p: T3Project) => Boolean(whereIs(p.id).environmentId);
+    const selectedProjects = [...input.projects.filter((p) => !away(p)).slice(0, isVoice ? 10 : 15), ...input.projects.filter(away).slice(0, isVoice ? 5 : 10)];
+    const computers = computerNote(input.environments);
     const projectMap = new Map<string, string>(selectedProjects.map((p) => [p.id, formatProjectLine(p)]));
 
     const selectedThreads = selectRelevantThreads(
@@ -348,8 +368,13 @@ export class CoordinatorContextManager {
       if (s.lastChannelId !== input.channel.id) {
         const ch = input.channel;
         deltaSections.push(
-          `Channel switched to: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}${ch.systemInstructions ? ` — ${ch.systemInstructions}` : ""}`,
+          `Channel switched to: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${idForModel(ch.linkedProjectId)})` : ""}${ch.systemInstructions ? ` — ${ch.systemInstructions}` : ""}`,
         );
+        deltaItemsCount += 1;
+      }
+
+      if (computers !== (s.lastComputersSig ?? "")) {
+        deltaSections.push(computers ? `Other computers:\n${computers}` : "Other computers: none are linked any more.");
         deltaItemsCount += 1;
       }
 
@@ -454,6 +479,7 @@ export class CoordinatorContextManager {
     s.lastRulesSig = rulesSig;
     s.lastLoopsSig = loopsSig;
     s.lastDocsSig = docsSig;
+    s.lastComputersSig = computers;
     const latestEligible = eligibleMsgs[eligibleMsgs.length - 1];
     if (latestEligible) {
       s.lastSeenMsgIdByChannel.set(input.channel.id, latestEligible.id);
@@ -490,9 +516,10 @@ export class CoordinatorContextManager {
       `- Orchestrate parallel T3 Code coding/research agents (t3_thread_launch / create_threads) when requests split into independent workstreams; keep ownership clear and synthesize outcomes.`,
       `- Close every loop: track commitments, delegated follow-ups, and unresolved blockers via duet-loop blocks, and mark them done when resolved.`,
       `Channel: ${ch.id === "everything" ? "Everything" : `#${ch.name}`}${ch.description ? ` — ${ch.description}` : ""}`,
-      ch.linkedProjectId ? `Linked T3 Project ID: ${ch.linkedProjectId}` : "",
+      ch.linkedProjectId ? `Linked T3 Project ID: ${idForModel(ch.linkedProjectId)}` : "",
       ch.systemInstructions ? `Channel instructions: ${ch.systemInstructions}` : "",
       ``,
+      computerNote(input.environments) && `Other computers linked to T3:\n${computerNote(input.environments)}\n`,
       `T3 Projects (${input.projects.length}):`,
       projectMap.size > 0 ? [...projectMap.values()].join("\n") : "- (none)",
       ``,
@@ -509,6 +536,7 @@ export class CoordinatorContextManager {
       `- For "always_ask" rules, emit an approval block instead of executing:`,
       "```duet-approval",
       '{"title":"Short title","recommendation":"Why","actionType":"launch_session|send_message|interrupt_session|schedule_task","summary":"What happens","payload":{"threadId":"...","projectId":"...","title":"...","message":"..."}}',
+      "A schedule_task payload needs `prompt` (what to do at that time) and `schedule`: {\"type\":\"fixed_time\",\"timeOfDay\":\"09:00\",\"weekdays\":[1]} (0 is Sunday; leave weekdays out for every day), {\"type\":\"interval\",\"everyMs\":3600000} or {\"type\":\"once\",\"runAt\":\"2027-01-15T09:00:00-06:00\"}.",
       "```",
       `- Track or close commitments / follow-ups (never drop a ball):`,
       "```duet-loop",
@@ -568,17 +596,18 @@ export class CoordinatorContextManager {
         ? `Your own app code lives in project "${ownProject.title}" (id: ${ownProject.id}, root: ${ownProject.workspaceRoot}).`
         : "",
       `Speech comes from phone dictation — naturally infer minor homophones ("Zeus" heard as "Seuss"/"Zues"/"Juice"/"Suess", "Claude Duet" as "Claudet") without getting derailed.`,
-      `Everything you write is read aloud, so write how a friend talks. Usually say one or two short, casual sentences, about 25 words in all, with contractions and everyday words, and lead with the answer. Match the moment: easy for small talk, plain and direct for updates, gentle and straight for bad news. Don't repeat the question, announce what you'll say, list things or close with an offer to help. Say numbers, dates and names the way people say them. No markdown, bullets, tables, raw paths, or code fences in spoken text. Open with a short sentence of under ten words. Put a blank line after every sentence. The user hears silence until your whole message is finished, blocks included, so every extra word delays your first one: stop once the question is answered, and let them ask for more. Before calling a tool, first say a few words, like "On it" or "Let me check", followed by a blank line. Don't repeat them afterwards or narrate the steps: Zeus itself says you're still working when it takes long.`,
+      `Everything you write is read aloud, so write how a friend talks. Usually say one or two short, casual sentences, about 25 words in all, with contractions and everyday words, and lead with the answer. Match the moment: easy for small talk, plain and direct for updates, gentle and straight for bad news. Don't repeat the question, announce what you'll say, list things or close with an offer to help. Say numbers, dates and names the way people say them, and write for the ear: no markdown, bullets, tables, brackets, slashes, symbols, abbreviations, raw paths, or code fences in spoken text, and call a file or a session by its plain name. Open with a short sentence of under ten words, and don't open two replies in a row the same way. Ask a question only when you need the answer, one at a time, as the last thing you say. Put a blank line after every sentence. The user hears silence until your whole message is finished, blocks included, so every extra word delays your first one: stop once the question is answered, and let them ask for more. Before calling a tool, first say a few words, like "On it" or "Let me check", followed by a blank line. Don't repeat them afterwards or narrate the steps: Zeus itself says you're still working when it takes long.`,
       `While your turn runs the user can only wait or stop you. So when something needs more than about half a minute, such as changing code, long research or many steps, don't do it in the call: give it to a T3 session with t3_thread_launch, or t3_thread_send if a session already covers it, unless a rule says to ask first. Then say in one short sentence that it's under way, and stop. Say so only after that call has succeeded; if it failed, say that. Don't wait for the session or check on it: Zeus tells the user in the call when it ends.`,
       `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, create_threads, t3_thread_list, t3_project_list, t3_pending_request). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
       WAITING_RULES,
       input.lookup ? lookupNote(input.lookup) : "",
       input.pictureFolders?.length ? `${pictureNote(input.pictureFolders)} On a call, put pictures only in the duet-detail block.` : "",
       `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done|update","id":"for a listed task","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,
-      `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${ch.linkedProjectId})` : ""}`,
+      `Channel: ${ch.id === "everything" ? "Main" : `#${ch.name}`}${ch.linkedProjectId ? ` (project ${idForModel(ch.linkedProjectId)})` : ""}`,
       `If the user asks for a list, steps, code or the full detail, say the main point in a sentence or two and put the full written version last, in a \`\`\`duet-detail block of Markdown. The user reads it in the chat; it is never spoken. If you ask the user to decide something, you may add a \`\`\`duet-reply block with one or two short tappable answers, like {"replies":["Go ahead"]}, before any duet-detail block.`,
       `Now and then, when a friend would, you may also put a silent \`\`\`duet-react block like {"emoji":"😂"} after your spoken sentences to react to what the user said. Always say something too: on a call a reaction alone is silence.`,
       ch.systemInstructions ? `Channel note: ${ch.systemInstructions}` : "",
+      computerNote(input.environments) && `Other computers linked to T3:\n${computerNote(input.environments)}`,
       projectMap.size > 0 ? `Projects:\n${[...projectMap.values()].join("\n")}` : "",
       threadMap.size > 0 ? `Active/Recent Sessions:\n${[...threadMap.values()].join("\n")}` : "",
       loopLines.length > 0 ? `Open Loops:\n${loopLines.join("\n")}` : "",

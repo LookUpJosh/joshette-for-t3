@@ -11,7 +11,6 @@ const components: Components = {
   ...tableComponents,
   // A link react-markdown refused (javascript: and the like) is left as plain words.
   a: ({ node: _node, href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
-  img: ({ node: _node, src, alt }) => <img src={src} alt={alt ?? ""} loading="lazy" decoding="async" />,
 };
 
 export const DocMarkdown: React.FC<{ text: string }> = ({ text }) => (

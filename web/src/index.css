@@ -756,6 +756,11 @@ div.duet-spoken-text::before {
   border-color: var(--composer-focus-border);
 }
 
+/* An iPhone zooms the whole app in on a field with letters under 16px, and leaves it zoomed. */
+@media (pointer: coarse) {
+  :is(input, textarea, select):is(.text-xs, .text-sm, .text-\[11px\], [class*="sm:text-"]) { font-size: 16px; }
+}
+
 .duet-composer-input {
   /* Six lines, or about a third of what is left above the keyboard on a small screen. */
   max-height: max(60px, min(156px, calc(var(--app-height, var(--screen-height)) * 0.35)));
@@ -1057,4 +1062,12 @@ div.duet-spoken-text::before {
   .duet-composer-pill {
     background: var(--bg-surface);
   }
+}
+
+/* What is wrong in a call, while another screen is open: under the call bar, or where the top of the screen has
+   buttons, above the bottom ones. */
+[data-call-note] { top: calc(var(--bar-top) + 4.25rem); }
+main:has(nav[aria-label="Main"]):not(:has(.duet-composer-input)) > [data-call-note] {
+  top: auto;
+  bottom: calc(var(--nav-bottom) + var(--nav-space) + 0.5rem);
 }

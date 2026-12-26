@@ -1,5 +1,8 @@
+import { prepareTextForSpeech } from "./duet/spoken.js";
+export { prepareTextForSpeech };
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import { spellCodes } from "./spokenCodes.js";
+import { sayArrows, sayWords } from "./spokenWords.js";
 
 export interface VoiceOption {
   id: string;
@@ -54,64 +57,6 @@ export function getVoiceConfig() {
         ? "openai"
         : "neural",
   };
-}
-
-/**
- * Strip markdown formatting, code fences, URLs, and file paths so spoken
- * replies sound like natural human speech instead of punctuation soup.
- */
-export function prepareTextForSpeech(raw: string): string {
-  if (!raw) return "";
-  let text = raw;
-
-  // Replace fenced code blocks with a brief natural cue
-  text = text.replace(/```[\s\S]*?```/g, " I included the code in the chat. ");
-
-  // Images and links: keep the label only. The url may hold balanced parentheses or a title.
-  text = text.replace(/!\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*(?:\s+"[^"]*")?\)/g, "$1");
-  text = text.replace(/\[([^\]]*)\]\(\s*(?:<[^>]*>|(?:[^()\s]|\([^()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g, "$1");
-  text = text.replace(/<((?:[a-z][a-z0-9+.-]*:\/\/|mailto:)[^>\s]*)>/gi, "");
-
-  // Strip bare URLs of any scheme (https, t3://, file://, ...), and the tail of a link cut in half by a chunk split
-  text = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s)\]>]*\)?/gi, "");
-  text = text.replace(/\]\([^)\s]*\)?/g, "");
-  text = text.replace(/\bwww\.[^\s)\]>]+/gi, "");
-  text = text.replace(/<\/?[a-z][^>]*>/gi, " ");
-
-  // Shorten Windows / POSIX absolute file paths to just the filename
-  text = text.replace(/[A-Za-z]:\\(?:[^\s\\]+\\)+([^\s\\]+)/g, "$1");
-  text = text.replace(/(?:\/[A-Za-z0-9._-]+){3,}\/([A-Za-z0-9._-]+)/g, "$1");
-
-  // Unwrap inline code backticks
-  text = text.replace(/`([^`]+)`/g, "$1");
-
-  // Remove markdown headings, bold/italic markers, blockquotes, horizontal rules, tables
-  text = text.replace(/^#{1,6}\s+/gm, "");
-  text = text.replace(/^\s*[-*•]\s+/gm, "");
-  text = text.replace(/^\s*\d+\.\s+/gm, "");
-  text = text.replace(/^\s*>\s?/gm, "");
-  text = text.replace(/^\s*[-*_]{3,}\s*$/gm, " ");
-  text = text.replace(/\|/g, ", ");
-  text = text.replace(/\*\*([^*]+)\*\*/g, "$1");
-  text = text.replace(/__([^_]+)__/g, "$1");
-  text = text.replace(/\*([^*]+)\*/g, "$1");
-  text = text.replace(/(^|\s)_([^_]+)_(\s|$)/g, "$1$2$3");
-  text = text.replace(/~~([^~]+)~~/g, "$1");
-  text = text.replace(/[\[\]{}<>]/g, " ").replace(/\\([*_`#\[\]()])/g, "$1");
-
-  // Remove most decorative emojis so TTS doesn't pause awkwardly
-  text = text.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "");
-
-  // Normalize whitespace & newlines into smooth pauses
-  text = text.replace(/\r?\n{2,}/g, ". ");
-  text = text.replace(/\r?\n/g, " ");
-  text = text.replace(/\s+/g, " ").trim();
-  text = text.replace(/\.{2,}/g, ".");
-  text = text.replace(/\.\s*\./g, ".");
-
-  text = text.slice(0, 2400).trim();
-  // Punctuation alone makes the voice return empty audio, which used to fail the whole reply.
-  return /[\p{L}\p{N}]/u.test(text) ? text : "";
 }
 
 /** Two in the second chunk: three can take longer to voice than the short opening sentence lasts. */
@@ -196,6 +141,7 @@ function evictWarmClient(key: string, expected?: MsEdgeTTS): void {
 }
 
 async function getWarmEdgeClient(voice: string, lane = 0): Promise<MsEdgeTTS> {
+  if (process.env.NODE_TEST_CONTEXT) throw new Error("Tests do not use the voice service.");
   const key = socketKey(voice, lane);
   const now = Date.now();
   const existing = warmEdgeClients.get(key);
@@ -294,7 +240,7 @@ export async function synthesizeSpeech(params: {
   /** The first sentence of a spoken reply. */
   opening?: boolean;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
-  const cleanText = spellCodes(prepareTextForSpeech(params.text));
+  const cleanText = spellCodes(sayWords(prepareTextForSpeech(sayArrows(params.text))));
   if (!cleanText) {
     throw new Error("Nothing speakable in text.");
   }

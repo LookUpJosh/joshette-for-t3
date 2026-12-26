@@ -50,7 +50,8 @@ function world(t, { delay = 30, reply = "Okay." } = {}) {
     const store = new DuetStore(dir), service = new DuetService(store);
     Object.assign(service, { client, answerDelayMs: delay, ensureCoordinatorThread: async () => "chat",
       ensureVoiceCoordinatorThread: async () => "voice", syncFromT3: async () => {} });
-    service.push.enqueue = () => { w.alerts++; };
+    // The alert that a chat reply is there is not what these tests are about.
+    service.push.enqueue = (notice) => { if (notice.kind !== "reply") w.alerts++; };
     service.speak = async () => ({ buffer: Buffer.alloc(1), mimeType: "audio/mpeg" });
     return Object.assign(w, { store, service });
   };
@@ -388,6 +389,18 @@ test("a reaction shows at once and comes back off when saving fails", async () =
   saves[3].fail(Error("offline"));
   await off;
   assert.deepEqual(mine(), [UP]);
+});
+
+test("a reaction whose answer got lost is asked for again, and is never called taken off when nobody knows", async () => {
+  const said = [], tries = [], lost = () => new TypeError("Zeus isn't reachable.");
+  let fail = 1;
+  const saver = new ReactionSaver(async (...a) => { tries.push(a); if (fail-- > 0) throw lost(); return {}; }, () => {}, (id, text) => said.push(text), [1, 1]);
+  await saver.set("m", UP, true);
+  assert.deepEqual([tries.length, said], [2, []]);
+  fail = 9;
+  await saver.set("m", UP, true);
+  assert.equal(tries.length, 5);
+  assert.match(said[0], /may not have been saved/);
 });
 
 test("the picker stays between the controls, wherever the message is", () => {

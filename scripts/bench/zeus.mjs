@@ -9,6 +9,8 @@
 //       with "status":"running|completed" it is a delegated task instead, which has a run; with "fork":true it is a copy somebody made, labelled "fork"
 //   {"userSays":{"threadId":"...","text":"...","steps":[...],"open":true}}   the user types in a session in T3's app, which starts a run ("open" leaves it running)
 //   {"delayMs":800}      how long replies without their own delay take
+//   {"verdict":"PROBLEM 2","verdictMs":150}   what the hidden reader of finished replies answers from now on: CLEAN (the
+//                        default), UNCLEAR, PROBLEM n, any other text, or "silent" for a run that fails without a word
 //   {"down":true}        T3 stops answering; {"down":false} brings it back
 //   {"refuseSend":"why"} T3 turns messages down; null accepts them again
 //   {"wake":{"threadId":"...","text":"..."}}   a run T3 starts by itself, as when a background command ends; "bare":true leaves out T3's notice, "open":true leaves it running
@@ -17,28 +19,58 @@
 // Like the real T3 it keeps a session's runtime mode, refuses a call that carries a T3-Mode-Limit header narrower than the
 // session it would start, steer or stop, and answers a launch whose clientRequestId it has seen with the session it already made.
 //   {"question":{"threadId":"...","question":"...","options":["A","B"]}}
+//   {"approval":{"threadId":"...","text":"the command\nwhy T3 asks"}}   the session stops for an approval, as T3 shows it:
+//                        the whole command, then the reason on a last line. {"approval":{"threadId":"...","done":true}} answers it
 //   {"restart":true}     kills Zeus hard and starts it again; {"stop":true} / {"start":true} do one half
+//   {"links":[{"environmentId":"b","label":"Laptop","status":"reachable|unreachable|expired","access":"full-access","port":4431}]}   computers this T3 is
+//                        linked to. Each is another fake T3: run this file with BENCH_T3_ONLY=1 for one without a Zeus
+//   {"slowMs":5000}      T3 takes this long over every call    {"projects":[...]}   other projects
+//   {"afterList":[{"title":"X","status":"completed","texts":["Done."]}]}  sessions made right after Zeus next gets the list of sessions
+//   {"newT3":true}       acts like T3 0.1.17 and later: events, reads without a start give the newest items, pages end at 30,000 bytes,
+//                        and lists of scheduled tasks have no prompts. Without it, like 0.1.9: events are refused.
+//   {"dropEvents":true}  cuts every event connection; {"muteEvents":true} leaves those open but says nothing more on them, not even a heartbeat
+//   {"holdEvents":true}  keeps events back; {"sendEvents":{"reverse":true,"times":2}} sends those kept back and stops keeping them
+//   {"heartbeatMs":300}  how often a connection says it is alive, whatever was asked
 // GET /ctl gives everything T3 holds, and every message Zeus sent.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const dir = path.resolve(process.argv[2] ?? "bench-data");
 const zeusPort = Number(process.argv[3] ?? 4410), t3Port = Number(process.argv[4] ?? 4411);
 if (zeusPort === 4310 || dir.includes(".duet-data")) throw new Error("That is the live Zeus.");
 const now = () => new Date().toISOString();
-const S = { threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {} };
+const S = { checked: [], verdict: null, verdictMs: null, threads: {}, replies: [], delayMs: 800, down: false, refuseSend: null, calls: [], scheduled: [], requests: {}, links: [], slowMs: 0,
+  newT3: false, heartbeatMs: 0, events: [], eventCalls: [],
+  // Each project folder gets the two files of a repository that say which branch is its default. Nothing is ever run in them.
+  projects: [{ id: "proj-garden", title: "Garden planner", workspaceRoot: path.join(dir, "work", "garden") }, { id: "proj-site", title: "Recipe site", workspaceRoot: path.join(dir, "work", "recipes") }] };
+const streams = new Set();
+let heldEvents = null;
 const model = { instanceId: "claudeAgent", provider: "claudeAgent", model: "claude-opus-5-6" };
-// Each project folder gets the two files of a repository that say which branch is its default. Nothing is ever run in them.
-const projects = [{ id: "proj-garden", title: "Garden planner", workspaceRoot: path.join(dir, "work", "garden") }, { id: "proj-site", title: "Recipe site", workspaceRoot: path.join(dir, "work", "recipes") }];
 const RANK = { "approval-required": 0, "auto-accept-edits": 1, auto: 2, "full-access": 3 };
 /** The mode limit of the call being answered, from its T3-Mode-Limit header. */
 let limit = null;
 const aboveLimit = (mode) => limit !== null && RANK[mode ?? "full-access"] > RANK[limit];
+const t3Only = Boolean(process.env.BENCH_T3_ONLY);
+/** As T3 does it: a call that names a linked computer runs there, with T3's own words when it can't. */
+const forward = async (name, { environmentId, ...args }) => {
+  if (args.afterPosition < 0 && !S.newT3) refuse("Expected a value greater than or equal to 0");
+  const link = S.links.find((l) => l.environmentId === environmentId), no = (code, message) => refuse(JSON.stringify({ _tag: "OrchestratorMcpFailure", code, message }));
+  if (!link) no("invalid_request", `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`);
+  if (link.status === "expired") no("capability_denied", `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`);
+  if (link.status === "unreachable") { await new Promise((r) => setTimeout(r, link.delayMs ?? 3000)); no("orchestration_error", `${link.label} did not answer at http://127.0.0.1:${link.port}.`); }
+  let res;
+  try { res = await (await fetch(`http://127.0.0.1:${link.port}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: 1, method: "tools/call", params: { name, arguments: args } }) })).json(); }
+  catch { no("orchestration_error", `${link.label} did not answer at http://127.0.0.1:${link.port}.`); }
+  if (res.result.isError) refuse(res.result.content[0].text);
+  // An older T3 passes on only the fields it knows.
+  const { earlierPosition, ...known } = res.result.structuredContent;
+  return S.newT3 ? res.result.structuredContent : known;
+};
 
 const newThread = (more = {}) => {
   const id = more.threadId ?? `fake-${crypto.randomUUID()}`;
@@ -49,7 +81,25 @@ const add = (t, run, item) => {
   t.updatedAt = now();
 };
 const start = (t) => { const run = { runId: `run-${crypto.randomUUID()}`, ordinal: t.runs.length + 1, status: "running", startedAt: now(), providerInstanceId: "claudeAgent" }; t.runs.push(run); return run; };
-const end = (run, status = "completed") => { if (run.status === "running") { run.status = status; run.completedAt = now(); } };
+const note = (to, method, params) => { if (!to.mute) to.res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: `notifications/events/${method}`, params })}\n\n`); };
+const deliver = (e) => { for (const s of streams) if (s.name === e.name) note(s, "event", e); };
+const tell = (name, threadId, data) => {
+  if (!S.newT3) return;
+  const e = { eventId: `evt_${crypto.randomUUID()}`, name, timestamp: now(), data: { threadId, ...data }, cursor: `bench.${S.events.length + 1}` };
+  S.events.push(e);
+  if (heldEvents) heldEvents.push(e); else deliver(e);
+};
+const end = (run, status = "completed") => {
+  if (run.status !== "running") return;
+  run.status = status; run.completedAt = now();
+  tell("thread.run_settled", Object.values(S.threads).find((t) => t.runs.includes(run))?.threadId, { runId: run.runId, outcome: status });
+};
+/** T3's newer versions end a page at 30,000 bytes, but never before its first item. */
+const fit = (list) => {
+  if (!S.newT3) return list;
+  let bytes = 0;
+  return list.filter((x, i) => (bytes += Buffer.byteLength(JSON.stringify(x))) <= 30_000 || i === 0);
+};
 const say = (t, run, text) => add(t, run, { type: "assistant_message", role: "assistant", text, createdBy: "agent", creationSource: "provider" });
 /** One step in the shape the real T3 gives it (seen with t3_thread_read, view "activity"). */
 const step = (s) => {
@@ -63,6 +113,12 @@ const step = (s) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const answer = async (t, run, message) => {
+  // Zeus's hidden reader of finished replies. It has its own answer and takes none of the queued replies.
+  if (/^\[zeus-internal\] Outcome reader/.test(t.title)) {
+    const v = S.verdict ?? "CLEAN";
+    S.checked.push(message);
+    return void setTimeout(() => { if (run.status !== "running") return; if (v !== "silent") say(t, run, v); end(run, v === "silent" ? "failed" : undefined); }, S.verdictMs ?? 150);
+  }
   const r = S.replies.shift() ?? {}, delay = r.delayMs ?? S.delayMs, steps = r.steps ?? [];
   for (const s of steps) {
     await sleep(delay / (steps.length + 1));
@@ -95,16 +151,26 @@ const send = (a, more = {}) => {
 };
 const tools = {
   t3_environment_read: () => ({ environmentId: "fake", label: "Fake T3" }),
-  t3_environment_links: () => ({ links: [] }),
-  t3_project_list: () => ({ projects, nextCursor: null }),
-  t3_thread_list: (a) => ({ threads: Object.values(S.threads).filter((t) => (!a.projectId || t.projectId === a.projectId) && (a.includeSubagents || !t.parentThreadId) && (!a.statuses || a.statuses.includes(info(t).status))).map(info).reverse(), nextCursor: null }),
+  t3_environment_links: async () => { if (S.links.some((l) => l.status === "unreachable")) await new Promise((r) => setTimeout(r, 3000)); return { environmentId: "fake", links: S.links.map(({ port, delayMs, ...l }) => ({ expiresAt: now(), lastError: null, status: "reachable", access: "full-access", ...l })) }; },
+  t3_project_list: () => ({ projects: S.projects, nextCursor: null }),
+  t3_thread_list: (a) => {
+    const all = Object.values(S.threads).filter((t) => (!a.projectId || t.projectId === a.projectId) && (a.includeSubagents || !t.parentThreadId) && (!a.statuses || a.statuses.includes(info(t).status))).map(info).reverse();
+    const from = a.cursor ?? 0, threads = fit(all.slice(from, from + (a.limit ?? 50))), next = from + threads.length;
+    // Sessions that begin just after Zeus was given this list, so that it is not in it.
+    if (S.afterList && !a.statuses && !a.cursor) { const list = S.afterList; S.afterList = null; for (const session of list) void control({ session }); }
+    return { threads, nextCursor: next < all.length ? next : null };
+  },
   t3_thread_read: (a) => {
+    if (a.afterPosition < 0 && !S.newT3) refuse("Expected a value greater than or equal to 0");
     const t = need(a.threadId), all = t.items.filter((i) => (a.itemId ? i.itemId === a.itemId : i.position > (a.afterPosition ?? -1)) && (a.view === "activity" || /message/.test(i.type)));
-    const max = a.maxCharsPerItem ?? 20000, items = all.slice(0, a.limit ?? 50).map((i) => {
+    const max = a.maxCharsPerItem ?? 20000, newest = S.newT3 && a.afterPosition === undefined && !a.itemId, limit = a.limit ?? 50;
+    const page = (newest ? all.slice(-limit) : all.slice(0, limit)).map((i) => {
       const from = a.textOffset ?? 0, text = (i.text ?? "").slice(from, from + max), more = (i.text ?? "").length > from + max;
       return { ...i, text, ...(more ? { textTruncated: true, nextTextOffset: from + max } : {}) };
     });
-    return { thread: info(t), recentRuns: t.runs.slice(-(a.runLimit ?? 10)), items, nextPosition: items.at(-1)?.position ?? a.afterPosition ?? 0, hasMore: items.length < all.length };
+    const items = newest ? fit(page.reverse()).reverse() : fit(page);
+    return { thread: info(t), recentRuns: t.runs.slice(-(a.runLimit ?? 10)), items, nextPosition: items.at(-1)?.position ?? a.afterPosition ?? 0, hasMore: !newest && items.length < all.length,
+      ...(S.newT3 ? { earlierPosition: newest && items.length < all.length ? items[0].position : null } : {}) };
   },
   t3_thread_launch: (a) => {
     const mode = a.runtimeMode ?? "full-access", ws = a.workspaceStrategy;
@@ -134,13 +200,14 @@ const tools = {
     if (!mine[a.requestId]) refuse("Request not found");
     if (a.action === "read") return { requestId: a.requestId, kind: "user_input", status: "pending", questions: mine[a.requestId] };
     delete mine[a.requestId];
+    tell("thread.input_resolved", a.threadId, { requestId: a.requestId, kind: "user_input", resolution: "resolved" });
     const t = need(a.threadId), run = t.runs.at(-1);
     say(t, run, `Thanks. You answered: ${JSON.stringify(a.answers)}`); end(run);
     return { sequence: S.calls.length };
   },
   orchestrator_capabilities: () => ({ providers: [{ driverKind: "claudeAgent", providerInstanceId: "claudeAgent", displayName: "Claude", canRunChildTask: true,
     models: [{ id: "claude-opus-5-6", label: "Opus 5.6" }, { id: "claude-sonnet-5-5", label: "Sonnet 5.5" }, { id: "claude-haiku-5-5", label: "Haiku 5.5" }] }] }),
-  list_scheduled_tasks: () => ({ tasks: S.scheduled }),
+  list_scheduled_tasks: (a) => ({ tasks: S.scheduled.filter((t) => !a.scheduledTaskId || t.id === a.scheduledTaskId).map((t) => (S.newT3 && !a.scheduledTaskId ? { ...t, prompt: undefined } : t)) }),
   schedule_task: (a) => { const t = { id: a.scheduledTaskId ?? `sched-${S.scheduled.length + 1}`, enabled: true, ...a }; S.scheduled = [...S.scheduled.filter((x) => x.id !== t.id), t]; return t; },
   delete_scheduled_task: (a) => { S.scheduled = S.scheduled.filter((t) => t.id !== a.scheduledTaskId); return { ok: true }; },
   run_scheduled_task_now: () => ({ ok: true }),
@@ -149,20 +216,34 @@ const tools = {
 };
 
 let zeus;
-const stopZeus = () => new Promise((r) => { if (!zeus || zeus.exitCode !== null) return r(); zeus.once("exit", r); zeus.kill("SIGKILL"); });
+const stopZeus = () => new Promise((r) => { if (!zeus || zeus.exitCode !== null || zeus.signalCode) return r(); zeus.once("exit", r); zeus.kill("SIGKILL"); });
 const startZeus = () => {
+  if (t3Only) return;
   const log = fs.openSync(path.join(dir, "zeus.log"), "a");
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3)/i.test(k)));
-  // BENCH_SRC runs the server from its sources, for tests; BENCH_CWD is where it then looks for dist/web.
-  const entry = process.env.BENCH_SRC ? ["--import", import.meta.resolve("tsx"), path.join(root, "server/src/index.ts")] : [path.join(process.env.BENCH_DIST ?? path.join(root, "dist"), "server/index.js")];
-  zeus = spawn(process.execPath, entry, { cwd: process.env.BENCH_CWD ?? root, stdio: ["ignore", log, log],
-    env: { ...env, ZEUS_PORT: String(zeusPort), ZEUS_DATA_DIR: path.join(dir, "data"), T3CODE_HOME: path.join(dir, "t3") } });
+  const built = path.join(process.env.BENCH_DIST ?? path.join(root, "dist"), "server/index.js");
+  // BENCH_SOURCE=1 runs the source as it is now, with no build.
+  const code = process.env.BENCH_SOURCE ? ["--import", pathToFileURL(path.join(root, "node_modules/tsx/dist/loader.mjs")).href, path.join(root, "server/src/index.ts")] : [built];
+  // BENCH_CWD is a folder whose dist/web holds the page to serve.
+  zeus = spawn(process.execPath, code, { cwd: process.env.BENCH_CWD ?? root, stdio: ["ignore", log, log],
+    // A bench never reaches a real push provider, whatever its saved data holds.
+    env: { ...env, ZEUS_PORT: String(zeusPort), ZEUS_DATA_DIR: path.join(dir, "data"), T3CODE_HOME: path.join(dir, "t3"), ZEUS_PUSH_FAKE: "1" } });
 };
 
 const control = async (c) => {
-  let made;
-  for (const k of ["delayMs", "down", "refuseSend"]) if (k in c) S[k] = c[k];
+  for (const k of ["delayMs", "down", "refuseSend", "newT3", "heartbeatMs", "links", "slowMs", "projects", "afterList"]) if (k in c) S[k] = c[k];
+  if (c.dropEvents || c.down) for (const s of streams) s.res.destroy();
+  if (c.muteEvents) for (const s of streams) s.mute = true;
+  if (c.holdEvents) heldEvents ??= [];
+  if (c.sendEvents) {
+    const list = heldEvents ?? []; heldEvents = null;
+    if (c.sendEvents.reverse) list.reverse();
+    for (let i = 0; i < (c.sendEvents.times ?? 1); i++) list.forEach(deliver);
+  }
   if (c.replies) S.replies.push(...c.replies);
+  if ("verdict" in c) S.verdict = c.verdict;
+  if ("verdictMs" in c) S.verdictMs = c.verdictMs;
+  let made;
   for (const [key, status] of [["approve", "completed"], ["deny", "denied"]]) if (c[key]) settle(need(c[key].threadId), status);
   if (c.helper) {
     const { parentThreadId, title = "Helper", steps = [], status } = c.helper, parent = need(parentThreadId);
@@ -181,9 +262,9 @@ const control = async (c) => {
     if (!c.userSays.open) end(run);
   }
   if (c.session) {
-    const { title, status, texts = [], projectId = "proj-garden", branch, pullRequests, steps = [], agoMs, runtimeMode } = c.session;
+    const { title, status, texts = [], projectId = "proj-garden", branch, pullRequests, steps = [], agoMs, runtimeMode, threadId } = c.session;
     made = Object.values(S.threads).find((t) => t.title === title);
-    if (!made) { made = newThread({ title, projectId }); add(made, start(made), { type: "user_message", role: "user", text: `Please work on: ${title}`, createdBy: "user", creationSource: "web" }); }
+    if (!made) { made = newThread({ title, projectId, ...(threadId ? { threadId } : {}) }); add(made, start(made), { type: "user_message", role: "user", text: `Please work on: ${title}`, createdBy: "user", creationSource: "web" }); }
     else if (status === "running" && made.runs.at(-1).status !== "running") start(made);
     if (branch) made.branch = branch;
     if (runtimeMode) made.runtimeMode = runtimeMode;
@@ -193,10 +274,17 @@ const control = async (c) => {
     if (status && status !== "running") end(made.runs.at(-1), status);
     if (agoMs) made.updatedAt = new Date(Date.now() - agoMs).toISOString();
   }
+  if (c.approval) {
+    const t = need(c.approval.threadId); if (t.runs.at(-1)?.status !== "running") start(t);
+    if (c.approval.done) { for (const i of t.items) if (i.type === "approval_request") i.status = "completed"; t.updatedAt = now(); }
+    else add(t, t.runs.at(-1), { type: "approval_request", status: "waiting", title: "Approval requested", text: c.approval.text });
+  }
   if (c.question) {
     const { threadId, question, options = ["Yes", "No"] } = c.question;
     const t = need(threadId); if (t.runs.at(-1)?.status !== "running") start(t);
-    (S.requests[threadId] ??= {})[`req-${crypto.randomUUID()}`] = [{ id: "q1", header: "Choice", question, options: options.map((label) => ({ label, description: "" })), multiSelect: false }];
+    const requestId = `req-${crypto.randomUUID()}`;
+    (S.requests[threadId] ??= {})[requestId] = [{ id: "q1", header: "Choice", question, options: options.map((label) => ({ label, description: "" })), multiSelect: false }];
+    tell("thread.needs_input", threadId, { requestId, kind: "user_input" });
   }
   if (c.restart || c.stop) await stopZeus();
   if (c.restart || c.start) startZeus();
@@ -208,7 +296,7 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x"), body = await read(req);
   const json = (status, value, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(value)); };
   try {
-    if (url.pathname === "/ctl") return json(200, req.method === "POST" ? await control(JSON.parse(body)) : S);
+    if (url.pathname === "/ctl") return json(200, req.method === "POST" ? await control(JSON.parse(body)) : { ...S, streams: streams.size });
     if (S.down) return req.socket.destroy();
     if (url.pathname === "/upload" || url.pathname.startsWith("/.well-known/")) return json(200, {});
     if (url.pathname === "/oauth/mcp/register") return json(200, { client_id: "bench" });
@@ -217,6 +305,18 @@ http.createServer(async (req, res) => {
     if (url.pathname !== "/mcp") return json(404, {});
     if (req.method === "DELETE") return json(200, {});
     const m = JSON.parse(body);
+    if (req.headers["mcp-protocol-version"] === "2026-07-28") {
+      const { name, heartbeatMs } = m.params ?? {}, no = (status, code, message) => json(status, { jsonrpc: "2.0", id: m.id, error: { code, message } });
+      S.eventCalls.push({ at: now(), name, ok: S.newT3 });
+      if (!S.newT3) return no(400, -32022, "Unsupported protocol version");
+      if (m.method !== "events/stream" || req.headers["mcp-method"] !== m.method || req.headers["mcp-name"] !== name) return no(400, -32602, "The headers do not match the request");
+      const beat = S.heartbeatMs || heartbeatMs, stream = { name, res };
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      note(stream, "active", { cursor: `bench.${S.events.length}`, truncated: false, heartbeatMs: beat });
+      streams.add(stream);
+      const timer = setInterval(() => note(stream, "heartbeat", { cursor: `bench.${S.events.length}` }), beat);
+      return res.on("close", () => { clearInterval(timer); streams.delete(stream); });
+    }
     if (m.method === "initialize") return json(200, { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }, { "mcp-session-id": "bench" });
     if (m.method !== "tools/call") return json(200, m.id ? { jsonrpc: "2.0", id: m.id, result: {} } : {});
     const { name, arguments: args } = m.params;
@@ -229,8 +329,9 @@ http.createServer(async (req, res) => {
       limit = runtime;
     }
     if (!/_list|_read$|links|capabilities|^list_/.test(name) && args.action !== "list" && args.action !== "read") S.calls.push({ at: now(), name, args, ...(header !== undefined ? { modeLimit: String(header) } : {}) });
+    if (S.slowMs) await new Promise((r) => setTimeout(r, S.slowMs));
     let result;
-    try { result = { structuredContent: tools[name] ? tools[name](args) : refuse(`The bench has no tool ${name}`) }; }
+    try { result = { structuredContent: args.environmentId && args.environmentId !== "fake" && !/attachment/.test(name) ? await forward(name, args) : tools[name] ? await tools[name](args) : refuse(`The bench has no tool ${name}`) }; }
     catch (err) { if (!err.refuse) throw err; result = { isError: true, content: [{ type: "text", text: err.message }] }; }
     finally { limit = null; }
     json(200, { jsonrpc: "2.0", id: m.id, result });
@@ -239,7 +340,7 @@ http.createServer(async (req, res) => {
   const home = path.join(dir, "t3");
   fs.mkdirSync(path.join(home, "userdata"), { recursive: true });
   fs.mkdirSync(path.join(home, "bin"), { recursive: true });
-  for (const p of projects) {
+  for (const p of S.projects.filter((x) => path.resolve(x.workspaceRoot).startsWith(dir))) {
     fs.mkdirSync(path.join(p.workspaceRoot, ".git", "refs", "heads"), { recursive: true });
     fs.writeFileSync(path.join(p.workspaceRoot, ".git", "HEAD"), "ref: refs/heads/main\n");
     fs.writeFileSync(path.join(p.workspaceRoot, ".git", "refs", "heads", "main"), `${"0123456789abcdef".repeat(3).slice(0, 40)}\n`);
@@ -247,6 +348,12 @@ http.createServer(async (req, res) => {
   fs.writeFileSync(path.join(home, "userdata", "server-runtime.json"), JSON.stringify({ origin: `http://127.0.0.1:${t3Port}`, port: t3Port, pid: 0 }));
   fs.writeFileSync(path.join(home, "bin", "t3.cmd"), '@echo {"token":"bench"}\r\n');
   fs.writeFileSync(path.join(home, "bin", "t3"), '#!/bin/sh\necho \'{"token":"bench"}\'\n', { mode: 0o755 });
+  // A new folder starts without the morning brief, which would come by itself between 08:30 and 11:30.
+  const state = path.join(dir, "data", "state.json");
+  if (!t3Only && !fs.existsSync(state)) {
+    fs.mkdirSync(path.dirname(state), { recursive: true });
+    fs.writeFileSync(state, JSON.stringify({ version: 1, settings: { morningBriefEnabled: false } }));
+  }
   startZeus();
   console.log(`Zeus http://127.0.0.1:${zeusPort}  fake T3 http://127.0.0.1:${t3Port}/ctl  files ${dir}`);
 });

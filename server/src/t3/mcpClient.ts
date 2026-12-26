@@ -1,5 +1,5 @@
 import type {
-  T3LinkedEnvironment,
+  T3Link,
   T3PendingQuestion,
   T3PendingRequest,
   T3Project,
@@ -8,6 +8,25 @@ import type {
   T3Thread,
   T3TimelineItem,
 } from "../types.js";
+import { isTaken, onComputer, plainName, whereIs } from "./computerIds.js";
+
+/** What T3 says when a call never reached the other computer. Any other trouble on the way may have come after it was done. */
+const NEVER_ARRIVED = /did not answer at|refused to start an MCP session|turned off|lost its credential|cannot reach linked environments/i;
+
+/** Takes a computer out of the ids and puts it where T3 looks for it. */
+function routed(args: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...args };
+  for (const key of ["threadId", "projectId"]) {
+    if (typeof out[key] !== "string") continue;
+    const at = whereIs(out[key]);
+    if (!at.environmentId && isTaken(at.id)) throw new Error("That id does not say clearly which computer it is on, so nothing was done.");
+    if (!at.environmentId) continue;
+    if (out.environmentId && out.environmentId !== at.environmentId) throw new Error("That names two different computers, so nothing was done.");
+    out[key] = at.id;
+    out.environmentId = at.environmentId;
+  }
+  return out;
+}
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 
@@ -175,12 +194,13 @@ export class T3McpClient {
 
   async callTool<T = unknown>(
     name: string,
-    args: Record<string, unknown> = {},
+    given: Record<string, unknown> = {},
     timeoutMs = 30_000,
     retryOnSessionError = true,
     /** Sent with this one call, for example T3's mode limit. */
     extraHeaders?: Record<string, string>,
   ): Promise<T> {
+    const args = routed(given);
     await this.ensureInitialized();
     const id = `duet-${this.nextId++}`;
 
@@ -210,15 +230,17 @@ export class T3McpClient {
       const callResult = (env.result ?? {}) as CallToolResult;
       if (callResult.isError) {
         const text = callResult.content?.find((c) => typeof c.text === "string")?.text ?? "Unknown MCP tool error";
-        let detail = text;
+        let detail = text, code = "";
         try {
-          const parsedErr = JSON.parse(text) as { message?: string };
+          const parsedErr = JSON.parse(text) as { message?: string; code?: string };
           if (parsedErr.message) detail = parsedErr.message;
+          code = parsedErr.code ?? "";
         } catch {
           // keep raw text
         }
         const refused = new T3McpError(detail);
-        refused.refused = true;
+        // On its way to another computer a call can also get lost after it was carried out.
+        refused.refused = !args.environmentId || code !== "orchestration_error" || NEVER_ARRIVED.test(detail);
         throw refused;
       }
 
@@ -241,7 +263,7 @@ export class T3McpClient {
         err instanceof T3McpError &&
         // The tool ran and said no. Its reason can mention a "session"; asking again would only hide it.
         !err.refused &&
-        (err.status === 404 || err.status === 400 || err.message.toLowerCase().includes("session"))
+        (err.status === 404 || err.status === 400 || (!args.environmentId && err.message.toLowerCase().includes("session")))
       ) {
         this.initialized = false;
         this.sessionId = null;
@@ -275,19 +297,21 @@ export class T3McpClient {
     return this.callTool<Record<string, unknown>>("t3_environment_read", {});
   }
 
-  async listEnvironmentLinks(): Promise<T3LinkedEnvironment[]> {
-    try {
-      const raw = await this.callTool<Record<string, unknown>>("t3_environment_links", {});
-      const list = (raw.links ?? raw.environments ?? []) as Array<Record<string, unknown>>;
-      return list.map((item) => ({
-        environmentId: String(item.environmentId ?? item.id ?? ""),
-        label: String(item.label ?? item.name ?? "Linked Machine"),
-        reachable: Boolean(item.reachable ?? item.online ?? true),
-        lastError: typeof item.lastError === "string" ? item.lastError : null,
-      }));
-    } catch {
-      return [];
-    }
+  /** The computers this T3 is linked to. T3 asks each one whether it answers, so this takes as long as the slowest. */
+  async listEnvironmentLinks(): Promise<{ self: string | null; links: T3Link[] }> {
+    const raw = await this.callTool<Record<string, unknown>>("t3_environment_links", {}, 60_000);
+    if (!Array.isArray(raw?.links)) throw new Error("T3 did not list its linked computers.");
+    const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+    return {
+      self: text(raw.environmentId) ?? null,
+      links: (raw.links as Array<Record<string, unknown>>).flatMap((l) => typeof l.environmentId !== "string" || !/^[^\s\p{C}]{1,200}$/u.test(l.environmentId) ? [] : [{
+        environmentId: l.environmentId,
+        label: plainName(l.label),
+        status: l.status === "reachable" || l.status === "expired" ? l.status : "unreachable" as const,
+        access: text(l.access),
+        expiresAt: text(l.expiresAt),
+      }]),
+    };
   }
 
   async listProjects(environmentId?: string): Promise<T3Project[]> {
@@ -305,8 +329,9 @@ export class T3McpClient {
         ...(environmentId ? { environmentId } : {}),
       });
       for (const p of res.projects ?? []) {
+        if (isTaken(String(p.id ?? p.projectId ?? ""))) continue;
         projects.push({
-          id: String(p.id ?? p.projectId ?? ""),
+          id: onComputer(environmentId, String(p.id ?? p.projectId ?? "")),
           title: String(p.title ?? p.name ?? "Untitled Project"),
           workspaceRoot: String(p.workspaceRoot ?? ""),
           defaultModelSelection: p.defaultModelSelection as T3Project["defaultModelSelection"],
@@ -344,8 +369,7 @@ export class T3McpClient {
       args.includeSubagents = true;
       args.limit = 100;
     }
-    const paged = Boolean(opts.activeWithSubagents || opts.withSubagents);
-    const maxPages = opts.activeWithSubagents ? Infinity : 4;
+    const maxPages = 4;
     const cursors = new Set<number>();
     for (;;) {
       const page = await this.callTool<{
@@ -353,10 +377,14 @@ export class T3McpClient {
         nextCursor?: number | null;
       }>("t3_thread_list", args);
       for (const raw of page.threads ?? []) {
-        const t = normalizeThread(raw);
+        if (isTaken(String(raw.threadId ?? raw.id ?? ""))) continue;
+        const t = normalizeThread(raw, opts.environmentId);
         threads.set(t.threadId, t);
       }
-      if (!paged || !page.nextCursor || cursors.has(page.nextCursor) || cursors.size + 1 >= maxPages) break;
+      // Newer T3 versions end a page early once it is large, so read on up to the number asked for. Helper sessions
+      // of every status are read a few pages deep; active ones to the end.
+      const enough = opts.activeWithSubagents ? false : opts.withSubagents ? cursors.size + 1 >= maxPages : threads.size >= Number(args.limit);
+      if (enough || !page.nextCursor || cursors.has(page.nextCursor)) break;
       cursors.add(page.nextCursor);
       args.cursor = page.nextCursor;
     }
@@ -382,6 +410,8 @@ export class T3McpClient {
     hasMore: boolean;
     runs: Array<Record<string, unknown>>;
     raw: Record<string, unknown>;
+    /** T3 would not give the very first item. */
+    startMissing?: boolean;
   }> {
     const args: Record<string, unknown> = {
       threadId,
@@ -395,7 +425,8 @@ export class T3McpClient {
     if (opts.runLimit !== undefined) args.runLimit = opts.runLimit;
     if (opts.environmentId) args.environmentId = opts.environmentId;
 
-    const raw = await this.callTool<Record<string, unknown>>("t3_thread_read", args);
+    let raw = await this.callTool<Record<string, unknown>>("t3_thread_read", args);
+    if (!opts.itemId && Number(args.limit) > 1) raw = await this.wholePage(args, raw);
     const threadObj = (raw.thread ?? raw) as Record<string, unknown>;
     const rawItems = (raw.items ?? raw.timeline ?? []) as Array<Record<string, unknown>>;
     const items = rawItems.map((it) => normalizeTimelineItem(it));
@@ -407,13 +438,42 @@ export class T3McpClient {
         : nextPosition !== null && items.length > 0 && nextPosition > (opts.afterPosition ?? -1);
 
     return {
-      thread: normalizeThread({ ...threadObj, threadId: threadObj.threadId ?? threadId }),
+      thread: normalizeThread({ ...threadObj, threadId: whereIs(threadId).id }, whereIs(threadId).environmentId ?? opts.environmentId),
       items,
       nextPosition,
       hasMore,
       runs,
       raw,
+      ...(raw.startMissing ? { startMissing: true } : {}),
     };
+  }
+
+  /**
+   * Newer T3 versions give the newest items when no start is named, where older ones give the first, and end a
+   * page early once it is large. This makes the page what the caller asked for on both.
+   */
+  private async wholePage(args: Record<string, unknown>, first: Record<string, unknown>): Promise<Record<string, unknown>> {
+    let page = first;
+    // Only the newer versions send this, and only when something comes before the page.
+    if (args.afterPosition === undefined && typeof page.earlierPosition === "number") {
+      page = await this.callTool("t3_thread_read", { ...args, afterPosition: -1 });
+    }
+    // An older T3 here takes out that note when a newer one on another computer sends it, and refuses to pass on -1.
+    // So look from 0 whether anything comes before this page. That leaves out item 0 itself.
+    const start = (p: Record<string, unknown>) => Number((p.items as Array<{ position?: number }> | undefined)?.[0]?.position ?? 0);
+    let startMissing = false;
+    if (args.afterPosition === undefined && page === first && start(first) > 0 && (args.environmentId || whereIs(String(args.threadId)).environmentId)) {
+      const early = await this.callTool<Record<string, unknown>>("t3_thread_read", { ...args, afterPosition: 0 });
+      if (start(early) < start(first)) { page = early; startMissing = true; }
+    }
+    const items = [...((page.items ?? []) as unknown[])];
+    let from = Number(args.afterPosition ?? -1);
+    while (page.hasMore === true && items.length < Number(args.limit) && Number(page.nextPosition ?? -1) > from) {
+      from = Number(page.nextPosition);
+      page = await this.callTool("t3_thread_read", { ...args, afterPosition: from, limit: Number(args.limit) - items.length });
+      items.push(...((page.items ?? []) as unknown[]));
+    }
+    return page === first ? first : { ...page, items, ...(startMissing ? { startMissing } : {}) };
   }
 
   /**
@@ -436,12 +496,13 @@ export class T3McpClient {
     items: T3TimelineItem[];
     latestPosition: number;
     runs: Array<Record<string, unknown>>;
+    startMissing: boolean;
   }> {
     const pageLimit = Math.min(100, Math.max(1, opts.pageLimit ?? 100));
     const maxPages = opts.maxPages ?? 40;
     let cursor = opts.afterPosition;
     let latestPosition = opts.afterPosition ?? 0;
-    let lastThread: T3Thread | null = null;
+    let lastThread: T3Thread | null = null, startMissing = false;
     let lastRuns: Array<Record<string, unknown>> = [];
     const allItems: T3TimelineItem[] = [];
     const seenKeys = new Set<string>();
@@ -457,6 +518,7 @@ export class T3McpClient {
       });
 
       lastThread = res.thread;
+      startMissing ||= Boolean(res.startMissing);
       if (res.runs.length > 0) lastRuns = res.runs;
 
       for (const it of res.items) {
@@ -498,6 +560,7 @@ export class T3McpClient {
       items: allItems,
       latestPosition,
       runs: lastRuns,
+      startMissing,
     };
   }
 
@@ -576,9 +639,11 @@ export class T3McpClient {
     if (params.environmentId) args.environmentId = params.environmentId;
 
     const res = await this.callTool<Record<string, unknown>>("t3_thread_launch", args, 45_000, true, modeLimitHeader(opts.modeLimit));
+    const computer = params.environmentId ?? (params.projectId ? whereIs(params.projectId).environmentId : undefined);
+    if (isTaken(String(res.threadId ?? ""))) throw new Error("The session was started, but its id can't be used here. Open it in T3.");
     return {
-      threadId: String(res.threadId ?? ""),
-      projectId: typeof res.projectId === "string" ? res.projectId : null,
+      threadId: onComputer(computer, String(res.threadId ?? "")),
+      projectId: typeof res.projectId === "string" ? onComputer(computer, res.projectId) : null,
       runId: typeof res.runId === "string" ? res.runId : null,
       link: typeof res.link === "string" ? res.link : undefined,
     };
@@ -728,6 +793,14 @@ export class T3McpClient {
         ...(environmentId ? { environmentId } : {}),
       });
       const list = (res.tasks ?? res.scheduledTasks ?? []) as Array<Record<string, unknown>>;
+      // Newer T3 versions give the prompt only when one task is asked for. The list of all tasks is the one shown.
+      if (!projectId) await Promise.all(list.map(async (t) => {
+        if (t.prompt !== undefined) return;
+        const one = await this.callTool<{ tasks?: Array<Record<string, unknown>> }>("list_scheduled_tasks", {
+          scheduledTaskId: t.id ?? t.scheduledTaskId, ...(environmentId ? { environmentId } : {}),
+        }).catch(() => null);
+        t.prompt = one?.tasks?.[0]?.prompt;
+      }));
       return list.map((t) => ({
         id: String(t.id ?? t.scheduledTaskId ?? ""),
         title: typeof t.title === "string" ? t.title : undefined,
@@ -751,6 +824,7 @@ export class T3McpClient {
     schedule: Record<string, unknown>;
     enabled?: boolean;
     scheduledTaskId?: string;
+    clientRequestId?: string;
     freshSession?: boolean;
     bindToCurrentThread?: boolean;
     environmentId?: string;
@@ -855,6 +929,7 @@ export class T3McpClient {
     }>,
     message?: string,
   ): Promise<Record<string, unknown>> {
+    if (whereIs(threadId).environmentId) throw new Error("T3 can't pass files to another computer yet.");
     return this.callTool<Record<string, unknown>>("t3_thread_send_attachments", {
       threadId,
       attachments,
@@ -870,7 +945,7 @@ export class T3McpClient {
 /** T3 reads `T3-Mode-Limit: <runtimeMode>/<interactionMode>` and only ever narrows what the call may do. */
 const modeLimitHeader = (limit: string | undefined) => (limit ? { "t3-mode-limit": limit } : undefined);
 
-function normalizeThread(t: Record<string, unknown>): T3Thread {
+function normalizeThread(t: Record<string, unknown>, environmentId?: string): T3Thread {
   const prs = Array.isArray(t.pullRequests)
     ? (t.pullRequests as Array<Record<string, unknown>>).map((pr) => ({
         host: typeof pr.host === "string" ? pr.host : undefined,
@@ -884,8 +959,8 @@ function normalizeThread(t: Record<string, unknown>): T3Thread {
     : [];
 
   return {
-    threadId: String(t.threadId ?? t.id ?? ""),
-    projectId: typeof t.projectId === "string" ? t.projectId : null,
+    threadId: onComputer(environmentId, String(t.threadId ?? t.id ?? "")),
+    projectId: typeof t.projectId === "string" && !isTaken(t.projectId) ? onComputer(environmentId, t.projectId) : null,
     title: String(t.title ?? "Untitled Session"),
     link: typeof t.link === "string" ? t.link : undefined,
     status: String(t.status ?? "idle"),
@@ -908,7 +983,7 @@ function normalizeThread(t: Record<string, unknown>): T3Thread {
     worktreePath: typeof t.worktreePath === "string" ? t.worktreePath : null,
     settled: Boolean(t.settled),
     snoozed: Boolean(t.snoozed),
-    parentThreadId: typeof t.parentThreadId === "string" ? t.parentThreadId : null,
+    parentThreadId: typeof t.parentThreadId === "string" && !isTaken(t.parentThreadId) ? onComputer(environmentId, t.parentThreadId) : null,
     relationshipToParent: t.relationshipToParent === "fork" || t.relationshipToParent === "subagent" ? t.relationshipToParent : null,
     itemCount: typeof t.itemCount === "number" ? t.itemCount : undefined,
     ...(typeof t.pendingRequestCount === "number" ? { openRequests: t.pendingRequestCount } : {}),
@@ -977,7 +1052,7 @@ function normalizePendingRequest(
 ): T3PendingRequest {
   const requestObj = (raw.request ?? raw) as Record<string, unknown>;
   if ((requestObj.requestId && requestObj.requestId !== requestId) ||
-      (requestObj.threadId && requestObj.threadId !== threadId)) throw Error("Mismatched T3 request");
+      (requestObj.threadId && requestObj.threadId !== whereIs(threadId).id)) throw Error("Mismatched T3 request");
   const rawQuestions = (requestObj.questions ?? raw.questions ?? []) as Array<Record<string, unknown>>;
   const questions: T3PendingQuestion[] = rawQuestions.map((q, idx) => ({
     id: String(q.id ?? q.header ?? `q-${idx}`),

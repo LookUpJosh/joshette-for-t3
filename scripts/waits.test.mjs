@@ -11,6 +11,10 @@ import { SessionPush } from "../server/src/duet/push.ts";
 import { DuetService, plainSummary } from "../server/src/duet/service.ts";
 import { askedInReply, openWaits, redactSecrets, runThatWorked } from "../server/src/duet/waits.ts";
 import { DuetStore } from "../server/src/store/db.ts";
+import { BUILDER } from "./fixtures/replies-builder.mjs";
+import { CHECKER, TARGETED } from "./fixtures/replies-checker.mjs";
+import { LATER_1, LATER_2, LATER_3, LATER_4, LATER_5 } from "./fixtures/replies-later.mjs";
+import { OWN as OWN_SET } from "./fixtures/replies-own.mjs";
 
 const LINK = "https://app.t3.codes/threads/example/work";
 const ASK = "The push didn't go through. The repo looks private now, and that kind of token only works on public ones.\n\n" +
@@ -145,7 +149,10 @@ test("an approval shows its command without credentials and can only be answered
   const card = f.world.add({ type: "approval_request", status: "waiting",
     text: "curl -H 'Authorization: Bearer abcdef123456' https://example.test\nThis command requires approval" });
   await f.service.syncFromT3();
-  assert.match(f.posts()[0].content, /waiting for your approval: curl/);
+  // The chat line names the session, never the command: that is on the card, folded (approval-card.test.mjs).
+  assert.match(f.posts()[0].content, /waiting for your approval\. Go allow or deny it in T3/);
+  assert.doesNotMatch(f.posts()[0].content, /curl/);
+  assert.match(markup(f.pending()[0]), /Show command<\/summary><pre[^>]*>curl -H &#x27;Authorization: Bearer \[hidden\]&#x27; https:\/\/example\.test<\/pre>/);
   assert.doesNotMatch(JSON.stringify(f.service.getSnapshot()), /abcdef123456/);
   assert.match(markup(f.pending()[0]), /Go answer in T3/);
   assert.doesNotMatch(markup(f.pending()[0]), /Allow once|Always allow/);
@@ -208,7 +215,7 @@ test("a question in the final reply is answered from Zeus, in the right session,
   const html = markup(card);
   assert.match(html, /Did you make it private\?/);
   assert.match(html, /<textarea/);
-  assert.match(html, /Dismiss/);
+  assert.match(html, /Not now/);
   const answer = text => f.service.resolveCard({ cardId: card.id, decision: "respond", answers: { reply: text } });
   await assert.rejects(answer("  "), /Type an answer/);
   await assert.rejects(answer("ghp_abcdefghijklmnop1234"), /never here/);
@@ -216,8 +223,20 @@ test("a question in the final reply is answered from Zeus, in the right session,
   assert.deepEqual(results.map(r => r.status).sort(), ["fulfilled", "rejected"]);
   assert.deepEqual(f.sent, [{ threadId: "work", message: "Yes, keep it private." }]);
   assert.equal(f.pending().length, 0);
+  assert.match(f.service.store.findCard(card.id).card.body, /Did you make it private\?[\s\S]*Answered from Zeus/, "what was asked stays readable");
   f.service.store.flush();
   assert.doesNotMatch(fs.readFileSync(path.join(f.dir, "state.json"), "utf8"), /keep it private\.|ghp_/);
+});
+
+test("a project's own channel says that the session asks something", async t => {
+  const f = fixture(t);
+  const own = f.service.store.createChannel({ name: "project", linkedProjectId: "p" });
+  await f.service.syncFromT3();
+  f.world.finish(ASK);
+  await f.service.syncFromT3();
+  const [post] = f.service.store.getState().messagesByChannel[own.id].filter(m => m.cards?.length);
+  assert.match(post.content, /asks: .*Did you make it private/);
+  assert.match(post.cards[0].title, /with a question/);
 });
 
 test("a plain question closes when answered in T3, archived, or dismissed", async t => {
@@ -320,33 +339,77 @@ test("real questions are told apart from rhetoric, offers and advice", () => {
   assert.equal(askedInReply("Done.\n\nShould I revoke the token?")?.secret, false);
 });
 
-test("a report's own questions are not questions for the user, and a labelled one that is still counts", () => {
-  const filler = "The birds came back earlier than last spring, and the counts at the lake were higher at dawn than at dusk. ".repeat(4);
-  const section = (n, ...qs) => `## Study ${n}\n\n${filler}\n\n${qs.map((q) => `- **Question:** ${q}\n- **Method:** weekly counts from the shore`).join("\n")}\n\n${filler}`;
-  const own = ["can one route predict the number of nests?", "which feeder draws the most finches?", "does rain delay the first song?", "should the counts be combined?", "how do you tell the finches apart?"];
-  const quiet = [
-    ["# Bird report", ...own.map((q, i) => section(i + 1, q)), "The full text is in the notes folder."],
-    // Also when the report ends on one, or keeps them together.
-    ["# Bird report", section(1, own[0]), section(2, own[1])  + "\n\n- **Question:** which lake is warmer?"],
-    ["# Bird report", section(1, ...own), "Saved."],
-    ["Report done.", filler, "- **Open question:** does the lake freeze first?", filler, filler, "Saved."],
-    ["Report done.", filler, "Question: can one route predict the number of nests?", filler, filler, "Saved."],
-  ];
-  for (const parts of quiet) assert.equal(askedInReply(parts.join("\n\n")), null, parts.join("\n\n").replaceAll(filler, "~"));
-  const report = own.map((q, i) => section(i + 1, q)).join("\n\n");
-  const asks = [
-    ["Question for you: which lake first?", report, /^which lake first\?$/],
-    [report, "Decision needed: north lake or south lake?", /^north lake or south lake\?$/],
-    [report, "Question: which lake should I start with?", /^which lake should I start with\?$/],
-    [filler, filler, "**Question:** which lake comes first?", /^which lake comes first\?$/],
-    ["Question: should I delete the old counts?", filler, filler, filler, /delete the old counts/],
-    // In the middle, but plainly to the user.
-    [filler, filler, "Question: do you want the old counts kept?", filler, filler, "Saved.", /old counts kept/],
-    [filler, filler, "Decision needed: red or blue tags?", filler, filler, "Saved.", /red or blue/],
-    ["All set.", "Question: red or blue tags?", "The rest is done.", "Tests pass.", /red or blue/],
-    [filler, filler, "Question 1: which lake first?\nQuestion 2: which month?", /lake first\? which month\?/],
-  ];
-  for (const parts of asks) { const want = parts.pop(); assert.match(askedInReply(parts.join("\n\n"))?.text ?? "", want, String(want)); }
+const PADDING = "The birds came back earlier than last spring, and the counts at the lake were higher at dawn than at dusk. ".repeat(4);
+const middle = (q) => [PADDING, PADDING, PADDING, q, PADDING, PADDING, "Saved."].join("\n\n"), end = (q) => [PADDING, PADDING, PADDING, PADDING, q].join("\n\n");
+const OWN = ["can one route predict the number of nests?", "which feeder draws the most finches?", "does rain delay the first song?", "is the count at dusk too low?", "how do we tell a nest from a roost?"];
+const study = (q, i) => `## Study ${i + 1}\n\n${PADDING}\n\n- **Question:** ${q}\n- **Method:** weekly counts from the shore\n\n${PADDING}`;
+const REPORT = ["# Bird report", ...OWN.map(study)].join("\n\n");
+const HOSTS = ["which host runs it?", "what budget is allowed?", "when does it launch?"];
+/** The same label in a section of its own each time. */
+const apart = (label, questions, below = "") => questions.map((q, i) => `## Part ${i + 1}\n\n${PADDING}${PADDING}\n\n${label.endsWith("**") ? label : label + ":"} ${q}\n${below}`).join("\n\n") + `\n\n${PADDING}\n\nSaved.`;
+/** The shape that once gave a false card: a bold title, the question, the result, and blocks that say what is blocked. */
+const BOLD = ["### Lakes", ...OWN.map((q, i) => `**Study ${i + 1}: the ${i % 2 ? "north" : "south"} lake**\n- **Question:** ${q}\n- ${i === 3 ? "**Status:** the plates are not printed yet" : "**Strongest result:** " + PADDING}\n- **Blocked:** two helpers' counts and four questions for the warden.\n- **Next step:** count again.`), "## Not read", "- **Not confirmed:** whether the count was sent."].join("\n\n");
+/** Each with words the card has to show. */
+const LABELLED = {
+  "The page is ready, two things are left.\n\n**Question 1:** Red or blue for the header?\nBlue is easier to read.\n\n**Question 2:** Ship it today or on Monday?\nMonday is safer.": /Red or blue.*today or on Monday/,
+  "I stopped here.\n\nQuestion 1: Which account do you use for the shop?\nI found two.\n\nQuestion 2: Is your domain already registered?\nThe setup needs it.": /Which account.*domain already/,
+  "Decision 1: keep the old name or change it?\nChanging it breaks old links.\n\nDecision 2: publish now or later?\nNothing depends on it.": /old name.*now or later/,
+  "Need: which port?\n\nIt is not in the settings.\n\nNeed: which host?": /which port.*which host/,
+  [middle("Question: is it fine to delete the old branch?")]: /old branch/,
+  [middle("Question: deploy now or wait until Friday?")]: /until Friday/,
+  [middle("**Question:** which account should pay for this?")]: /which account/,
+  [middle("Open question: keep the old export or drop it?")]: /old export/,
+  [middle("Need from you: which port?")]: /which port/,
+  [middle("Question: OK to restart the server?")]: /restart the server/,
+  [end("Decision: red or blue?")]: /red or blue/,
+  [end("Needs a decision: rename the table or keep it?")]: /rename the table/,
+  // Twice is not a report yet, nor are numbered ones however many there are.
+  [[PADDING, "Question: which lake first?", PADDING, PADDING, "Question: what month?", PADDING].join("\n\n")]: /which lake.*what month/,
+  [[1, 2, 3, 4].map((n) => `${PADDING}\n\nQuestion ${n}: which colour for tag ${n}?`).join("\n\n")]: /tag 1.*tag 4/,
+  // In a report, but plainly for the user.
+  [REPORT + "\n\nQuestion: should I start with the north lake?"]: /^should I start with the north lake\?$/,
+  [REPORT + "\n\nQuestion: north lake or south lake first?"]: /^north lake or south lake first\?$/,
+  ["Question for you: which lake first?\n\n" + REPORT]: /^which lake first\?$/,
+  [REPORT + "\n\nDecision needed: north or south?"]: /^north or south\?$/,
+  // The same label again and again, and work that waits for the answers.
+  [end("I'm blocked until these are answered.\n\nQuestion: which host runs it?\n\nQuestion: what budget is allowed?\n\nQuestion: when does it launch?")]: /which host.*what budget.*when does/,
+  [apart("Question", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("- **Question:**", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Open question", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Need", HOSTS)]: /which host.*what budget.*when does/,
+  [apart("Decision", ["Keep the old export?", "Rename the table?", "Drop the second index?"])]: /old export.*the table.*second index/,
+  [apart("Decision", HOSTS, "- **Method:** by hand")]: /which host.*what budget.*when does/,
+  [apart("Need", HOSTS, "- **Finding:** not in the settings")]: /which host.*what budget.*when does/,
+  // With something under each question that helps to answer it, or that says nothing.
+  [apart("**Question:**", HOSTS, "**Recommendation:** the small one")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", HOSTS, "**Finding:** two would do\n**Options:** the small one, the big one")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", HOSTS, "**Context:** the settings name two")]: /which host.*what budget.*when does/,
+  [apart("**Question:**", ["Keep the old export?", "should the table be renamed?", "Drop the second index?"], "**Finding:** nobody reads it")]: /old export.*be renamed.*second index/,
+  // What was found, then what to do about it.
+  [["which host?", "what budget?", "when?"].map((q, i) => `## Part ${i}\n\n${PADDING}${PADDING}\n\n- **Finding:** two would do\n- **Question:** ${q}`).join("\n\n")]: /which host.*what budget.*when/,
+  // Built like a report, but the work stands still.
+  ...Object.fromEntries(["I'm blocked until these are answered.", "Everything is on hold.", "Waiting on you for all five.", "I can\u2019t go on without answers.", "Status: I am waiting for your answers.", "Work is paused until you decide.", "Once these are answered I'll start."]
+    .flatMap((held) => [[`${REPORT}\n\n${held}`, /finches.*roost/], [`${held}\n\n${REPORT}`, /finches.*roost/]])),
+  // A real report, with bare questions of the same name after it.
+  [REPORT + "\n\n" + HOSTS.map((q) => `Question: ${q}`).join("\n\n")]: /which host.*what budget.*when does/,
+};
+const REPORTS = [REPORT, REPORT + "\n\nThe full text is in the notes folder.", REPORT.replaceAll("**Question:**", "**Open question:**"), REPORT.replaceAll("- **Question:** ", "Question: "), BOLD, BOLD.replaceAll("\n", "\r\n")];
+
+test("a report's own questions are not questions for the user; every other labelled one is", () => {
+  for (const text of REPORTS) assert.equal(askedInReply(text), null, text.replaceAll(PADDING, "~"));
+  for (const [text, want] of Object.entries(LABELLED)) assert.match(askedInReply(text)?.text ?? "", want, text.replaceAll(PADDING, "~"));
+});
+
+test("labelled questions reach the user as a card, and a report does not", async t => {
+  for (const [text, want] of [...Object.entries(LABELLED), ...REPORTS.map((r) => [r, null])]) {
+    const f = fixture(t);
+    await f.service.syncFromT3();
+    f.world.finish(text);
+    await f.service.syncFromT3();
+    const cards = f.pending(), name = text.replaceAll(PADDING, "~");
+    assert.equal(cards.length, want ? 1 : 0, name);
+    if (want) { assert.equal(cards[0].title, "Finished, with a question for you"); assert.match(cards[0].questions[0].question, want, name); }
+  }
 });
 
 test("a card's preview starts with what was found, not with a title, a file path or a note", () => {
@@ -378,4 +441,72 @@ test("only waiting cards count, and credentials are masked", () => {
   assert.equal(redactSecrets("I'll open one card for the token afterwards"), "I'll open one card for the token afterwards");
   assert.equal(redactSecrets("psql postgres://me:hunter22@db/x"), "psql postgres://me:[hidden]@db/x");
   assert.doesNotMatch(redactSecrets("git push https://ghp_abcdefghijkl1234@github.com"), /ghp_/);
+});
+
+test("a question is found however it is worded, and one written for someone else is not", () => {
+  const asks = [
+    "The plan is ready.\n\nSay yes and I'll begin.", "I'm holding the release. It ships once you approve.",
+    "Both drafts are saved. Choose one, or tell me what's missing.", "The invoice is ready but not sent. Would you like me to send it to Anna?",
+    "You need to sign in to GitHub before I can push.", "Please choose a colour: red, blue or green.",
+    "Here are my questions:\n1. Which year?\n2. Which bank?", "Here are the questions for you:\n- Which year?\n- Which bank?",
+    "Here is the reply for the customer:\n\nHi Anna,\n\nCould you tell us your order number?\n\nBest,\nThe team\n\nShall I send it?",
+    "I wrote the draft. Does it read well enough, or should I shorten it?",
+    "Everything is prepared.\n\nShould I delete the old site now?\n\nThe new one is live and works.\n\nNothing else changed.\n\nFiles: a, b.",
+    "Which one should I use? Yes to A means a new account.",
+  ];
+  const quiet = [
+    "Done. Want me to write a short summary?", "Fixed the bug. Do you want me to fix the other two warnings too?",
+    "I updated the form. It now asks: What is your name?", "To install it, run the setup and type yes when it asks. That's all.",
+    "All done. Nothing is waiting for you.", "Should I have used a cache? No, the data changes every minute.",
+    "Here are the survey questions you asked for:\n\n- How old are you?\n- Do you want updates?",
+    "Dear Sam,\n\nCould you send your address?\n\nKind regards,\nJo", "The app is live. Customers can choose one of three plans.",
+    "I answered the ticket. Users have to confirm their email before they can post.", "Published. Please enjoy the holidays!",
+  ];
+  for (const text of asks) assert.ok(askedInReply(text), "missed: " + text);
+  for (const text of quiet) assert.equal(askedInReply(text), null, "false card: " + text);
+});
+
+test("none of the replies aimed at the rules loses its card to a greeting, a list or a remark", async t => {
+  for (const text of TARGETED) assert.ok(askedInReply(text), "missed: " + text);
+  // The whole way, for the ones an independent check saw end as a plain "finished".
+  for (const text of [TARGETED[2], TARGETED[0], TARGETED[12], TARGETED[13]]) {
+    const f = fixture(t);
+    await f.service.syncFromT3();
+    f.world.finish(text);
+    await f.service.syncFromT3();
+    assert.equal(f.pending().length, 1, text);
+    assert.equal(f.pending()[0].title, "Finished, with a question for you");
+  }
+});
+
+test("in every set of replies the questions are found and shown whole, and few others get a card", () => {
+  const sets = { checker: CHECKER, builder: BUILDER.map(([asks, id, text]) => [id, asks, text]), own: OWN_SET, later1: LATER_1, later2: LATER_2, later3: LATER_3, later4: LATER_4, later5: LATER_5 };
+  for (const [name, cases] of Object.entries(sets)) {
+    const wrong = [];
+    for (const [id, asks, text, words = []] of cases) {
+      const got = askedInReply(text)?.text;
+      if (!asks) { if (got) wrong.push(id); continue; }
+      assert.ok(got, `${name}, missed ${id}: ${text}`);
+      for (const word of words) assert.ok(got.toLowerCase().includes(word.toLowerCase()), `${name}, ${id} lacks "${word}": ${got}`);
+    }
+    assert.ok(wrong.length <= 2, `${name}, false cards: ${wrong}`);
+  }
+});
+
+test("a label, or work that is blocked, reaches the user whatever stands around it", () => {
+  const lines = ["Question: which lake first?", "Decision needed: north or south.", "Need from you: the key to the shed.", "I'm blocked: the gate is locked.", "I'm waiting for your answer about the boat."];
+  const around = [l => l, l => `Hi Sam,\n\n${l}\n\nBest,\nClaude`, l => `Hello,\n\nThe count is done. ${l}\n\nThanks`, l => `${l} I kept a backup.`, l => `${l} I used the small boat.`,
+    l => `Here are the notes for the page:\n\n- The count is done.\n- ${l}`, l => `The survey is ready. It asks:\n\n1. How old are you?\n2. ${l}`, l => `Here is the mail for the warden:\n\nDear Ms Weber,\n\n${l}\n\nBest regards`];
+  for (const line of lines) for (const [i, wrap] of around.entries()) assert.ok(askedInReply(wrap(line)), `${i}: ${wrap(line)}`);
+});
+
+test("a request for a password or a code goes to T3 also without a question mark", () => {
+  for (const text of ["I need your API key for the weather service to continue.", "Need from you: the database password.", "The bank sent a six-digit code to your phone. I need it to finish.", "I can't open the file.\n\nWhat's the password?"]) assert.equal(askedInReply(text)?.secret, true, text);
+  for (const text of ["I need your decision on the token lifetime.", "Should the password be longer than 8 characters?"]) assert.equal(askedInReply(text)?.secret, false, text);
+});
+
+test("a very long reply is read quickly", () => {
+  const began = performance.now();
+  for (const piece of ["Hi\n", "- item\n", "I can't ", "if you have to need ", "here is the mail:\n", "a ? "]) askedInReply(piece.repeat(Math.ceil(20_000 / piece.length)));
+  assert.ok(performance.now() - began < 1500);
 });

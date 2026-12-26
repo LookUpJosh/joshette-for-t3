@@ -190,7 +190,7 @@ const when = (iso: string | undefined, now: number) => {
 export function warningText(w: UsageWarning, now = Date.now()): { title: string; body: string } {
   const reset = when(w.window.resetsAt, now), used = w.uses === "calls" ? "Calls use" : w.uses === "chat" ? "The chat uses" : "The chat and calls use";
   if (w.level >= 100) return { title: `${w.account.name}: ${w.window.label} limit reached`,
-    body: `${used} this account, so replies may fail until ${reset ? `it resets ${reset}` : "it resets"}. You can pick another account in Settings, under Zeus Brain, or in the call's voice settings.` };
+    body: `${used} this account, so replies may fail until ${reset ? `it resets ${reset}` : "it resets"}. You can pick another account in Settings, under Zeus's model, or in the call's voice settings.` };
   return { title: `${w.account.name}: ${w.window.usedPercent}% of the ${w.window.label} limit used`,
     body: `${used} this account.${reset ? ` It resets ${reset}.` : ""}` };
 }

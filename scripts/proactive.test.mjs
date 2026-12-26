@@ -559,3 +559,39 @@ test("what T3 shows of a session: 'idle' without a run is not an end, and a job 
   assert.deepEqual(calls, []);
   assert.deepEqual((await guard.helpers("renamed").catch(() => ({ helpers: [] }))).helpers, []);
 });
+
+test("another computer: nothing is noticed there, no job starts there, and no session there is read or stopped", async () => {
+  // 21.5 knows sessions on computers the user has linked. Inside Zeus their ids name the computer: pc~<computer>~<T3's id>.
+  const far = "pc~lab-box~t9", farProject = "pc~lab-box~p9";
+  const finished = { status: "completed", branch: "feat/seeds", updatedAt: iso(NOW - 20 * MIN) };
+  assert.ok(notice(world({ threads: [thread(finished)] })).length > 0, "the same session here is noticed");
+  assert.deepEqual(notice(world({ threads: [thread({ ...finished, threadId: far, projectId: farProject })] })), []);
+  assert.deepEqual(notice(world({ threads: [thread({ ...finished, projectId: farProject })] })), [], "a project there, whatever its session's id");
+  assert.deepEqual(notice(world({ threads: [thread({ threadId: far, status: "running", updatedAt: iso(NOW - 3 * HOUR) })] })), [], "nor a stalled one");
+
+  assert.match(launchProblem(launch({ projectId: farProject }), about), /never runs on another machine/);
+  assert.match(launchProblem(launch({ environmentId: "lab-box" }), about), /never runs on another machine/);
+
+  const calls = [];
+  const say = (name) => async (id) => { calls.push([name, id]); return { thread: { threadId: id, title: "x", status: "running", latestRunId: "r1", itemCount: 3 }, items: [{ role: "user", text: `${requestLine(ID)}\nrules` }] }; };
+  const client = { launchThread: async () => { calls.push(["launch"]); return { threadId: far }; }, interruptThread: say("interrupt"), readThread: say("read"), readThreadFromPosition: say("readOn"),
+    readFullItemText: say("fullText"), listThreads: async () => [] };
+  const guard = new ProactiveGuard(() => client);
+  await assert.rejects(guard.launch(launch({ projectId: farProject }), about), /never runs on another machine/);
+  // Its first line is a job's own, word for word, and a start is still unconfirmed: it is not a job, and it is not read to find out.
+  assert.equal(await guard.isJob(far, { lost: new Set([ID]), look: true }), false);
+  assert.equal(await guard.adopt({ threadId: far }, ID).catch((e) => e.message), "That session is on another computer. For you only works on this one.");
+  // On Zeus's list by some mistake: still no stop, and no read.
+  guard.own.add(far); guard.helperIds.add(far);
+  for (const go of [() => guard.stopOwn(far, "x"), () => guard.stopOwn(far, "x", { earlier: true }), async () => guard.read(far, {}), async () => guard.readOn(far, {}), async () => guard.fullText(far, { id: "i1" })]) {
+    await assert.rejects(go(), /on another computer/);
+  }
+  guard.own.delete(far); guard.helperIds.delete(far);
+  // The user's own tap on a card cannot reach it either: no card is ever made for a session there.
+  await assert.rejects(guard.stopSession({ action: "stop_session", itemId: "i1" }, far, { runId: "r1", count: 3 }), /on another computer/);
+  assert.deepEqual(calls, [], "T3 was never called about that computer");
+  // A launch that T3 answers with an id on another computer is not taken on as Zeus's own.
+  await guard.launch(launch(), about);
+  assert.deepEqual(calls, [["launch"]]);
+  assert.equal(guard.own.has(far), false);
+});

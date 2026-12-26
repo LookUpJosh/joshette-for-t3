@@ -1,5 +1,9 @@
+import { capabilitiesFor, isHere, otherComputer } from "../computers";
+import { isHelperThread } from "../../../server/src/t3/computerIds";
 import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AskFirst } from "./AskFirst";
+import { draftNow, setDraft, unless, useDraft, useField } from "../drafts";
 import {
   Bell,
   Brain,
@@ -58,6 +62,18 @@ export type SettingsTab = "connection" | "brain" | "rules" | "proactive" | "memo
 /** A problem is said at the top of a long window, where someone who just tapped a button lower down would miss it. */
 const intoView = (el: HTMLElement | null) => el?.scrollIntoView({ block: "center" });
 
+/** Saves when the user is done, not at every digit: "30" begins with a 3, which is too few. */
+const MinutesField: React.FC<{ value: number; onSave: (min: number) => void; className: string; style: React.CSSProperties }> = ({ value, onSave, ...look }) => {
+  const [typed, setTyped] = useState<string | null>(null);
+  const done = () => {
+    const min = Math.min(240, Math.max(5, Math.round(Number(typed)) || value));
+    if (typed !== null && min !== value) onSave(min);
+    setTyped(null);
+  };
+  return <input type="number" min={5} max={240} value={typed ?? value} aria-label="Minutes between check-ins" onChange={(e) => setTyped(e.target.value)} onBlur={done}
+    onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} {...look} />;
+};
+
 const ModalShell: React.FC<{
   title: string;
   subtitle?: string;
@@ -112,6 +128,9 @@ const ModalShell: React.FC<{
 
 interface NewSessionModalProps {
   snapshot: DuetWorkspaceSnapshot;
+  /** The project whose own "New session in …" was tapped. */
+  explicitProjectId?: string | null;
+  /** The project of the open channel. */
   defaultProjectId?: string | null;
   onClose: () => void;
   onLaunch: (payload: {
@@ -128,25 +147,46 @@ interface NewSessionModalProps {
       branch?: string;
       startFromOrigin?: boolean;
     };
+    clientRequestId?: string;
   }) => Promise<void>;
 }
 
+/** The project the kept words are for. */
+const LAUNCH_PROJECT = "new-session:project";
+/** The last launch that was tried and its id, until it has started. */
+const LAUNCH_TRY = "new-session:try";
+
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   snapshot,
+  explicitProjectId,
   defaultProjectId,
   onClose,
   onLaunch,
 }) => {
-  const [projectId, setProjectId] = useState<string>(
-    defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__",
-  );
-  const [title, setTitle] = useState("");
-  const [message, setMessage] = useState("");
+  // Kept when the form is closed or the app is reloaded, until the session has started.
+  const [title, keepTitle] = useDraft("new-session:title");
+  const [message, keepMessage] = useDraft("new-session:message");
+  // The words come back with the project they were for, and so with its computer, unless another one was asked for.
+  const [projectId, chooseProject] = useState<string>(() => {
+    if (explicitProjectId) return explicitProjectId;
+    const kept = title || message ? draftNow(LAUNCH_PROJECT) : "";
+    return kept === "__scratch__" || snapshot.t3.projects.some((p) => p.id === kept) ? kept
+      : defaultProjectId ?? snapshot.t3.projects[0]?.id ?? "__scratch__";
+  });
+  const setProjectId = (id: string) => { chooseProject(id); setDraft(LAUNCH_PROJECT, id); };
+  // With the words goes the project on screen, also when nobody touched that menu.
+  const setTitle = (words: string) => { keepTitle(words); setDraft(LAUNCH_PROJECT, projectId); };
+  const setMessage = (words: string) => { keepMessage(words); setDraft(LAUNCH_PROJECT, projectId); };
+  useEffect(() => {
+    if (explicitProjectId && (title || message)) setDraft(LAUNCH_PROJECT, explicitProjectId);
+  }, []);
+  const computer = otherComputer(snapshot, projectId);
+  const capabilities = capabilitiesFor(snapshot, projectId);
   const [providerKey, setProviderKey] = useState<string>(
-    snapshot.t3.capabilities[0]?.instanceId ?? "",
+    capabilities[0]?.instanceId ?? "",
   );
   const [modelSlug, setModelSlug] = useState<string>(
-    snapshot.t3.capabilities[0]?.models[0]?.slug ?? "",
+    capabilities[0]?.models[0]?.slug ?? "",
   );
   const [workspaceType, setWorkspaceType] = useState<"root" | "worktree">("root");
   const [baseRef, setBaseRef] = useState("origin/main");
@@ -158,7 +198,12 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const selectedProvider = snapshot.t3.capabilities.find((c) => c.instanceId === providerKey);
+  const selectedProvider = capabilities.find((c) => c.instanceId === providerKey);
+
+  // Another computer has its own accounts.
+  useEffect(() => {
+    if (!selectedProvider && capabilities.length) setProviderKey(capabilities[0].instanceId);
+  }, [capabilities, selectedProvider]);
 
   useEffect(() => {
     if (selectedProvider && !selectedProvider.models.some((m) => m.slug === modelSlug)) {
@@ -176,7 +221,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
     setError(null);
     try {
       const isScratch = projectId === "__scratch__" || !projectId;
-      await onLaunch({
+      const launch: Parameters<typeof onLaunch>[0] = {
         title: title.trim(),
         projectId: isScratch ? undefined : projectId,
         scratch: isScratch,
@@ -200,7 +245,18 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 startFromOrigin: true,
               }
             : { type: "root" },
-      });
+      };
+      const what = JSON.stringify(launch);
+      // The same launch tried again carries the same id, also after a reload, so an answer that got lost cannot start it twice.
+      const [id, before] = draftNow(LAUNCH_TRY).split("\n");
+      const attempt = before === what ? id : `zeus-launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      setDraft(LAUNCH_TRY, `${attempt}\n${what}`);
+      setDraft(LAUNCH_PROJECT, projectId);
+      await onLaunch({ ...launch, clientRequestId: attempt });
+      setDraft(LAUNCH_TRY, "");
+      keepTitle(unless(title, ""));
+      keepMessage(unless(message, ""));
+      if (!draftNow("new-session:title") && !draftNow("new-session:message")) setDraft(LAUNCH_PROJECT, "");
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -246,12 +302,17 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             }}
           >
             {snapshot.t3.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title} — {p.workspaceRoot}
+              <option key={p.id} value={p.id} disabled={p.outOfDate}>
+                {p.computer ? `${p.computer}: ` : ""}{p.title} — {p.workspaceRoot}
               </option>
             ))}
             <option value="__scratch__">Scratchpad (No project directory)</option>
           </select>
+          {computer?.access && computer.access !== "full-access" && (
+            <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+              The link to {computer.label} allows {computer.access} at most, so the session starts with no more than that.
+            </p>
+          )}
         </div>
 
         <div>
@@ -306,8 +367,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 color: "var(--text-primary)",
               }}
             >
-              {snapshot.t3.capabilities.length === 0 && <option value="">Default T3 provider</option>}
-              {snapshot.t3.capabilities.map((cap) => (
+              {capabilities.length === 0 && <option value="">Default T3 provider</option>}
+              {capabilities.map((cap) => (
                 <option key={cap.instanceId} value={cap.instanceId}>
                   {cap.label || cap.provider} ({cap.provider})
                 </option>
@@ -449,7 +510,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
           </div>
         )}
 
-        <LimitNotice accountId={selectedProvider?.instanceId} model={modelSlug} />
+        {!computer && <LimitNotice accountId={selectedProvider?.instanceId} model={modelSlug} />}
 
         <div className="flex items-center justify-end gap-2 pt-2">
           <button
@@ -467,7 +528,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             style={{ background: "var(--accent)" }}
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Terminal className="h-3.5 w-3.5" />}
-            Launch Session
+            {snapshot.connected ? "Launch Session" : "T3 Code is not connected"}
           </button>
         </div>
       </form>
@@ -506,12 +567,12 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
   onCreateGroup,
   onCreateChannel,
 }) => {
-  const [name, setName] = useState("");
-  const [icon, setIcon] = useState("hash");
-  const [groupId, setGroupId] = useState<string>(snapshot.groups[0]?.id ?? "");
-  const [linkedProjectId, setLinkedProjectId] = useState<string>("");
-  const [description, setDescription] = useState("");
-  const [systemInstructions, setSystemInstructions] = useState("");
+  const [name, setName] = useField<string>("/api/channels", "name", "");
+  const [icon, setIcon] = useField<string>("/api/channels", "icon", "hash");
+  const [groupId, setGroupId] = useField<string>("/api/channels", "group", snapshot.groups[0]?.id ?? "");
+  const [linkedProjectId, setLinkedProjectId] = useField<string>("/api/channels", "project", "");
+  const [description, setDescription] = useField<string>("/api/channels", "about", "");
+  const [systemInstructions, setSystemInstructions] = useField<string>("/api/channels", "instructions", "");
   const [newGroupName, setNewGroupName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [addingGroup, setAddingGroup] = useState(false);
@@ -543,6 +604,12 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
         linkedProjectId: linkedProjectId || null,
         systemInstructions: systemInstructions.trim() || undefined,
       });
+      setName("");
+      setIcon("hash");
+      setGroupId(snapshot.groups[0]?.id ?? "");
+      setLinkedProjectId("");
+      setDescription("");
+      setSystemInstructions("");
       onClose();
     } catch (err) {
       setError(`The channel was not made. ${err instanceof Error ? err.message : String(err)}`);
@@ -681,7 +748,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
               <option value="">None (Cross-project)</option>
               {snapshot.t3.projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.title}
+                  {p.computer ? `${p.computer}: ` : ""}{p.title}
                 </option>
               ))}
             </select>
@@ -808,6 +875,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [rotatedToken, setRotatedToken] = useState<string | null>(null);
+  /** What is being asked about before it is done: a rule or memory by its id, or the access token. */
+  const [asking, setAsking] = useState<string | null>(null);
   const [pairing, setPairing] = useState<PairingPayload | null>(null);
 
   // Remote connection form
@@ -824,15 +893,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [bindThreadId, setBindThreadId] = useState(snapshot.coordinator.threadId || "");
 
   // New rule form
-  const [ruleName, setRuleName] = useState("");
-  const [ruleDesc, setRuleDesc] = useState("");
-  const [ruleActionType, setRuleActionType] = useState<StandingRule["actionType"]>("launch_session");
-  const [rulePattern, setRulePattern] = useState("");
-  const [ruleMode, setRuleMode] = useState<"auto_allow" | "always_ask">("auto_allow");
+  const [ruleName, setRuleName] = useField<string>("/api/rules", "name", "");
+  const [ruleDesc, setRuleDesc] = useField<string>("/api/rules", "note", "");
+  const [ruleActionType, setRuleActionType] = useField<StandingRule["actionType"]>("/api/rules", "action", "launch_session");
+  const [rulePattern, setRulePattern] = useField<string>("/api/rules", "words", "");
+  const [ruleMode, setRuleMode] = useField<"auto_allow" | "always_ask">("/api/rules", "mode", "auto_allow");
 
   // New memory form
-  const [memCategory, setMemCategory] = useState<"preference" | "project" | "workflow" | "fact">("preference");
-  const [memContent, setMemContent] = useState("");
+  const [memCategory, setMemCategory] = useField<"preference" | "project" | "workflow" | "fact">("/api/memories", "kind", "preference");
+  const [memContent, setMemContent] = useField<string>("/api/memories", "text", "");
 
   const selectedBrainCap = snapshot.t3.capabilities.find((c) => c.instanceId === brainProvider);
 
@@ -898,13 +967,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
-    { id: "connection", label: "T3 & Security", icon: Wifi },
+    { id: "connection", label: "Connection", icon: Wifi },
     { id: "usage", label: "Usage", icon: Gauge },
     { id: "calendar", label: "Calendar", icon: CalendarClock },
-    { id: "brain", label: "Zeus Brain", icon: Cpu },
-    { id: "rules", label: "Standing Rules", icon: ShieldCheck },
-    { id: "proactive", label: "Proactive & Brief", icon: Bell },
-    { id: "memory", label: "Shared Memory", icon: Brain },
+    { id: "brain", label: "Zeus's model", icon: Cpu },
+    { id: "rules", label: "Rules", icon: ShieldCheck },
+    { id: "proactive", label: "Alerts & briefs", icon: Bell },
+    { id: "memory", label: "What Zeus knows", icon: Brain },
   ];
 
   return (
@@ -926,7 +995,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             return (
               <button
                 key={item.id}
-                onClick={() => setTab(item.id)}
+                onClick={() => { setTab(item.id); setErr(null); setAsking(null); }}
                 className="flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs font-medium transition"
                 style={{
                   background: active ? "var(--bg-surface)" : "transparent",
@@ -976,7 +1045,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         style={{ background: snapshot.connected ? "var(--ok)" : "var(--err)" }}
                       />
                       {snapshot.connected
-                        ? `Attached to ${snapshot.connection?.environmentName || "T3 Code"}`
+                        ? `Connected to ${snapshot.connection?.environmentName || "your computer"}`
                         : "Not connected to T3 Code"}
                     </div>
                     {snapshot.connection && (
@@ -995,7 +1064,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div data-connection-actions className="flex max-w-full flex-wrap items-center gap-2">
                     <button
                       onClick={() => runAction("local", onConnectLocal)}
                       disabled={busy !== null}
@@ -1007,7 +1076,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <Wifi className="h-3.5 w-3.5" />
                       )}
-                      Auto-Attach Local T3
+                      Connect to this computer
                     </button>
                     {snapshot.connected && (
                       <>
@@ -1150,11 +1219,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span
                           className="rounded-full px-2 py-0.5 text-[11px]"
                           style={{
-                            background: env.reachable ? "var(--ok-soft)" : "var(--err-soft)",
-                            color: env.reachable ? "var(--ok)" : "var(--err)",
+                            background: env.problem ? "var(--err-soft)" : "var(--ok-soft)",
+                            color: env.problem ? "var(--err)" : "var(--ok)",
                           }}
                         >
-                          {env.reachable ? "Reachable" : env.lastError || "Offline"}
+                          {env.problem || "Reachable"}
                         </span>
                       </div>
                     ))}
@@ -1263,13 +1332,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {onRotateToken && (
                       <button
                         type="button"
-                        onClick={() =>
-                          runAction("rotate-token", async () => {
-                            const next = await onRotateToken();
-                            setPairing(null);
-                            setRotatedToken(next);
-                          })
-                        }
+                        onClick={() => setAsking("rotate-token")}
                         disabled={busy !== null}
                         className="flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                         style={{
@@ -1278,7 +1341,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           color: "var(--text-primary)",
                         }}
                       >
-                        {busy === "rotate-token" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                         Rotate Access Token &amp; Revoke Other Devices
                       </button>
                     )}
@@ -1298,6 +1360,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     )}
                   </div>
+                  {asking === "rotate-token" && onRotateToken && (
+                    <AskFirst label="Rotate the access token?" yes="Rotate" doing="Rotating…" keep="Leave it"
+                      ask="This signs out every other device and turns off phone alerts. They then need pairing again, and alerts need turning on again under Alerts & briefs. The old token stops working."
+                      onYes={async () => {
+                        const next = await onRotateToken();
+                        setPairing(null);
+                        setRotatedToken(next);
+                      }} onKeep={() => setAsking(null)} />
+                  )}
                 </div>
               )}
             </div>
@@ -1397,7 +1468,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                   >
                     <option value="">Auto-create fresh &ldquo;Zeus Chief of Staff&rdquo; thread</option>
-                    {snapshot.t3.threads.map((t) => (
+                    {snapshot.t3.threads.filter((t) => isHere(t.threadId)).map((t) => (
                       <option key={t.threadId} value={t.threadId}>
                         {t.title} {t.projectTitle ? `(${t.projectTitle})` : ""}
                       </option>
@@ -1504,39 +1575,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* TAB 3: STANDING RULES */}
           {tab === "rules" && (
             <div className="space-y-4">
-              <label
-                className="flex cursor-pointer items-center justify-between rounded-xl border p-3.5"
-                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
-              >
-                <div>
-                  <div className="text-xs font-semibold">Auto-approve read-only inspection</div>
-                  <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    Let Zeus inspect T3 projects, threads, PRs, and git status without asking first.
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={snapshot.settings.autoApproveReadOnly}
-                  onChange={(e) =>
-                    runAction("auto-ro", () =>
-                      onUpdateSettings({ autoApproveReadOnly: e.target.checked }),
-                    )
-                  }
-                  className="h-4 w-4 accent-[var(--accent)]"
-                />
-              </label>
-
               {/* Existing rules */}
               <div className="space-y-2">
                 {snapshot.rules.map((rule) => (
                   <div
                     key={rule.id}
-                    className="flex items-start justify-between gap-3 rounded-xl border p-3"
+                    className="flex flex-wrap items-start justify-between gap-3 rounded-xl border p-3"
                     style={{ borderColor: "var(--border-subtle)" }}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold">{rule.name}</span>
+                        <span className="min-w-0 text-xs font-semibold [overflow-wrap:anywhere]">{rule.name}</span>
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-medium"
                           style={{
@@ -1553,13 +1602,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {rule.actionType}
                         </span>
                         {rule.matchPattern && (
-                          <code className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          <code className="min-w-0 text-[10px] [overflow-wrap:anywhere]" style={{ color: "var(--text-muted)" }}>
                             *{rule.matchPattern}*
                           </code>
                         )}
                       </div>
                       {rule.description && (
-                        <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                        <p className="mt-1 text-xs [overflow-wrap:anywhere]" style={{ color: "var(--text-muted)" }}>
                           {rule.description}
                         </p>
                       )}
@@ -1576,7 +1625,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="h-4 w-4 accent-[var(--accent)]"
                       />
                       <button
-                        onClick={() => runAction(`del-${rule.id}`, () => onDeleteRule(rule.id))}
+                        onClick={() => setAsking(rule.id)}
+                        aria-label={`Delete rule: ${rule.name}`}
                         className="rounded p-1 transition hover:opacity-75"
                         style={{ color: "var(--text-muted)" }}
                         title="Delete rule"
@@ -1584,6 +1634,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
+                    {asking === rule.id && <AskFirst label={`Delete rule: ${rule.name}?`} ask="Delete this rule?" onYes={() => onDeleteRule(rule.id)} onKeep={() => setAsking(null)} />}
                   </div>
                 ))}
               </div>
@@ -1593,7 +1644,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="space-y-2.5 rounded-xl border p-3.5"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
               >
-                <div className="text-xs font-semibold">Add Standing Rule</div>
+                <div className="text-xs font-semibold">Add a rule</div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     type="text"
@@ -1623,9 +1674,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
                     value={ruleActionType}
-                    onChange={(e) =>
-                      setRuleActionType(e.target.value as DuetApprovalAction["type"] | "any")
-                    }
+                    onChange={(e) => {
+                      setRuleActionType(e.target.value as DuetApprovalAction["type"] | "any");
+                      // Nothing is allowed by a rule for just any action.
+                      if (e.target.value === "any") setRuleMode("always_ask");
+                    }}
                     className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
                     style={{
                       background: "var(--bg-surface)",
@@ -1649,7 +1702,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       color: "var(--text-primary)",
                     }}
                   >
-                    <option value="auto_allow">Auto-Allow</option>
+                    <option value="auto_allow" disabled={ruleActionType === "any"}>Auto-Allow{ruleActionType === "any" ? " (pick one action)" : ""}</option>
                     <option value="always_ask">Always Ask First</option>
                   </select>
                 </div>
@@ -1671,15 +1724,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       if (!ruleName.trim()) return;
                       await onAddRule({
                         name: ruleName.trim(),
-                        description: ruleDesc.trim() || `${ruleMode} for ${ruleActionType}`,
+                        description: ruleDesc.trim() || `${ruleMode === "auto_allow" ? "Runs without asking" : "Always asks first"}: ${ruleActionType === "any" ? "any action" : ruleActionType.replace(/_/g, " ")}`,
                         actionType: ruleActionType,
                         matchPattern: rulePattern.trim() || undefined,
                         mode: ruleMode,
                         enabled: true,
                       });
-                      setRuleName("");
-                      setRuleDesc("");
-                      setRulePattern("");
+                      setRuleName(unless(ruleName, ""));
+                      setRuleDesc(unless(ruleDesc, ""));
+                      setRulePattern(unless(rulePattern, ""));
                     })
                   }
                   disabled={busy !== null || !ruleName.trim()}
@@ -1755,7 +1808,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-xs font-semibold">End-of-Day Executive Wrap-Up</div>
+                    <div className="text-xs font-semibold">Evening summary</div>
                     <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                       Synthesizes what shipped today, what&apos;s still running overnight, and tomorrow&apos;s highest-leverage first move.
                     </div>
@@ -1797,7 +1850,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     style={{ borderColor: "var(--border-strong)", color: "var(--text-primary)" }}
                   >
                     <Moon className="h-3.5 w-3.5" />
-                    Run EOD Wrap-Up Now
+                    Run the evening summary now
                   </button>
                 </div>
               </div>
@@ -1827,18 +1880,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="flex items-center gap-2 text-xs">
                     <span style={{ color: "var(--text-muted)" }}>Every (minutes):</span>
-                    <input
-                      type="number"
-                      min={5}
-                      max={240}
+                    <MinutesField
                       value={snapshot.settings.proactiveCheckInIntervalMin}
-                      onChange={(e) =>
-                        runAction("ci-int", () =>
-                          onUpdateSettings({
-                            proactiveCheckInIntervalMin: Math.max(5, Number(e.target.value) || 15),
-                          }),
-                        )
-                      }
+                      onSave={(min) => runAction("ci-int", () => onUpdateSettings({ proactiveCheckInIntervalMin: min }))}
                       className="w-20 rounded-lg border px-2 py-1 text-xs outline-none"
                       style={{
                         background: "var(--bg-elevated)",
@@ -1867,15 +1911,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {[
                   {
                     key: "notifyOnSessionComplete" as const,
-                    label: "Notify with outcome summary when a T3 session finishes",
+                    label: "Tell me when a session finishes, with its outcome",
                   },
                   {
                     key: "notifyOnSessionError" as const,
-                    label: "Notify when a T3 session fails or errors",
+                    label: "Tell me when a session stops or fails",
                   },
                   {
                     key: "notifyOnNeedsInput" as const,
-                    label: "Show and notify me about T3 questions in Everything",
+                    label: "Show questions from sessions in Everything, and alert me",
                   },
                   {
                     key: "notifyOnPrChecks" as const,
@@ -1894,6 +1938,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </label>
                 ))}
+                <label className="flex cursor-pointer items-center justify-between text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    Alert me when Zeus replies (keeps the number on the iPhone icon up to date)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={snapshot.settings.notifyOnReply !== false}
+                    onChange={(e) => runAction("notifyOnReply", () => onUpdateSettings({ notifyOnReply: e.target.checked }))}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                </label>
                 <label className="flex cursor-pointer items-center justify-between text-xs">
                   <span style={{ color: "var(--text-secondary)" }}>
                     Browser notifications and session push (all devices)
@@ -1947,7 +2002,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="space-y-2.5 rounded-xl border p-3.5"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
               >
-                <div className="text-xs font-semibold">Add Shared Memory</div>
+                <div className="text-xs font-semibold">Add something Zeus should know</div>
                 <div className="flex flex-wrap gap-2">
                   <select
                     value={memCategory}
@@ -1983,7 +2038,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       runAction("add-mem", async () => {
                         if (!memContent.trim()) return;
                         await onAddMemory(memCategory, memContent.trim());
-                        setMemContent("");
+                        setMemContent(unless(memContent, ""));
                       })
                     }
                     disabled={busy !== null || !memContent.trim()}
@@ -2004,10 +2059,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   snapshot.memories.map((m) => (
                     <div
                       key={m.id}
-                      className="flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
+                      className="flex flex-wrap items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs"
                       style={{ borderColor: "var(--border-subtle)" }}
                     >
-                      <div>
+                      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                         <span
                           className="mr-2 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
                           style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
@@ -2017,13 +2072,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span style={{ color: "var(--text-primary)" }}>{m.content}</span>
                       </div>
                       <button
-                        onClick={() => runAction(`del-mem-${m.id}`, () => onDeleteMemory(m.id))}
+                        onClick={() => setAsking(m.id)}
                         aria-label={`Delete memory: ${m.content.slice(0, 60)}`}
-                        className="rounded p-1 transition hover:opacity-75"
+                        className="shrink-0 rounded p-1 transition hover:opacity-75"
                         style={{ color: "var(--text-muted)" }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
+                      {asking === m.id && <AskFirst label={`Delete memory: ${m.content.slice(0, 60)}?`} ask="Delete this memory?" onYes={() => onDeleteMemory(m.id)} onKeep={() => setAsking(null)} />}
                     </div>
                   ))
                 )}
@@ -2108,7 +2164,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         id: "act-brief",
         section: "Actions",
         label: "Generate Morning Brief Now",
-        meta: "Summarize all T3 sessions, PRs & open loops",
+        meta: "Sum up all sessions, pull requests and tasks",
         icon: <Sun className="h-4 w-4" />,
         run: () => {
           onClose();
@@ -2118,7 +2174,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "act-eod",
         section: "Actions",
-        label: "Generate End-of-Day Wrap-Up",
+        label: "Run the evening summary",
         meta: "Review what shipped today & tomorrow's first move",
         icon: <Moon className="h-4 w-4" />,
         run: () => {
@@ -2150,7 +2206,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "act-settings",
         section: "Actions",
-        label: "Open Settings & Standing Rules",
+        label: "Open Settings and Rules",
         icon: <ShieldCheck className="h-4 w-4" />,
         run: () => {
           onClose();
@@ -2200,8 +2256,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "nav-tasks",
         section: "Workspace",
-        label: "Tasks, Open Loops & T3 Queue",
-        meta: `${openLoopCount} open loops · ${snapshot.pendingCards.filter(c => c.kind === "approval").length} pending approvals · ${snapshot.t3.threads.length} sessions`,
+        label: "Tasks",
+        meta: `${openLoopCount} open tasks · ${snapshot.pendingCards.filter(c => c.kind === "approval").length} pending approvals · ${snapshot.t3.threads.length} sessions`,
         icon: <CheckSquare className="h-4 w-4" />,
         run: () => {
           onSelectNav({ kind: "tasks" });
@@ -2211,7 +2267,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "nav-make",
         section: "Workspace",
-        label: "Make Studio",
+        label: "Documents",
         meta: `${snapshot.artifacts.length} living artifacts`,
         icon: <FileText className="h-4 w-4" />,
         run: () => {
@@ -2242,8 +2298,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       (th) =>
         th.threadId !== coordId &&
         th.threadId !== voiceCoordId &&
-        !th.threadId.startsWith("thread:delegated-task:") &&
-        !th.threadId.startsWith("thread:provider:") &&
+        !isHelperThread(th.threadId) &&
         ![
           "Zeus Chief of Staff",
           "Joshette Chief of Staff",
@@ -2257,7 +2312,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         id: `th-${th.threadId}`,
         section: "T3 Code Sessions",
         label: th.title,
-        meta: [th.projectTitle, th.model, th.status].filter(Boolean).join(" · "),
+        meta: [th.projectTitle, th.computer, th.model, th.status].filter(Boolean).join(" · "),
         icon: <FolderGit2 className="h-4 w-4" />,
         run: () => {
           onSelectNav({ kind: "session", threadId: th.threadId });
@@ -2269,7 +2324,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     for (const art of snapshot.artifacts) {
       list.push({
         id: `art-${art.id}`,
-        section: "Make Artifacts",
+        section: "Documents",
         label: art.title,
         meta: art.type,
         icon: <FileText className="h-4 w-4" />,
@@ -2345,7 +2400,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to channels, T3 sessions, Make artifacts, or run an action..."
+            placeholder="Jump to a chat, a session or a document, or run an action…"
             className="flex-1 bg-transparent text-sm outline-none"
             style={{ color: "var(--text-primary)" }}
           />

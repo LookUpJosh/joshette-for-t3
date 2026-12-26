@@ -2,26 +2,27 @@ import { currentOutput, loadVoiceToggle, selectVoiceOutput, type OutputMode } fr
 import { api } from "./api";
 import { analyseClip, EchoPath, hopFor } from "./echoModel";
 import type { EchoReference } from "./bargeIn";
+import { TAIL_SEC, tailFor } from "./speechRhythm";
+import { pointInside } from "../../server/src/duet/sentences";
+import { spokenWords } from "../../server/src/duet/spoken";
 
 /**
  * Split replies sentence-by-sentence so sentence 1 starts playing almost
  * immediately while sentences 2, 3, ... synthesize and decode in parallel.
  */
 export function splitIntoSpeechChunks(raw: string): string[] {
-  const cleaned = raw
-    .replace(/```[\s\S]*?```/g, " I included the code in the chat. ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/https?:\/\/\S+/gi, "")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/[*_~#>|]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleaned = spokenWords(raw);
 
   if (!cleaned) return [];
 
-  const rawSentences = (cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [cleaned])
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const rawSentences: string[] = [];
+  let from = 0;
+  for (const end of cleaned.matchAll(/[.!?]+["')\]]*(?=\s|$)/g)) {
+    if (end[0][0] === "." && end.index + 1 < cleaned.length && pointInside(cleaned, end.index)) continue;
+    rawSentences.push(cleaned.slice(from, end.index + end[0].length).trim());
+    from = end.index + end[0].length;
+  }
+  if (cleaned.slice(from).trim()) rawSentences.push(cleaned.slice(from).trim());
 
   if (rawSentences.length <= 1) return rawSentences;
 
@@ -51,8 +52,13 @@ export function splitIntoSpeechChunks(raw: string): string[] {
     }
   }
 
-  return chunks.slice(0, 16);
+  return chunks;
 }
+
+export const END_MISSING = "The voice stopped, so the end of this reply is only in the chat.";
+export const PART_MISSING = "Part of this reply could not be spoken. All of it is in the chat.";
+/** Some of it was heard. */
+export const heardSome = (why: string): boolean => why === END_MISSING || why === PART_MISSING;
 
 export interface VoiceSentenceEvent {
   messageId: string;
@@ -60,6 +66,8 @@ export interface VoiceSentenceEvent {
   seq: number;
   text: string;
   final: boolean;
+  /** Sent before, and now again because this phone had lost the line. */
+  again?: boolean;
 }
 
 type VoiceSentenceListener = (ev: VoiceSentenceEvent) => void;
@@ -106,6 +114,8 @@ interface ActiveStreamSession {
   lanes: Promise<void>[];
   orderedTexts: Map<number, string>;
   finalSeq: number | null;
+  /** The rest of the reply did not come. */
+  cut?: boolean;
   notify: (() => void) | null;
   opts: {
     monitorMic?: boolean;
@@ -119,16 +129,10 @@ interface ActiveStreamSession {
   };
 }
 
-/**
- * Silence kept after the last word of a sentence. The voice adds about a second, which made every reply sound
- * finished after its first sentence. With the next sentence's own lead-in, the pause is about half a second.
- */
-const TAIL_SEC = 0.35;
-
 // Apply the envelope directly to the private decoded PCM. This makes both
 // endpoints exactly silent even when the audio thread starts a source late.
 const EDGE_FADE_SEC = 0.012;
-export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean) {
+export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean, tailSec = TAIL_SEC) {
   const rate = buffer.sampleRate;
   const first = trimLead ? buffer.getChannelData(0).findIndex(v => Math.abs(v) > 0.003) : 0;
   const offset = Math.max(0, first - Math.round(rate * 0.02));
@@ -139,7 +143,7 @@ export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean) {
     while (i > last && Math.abs(pcm[i]) <= 0.003) i--;
     last = Math.max(last, i);
   }
-  const end = last < 0 ? buffer.length : Math.min(buffer.length, last + 1 + Math.round(rate * TAIL_SEC));
+  const end = last < 0 ? buffer.length : Math.min(buffer.length, last + 1 + Math.round(rate * tailSec));
   const frames = end - offset;
   const fade = Math.min(Math.round(rate * EDGE_FADE_SEC), Math.floor(frames / 2));
   let peak = 0;
@@ -161,7 +165,7 @@ export function prepareSpeechBuffer(buffer: AudioBuffer, trimLead: boolean) {
       for (let i = offset; i < pcm.length; i++) pcm[i] *= 0.89 / peak;
     }
   }
-  return { offset, frames, fade };
+  return { offset, frames, fade, sound: last < 0 ? frames : Math.min(end, last + 1) - offset };
 }
 
 function underruns(ctx: AudioContext | null) {
@@ -209,6 +213,8 @@ export const WARM_GAP_MS = 100;
 export const RELEASE_MS = 300;
 /** After a tap got audio ready, how long the call or reply it was for may take to begin. */
 const UNUSED_MS = 2000;
+/** iOS may never answer a request to wake the audio. After this a reply counts as blocked, and a tap tries again. */
+const WAKE_LIMIT_MS = 3000;
 
 /**
  * Empty a media element. iOS counts a page as "playing" for as long as an element that has ever played
@@ -292,6 +298,13 @@ export class ZeusVoicePlayer {
   private sources = new Set<AudioBufferSourceNode>();
   /** Context time at which the last scheduled chunk ends. */
   private endFrame = 0;
+  /** Where the last sound of what is queued ends, and whether the whole reply is queued. */
+  private soundEndFrame = 0;
+  private allQueued = false;
+  /** Every word of the reply has been heard; only its closing silence is still playing. */
+  inClosingSilence(): boolean {
+    return this.speaking && this.route !== "Native" && this.allQueued && !!this.ctx && this.ctx.currentTime * this.ctx.sampleRate >= this.soundEndFrame;
+  }
   private lastFade = 0;
   private underrunBaseline?: number;
   private chunkCount = 0;
@@ -751,6 +764,10 @@ export class ZeusVoicePlayer {
     return `rebuilt from ${was}, now ${fresh?.state ?? "none"}`;
   }
 
+  private wakeAudio(ctx: AudioContext): Promise<unknown> {
+    return Promise.race([ctx.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, WAKE_LIMIT_MS))]);
+  }
+
   /** For the voice log. Looks without creating anything. */
   contextState(): string { return this.ctx?.state ?? "none"; }
 
@@ -1004,13 +1021,14 @@ export class ZeusVoicePlayer {
    * Queue a chunk directly after the previous one on the context timeline.
    * Resolves when the chunk finishes playing or is stopped.
    */
-  private scheduleBuffer(ctx: AudioContext, bus: GainNode, audioBuffer: AudioBuffer): Promise<void> {
+  private scheduleBuffer(ctx: AudioContext, bus: GainNode, audioBuffer: AudioBuffer, tailSec?: number): Promise<void> {
     return new Promise((resolve) => {
       // Server PCM and the MP3 fallback both match the hardware-selected rate.
       // Accumulate whole frames, never rounded milliseconds or callback times.
       const rate = ctx.sampleRate;
       this.decodedHz = audioBuffer.sampleRate;
-      const chunk = prepareSpeechBuffer(audioBuffer, !this.endFrame || ctx.currentTime * rate >= this.endFrame);
+      // With a pause chosen for the words, the silence in front goes too: the pause is then exactly that.
+      const chunk = prepareSpeechBuffer(audioBuffer, tailSec !== undefined || !this.endFrame || ctx.currentTime * rate >= this.endFrame, tailSec);
       const earliest = Math.ceil(this.safeStartTime(ctx) * rate);
       const start = this.endFrame
         ? Math.max(earliest, this.endFrame - Math.min(this.lastFade, chunk.fade))
@@ -1033,6 +1051,7 @@ export class ZeusVoicePlayer {
       }
       this.sources.add(source);
       this.endFrame = start + chunk.frames;
+      this.soundEndFrame = start + chunk.sound;
       this.lastFade = chunk.fade;
       this.chunkCount++;
     });
@@ -1045,6 +1064,7 @@ export class ZeusVoicePlayer {
   private createChunkQueue(ctx: AudioContext, token: number, onLevel?: (level: number) => void) {
     this.route = this.activeStream ? "Stream" : "Web Audio";
     this.maxGap = 0;
+    this.allQueued = false;
     this.decodedHz = 0;
     const bus = this.openBus(ctx);
     const scheduled: Promise<void>[] = [];
@@ -1053,12 +1073,12 @@ export class ZeusVoicePlayer {
     return {
       ready: () => scheduled.length >= 3 ? scheduled.shift()! : Promise.resolve(),
       drained: () => lastEnded,
-      add: (audioBuffer: AudioBuffer, onAudible: () => void) => {
+      add: (audioBuffer: AudioBuffer, onAudible: () => void, tailSec?: number) => {
         if (this.runToken !== token) return;
         void lastEnded.then(() => {
           if (this.runToken === token) onAudible();
         });
-        lastEnded = this.scheduleBuffer(ctx, bus, audioBuffer);
+        lastEnded = this.scheduleBuffer(ctx, bus, audioBuffer, tailSec);
         scheduled.push(lastEnded);
       },
     };
@@ -1094,13 +1114,10 @@ export class ZeusVoicePlayer {
       return;
     }
 
-    if (ctx.state === "suspended") {
+    // Not only "suspended": iOS says "interrupted" after a phone call, Siri or a lock.
+    if (ctx.state !== "running") {
       this.starting = true;
-      try {
-        await ctx.resume();
-      } catch {
-        // handled below
-      }
+      await this.wakeAudio(ctx);
     }
     if (this.runToken !== token) return;
     this.starting = false;
@@ -1118,6 +1135,8 @@ export class ZeusVoicePlayer {
 
     let blocked = false;
     let skipped = 0;
+    /** Nothing after this could be voiced. */
+    let endMissing = false;
     let lastFailure = "Could not play voice audio.";
     const queue = this.createChunkQueue(ctx, token, opts?.onLevel);
     try {
@@ -1166,17 +1185,19 @@ export class ZeusVoicePlayer {
           if (this.runToken !== token || (err instanceof DOMException && err.name === "AbortError")) throw err;
           decodedPromises[i] = undefined;
           skipped += 1;
+          endMissing = true;
           lastFailure = err instanceof Error ? err.message : "Could not play voice audio.";
           continue;
         }
         decodedPromises[i] = undefined;
+        endMissing = false;
         await queue.ready();
         if (!started && opts?.routeReady) await opts.routeReady;
         if (!started) await this.startSpeaker(token, opts?.monitorMic);
         if (this.runToken !== token) break;
 
         if ((ctx.state as AudioContextState) !== "running") {
-          await ctx.resume().catch(() => {});
+          await this.wakeAudio(ctx);
           if (this.runToken !== token) return;
         }
         if ((ctx.state as AudioContextState) !== "running") {
@@ -1191,9 +1212,10 @@ export class ZeusVoicePlayer {
         }
         queue.add(decoded, () => opts?.onChunk?.(chunks[i], i, chunks.length));
       }
+      this.allQueued = true;
       await queue.drained();
       await this.speakerTail();
-      if (!started && skipped && this.runToken === token) opts?.onError?.(lastFailure);
+      if (skipped && this.runToken === token) opts?.onError?.(!started ? lastFailure : endMissing ? END_MISSING : PART_MISSING);
     } catch (err) {
       // Let the sentence that is already playing finish before reporting a later one's failure
       await queue.drained();
@@ -1281,6 +1303,17 @@ export class ZeusVoicePlayer {
     return true;
   }
 
+  /** Ends a reply whose last sentences will not come any more. What is already here is still played. */
+  endStream(streamId: string): void {
+    const session = this.activeStream;
+    if (!session || session.id !== streamId || session.finalSeq !== null) return;
+    session.finalSeq = Math.max(-1, ...session.orderedTexts.keys());
+    session.cut = true;
+    const wake = session.notify;
+    session.notify = null;
+    wake?.();
+  }
+
   pushStreamSentence(streamId: string, seq: number, text: string, isFinal: boolean): void {
     const session = this.activeStream;
     if (!session || session.id !== streamId || this.runToken !== session.token) return;
@@ -1323,6 +1356,8 @@ export class ZeusVoicePlayer {
     let started = false;
     let blocked = false;
     let skipped = 0;
+    /** Nothing after this could be voiced. */
+    let endMissing = false;
     let lastFailure = "Could not play voice audio.";
     const queue = session.native ? this.createNativeQueue(session.signal, opts.monitorMic)
       : this.createChunkQueue(ctx, token, opts.onLevel);
@@ -1375,16 +1410,18 @@ export class ZeusVoicePlayer {
         } catch (err) {
           if (this.runToken !== token || this.activeStream !== session || (err instanceof DOMException && err.name === "AbortError")) throw err;
           skipped += 1;
+          endMissing = true;
           lastFailure = err instanceof Error ? err.message : "Could not play voice audio.";
           continue;
         }
+        endMissing = false;
         await queue.ready();
         if (!started && opts.routeReady) await opts.routeReady;
         if (!started && !session.native) await this.startSpeaker(token, opts.monitorMic);
         if (this.runToken !== token || this.activeStream !== session) break;
 
         if (!session.native && (ctx.state as AudioContextState) !== "running") {
-          await ctx.resume().catch(() => {});
+          await this.wakeAudio(ctx);
           if (this.runToken !== token) return;
         }
         if (!session.native && (ctx.state as AudioContextState) !== "running") {
@@ -1398,16 +1435,18 @@ export class ZeusVoicePlayer {
           opts.onStart?.();
         }
         // The queue and the decoded slot are both native or both Web Audio for the whole session.
-        (queue.add as (audio: unknown, onAudible: () => void) => void)(decoded, () => opts.onChunk?.(slot.text));
+        // Only a piece with words already waiting behind it gets the shorter pause that fits its own words.
+        const more = [...session.slots].some(([seq, later]) => seq >= nextSeq && later.text);
+        (queue.add as (audio: unknown, onAudible: () => void, tailSec?: number) => void)(decoded, () => opts.onChunk?.(slot.text), tailFor(slot.text, more));
 
         if (session.finalSeq !== null && nextSeq > session.finalSeq) {
           break;
         }
       }
+      if (this.runToken === token) this.allQueued = true;
       await queue.drained();
       await this.speakerTail();
-      // Only when nothing at all could be played is it an error.
-      if (!started && skipped && this.runToken === token) opts.onError?.(lastFailure);
+      if ((skipped || (started && session.cut)) && this.runToken === token) opts.onError?.(!started ? lastFailure : endMissing || session.cut ? END_MISSING : PART_MISSING);
     } catch (err) {
       await queue.drained().catch(() => {});
       if (this.runToken === token && session.native && err instanceof DOMException && err.name === "NotAllowedError") {

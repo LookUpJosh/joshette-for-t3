@@ -1,8 +1,9 @@
 import { useCallback, useMemo } from "react";
+import type { MakeArtifactType } from "../../server/src/types";
 import { useDraft } from "./drafts";
 
 /** An edit of a document that is not saved yet. `base` is the version it began from; null means the user's own last save. */
-export interface DocDraft { title: string; content: string; base: string | null }
+export interface DocDraft { title: string; content: string; base: string | null; type?: MakeArtifactType }
 
 export function readDocDraft(raw: string): DocDraft | null {
   try {

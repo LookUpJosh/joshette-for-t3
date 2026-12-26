@@ -59,6 +59,26 @@ test("a line cut off by a crash loses only itself, and a repeated message shows 
   assert.equal(h.all("everything")[1].content, "newer");
 });
 
+test("what is added after a long history was read is there without reading it again, in order", (t) => {
+  const dir = folder(t), h = new MessageHistory(dir), ids = () => h.all("everything").map((m) => m.id);
+  h.add("everything", [msg(1), msg(2)]);
+  assert.deepEqual(ids(), ["m1", "m2"]);
+  const read = fs.readFileSync; let reads = 0;
+  fs.readFileSync = (...a) => { reads++; return read(...a); };
+  t.after(() => { fs.readFileSync = read; });
+  h.add("everything", [msg(4), msg(5)]);
+  assert.deepEqual(ids(), ["m1", "m2", "m4", "m5"]);
+  assert.equal(reads, 0);
+  // An older one, and a newer copy of one, need the whole file.
+  h.add("everything", [msg(3)]); h.add("everything", [msg(2, { content: "newer" })]);
+  assert.deepEqual(ids(), ["m1", "m2", "m3", "m4", "m5"]);
+  assert.equal(h.all("everything")[1].content, "newer");
+  // Another program wrote to it.
+  fs.appendFileSync(path.join(dir, "history", "everything.jsonl"), JSON.stringify(msg(9)) + "\n");
+  h.add("everything", [msg(10)]);
+  assert.deepEqual(ids().slice(-2), ["m9", "m10"]);
+});
+
 test("a copy of state.json is kept once before anything moves", (t) => {
   const dir = folder(t), copy = path.join(dir, "state.before-history.json");
   const first = new DuetStore(dir); first.flush();
@@ -152,16 +172,34 @@ const msg = i => ({ id: "m" + i, channelId: "everything", role: "user", content:
 const range = (a, b) => Array.from({ length: b - a }, (_, i) => msg(a + i));
 let asked = [], fail = false, setLive;
 window.fetch = async url => {
-  const before = new URL(url, "http://x").searchParams.get("before"), end = before ? +before.slice(1) : 1000, start = Math.max(0, end - 40);
+  const q = new URL(url, "http://x").searchParams, num = k => q.get(k) && +q.get(k).slice(1), near = q.get("around") ?? q.get("after");
+  // As the server answers: the page before a message, the ones around it, or the ones after it.
+  const at = num("around") ?? num("after"), end = near ? Math.min(1000, at + 41) : num("before") ?? 1000, start = q.get("after") ? at + 1 : Math.max(0, near ? at - 40 : end - 40);
   asked.push(end); await wait(30);
   if (fail) return new Response("{}", { status: 500 });
-  return new Response(JSON.stringify({ messages: range(start, end), more: start > 0 }), { status: 200, headers: { "content-type": "application/json" } });
+  const page = near && !(at < 1000) ? { messages: [], more: false, newer: false } : { messages: range(start, end), more: start > 0, newer: end < 1000 };
+  return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
 };
 let top;
 const Chat = () => {
   const box = React.useRef(null), [live, set] = React.useState(() => range(1000, 1250)); setLive = set;
   const f = useFollowLatest(box, "everything"), h = useOlderMessages(box, "everything", live, f.followingRef); top = h.top; window.find = h.find; window.following = f.followingRef;
   return <div ref={box} id="box" onScroll={() => { f.onScroll(); h.onScroll(); }}><div>{h.messages.map(m => <div key={m.id} data-msg={m.id} style={{ height: 40 + (+m.id.slice(1) * 37) % 160 }}>{m.content}</div>)}</div></div>;
+};
+window.old = async () => {
+  const card = { ...msg(955), apart: true }; createRoot(document.getElementById("root")).render(<Chat />); await wait(100); flushSync(() => setLive(l => [card, ...l])); await wait(1200);
+  const box = document.getElementById("box"), ids = () => [...box.querySelectorAll("[data-msg]")].map(e => +e.dataset.msg.slice(1)), out = { first: ids()[0] };
+  for (let i = 0; i < 30 && ids()[0] > 900; i++) { box.scrollTop = 60; await wait(200); }
+  return { ...out, reached: ids()[0] <= 900, once: ids().filter(i => i === 955).length, inOrder: ids().every((x, i, l) => !i || x === l[i - 1] + 1) };
+};
+// A card from long ago that still waits, found by the search: the chat opens around it, and scrolling goes on from there.
+window.waits = async () => {
+  const card = { ...msg(405), apart: true, content: "waits" }; createRoot(document.getElementById("root")).render(<Chat />); await wait(100); flushSync(() => setLive(l => [card, ...l])); await wait(1200);
+  const box = document.getElementById("box"), ids = () => [...box.querySelectorAll("[data-msg]")].map(e => +e.dataset.msg.slice(1)), steady = l => l.every((x, i) => !i || x === l[i - 1] + 1);
+  window.following.current = false; const found = await window.find("m405"), around = [ids()[0], ids().at(-1)], once = ids().filter(i => i === 405).length, live = box.querySelector('[data-msg="m405"]').textContent;
+  for (let i = 0; i < 30 && ids()[0] > 300; i++) { box.scrollTop = 60; await wait(200); }
+  for (let i = 0; i < 30 && ids().at(-1) < 500; i++) { box.scrollTop = box.scrollHeight; await wait(200); }
+  return { found, around, once, live, both: ids()[0] <= 300 && ids().at(-1) >= 500 && steady(ids()) };
 };
 window.run = async () => {
   const out = {}; createRoot(document.getElementById("root")).render(<Chat />); await wait(20); out.newestFirst = document.querySelectorAll("[data-msg]").length;
@@ -184,15 +222,20 @@ window.run = async () => {
   out.jumps = jumps; out.stoppedAfterFailure = ids()[0];
   box.scrollTop = box.scrollHeight; for (let i = 0; i < 100 && ids().length !== 250; i++) await wait(100); await wait(200);
   out.letGo = ids().length; out.atEnd = Math.abs(box.scrollHeight - box.scrollTop - box.clientHeight) < 2;
-  // A quote's original, some pages back; one that is gone; one that is already here.
-  window.following.current = false;
-  const sent = i => msg(i).createdAt;
-  out.found = await window.find("m905", sent(905)); out.fetchedTo = ids()[0]; out.drawn = Boolean(box.querySelector("[data-msg=m905]"));
-  out.gone = await window.find("nope", sent(870)); out.stoppedAt = ids()[0]; out.here = await window.find("m1100");
+  // A quote's original, far back; one that is gone; one among the newest.
+  window.following.current = false; const before = asked.length;
+  out.found = await window.find("m405"); out.around = [ids()[0], ids().at(-1)]; out.requests = asked.length - before;
+  out.gone = await window.find("nope"); out.stays = ids().includes(405) && steady(ids());
+  out.here = await window.find("m1100"); out.back = [ids()[0], ids().at(-1)];
   return out;
 };`;
 
 test("older messages arrive above without moving the line being read", { skip: !browser && "no Edge or Chrome", timeout: 90_000 }, async (t) => {
+  assert.deepEqual(await inPage(t, "run"), { newestFirst: 24, quietAtStart: 0, firstPage: 960, held: true, slideHeld: true, failed: "failed", noRepeat: true, jumps: 0, stoppedAfterFailure: 0, letGo: 250, atEnd: true,
+    found: true, around: [365, 445], requests: 1, gone: false, stays: true, here: true, back: [1001, 1250] });
+});
+
+async function inPage(t, what) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-history-"));
   const js = (await build({ stdin: { contents: page.replace("top = h.top;", "top = h.top; window.retry = h.retry;"), resolveDir: "web/src", loader: "tsx" }, bundle: true, write: false, format: "iife", define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><style>*{overflow-anchor:none}body{margin:0}#box{height:700px;overflow-y:auto}</style><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
@@ -220,10 +263,19 @@ test("older messages arrive above without moving the line being read", { skip: !
   ws.send(JSON.stringify({ id: 2, method: "Emulation.setFocusEmulationEnabled", params: { enabled: true } }));
   ws.send(JSON.stringify({ id: 3, method: "Page.bringToFront" }));
   const answer = await new Promise((resolve) => {
-    ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id === 1) resolve(m.result); });
-    ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "(async () => { while (!window.run) await new Promise(r => setTimeout(r, 50)); return run(); })()", awaitPromise: true, returnByValue: true } }));
+    ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id !== 1) return; if (m.result) resolve(m.result); else setTimeout(ask, 200); });
+    // The page may still have been loading, and took the question with it.
+    const ask = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "(async () => { while (!window." + what + ") await new Promise(r => setTimeout(r, 50)); return " + what + "(); })()", awaitPromise: true, returnByValue: true } }));
+    ask();
   });
   assert.equal(answer.exceptionDetails, undefined, answer.exceptionDetails?.exception?.description);
-  assert.deepEqual(answer.result.value, { newestFirst: 24, quietAtStart: 0, firstPage: 960, held: true, slideHeld: true, failed: "failed", noRepeat: true, jumps: 0, stoppedAfterFailure: 0, letGo: 250, atEnd: true,
-    found: true, fetchedTo: 880, drawn: true, gone: false, stoppedAt: 840, here: true });
+  return answer.result.value;
+}
+
+test("scrolling back does not stop at an old card that still waits", { skip: !browser && "no Edge or Chrome", timeout: 90_000 }, async (t) => {
+  assert.deepEqual(await inPage(t, "old"), { first: 1000, reached: true, once: 1, inOrder: true });
+});
+
+test("an old card that still waits opens in its own place", { skip: !browser && "no Edge or Chrome", timeout: 90_000 }, async (t) => {
+  assert.deepEqual(await inPage(t, "waits"), { found: true, around: [365, 445], once: 1, live: "waits", both: true });
 });

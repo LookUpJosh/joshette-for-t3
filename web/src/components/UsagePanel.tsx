@@ -143,7 +143,7 @@ export const UsagePanel: React.FC = () => {
       <section className="space-y-2 text-xs" style={{ color: "var(--text-secondary)" }}>
         <p>Providers report limits as a percentage only, so there's no number of messages or tokens to show. T3 checks them from time to time, and Zeus can't make it check sooner.</p>
         <p>Zeus tells you in the chat at 75% and 90% on the accounts it uses.</p>
-        <p>At 100%, chat and calls stop answering on that account until it resets or you pick another one, under Zeus Brain for chat or in the call's voice settings. Work running in a T3 project may move to another account by itself, and Zeus tells you when it does.</p>
+        <p>At 100%, chat and calls stop answering on that account until it resets or you pick another one, under Zeus's model for chat or in the call's voice settings. Work running in a T3 project may move to another account by itself, and Zeus tells you when it does.</p>
       </section>
     </div>
   );

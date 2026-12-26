@@ -39,6 +39,14 @@ export class PictureRefused extends Error {
 }
 const refuse = (code: Refusal): never => { throw new PictureRefused(code); };
 
+function notShown(alt: string, why: string): string {
+  const label = alt.replace(/[^\p{L}\p{N}\p{M} .,:'-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return `*Picture${label ? ` “${label}”` : ""} not shown: ${why}.*`;
+}
+/** A message from another computer. Its paths mean files there, and the same path here may be a different picture. */
+export const picturesElsewhere = (md: string, computer: string) =>
+  rewriteImages(md, ({ alt }) => notShown(alt, `it's on ${computer.replace(/[*_`[\]<>\\]/g, " ")}, and Zeus only reads pictures on this PC`));
+
 const WINDOWS = process.platform === "win32";
 const RESERVED = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:\.|$)/i;
 
@@ -304,7 +312,7 @@ export class Pictures {
     }
   }
 
-  private async settleAll(md: string, refFor?: (src: string) => string) {
+  private async settleAll(md: string, refFor?: (src: string) => string, keepOthers = false) {
     const done = new Map<string, Awaited<ReturnType<Pictures["settle"]>>>();
     for (const { src } of imagesIn(md)) {
       if (!done.has(src)) done.set(src, done.size >= MAX_PER_REPLY ? { why: "many" } : await this.settle(src, refFor?.(src)));
@@ -313,8 +321,8 @@ export class Pictures {
       const got = done.get(src);
       if (!got) return null;
       if (got.url) return `![${alt}](${got.url})`;
-      const label = alt.replace(/[^\p{L}\p{N}\p{M} .,:'-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-      return `*Picture${label ? ` “${label}”` : ""} not shown: ${REASONS[got.why!]}.*`;
+      if (keepOthers) return null;
+      return notShown(alt, REASONS[got.why!]);
     });
     return { done, rewrite };
   }
@@ -322,6 +330,11 @@ export class Pictures {
   /** Copies the pictures of a finished chat reply. The answer puts them into the reply's parts, without waiting. */
   async forReply(...parts: Array<string | undefined>): Promise<(text: string) => string> {
     return (await this.settleAll(parts.filter(Boolean).join("\n\n"))).rewrite;
+  }
+
+  /** The same for a document. What cannot be copied stays as it is written: it is the user's text, and is edited again. */
+  async forDocument(...parts: string[]): Promise<(text: string) => string> {
+    return (await this.settleAll(parts.join("\n\n"), undefined, true)).rewrite;
   }
 
   /** A finished message of a session, as its page shows it. Remembered by message, so the original may go. */

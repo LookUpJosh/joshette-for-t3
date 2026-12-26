@@ -16,11 +16,15 @@
  * theirs (`release`), and from then on no stop for it leaves this file. Every stop Zeus sends by itself carries the
  * mode limit; the one stop without it is for a job an earlier version started, and never for a helper.
  *
+ * Everything here is on this computer. A session or project on another computer the user has linked carries that
+ * computer in its id; a job is never started there, and such a session is never read or stopped from this file.
+ *
  * The engine never holds the T3 client. It holds a ProactiveGuard, which can start a job with these fixed limits, read
  * a session, and stop one of its own jobs or their helpers. Stopping one of the user's sessions and passing findings on
  * exist only behind the user's tap on one card. There is no method here that sends a message to a session, and nothing
  * on the must-ask list has a method at all.
  */
+import { isTaken } from "../t3/computerIds.js";
 import type { T3McpClient } from "../t3/mcpClient.js";
 import type { T3Thread, T3TimelineItem } from "../types.js";
 
@@ -68,7 +72,7 @@ export function launchProblem(p: JobLaunch, about: { defaultBranch?: string | nu
   if (!p.title.startsWith(JOB_TITLE_PREFIX)) return "a job must carry Zeus's name in its title";
   if (p.runtimeMode !== JOB_MODE) return "a job only runs in T3's ask-first mode";
   if (p.interactionMode && p.interactionMode !== "default") return "a job runs in the default interaction mode";
-  if (p.environmentId) return "a job never runs on another machine";
+  if (p.environmentId || (p.projectId && isTaken(p.projectId))) return "a job never runs on another machine";
   if (!p.clientRequestId || !/^[\w-]{8,80}$/.test(p.clientRequestId)) return "a job must carry its request id";
   if (!p.message?.startsWith(`${requestLine(p.clientRequestId)}\n`)) return "a job must start with the fixed rules and its request id";
   if (p.projectId) {
@@ -126,7 +130,12 @@ export class ProactiveGuard {
   readonly helperIds = new Set<string>();
   constructor(private readonly client: () => ProactiveClient | null) {}
 
-  private t3(): ProactiveClient {
+  /**
+   * The T3 client, for a call about this session. A session on another computer the user has linked is never read,
+   * steered or stopped from here: reaching that machine is the user's to ask for, and no job ever runs there.
+   */
+  private t3(threadId?: string): ProactiveClient {
+    if (threadId !== undefined && isTaken(threadId)) throw new ProactiveRefusal("That session is on another computer. For you only works on this one.");
     const c = this.client();
     if (!c) throw new ProactiveRefusal("Zeus is not connected to T3.");
     return c;
@@ -138,14 +147,14 @@ export class ProactiveGuard {
     const problem = launchProblem(p, about);
     if (problem) throw new ProactiveRefusal(`Not started: ${problem}.`);
     const res = await this.t3().launchThread(p, { modeLimit: MODE_LIMIT });
-    if (res.threadId) this.own.add(res.threadId);
+    if (res.threadId && !isTaken(res.threadId)) this.own.add(res.threadId);
     return res;
   }
 
   /** A session found again after its launch got no answer: taken on only when its first message carries this request's own line. */
   async adopt(thread: T3Thread, requestId: string): Promise<boolean> {
     if (this.own.has(thread.threadId) || thread.parentThreadId) return false;
-    const res = await this.t3().readThread(thread.threadId, { view: "messages", limit: 1, maxCharsPerItem: 400 });
+    const res = await this.t3(thread.threadId).readThread(thread.threadId, { view: "messages", limit: 1, maxCharsPerItem: 400 });
     const first = res.items[0];
     if (!first || first.role !== "user" || !(first.text ?? "").startsWith(`${requestLine(requestId)}\n`)) return false;
     this.own.add(thread.threadId);
@@ -181,13 +190,13 @@ export class ProactiveGuard {
     for (const id of [threadId, ...helperIds]) { this.own.delete(id); this.theirs.add(id); }
   }
 
-  read(threadId: string, opts: Parameters<ProactiveClient["readThread"]>[1]) { return this.t3().readThread(threadId, opts); }
-  readOn(threadId: string, opts: Parameters<ProactiveClient["readThreadFromPosition"]>[1]) { return this.t3().readThreadFromPosition(threadId, opts); }
-  fullText(threadId: string, item: T3TimelineItem, view: "messages" | "activity" = "messages") { return this.t3().readFullItemText(threadId, item, { maxChunks: 8, view }); }
+  read(threadId: string, opts: Parameters<ProactiveClient["readThread"]>[1]) { return this.t3(threadId).readThread(threadId, opts); }
+  readOn(threadId: string, opts: Parameters<ProactiveClient["readThreadFromPosition"]>[1]) { return this.t3(threadId).readThreadFromPosition(threadId, opts); }
+  fullText(threadId: string, item: T3TimelineItem, view: "messages" | "activity" = "messages") { return this.t3(threadId).readFullItemText(threadId, item, { maxChunks: 8, view }); }
 
   /** True when this session's first message carries Zeus's rules mark: it was started as a job, by this version or an earlier one. */
   private async marked(threadId: string): Promise<boolean> {
-    const res = await this.t3().readThread(threadId, { view: "messages", limit: 1, maxCharsPerItem: 6000 });
+    const res = await this.t3(threadId).readThread(threadId, { view: "messages", limit: 1, maxCharsPerItem: 6000 });
     const first = res.items[0];
     return Boolean(first && first.role === "user" && (first.text ?? "").includes(RULES_MARK_ANY));
   }
@@ -206,15 +215,15 @@ export class ProactiveGuard {
     if (!this.own.has(threadId)) throw new ProactiveRefusal("Zeus only stops its own jobs by itself.");
     let sent = false, refused = false;
     try {
-      await this.t3().interruptThread(threadId, reason, undefined, { modeLimit: MODE_LIMIT });
+      await this.t3(threadId).interruptThread(threadId, reason, undefined, { modeLimit: MODE_LIMIT });
       sent = true;
     } catch (err) {
       refused = Boolean((err as { refused?: boolean } | null)?.refused);
       if (refused && opts.earlier === true && !this.helperIds.has(threadId) && await this.marked(threadId).catch(() => false)) {
-        try { await this.t3().interruptThread(threadId, reason); sent = true; refused = false; } catch { /* said as not sent */ }
+        try { await this.t3(threadId).interruptThread(threadId, reason); sent = true; refused = false; } catch { /* said as not sent */ }
       }
     }
-    const after = await this.t3().readThread(threadId, { limit: 1, maxCharsPerItem: 1 });
+    const after = await this.t3(threadId).readThread(threadId, { limit: 1, maxCharsPerItem: 1 });
     return { sent, ended: shownEnded(after.thread), ...(refused ? { refused } : {}) };
   }
 
@@ -229,11 +238,12 @@ export class ProactiveGuard {
    * to look and cannot.
    */
   async isJob(threadId: string, about: { lost: ReadonlySet<string>; look: boolean }, listed?: Pick<T3Thread, "parentThreadId" | "relationshipToParent"> | null, depth = 0): Promise<boolean> {
-    if (this.theirs.has(threadId)) return false;
+    // A job is never on another computer, so a session there is never one, and is not read to find out.
+    if (isTaken(threadId) || this.theirs.has(threadId)) return false;
     if (this.own.has(threadId)) return true;
     if (listed?.parentThreadId && listed.relationshipToParent === "subagent" && this.own.has(listed.parentThreadId)) return true;
     if (!about.look) return false;
-    const res = await this.t3().readThread(threadId, { view: "messages", limit: 1, maxCharsPerItem: 400 });
+    const res = await this.t3(threadId).readThread(threadId, { view: "messages", limit: 1, maxCharsPerItem: 400 });
     const t = res.thread, first = res.items[0];
     if (t.parentThreadId) return t.relationshipToParent === "subagent" && depth < 4 && this.isJob(t.parentThreadId, about, null, depth + 1);
     const line = firstLine(first?.text);
@@ -253,13 +263,13 @@ export class ProactiveGuard {
   async stopSession(consent: Consent, threadId: string, shown: { runId?: string | null; count?: number }): Promise<boolean> {
     this.asked(consent, "stop_session");
     if (this.own.has(threadId)) throw new ProactiveRefusal("That is one of Zeus's own jobs.");
-    const { thread } = await this.t3().readThread(threadId, { limit: 1, maxCharsPerItem: 1 });
+    const { thread } = await this.t3(threadId).readThread(threadId, { limit: 1, maxCharsPerItem: 1 });
     if (ended(thread.status)) throw new MovedOn("It has stopped by itself since I asked, so there was nothing to stop.");
     if (!shown.runId || (thread.latestRunId ?? null) !== shown.runId || (shown.count !== undefined && (thread.itemCount ?? -1) !== shown.count)) {
       throw new MovedOn("That session has moved on since I asked: it is doing other work now. I stopped nothing.");
     }
-    await this.t3().interruptThread(threadId, "Stopped from Zeus, For you");
-    const after = await this.t3().readThread(threadId, { limit: 1, maxCharsPerItem: 1 });
+    await this.t3(threadId).interruptThread(threadId, "Stopped from Zeus, For you");
+    const after = await this.t3(threadId).readThread(threadId, { limit: 1, maxCharsPerItem: 1 });
     return ended(after.thread.status);
   }
 

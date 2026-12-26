@@ -1,5 +1,6 @@
 import type {
   DuetAttachment,
+  DuetCard,
   DuetQuote,
   DuetMessage,
   DuetSettings,
@@ -12,9 +13,14 @@ import type {
   T3TimelineItem,
 } from "../../server/src/types";
 
+import { tryDone, tryId } from "./drafts";
+import type { AnswerState } from "./answerFlow";
 import type { ChatHit } from "../../server/src/store/history";
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
+
+/** Without HTTPS a browser has no randomUUID. */
+export const newId = (): string => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 
 export interface CalendarExtras {
   uploadPath: string;
@@ -28,6 +34,8 @@ export interface ToastNotice {
   id: string;
   title: string;
   body?: string;
+  /** Shown only in the app's own toast, never in a system notification. */
+  says?: string;
   tone: "info" | "success" | "warning" | "error";
 }
 
@@ -38,6 +46,35 @@ function readFileAsDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(new Error(`Failed to read file "${file.name}"`));
     reader.readAsDataURL(file);
   });
+}
+
+/** A filled-in form keeps its id until Zeus has it or it is changed. Sending it again after a lost answer is then once. */
+async function sendForm<T>(url: string, payload: object): Promise<T> {
+  const { id } = tryId(`form:${url}`, JSON.stringify(payload));
+  const res = await req<T>(url, { method: "POST", body: JSON.stringify({ ...payload, formId: id }) });
+  tryDone(`form:${url}`, id);
+  return res;
+}
+
+/** Tries again while Zeus cannot be reached, as in a restart. What is sent must carry an id, so that twice is once. */
+async function keepTrying<T>(work: () => Promise<T>, delays: number[], signal?: AbortSignal): Promise<T> {
+  for (;; delays = delays.slice(1)) {
+    try {
+      return await work();
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      const unreachable = err instanceof TypeError || (status !== undefined && status >= 502 && status <= 504);
+      if (!unreachable) throw err;
+      if (!delays.length) throw Object.assign(new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again."), { unsure: true });
+      await new Promise<void>((resolve) => {
+        const on = () => { clearTimeout(timer); globalThis.window?.removeEventListener("online", on); resolve(); };
+        const timer = setTimeout(on, delays[0]);
+        globalThis.window?.addEventListener("online", on);
+        signal?.addEventListener("abort", on, { once: true });
+      });
+      if (signal?.aborted) throw new Error("Not sent.");
+    }
+  }
 }
 
 export class ApiAuthError extends Error {
@@ -86,6 +123,8 @@ export interface PairingPayload {
 
 export interface VoiceCompareView { lines: string[]; labels: string[]; pick: string | null; revealed: string[] | null }
 
+const SPEAK_WITHIN_MS = 12_000;
+
 export const api = {
   authStatus: () => req<{ authenticated: boolean; envManaged: boolean }>("/api/auth/status"),
   authLogin: (token: string) =>
@@ -104,6 +143,9 @@ export const api = {
   getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),
   olderMessages: (channelId: string, before?: string) =>
     req<{ messages: DuetMessage[]; more: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older${before ? `?before=${encodeURIComponent(before)}` : ""}`),
+  /** The messages around one that is not on the phone, or the ones that come after it. A connection that hangs counts as lost. */
+  messagesNear: (channelId: string, id: string, onlyAfter = false) =>
+    req<{ messages: DuetMessage[]; more: boolean; newer: boolean }>(`/api/channels/${encodeURIComponent(channelId)}/older?${onlyAfter ? "after" : "around"}=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(12_000) }),
   search: (q: string, signal?: AbortSignal) => req<{ hits: ChatHit[] }>(`/api/search?q=${encodeURIComponent(q)}`, { signal }),
   /** Totals come from the server. It only needs to know when the day began here. */
   usage: () => req<UsageReport>(`/api/usage?dayStart=${new Date().setHours(0, 0, 0, 0)}`),
@@ -163,22 +205,14 @@ export const api = {
     source: "chat" | "voice" = "chat",
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
+    /** Gives up between two tries. A try that is on its way is still waited for: it may arrive. */
+    signal?: AbortSignal,
+    clientId = newId(),
   ) => {
     // Zeus may be restarting. The server ignores a repeated clientId, so a retry cannot send twice.
-    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}` });
-    const attempt = async (delays: number[]): Promise<{ accepted: boolean }> => {
-      try {
-        return await req<{ accepted: boolean }>("/api/chat", { method: "POST", body });
-      } catch (err) {
-        const status = (err as { status?: number }).status;
-        const unreachable = err instanceof TypeError || (status !== undefined && status >= 502 && status <= 504);
-        if (!unreachable) throw err;
-        if (!delays.length) throw new Error("Zeus isn't reachable, so your message wasn't sent. Check the connection and try again.");
-        await new Promise((resolve) => setTimeout(resolve, delays[0]));
-        return attempt(delays.slice(1));
-      }
-    };
-    return attempt([400, 800, 1500, 2500, 4000]);
+    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId });
+    // A call cannot wait long. In the chat the message is on screen meanwhile, so it may wait about a minute.
+    return keepTrying(() => req<{ accepted: boolean }>("/api/chat", { method: "POST", body }), [400, 800, 1500, 2500, 4000, ...(source === "voice" ? [] : Array<number>(10).fill(5000))], signal);
   },
 
   /** Playback events only, never what was said. */
@@ -207,6 +241,26 @@ export const api = {
       body: JSON.stringify({ decision, answers, ruleName }),
     }),
 
+  /** A tapped answer. The server holds it for a few seconds before the session hears of it; the same id is never sent twice. */
+  answerCard: (cardId: string, id: string, answers: Record<string, unknown>, label: string) =>
+    req<{ card: DuetCard; waitMs: number }>(`/api/cards/${encodeURIComponent(cardId)}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ id, answers, label }),
+      signal: AbortSignal.timeout?.(8_000),
+    }),
+  undoCardAnswer: (cardId: string, id: string, again = false) =>
+    req<{ undone: boolean; card: DuetCard | null }>(`/api/cards/${encodeURIComponent(cardId)}/answer/undo`, {
+      method: "POST",
+      body: JSON.stringify({ id, again }),
+      signal: AbortSignal.timeout?.(8_000),
+    }),
+  /** What became of one tap, by its id: asked when the tap's own request got no reply. */
+  cardAnswerState: (cardId: string, id: string) =>
+    req<{ state: AnswerState; waitMs: number; note?: string }>(`/api/cards/${encodeURIComponent(cardId)}/answer/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout?.(8_000) }),
+  cardReply: (cardId: string) => req<{ reply: string }>(`/api/cards/${encodeURIComponent(cardId)}/reply`),
+  setCardLater: (cardId: string, later: boolean) =>
+    req<{ card: DuetCard }>(`/api/cards/${encodeURIComponent(cardId)}/later`, { method: "POST", body: JSON.stringify({ later }) }),
+
   createGroup: (name: string) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>("/api/groups", {
       method: "POST",
@@ -228,6 +282,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   /** With a message id it also saves how far the user has read, for every device. */
+  /** Which chat this page shows, or null. Sent even as the page is being left. */
+  viewing: (client: string, channelId: string | null) =>
+    void req("/api/viewing", { method: "POST", body: JSON.stringify({ client, channelId }), keepalive: true }).catch(() => {}),
+
   markChannelRead: (channelId: string, messageId?: string) =>
     req<{ ok: true }>(`/api/channels/${encodeURIComponent(channelId)}/read`, {
       method: "POST",
@@ -236,6 +294,8 @@ export const api = {
   deleteChannel: (channelId: string) =>
     req<DuetWorkspaceSnapshot>(`/api/channels/${encodeURIComponent(channelId)}`, { method: "DELETE" }),
 
+  /** One document with its text. */
+  artifact: (id: string) => req<{ artifact: MakeArtifact }>(`/api/artifacts/${encodeURIComponent(id)}`),
   createArtifact: (payload: {
     title: string;
     type: MakeArtifactType;
@@ -244,14 +304,11 @@ export const api = {
     pinnedToSidebar?: boolean;
     generatePrompt?: string;
   }) =>
-    req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>("/api/artifacts", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  updateArtifact: (id: string, patch: Partial<MakeArtifact>, base?: string) =>
+    sendForm<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>("/api/artifacts", payload),
+  updateArtifact: (id: string, patch: Partial<MakeArtifact>, base?: string, began?: string) =>
     req<{ artifact: MakeArtifact; snapshot: DuetWorkspaceSnapshot }>(
       `/api/artifacts/${encodeURIComponent(id)}`,
-      { method: "PATCH", body: JSON.stringify({ ...patch, base }) },
+      { method: "PATCH", body: JSON.stringify({ ...patch, base, began }) },
     ),
   /** Earlier versions of a document, newest first: when, by whom, and a few words of each. */
   artifactVersions: (id: string) =>
@@ -265,7 +322,7 @@ export const api = {
     req<DuetWorkspaceSnapshot>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   addRule: (rule: Omit<StandingRule, "id" | "createdAt">) =>
-    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/rules", { method: "POST", body: JSON.stringify(rule) }),
+    sendForm<{ snapshot: DuetWorkspaceSnapshot }>("/api/rules", rule),
   updateRule: (id: string, patch: Partial<StandingRule>) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/rules/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -275,10 +332,7 @@ export const api = {
     req<DuetWorkspaceSnapshot>(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   addMemory: (category: "preference" | "project" | "workflow" | "fact", content: string, channelId?: string) =>
-    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/memories", {
-      method: "POST",
-      body: JSON.stringify({ category, content, channelId }),
-    }),
+    sendForm<{ snapshot: DuetWorkspaceSnapshot }>("/api/memories", { category, content, channelId }),
   deleteMemory: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
@@ -293,10 +347,7 @@ export const api = {
     projectId?: string;
     channelId?: string;
   }) =>
-    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/loops", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    sendForm<{ snapshot: DuetWorkspaceSnapshot }>("/api/loops", payload),
   updateLoop: (
     id: string,
     patch: Partial<{
@@ -307,10 +358,12 @@ export const api = {
       owner: "user" | "zeus" | "t3_session";
       dueAt: string;
     }>,
+    /** What those fields were when the form was filled in. */
+    was?: Record<string, string>,
   ) =>
     req<{ snapshot: DuetWorkspaceSnapshot }>(`/api/loops/${encodeURIComponent(id)}`, {
       method: "PATCH",
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ ...patch, was }),
     }),
   deleteLoop: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -320,6 +373,7 @@ export const api = {
       thread: T3Thread;
       items: T3TimelineItem[];
       totalItems?: number;
+      moreBefore?: boolean;
       runs: Array<Record<string, unknown>>;
       pendingRequests: T3PendingRequest[];
     }>(`/api/t3/threads/${encodeURIComponent(threadId)}?view=${view}`),
@@ -338,6 +392,7 @@ export const api = {
       branch?: string;
       startFromOrigin?: boolean;
     };
+    clientRequestId?: string;
   }) =>
     req<{ launched: { threadId: string }; snapshot: DuetWorkspaceSnapshot }>("/api/t3/threads/launch", {
       method: "POST",
@@ -350,16 +405,23 @@ export const api = {
     freshSession = false,
     attachments?: DuetAttachment[],
     quotes?: DuetQuote[],
-  ) =>
-    req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/send`, {
+    id = newId(),
+    /** An earlier try with this id may have arrived. */
+    again = false,
+  ) => {
+    let tries = 0;
+    return keepTrying(() => req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/send`, {
       method: "POST",
       body: JSON.stringify({
         message,
         freshSession,
+        id,
+        again: again || tries++ > 0,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(quotes?.length ? { quotes } : {}),
       }),
-    }),
+    }), [400, 800, 1500, 2500, 4000]);
+  },
 
   interruptThread: (threadId: string, reason?: string) =>
     req<{ result: unknown }>(`/api/t3/threads/${encodeURIComponent(threadId)}/interrupt`, {
@@ -386,10 +448,7 @@ export const api = {
     schedule: Record<string, unknown>;
     enabled?: boolean;
   }) =>
-    req<{ snapshot: DuetWorkspaceSnapshot }>("/api/t3/scheduled-tasks", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    sendForm<{ snapshot: DuetWorkspaceSnapshot }>("/api/t3/scheduled-tasks", payload),
 
   deleteScheduledTask: (id: string) =>
     req<DuetWorkspaceSnapshot>(`/api/t3/scheduled-tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -431,19 +490,42 @@ export const api = {
     text: string,
     opts?: { voiceId?: string; rate?: number; playbackHz?: number; signal?: AbortSignal; onServerMs?: (ms: number) => void },
   ): Promise<ArrayBuffer> => {
-    const res = await fetch("/api/voice/speak", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        text,
-        voiceId: opts?.voiceId,
-        rate: opts?.rate,
-        playbackHz: opts?.playbackHz,
-        compact: true,
-      }),
-      signal: opts?.signal,
-    });
+    const ask = async () => {
+      // A voice service that never answers must not keep the call silent for good.
+      const late = new AbortController(), stop = () => late.abort();
+      const timer = setTimeout(stop, SPEAK_WITHIN_MS);
+      opts?.signal?.addEventListener("abort", stop);
+      try {
+        const res = await fetch("/api/voice/speak", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            text,
+            voiceId: opts?.voiceId,
+            rate: opts?.rate,
+            playbackHz: opts?.playbackHz,
+            compact: true,
+          }),
+          signal: late.signal,
+        });
+        return { res, sound: res.ok ? await res.arrayBuffer() : null };
+      } catch (err) {
+        opts?.signal?.throwIfAborted();
+        throw late.signal.aborted ? new Error("The voice service did not answer.") : err;
+      } finally {
+        clearTimeout(timer);
+        opts?.signal?.removeEventListener("abort", stop);
+      }
+    };
+    // One failed try must not leave a sentence out of the reply.
+    let tried = await ask().catch(() => null);
+    if (!tried || tried.res.status >= 500) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      opts?.signal?.throwIfAborted();
+      tried = await ask();
+    }
+    const { res, sound } = tried;
     if (res.status === 401) {
       throw new ApiAuthError("Authentication required");
     }
@@ -452,7 +534,7 @@ export const api = {
       throw new Error((data as { error?: string }).error || `Voice synthesis failed (${res.status})`);
     }
     opts?.onServerMs?.(Number(res.headers.get("x-voice-ms")) || 0);
-    return await res.arrayBuffer();
+    return sound!;
   },
 
   voiceTranscribe: async (blob: Blob): Promise<string> => {

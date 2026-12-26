@@ -42,7 +42,7 @@ test("For you on a phone: only Off and Suggest; a tap starts an ask-first job th
     settings: { mode: "suggest" }, learned: { review: { yes: 5, no: 0, run: 5, trust: "auto" } } }));
   const port = await freePort(), t3Port = await freePort(), site = `http://127.0.0.1:${port}`, ctlUrl = `http://127.0.0.1:${t3Port}/ctl`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3|NODE_TEST)/i.test(k)));
-  const bench = spawn(process.execPath, [path.join(root, "scripts/bench/zeus.mjs"), dir, String(port), String(t3Port)], { cwd: root, stdio: "ignore", env: { ...env, BENCH_SRC: "1", BENCH_CWD: dir } });
+  const bench = spawn(process.execPath, [path.join(root, "scripts/bench/zeus.mjs"), dir, String(port), String(t3Port)], { cwd: root, stdio: "ignore", env: { ...env, BENCH_SOURCE: "1", BENCH_CWD: dir } });
   const ctl = async (body) => (await fetch(ctlUrl, body ? { method: "POST", body: JSON.stringify(body) } : undefined)).json();
   const closing = [];
   t.after(async () => {

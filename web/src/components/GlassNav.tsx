@@ -59,7 +59,7 @@ export function GlassNav({ tab, needsYou, forYou = false, computerOpen, onSelect
         {item("chat", "Chat", tab === "chat" ? <ChatIcon /> : <ChatOutline />)}
         {item("tasks", "Tasks", <ListTodo className="h-6 w-6" strokeWidth={1.8} />, needsYou)}
         {item("foryou", "For you", <Sparkle className="h-6 w-6" strokeWidth={1.8} fill={tab === "foryou" ? "currentColor" : "none"} />, forYou)}
-        {item("cards", "Make", <CardsIcon />)}
+        {item("cards", "Documents", <CardsIcon />)}
       </div>
       <button
         type="button"

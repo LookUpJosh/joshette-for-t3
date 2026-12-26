@@ -61,7 +61,8 @@ test("a document reads as formatted text, and raw HTML in it never runs", async 
   assert.doesNotMatch(hostile, /(href|src)="javascript:/i);
   assert.match(hostile, /<p><span>bad<\/span><\/p>/, "the link stays as words, without an address");
   assert.match(hostile, /alert\(1\)/, "shown as text, not dropped silently");
-  assert.match(render("![fine](https://example.com/a.png)"), /<img src="https:\/\/example.com\/a.png" alt="fine" loading="lazy"/);
+  assert.match(render("![fine](/api/uploads/att_ab12/a.png)"), /<img src="\/api\/uploads\/att_ab12\/a.png" alt="fine" loading="lazy"/);
+  assert.match(render("![fine](https://example.com/a.png)"), /“fine” not shown/, "the page may not load pictures from elsewhere, so words stand there");
 });
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",

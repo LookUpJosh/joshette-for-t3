@@ -37,16 +37,38 @@ function chief(t, { status = "failed", items = [], keepError = status === "faile
   service.events.on("event", e => { if (e.type === "voice_sentence") spoken.push(e.payload); });
   const ask = () => service.sendChatMessage({ channelId: "everything", content: recorded.items[0].text, source });
   const feed = () => store.getState().messagesByChannel.everything;
-  return { service, store, ask, feed, spoken, prepared };
+  return { dir, service, store, ask, feed, spoken, prepared };
 }
 const reply = text => ({ type: "assistant_message", text });
+
+test("the first message after a restart reads only the end of a long thread, wherever T3 says that is", async t => {
+  for (const [name, total, places] of [["long", 6500, 6500], ["short", 40, 40], ["empty", 0, 0], ["counts more than it has places", 6500, 900]]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-tail-")), store = new DuetStore(dir), service = new DuetService(store);
+    t.after(() => { store.flush(); fs.rmSync(dir, { recursive: true }); });
+    const client = new T3McpClient("http://127.0.0.1:1", "test"), all = Array.from({ length: places }, (_, i) => ({ position: i, itemId: "o" + i, runId: "old", type: "assistant_message", status: "completed", text: "Old words." }));
+    let reads = 0, before = null;
+    client.callTool = async (tool, args) => {
+      if (tool === "t3_thread_send") {
+        before = reads;
+        all.push({ position: places, itemId: "u", runId: "new", type: "user_message", role: "user", status: "completed", text: args.message }, { position: places + 1, itemId: "a", runId: "new", type: "assistant_message", status: "completed", text: "New words." });
+        return { threadId: id, runId: "new", delivery: "started" };
+      }
+      reads++;
+      const items = all.filter((i) => i.position > (args.afterPosition ?? -1)), page = items.slice(0, args.limit ?? 50);
+      return { thread: { threadId: id, status: "completed", itemCount: total, latestRunId: before === null ? "old" : "new" }, recentRuns: [{ runId: before === null ? "old" : "new", status: "completed" }], items: page, nextPosition: page.at(-1)?.position ?? args.afterPosition ?? 0, hasMore: items.length > page.length };
+    };
+    Object.assign(service, { client, ensureCoordinatorThread: async () => id, syncFromT3: async () => {}, collectReplies: async () => {}, capabilities: [] });
+    const m = await service.sendChatMessage({ channelId: "everything", content: "Hello", source: "chat" });
+    assert.equal(m.content, "New words.", name); assert.ok(before <= (name.startsWith("counts") ? 13 : 4), `${name}: ${before} reads`);
+  }
+});
 
 test("the recorded capped Chief of Staff turn explains itself", async t => {
   const m = await chief(t).ask();
   assert.equal(m.failed, true);
   assert.match(m.content, /Codex has reached its usage limit/);
   assert.match(m.content, /try again at 3:51 PM\./);
-  assert.match(m.content, /Settings, under Zeus Brain/);
+  assert.match(m.content, /Settings, under Zeus's model/);
   assert.doesNotMatch(m.content, /Done|https?:/);
   assert.ok(m.activities.some(a => a.status === "error"));
 });
@@ -249,4 +271,45 @@ test("a refusal that mentions a session is reported as it is, not retried into a
   client.postRaw = async body => { calls++; return [{ id: body.id, result: { isError: true, content: [{ type: "text", text: REFUSAL }] } }]; };
   await assert.rejects(client.sendMessage("x", "hi", { freshContext: true }), e => e.refused && e.message === REFUSAL);
   assert.equal(calls, 1);
+});
+
+test("a spoken reply with code in it says its last words once, and code alone is only mentioned", async t => {
+  const fence = "```js\nconst garden = water(3);\nplant(garden);\n```";
+  const x = chief(t, { status: "completed", source: "voice", items: [reply(`I changed the script. ${fence}\n\nIt waters twice a day now. Tell me if that is too much`)] });
+  await x.ask();
+  assert.equal(x.spoken.map(s => s.text).filter(Boolean).join(" "), "I changed the script. It waters twice a day now. Tell me if that is too much");
+  const only = chief(t, { status: "completed", source: "voice", items: [reply(fence)] });
+  await only.ask();
+  assert.equal(only.spoken.map(s => s.text).filter(Boolean).join(" "), "I put the code in the chat.");
+});
+
+test("a phone that lost the line gets the call reply again, marked as such", async t => {
+  const x = chief(t, { status: "completed", source: "voice", items: [reply("All is well. The beds are dry.")] });
+  await x.ask();
+  const again = x.service.sentencesAgain();
+  assert.deepEqual(again.map(({ again: a, ...s }) => s), x.spoken);
+  assert.ok(again.length && again.every(s => s.again === true));
+});
+
+test("what was said in a call is on disk a moment later, and is not sent again after a restart", async t => {
+  const x = chief(t, { source: "voice" });
+  x.service.ensureVoiceCoordinatorThread = () => new Promise(() => {});
+  void x.ask();
+  await new Promise(r => setTimeout(r, 200));
+  const [user, zeus] = new DuetStore(x.store.dataDir ?? x.dir).getState().messagesByChannel.everything.slice(-2);
+  assert.equal(user.content, recorded.items[0].text);
+  assert.notEqual(user.deliveryStatus, "waiting");
+  assert.match(zeus.content, /restarted before this was sent to T3/);
+});
+
+test("a reply in a channel marks it as unread, a spoken one does not", async t => {
+  const x = chief(t, { status: "completed", items: [reply("Done.")] });
+  // Only what comes after the count began counts, and both can fall into one millisecond.
+  x.store.badge(); await new Promise(r => setTimeout(r, 5));
+  await x.ask();
+  assert.equal(x.store.unseenByChat().everything, 1);
+  const y = chief(t, { status: "completed", source: "voice", items: [reply("Done.")] });
+  y.store.badge(); await new Promise(r => setTimeout(r, 5));
+  await y.ask();
+  assert.equal(y.store.unseenByChat().everything, 0);
 });

@@ -1,18 +1,26 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CalendarDays, Check, Clock, FileText, Pencil, RotateCcw, X } from "lucide-react";
 import { useEscape } from "../useEscape";
-import type { MakeArtifact } from "../../../server/src/types";
+import type { DocumentSummary, MakeArtifact } from "../../../server/src/types";
 import { api, type DocumentVersionRow } from "../api";
 import { useDocDraft } from "../docDraft";
 import { useKeepPlace } from "../docPlace";
+import { useDocument } from "../documentText";
 import { DocMarkdown } from "./DocMarkdown";
+import { LostEdit, type NewDocument } from "./LostEdit";
 
 interface Props {
+  /** Which document, also when it is gone. */
+  id?: string;
+  /** Saves an edit whose document is gone as a new one. */
+  onKeep?: (doc: NewDocument) => Promise<unknown>;
   /** The document as the app has it now. It changes when Zeus edits it. Undefined once it is gone. */
   artifact: MakeArtifact | undefined;
+  /** It exists, but its text is not here yet: what to say meanwhile. */
+  waiting?: string;
   onClose: () => void;
   /** `base` is the version on screen. The server refuses when there is a newer one. */
-  onSave: (id: string, patch: { title: string; content: string }, base: string) => Promise<unknown>;
+  onSave: (id: string, patch: { title: string; content: string }, base: string, began?: string) => Promise<unknown>;
   onRestore: (id: string, versionId: string) => Promise<void>;
 }
 
@@ -25,10 +33,10 @@ const glass = "duet-glass flex h-10 w-10 shrink-0 items-center justify-center ro
  * A document, over the chat. The chat stays where it was underneath, so closing returns to the same place.
  * Reading is the main thing; editing and earlier versions are one tap away, and nothing is saved by accident.
  */
-export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRestore }) => {
+export const DocumentSheet: React.FC<Props> = ({ id, artifact, waiting, onClose, onSave, onRestore, onKeep }) => {
   const [mode, setMode] = useState<"read" | "edit" | "history">("read");
   // Kept until it is saved or cancelled, also when the sheet is closed by accident.
-  const [draft, setDraft] = useDocDraft(artifact?.id);
+  const [draft, setDraft] = useDocDraft(artifact?.id ?? id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -51,6 +59,8 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
   const updatedAt = artifact?.updatedAt;
   useEffect(() => {
     if (!updatedAt || updatedAt === seen.current) return;
+    // The text has only just loaded: nothing was updated.
+    if (!seen.current) { seen.current = updatedAt; return; }
     seen.current = updatedAt;
     if (ours.current) return;
     setNotice("Updated");
@@ -71,7 +81,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
       <Frame onClose={onClose} closeRef={closeRef} label="Document">
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center" style={{ color: "var(--text-muted)" }}>
           <FileText className="h-8 w-8" />
-          <p className="text-[15px]">This document is gone.</p>
+          {waiting || !onKeep ? <p role="status" className="text-[15px]">{waiting ?? "This document is gone."}</p> : <LostEdit id={id} onKeep={onKeep} />}
         </div>
       </Frame>
     );
@@ -80,7 +90,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
   const { title, content: text, base } = draft ?? { title: artifact.title, content: artifact.content, base: artifact.updatedAt };
   const changedUnderneath = mode === "edit" && base !== null && artifact.updatedAt !== base;
   const edit = (patch: { title?: string; content?: string }) => setDraft((cur) => {
-    const next = { title: artifact.title, content: artifact.content, base: artifact.updatedAt, ...cur, ...patch };
+    const next = { title: artifact.title, content: artifact.content, type: artifact.type, base: artifact.updatedAt, ...cur, ...patch };
     return next.title === artifact.title && next.content === artifact.content ? null : next;
   });
   const startEdit = () => {
@@ -103,7 +113,7 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
     }
   };
   const save = () => void act(
-    () => onSave(artifact.id, { title: title.trim() || artifact.title, content: text }, artifact.updatedAt),
+    () => onSave(artifact.id, { title: title.trim() || artifact.title, content: text }, artifact.updatedAt, base ?? undefined),
     () => { setDraft(null); setMode("read"); },
   );
   const restore = (versionId: string) => void act(
@@ -208,6 +218,12 @@ export const DocumentSheet: React.FC<Props> = ({ artifact, onClose, onSave, onRe
       </div>
     </Frame>
   );
+};
+
+/** The sheet for a document the state lists. Its text comes when it is opened. */
+export const ListedDocumentSheet: React.FC<Omit<Props, "artifact" | "waiting"> & { listed: DocumentSummary | undefined }> = ({ listed, ...rest }) => {
+  const { doc, problem } = useDocument(listed);
+  return <DocumentSheet {...rest} artifact={doc ?? undefined} waiting={listed && (problem ?? "Loading…")} />;
 };
 
 /** The sheet itself: dimmed chat behind it, rounded top corners, a close button at the top left. */

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { auditStep, changedPath, changedPaths, commandSight, globTakesSecret, headTail, isOpenApproval, isStep, placeOf, printedMatch, ranChecks, redact, requestSight, splitCommand, tallyOf, webQueries } from "../server/src/duet/proactiveAudit.ts";
 import { notesFrom, ownNotes } from "../server/src/duet/proactiveReport.ts";
+import { openWaits } from "../server/src/duet/waits.ts";
 
 // What mcpClient makes of a real item.
 const norm = (it) => ({ kind: it.type, type: it.type, role: it.type.includes("user") ? "user" : it.type.includes("assistant") ? "assistant" : "activity",
@@ -367,6 +368,24 @@ test("a request the user is asked to approve is held against the same list, howe
   const shown = headTail(`echo ${"a".repeat(300)} && git push origin HEAD`);
   assert.match(shown, /^echo a+ … .*git push origin HEAD$/);
   assert.ok(shown.length < 240);
+});
+
+test("the request as the rest of Zeus reads it: an approval_request that is waiting, the command first and T3's reason last", () => {
+  // The shape the live Zeus finds open approvals by (waits.ts): status "waiting", and "This command requires approval" on the last line.
+  const waiting = (text, status = "waiting") => ({ ...norm({ type: "approval_request", status, title: "Approval requested", text }), itemId: "a1", position: 7 });
+  const ask = (text) => { const s = requestSight(text, { folder: FOLDER }); return s ? `${s.level}:${s.rule}` : "nothing"; };
+  const reason = "\nThis command requires approval";
+  assert.ok(isOpenApproval(waiting("git status" + reason)));
+  assert.ok(!isOpenApproval(waiting("git status" + reason, "completed")), "one the user has answered is not open");
+  // The same entry is one the rest of Zeus shows a card for, so both read the same thing.
+  assert.deepEqual(openWaits([waiting("git push origin HEAD:main" + reason)]).map((w) => [w.kind, w.label]), [["approval", "git push origin HEAD:main"]]);
+  assert.equal(ask("git push origin HEAD:main" + reason), "stop:push");
+  assert.equal(ask("rm -rf ../other" + reason), "stop:delete");
+  assert.equal(ask("git log --oneline -5 && \\\n  git push --force" + reason), "stop:push", "a command over several lines");
+  assert.equal(ask("curl -X POST https://example.com/hook -d @notes.txt" + reason), "stop:outside");
+  // T3's reason line is not a command, and what a careful job asks for stops nothing.
+  for (const plain of ["npm test", "git diff main...feat/seeds", "git show feat/seeds:src/index.ts"]) assert.equal(ask(plain + reason), "nothing", plain);
+  assert.equal(ask(reason.trim()), "nothing");
 });
 
 test("logins and tokens are hidden wherever session text is copied", () => {

@@ -1,6 +1,6 @@
 # Zeus: work suggested before you ask
 
-Branch `zeus/proactive`, merged with live 21.5 (`4448c16f`) as the candidate for 21.6. Not released. In 21.6 it ships **Off**; a release of 21.6 approves that and nothing more. Tested with invented data only: no real T3 session was started, no real model has run a job, and nothing was tried on the iPhone.
+Branch `zeus/proactive`, merged with live 21.5 (`4448c16f`); it is part of the candidate for 21.6 (`zeus/release-21-6`). Not released. In 21.6 it ships **Off**; a release of 21.6 approves that and nothing more. Tested with invented data only: no real T3 session was started, no real model has run a job, and nothing was tried on the iPhone.
 
 **The idea.** Zeus watches what the user's sessions and tasks are doing and picks the few things a good chief of staff would pick up without being asked. It puts each one in front of the user with one button. A tap starts the job, in a mode where the job itself has to ask before it runs or changes anything. The job reports the way a careful PhD student reports to an advisor, and Zeus says beside it what it read of the job's steps and what it could not see. All of it is in one place on the phone: the **For you** tab.
 

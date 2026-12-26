@@ -11,6 +11,7 @@ import path from "node:path";
 import test from "node:test";
 import { build as buildPage } from "vite";
 import { DuetStore } from "../server/src/store/db.ts";
+import { clearAway } from "./lib/browser.mjs";
 import { browser, phone, wait } from "./lib/realZeus.mjs";
 
 const root = process.cwd();
@@ -49,7 +50,7 @@ test("For you on a phone: only Off and Suggest; a tap starts an ask-first job th
     for (const close of closing) await close();
     await ctl({ stop: true }).catch(() => {});
     const gone = new Promise((r) => bench.once("exit", r)); bench.kill("SIGKILL"); await gone;
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clearAway(dir);
   });
   for (let i = 0; ; i++) { try { if ((await fetch(`${site}/api/health`)).ok) break; } catch { if (i > 300) throw new Error("no server"); } await wait(100); }
   const { accessToken } = JSON.parse(fs.readFileSync(path.join(data, "auth.json"), "utf8"));

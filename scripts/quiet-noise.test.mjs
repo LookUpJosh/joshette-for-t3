@@ -266,3 +266,38 @@ test("the brief and the evening summary are never told to be silent", () => {
     assert.doesNotMatch(body, /QUIET|quiet:/);
   }
 });
+
+// ---- Beside For you ----
+
+test("with For you Off, a pause and a silent check-in go by without a call or a file of For you's", async (t) => {
+  const z = await zeus(t), callTool = z.service.client.callTool, calls = [];
+  z.service.client.callTool = (...args) => { calls.push(args[0]); return callTool(...args); };
+  const forYou = async () => { const before = calls.length; await z.service.proactive.tick(); assert.deepEqual(calls.slice(before), []); };
+  assert.equal(z.service.proactive.settings.mode, "off");
+  const run = z.start("work");
+  await z.sync(); await forYou();
+  await z.due();
+  await z.answer(says("NO_UPDATE"));
+  await forYou();
+  z.end("work", run, [waitCall(["task1"]), says("Waiting for the tests.")]);
+  await z.sync(); await forYou();
+  assert.deepEqual([z.list().length, z.sent.length, z.store.badge().count], [0, 0, 0]);
+  z.end("work", z.start("work"), [says("Done. The build works.")]);
+  await z.sync(); await forYou();
+  assert.deepEqual([z.cards().length, z.sent.length], [1, 1], "the real end is told");
+  assert.equal(z.service.getSnapshot().proactive.mode, "off");
+  z.store.flush();
+  assert.equal(fs.existsSync(path.join(z.store.dataDir, "proactive.json")), false);
+});
+
+test("the look for a pause leaves a For you job's session alone", async (t) => {
+  const z = await zeus(t);
+  z.service.proactive.guard.own.add("job");
+  const run = z.start("job", "Review of the import");
+  await z.sync();
+  z.reads.length = 0;
+  z.end("job", run, [waitCall(["task1"]), says("Waiting for the tests.")]);
+  await z.sync();
+  assert.equal(z.reads.filter((r) => r.threadId === "job").length, 0, "only For you reads its own jobs");
+  assert.deepEqual([z.cards().length, z.sent.length], [0, 0]);
+});

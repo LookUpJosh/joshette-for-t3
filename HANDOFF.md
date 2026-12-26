@@ -72,6 +72,16 @@ Updated 2026-12-25. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Seen, not fixed:** an event shown in two chats and read only in the one that is then deleted counts as unread again in the other (from the code, not tried). A "dashboard" document is shown as Markdown, as before 21.5, also when its text is HTML.
 
+### Less noise in the chat (branch `zeus/quiet-noise`, from `25f9330d`; not released; simulated only)
+
+`server/src/duet/quiet.ts` holds both rules; tests in `quiet-noise.test.mjs`.
+
+- **A session that only pauses on `t3_background_wait` is not "finished".** When a session newly ends, Zeus reads its last 40 steps once (`isParked`). If the run's last work was that call with something in `matched`, there is no card, alert, toast, line in a call or change to a waiting task. The next run is told as ever. A pause that fails, or whose last words ask the user something, is still told. Work after the wait makes it a real end, because T3 keeps no record of a background command that ends during the run (seen in a real timeline), so in doubt there is a card.
+- **A scheduled check-in without news says nothing.** Its prompt ends with `QUIET_RULE`: the last message must be exactly `NO_UPDATE`. Then there is no message, badge number or alert; the time of the run is kept as before. Beside other words the marker counts for nothing, and a card for approval is always shown. A scheduled check-in is no longer in the chat while it is being written. One that fails is still shown. "Run Check-In Now" is not given the rule and always answers ("I checked just now. Nothing needs you." if the model sends only the marker).
+- **Routines that T3 runs** follow the same marker, in Zeus's own thread or a session of their own. After "Run now" they are always told (`askedRuns` in `state.json`, which 21.5 ignores). Zeus puts the rule into recurring check-ins it schedules from now on. **Routines made before this do not have the rule in their prompt** and go on posting until it is added. The morning brief and evening summary are not touched.
+
+**Not confirmed (needs a real model):** that it keeps to the marker, and does not use it when there is news.
+
 ## New in 21.5 (live since 2026-12-25, 6:52 PM Central, `b11caf58`; rounds 4 and 5 and four approved changes on top of 21.4, `1b53c388`; not pushed; simulated only, nothing confirmed on the iPhone, a real T3 or a real model)
 
 `VOICE_VERSION` is `"21.5"`. The merge commit is the tip of `zeus/five-rounds`; its parents are `e08de5b` (round 5) and `1b53c388` (`main`, 21.4 live).

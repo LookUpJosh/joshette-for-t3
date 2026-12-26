@@ -1,0 +1,54 @@
+import type { T3TimelineItem } from "../types.js";
+import { isWork } from "./checkIns.js";
+
+/**
+ * When Zeus says nothing: an automatic check-in with no news, and a session that only paused until its own background
+ * work is done.
+ */
+
+/** The whole last message of a scheduled check-in that has nothing for the user. */
+export const QUIET = "NO_UPDATE";
+
+/** Goes at the end of a scheduled check-in's prompt. Never in the morning brief, the evening summary or a run the user asked for. */
+export const QUIET_RULE = `If nothing needs the user and nothing important changed since the last check-in, your last message must be exactly ${QUIET} and nothing else: no greeting, no summary, no formatting. Nobody is then told anything. If there is real news, a blocker, a failure or a decision for the user, write that instead and leave ${QUIET} out.`;
+
+/** What a run the user started themselves says in place of the marker, so they see that it ran. */
+export const NOTHING_NEW = "I checked just now. Nothing needs you.";
+
+const MARKER = new RegExp(`^[\\s*_\`"'.]*${QUIET}[\\s*_\`"'.]*$`, "i");
+const BLOCK = /```duet-[\s\S]*?```/g;
+
+/** True only when the marker is all this message says. Beside other words it counts for nothing. */
+export const isQuiet = (lastMessage: string | null | undefined): boolean => MARKER.test((lastMessage ?? "").replace(BLOCK, ""));
+
+/** The words to show when there is something to show, or when the user is waiting for some. */
+export function withoutMarker(text: string): string {
+  const lines = text.split("\n");
+  if (!lines.some((l) => MARKER.test(l))) return text;
+  return lines.filter((l) => !MARKER.test(l)).join("\n").trim();
+}
+
+const WAIT = /t3_background_wait"?$/;
+const nameOf = (it: T3TimelineItem) => it.toolName ?? (it.text ?? "").slice(0, 300).match(/"toolName":\s*"([^"]+)"/)?.[1] ?? it.title ?? "";
+
+/**
+ * Whether this run ended only to wait for its own background commands: T3 starts another run when they are done.
+ * T3 keeps no record of a command that ends while the run still goes on, so once a run has done other work after its
+ * last wait, it counts as finished. A notice too many is better than an end nobody hears of.
+ */
+export function isParked(items: T3TimelineItem[], runId: string): boolean {
+  const waiting = new Set<string>();
+  for (const it of items) {
+    if (it.runId !== undefined && it.runId !== runId) continue;
+    if (!WAIT.test(nameOf(it))) {
+      if (isWork(it)) waiting.clear();
+      continue;
+    }
+    const text = it.text ?? "", answer = text.slice(Math.max(0, text.indexOf('"output"')));
+    // The answer may be an object or JSON kept as text, and T3 can cut it short.
+    const matched = [...(answer.match(/"matched\\*":\s*\[([^\]]*)/)?.[1] ?? "").matchAll(/"([^"\\]+)\\*"/g)].map((m) => m[1]);
+    const cleared = /"waiting":\s*false/.test(text);
+    for (const id of matched) if (cleared) waiting.delete(id); else waiting.add(id);
+  }
+  return waiting.size > 0;
+}

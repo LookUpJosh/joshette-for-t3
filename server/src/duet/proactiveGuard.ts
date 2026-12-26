@@ -97,12 +97,16 @@ export function launchProblem(p: JobLaunch, about: { defaultBranch?: string | nu
 
 /** Who started new work in a session: the user, the session by itself, or nothing T3 shows can tell. */
 export type Starter = "user" | "self" | "unknown";
+/** Where T3 records a message the user typed themselves. */
+const TYPED = new Set(["web", "mobile"]);
 /**
  * Read from the entries that came with the new work, by what T3 records about each and never by what one says.
- * A message T3 records as written by the user makes it the user's, whatever else is there. T3's own wake-ups (a
- * notification entry, or a message T3's server or the provider made) and a message sent by the job's own sessions
- * (`family`) are the session waking by itself. A message another session sent, or one T3 says nothing about, tells
- * neither.
+ * A message the user typed in T3's app (T3 records it as the user's, from `web` or `mobile`) makes it the user's,
+ * whatever else is there. Nothing else does. T3's server also records the user's answer to a request as theirs (a
+ * denial with a note, an answer to a question: `createdBy: "user"`, `creationSource: "server"`); that is a reply to
+ * what the job asked, inside the job's own run, and takes nothing over. T3's own wake-ups (a notification entry, or a
+ * message T3's server or the provider made) and a message sent by the job's own sessions (`family`) are the session
+ * waking by itself. A message another session sent, or one T3 says nothing about, tells neither.
  */
 export function startedBy(items: T3TimelineItem[], family: ReadonlySet<string> = new Set()): Starter {
   let self = false;
@@ -111,7 +115,9 @@ export function startedBy(items: T3TimelineItem[], family: ReadonlySet<string> =
     if (kind === "notification") { self = true; continue; }
     if (kind !== "user_message") continue;
     const by = (it.createdBy ?? "").toLowerCase(), via = (it.creationSource ?? "").toLowerCase();
-    if (by === "user") return "user";
+    if (by === "user" && TYPED.has(via)) return "user";
+    // The user's reply to a request, written down by T3's server: no start of anything, and nobody's takeover.
+    if (by === "user") continue;
     if ((by === "agent" || by === "system") && (via === "server" || via === "provider")) self = true;
     else if (by === "agent" && it.senderThreadId && family.has(it.senderThreadId)) self = true;
   }

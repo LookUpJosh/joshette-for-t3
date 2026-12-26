@@ -285,7 +285,7 @@ export class DuetService {
         const waits = item.status === "running" && item.job?.waiting, again = what === "again", ask = what === "ask";
         this.push.enqueue({ id: again || ask ? `${item.id}:${what}:${Date.now()}` : waits ? `${item.id}:waiting` : item.id, title: "Zeus has something for you",
           body: ask ? "A job that had ended is working again, and I cannot tell whether you continued it. I have not stopped it. Open For you."
-            : again ? "A job that had ended started working again by itself. I asked T3 to stop it. Open For you." : waits ? "A job you started is waiting for your tap in T3." : "Open For you to read the report.",
+            : again ? "A job that had ended started working again. I asked T3 to stop it. Open For you." : waits ? "A job you started is waiting for your tap in T3." : "Open For you to read the report.",
           threadId: "", failed: again || ask || (!waits && item.status !== "done") });
         void this.push.drain();
       },

@@ -16,6 +16,7 @@
 // Who wrote what, as T3's source records it (contracts: createdBy, creationSource, senderThreadId on a message;
 // relationshipToParent on a thread). Not seen on the installed T3; PROACTIVE.md says so.
 //   a message typed in the app        createdBy "user",  creationSource "web"     (add() gives a user_message this by default)
+//   the user's answer to a request    createdBy "user",  creationSource "server"  (a denial with a note: deny(id, note); it starts nothing)
 //   a launch or a message over MCP    createdBy "agent", creationSource "mcp"     (a job's own first message; agentSays)
 //   T3 waking a session by itself     a "notification" entry, no author           (wake)
 //   a helper a session started        relationshipToParent "subagent", no run     (helper; session() with a parent and no run)
@@ -46,7 +47,8 @@ export function fakeT3(clock) {
     const s = get(id);
     // A message nobody else is recorded for is one the user typed in the app.
     const author = it.type === "user_message" && it.createdBy === undefined ? { createdBy: "user", creationSource: "web" } : {};
-    if (it.type === "user_message" && (it.createdBy ?? author.createdBy) === "user") s.userAt = calls.length;
+    // Only a message typed in the app makes a session the user's; their answer to a request, recorded by T3's server, does not.
+    if (it.type === "user_message" && (it.createdBy ?? author.createdBy) === "user" && ["web", "mobile"].includes(it.creationSource ?? author.creationSource)) s.userAt = calls.length;
     s.items.push({ position: s.items.length, itemId: `item-${id}-${s.items.length}`, status: "completed", role: "activity", createdBy: null, creationSource: null, ...author, ...it });
     touch(s);
     return s.items.at(-1);
@@ -123,6 +125,13 @@ export function fakeT3(clock) {
     /** In ask-first mode a command waits for the user's tap. */
     ask: (id, prompt) => { const s = get(id); s.thread.status = "waiting"; s.thread.openRequests = 1; return add(id, { type: "approval_request", kind: "approval_request", status: "pending", text: prompt }); },
     approve: (id) => { const s = get(id); for (const it of s.items) if (it.type === "approval_request") it.status = "completed"; s.thread.status = "running"; s.thread.openRequests = 0; },
+    /** The user turns the request down in T3, with a note. T3's server writes the note into the session as the user's, and the same run goes on. */
+    deny: (id, noteText = "No. Do not do that.") => {
+      const s = get(id);
+      for (const it of s.items) if (it.type === "approval_request" && it.status === "pending") it.status = "denied";
+      s.thread.status = "running"; s.thread.openRequests = 0;
+      return add(id, { type: "user_message", kind: "user_message", role: "user", text: noteText, createdBy: "user", creationSource: "server" });
+    },
     finish: (id, status = "completed") => { const s = get(id); s.thread.status = status; touch(s); },
     /** A new run with nothing in the session that says what started it. */
     wakeBare: (id) => { const s = get(id); s.thread.status = "running"; s.thread.latestRunId = `${s.thread.latestRunId}+`; },

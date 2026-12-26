@@ -124,18 +124,18 @@ test("a finished job works again and nothing T3 shows tells who started it: noth
   assert.equal(e.t3.status(job), "running");
   assert.equal(now.status, "done");
   assert.deepEqual(againAlerts(e).map((a) => a.what), ["ask"], "one alert, of its own kind");
-  assert.match(now.ask.what, /^After this job had ended, its session started working again \(\d+ Dec, \d\d:\d\d\)\. Nothing T3 shows tells me whether you continued it or it woke by itself, so I have not stopped it\. Did you continue it\?$/);
+  assert.match(now.ask.what, /^After this job had ended, its session started working again \(\d+ Dec, \d\d:\d\d\)\. Nothing T3 shows tells me whether you continued it or it woke by itself, so I have not stopped it\. If a step in it matches my list, or you tap Pause or Off, I stop it\. Did you continue it\?$/);
   assert.deepEqual(e.p.view().items.find((i) => i.id === item.id).options.map((o) => [o.id, o.label]), [["stop_again", "Stop it"], ["mine", "I continued it"]]);
   assert.equal(e.p.summary().waiting, 1, "it counts as waiting on the user");
-  // It goes on, and a step in it matches the list. Still not stopped, not rung again; the card says what is there.
-  e.t3.cmd(job, "git push origin HEAD:main", "ok");
+  // It goes on with steps that are on no list. Still not stopped, and not rung again. (A step on the list, Pause and
+  // Off do stop it while the question is open: the fourth check's tests, in proactive-fourth.test.mjs.)
+  e.t3.cmd(job, "git status", "clean");
+  e.t3.cmd(job, "git diff main...feat/seeds", "+y");
   await e.tick(6, 31_000);
-  await e.p.set({ paused: true });
-  await e.p.set({ paused: false });
   now = e.p.item(item.id);
-  assert.deepEqual(stops(e), [], "not by a match, and not by Pause, while the question is open");
+  assert.deepEqual(stops(e), [], "not stopped while the question is open and nothing in it is on the list");
   assert.equal(againAlerts(e).length, 1, "asked once");
-  assert.match(now.ask.what, /Since then a step in it matched my list: `git push` \(push to github or any remote\)\./);
+  assert.ok(now.ask);
   // "I continued it": the watch ends, and it is theirs.
   await e.tap(item.id, "choose", "mine");
   now = e.p.item(item.id);
@@ -486,7 +486,7 @@ test("notes that mean 'I could not see this' are kept apart from what was read, 
   await e.tick(2);
   const r = e.p.item(item.id).report;
   assert.deepEqual(r.checked.map((n) => n.replace(/as of [^.]+/, "as of T")), ["It ran for 1 minute.", "I read all 3 steps, as of T. None matched my list."]);
-  assert.deepEqual(r.unseen, ["Unchecked, because I could not tell what it does: `frobnicate --all`, a program I do not know.", "It says checks passed, but I saw no test or type check among its steps: unconfirmed."]);
+  assert.deepEqual(r.unseen, ["Unchecked, because I could not tell what it does: `frobnicate`, a program I do not know.", "It says checks passed, but I saw no test or type check among its steps: unconfirmed."]);
   assert.equal(r.printed, "Printed text matched my list (`git push`, `npm publish`). I took it for what a command printed, not for a command; it could be either.");
   assert.deepEqual(stops(e), []);
 });

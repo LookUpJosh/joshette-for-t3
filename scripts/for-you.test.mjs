@@ -127,6 +127,10 @@ test("For you on a phone: only Off and Suggest; a tap starts an ask-first job th
     assert.ok(await says(words, 4000), `the report shows: ${words}`);
   }
   assert.equal(await p.js(`/none pushed|nothing was pushed|checked by zeus/i.test(document.querySelector("[data-fy=view]").innerText)`), false, "it claims no more than it read");
+  assert.equal(await p.js(`document.querySelector("[data-fy=report][data-status=done] [data-fy=caution]").innerText`),
+    "The words below are the job's own, not mine, and I have not checked them. I hide what looks like a password or a key before I keep or show it. One the job printed in a form I do not know can still be in them, on this card and in what I keep on this PC.",
+    "above the job's words, the card says whose they are and that a login may still be in them");
+  assert.equal(await p.js(`(() => { const c = document.querySelector("[data-fy=report][data-status=done] [data-fy=caution]"), b = c.parentElement.innerText; return b.indexOf(c.innerText) < b.indexOf("WHAT THE JOB SAYS IT DID"); })()`), true, "before the first of them");
   assert.equal(await p.js(`document.querySelector("[data-fy=view]").scrollWidth <= innerWidth`), true, "nothing is wider than the phone");
   assert.equal(await p.js(`[...document.querySelectorAll("[data-fy=view] button")].filter(b=>b.checkVisibility()&&b.getBoundingClientRect().height<28).map(b=>b.innerText).join("|")`), "", "every button is big enough for a thumb");
 

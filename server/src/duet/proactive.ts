@@ -11,11 +11,13 @@
  * tick reads nothing of T3 unless a job of its own still has to be stopped or watched. A job that has ended is looked at
  * again for some hours. Pause and Off send the stop to every session of Zeus's own, ended or not.
  *
- * Zeus never stops a session the user owns or has taken over. A message T3 records as the user's, in a job's session,
- * makes that session theirs: it is released, and nothing here reads it, holds it to the list or stops it again. When a
- * job that had ended works again, what started it decides: the user (released, quietly), the session by itself
- * (stopped, with the mode limit, and the user is told), or nothing T3 shows can tell (not stopped; the user is asked
- * once). Only the user's own tap on a card stops a job without that look.
+ * Zeus never stops a session the user owns or has taken over. A message the user typed in a job's session, as T3
+ * records it, makes that session theirs: it is released, and nothing here reads it, holds it to the list or stops it
+ * again. Their answer to a request, which T3's server writes down as theirs too, takes nothing over. When a job that
+ * had ended works again, what started it decides: the user (released, quietly), the session by itself (stopped, with
+ * the mode limit, and the user is told), or nothing T3 shows can tell (the user is asked once; meanwhile it is
+ * stopped only for a step or request on the list, or on Pause or Off). Only the user's own tap on a card stops a job
+ * without that look.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -27,7 +29,7 @@ import {
   ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal, requestLine, shownEnded, startedBy,
   type Consent, type JobLaunch, type ProactiveClient,
 } from "./proactiveGuard.js";
-import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, parseReport, plain, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
+import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, parseReport, plain, REPORT_CAUTION, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
 import {
   ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
   standing, startedToday, userStartProblem, WAIT_LIMIT_MS,
@@ -138,6 +140,8 @@ export interface ProactiveView {
   watchHours: number;
   /** Said before Suggest is switched on, and for as long as it is on. */
   warning: string;
+  /** Said above a job's own words in a report: untrusted text, which may still hold a login the job printed. */
+  reportCaution: string;
   items: ItemView[];
   parked: Array<{ id: string; words: string; at: string }>;
   learned: Array<{ kind: Kind; name: string; plural: string; yes: number; no: number; standing: "ask" | "muted"; mutedUntil?: string }>;
@@ -325,8 +329,8 @@ export class Proactive {
     if (j) {
       if (typeof j.asks === "string") j.asks = fix(j.asks);
       for (const k of ["firstWhy", "afterEvent", "afterOpen"] as const) if (typeof j[k] === "string") j[k] = fix(j[k]!);
-      // A match was kept as the command itself, at the start of the line.
-      for (const k of ["matches", "opaque", "unknown", "local", "afield", "printed", "web"] as const) { const l = each(j.tally[k], k === "matches"); if (l) j.tally[k] = l; }
+      // A match was kept as the command itself, at the start of the line, and so was a command I could not read or did not know.
+      for (const k of ["matches", "opaque", "unknown", "local", "afield", "printed", "web"] as const) { const l = each(j.tally[k], k === "matches" || k === "opaque" || k === "unknown" || k === "afield"); if (l) j.tally[k] = l; }
     }
     if (i.look && Array.isArray(i.look.steps)) i.look.steps = each(i.look.steps) ?? [];
   }
@@ -404,6 +408,7 @@ export class Proactive {
       waitLimitMin: Math.round(WAIT_LIMIT_MS / 60_000),
       watchHours: WATCH_MS / 3_600_000,
       warning: ALLOW_RULES_WARNING,
+      reportCaution: REPORT_CAUTION,
       items: this.s.items.slice(0, 80).map((i) => ({ ...i, options: optionsFor(i), label: KIND_WORDS[i.kind].name, terms: i.status === "suggested" ? terms(i.kind) : "",
         after: OPEN.has(i.status) ? [] : [i.job?.afterEvent, i.job?.afterOpen].filter((s): s is string => Boolean(s)) })),
       parked: this.s.parked,
@@ -858,10 +863,11 @@ export class Proactive {
     for (const item of this.s.items.filter((i) => i.status === "stopping")) await this.tryStop(item).catch((err) => this.warn("Stopping a job", err));
     for (const item of over) {
       try {
-        // Working again by itself: stopped and said. Otherwise the stop goes out all the same, quietly.
-        if (await this.watch(item, true)) continue;
-        // Never to a session the user has continued, and never while I have asked them whether they did.
-        if (item.yours || item.ask || OPEN.has(item.status)) continue;
+        // Working again: stopped and said, also when I had asked whether the user continued it and have no answer.
+        // Pause and Off are the user's own word. Otherwise the stop goes out all the same, quietly.
+        if (await this.watch(item, true, true)) continue;
+        // Never to a session the user has continued. An open question holds nothing back here.
+        if (item.yours || OPEN.has(item.status)) continue;
         await this.sendStops(item);
       } catch (err) { this.warn("Stopping an ended job", err); }
     }
@@ -890,12 +896,13 @@ export class Proactive {
    * whether it works. Only a change since the last look counts: a new run, a status that is no longer an end, a helper
    * that moved, a step that matched. A request T3 still lists for a session that has ended is no work, and is only said.
    *
-   * What started the new work decides what happens. A message T3 records as the user's: the session is theirs, the
+   * What started the new work decides what happens. A message the user typed in T3's app: the session is theirs, the
    * watch ends, nothing is stopped and nobody is rung. T3's own wake-up, or the job's own helpers: the stop is sent,
-   * with the mode limit, the card says so and the user is told. Neither: nothing is stopped, and the user is asked
-   * once. True when a stop was sent.
+   * with the mode limit, the card says so and the user is told. Neither: the user is asked once, and meanwhile the
+   * work is left alone, with two exceptions that send the stop at once, question or no question: a step or a request
+   * that matches the list, and Pause or Off (`off`). True when a stop was sent.
    */
-  private async watch(item: Item, force = false): Promise<boolean> {
+  private async watch(item: Item, force = false, off = false): Promise<boolean> {
     const job = item.job!, now = this.now();
     const age = Math.max(0, now - Date.parse(item.endedAt ?? ""));
     const every = age <= WATCH_CLOSE_MS ? WATCH_EVERY_MS : WATCH_LATER_MS;
@@ -926,31 +933,44 @@ export class Proactive {
     if (!works && !helperWorks && !breach) { if (changed) this.save(); return false; }
 
     const match = breach ? `${breach.what} (${ruleLabel(breach.rule as AuditRule)})` : "";
+    // Not knowing who started the work holds back a stop only while nothing in it is on the list and the user has
+    // not said Pause or Off. A step or a request on the list is stopped whoever started it: only a message the user
+    // typed makes a session theirs, and that was looked for above.
+    const must = Boolean(breach) || off;
     // I asked and have no answer yet: nothing is stopped meanwhile. The card keeps up with what is there.
-    if (item.ask) {
+    if (item.ask && !must) {
       if (works && item.ask.run !== (t.latestRunId ?? null)) { item.ask.run = t.latestRunId ?? null; changed = true; }
-      if (match && !item.ask.what.includes(match)) { item.ask.what = `${item.ask.what} Since then a step in it matched my list: ${match}.`; changed = true; }
       if (changed) this.save();
       return false;
     }
     // No new run: the run I knew goes on, or only its helpers or a late step of its own moved. Nobody but the job did
     // that. A new run needs something that started it, and T3's own wake-up is the only thing that makes it the job's.
     const self = job.wokeSelf === true || !newRun;
-    if (!self) {
+    if (!self && !item.ask && !must) {
       item.ask = { run: t.latestRunId ?? null, at: new Date(now).toISOString(),
-        what: `After this job had ended, its session started working again (${this.clock(now)}). Nothing T3 shows tells me whether you continued it or it woke by itself, so I have not stopped it.${match ? ` A step in it matched my list: ${match}.` : ""} Did you continue it?` };
+        what: `After this job had ended, its session started working again (${this.clock(now)}). Nothing T3 shows tells me whether you continued it or it woke by itself, so I have not stopped it. If a step in it matches my list, or you tap Pause or Off, I stop it. Did you continue it?` };
       if (!item.report && job.tally.steps > 0) this.note(item, this.cover(job));
       this.save();
       this.alertFor(item, "ask");
       return false;
     }
     delete job.wokeSelf;
+    // Stopped without knowing who started it: the question is closed, and the card says that it was open.
+    const unsure = Boolean(item.ask) || !self;
+    const since = item.ask ? this.clock(Date.parse(item.ask.at)) : this.clock(now);
+    delete item.ask;
     const what = newRun ? "its session started working again by itself" : works ? "its session went on working" : helperWorks ? "a helper session of it went on working" : "a step of it that I had not read before showed up";
-    const base = match
-      ? `After this job had ended, ${what} (${this.clock(now)}), and a step matched my list: ${match}. I cannot undo that step: check whether it went through. I asked T3 to stop it.`
-      : `After this job had ended, ${what} (${this.clock(now)}). I asked T3 to stop it.`;
+    const base = unsure
+      ? `After this job had ended, its session started working again (${since}), and nothing T3 shows tells me whether you continued it or it woke by itself. ${match
+        ? `A step in it matched my list: ${match}. That I stop whoever started the work. I cannot undo that step: check whether it went through.`
+        : this.offWhy()} I asked T3 to stop it (${this.clock(now)}).`
+      : match
+        ? `After this job had ended, ${what} (${this.clock(now)}), and a step matched my list: ${match}. I cannot undo that step: check whether it went through. I asked T3 to stop it.`
+        : `After this job had ended, ${what} (${this.clock(now)}). I asked T3 to stop it.`;
     this.beginStop(item, base, item.status === "failed" ? "failed" : "stopped", false, { again: true });
-    if (now - num(job.againAt) >= AGAIN_ALERT_MS || now < num(job.againAt)) { job.againAt = now; this.alertFor(item, "again"); }
+    // Pause or Off on a question I had open: the user's own tap, they are looking at it, and nobody is rung.
+    if (off && unsure && !match) job.againAt = now;
+    else if (now - num(job.againAt) >= AGAIN_ALERT_MS || now < num(job.againAt)) { job.againAt = now; this.alertFor(item, "again"); }
     await this.tryStop(item);
     return !item.yours;
   }
@@ -1023,6 +1043,8 @@ export class Proactive {
         if (sight?.level === "stop") breach = breach ?? sight;
         continue;
       }
+      // In a session that has ended and works again, a request that waits is held against the list too.
+      if (final && isOpenApproval(it)) asked = asked ?? requestSight(whole.text ?? "", ctx);
       const sight = count(tally, whole, ctx, cut);
       if (sight?.level === "stop") breach = breach ?? sight;
       if (isStep(it)) steps += 1;

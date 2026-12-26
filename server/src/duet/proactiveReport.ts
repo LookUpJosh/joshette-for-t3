@@ -106,6 +106,12 @@ export function findingsMessage(report: Report): string {
 
 // ---------- reading it back ----------
 
+/**
+ * Said on the card above a job's own words. They are untrusted text: hidden where they look like a login, and no list
+ * of shapes knows every way of writing one.
+ */
+export const REPORT_CAUTION = "The words below are the job's own, not mine, and I have not checked them. I hide what looks like a password or a key before I keep or show it. One the job printed in a form I do not know can still be in them, on this card and in what I keep on this PC.";
+
 /** Plain words on one line: no control characters, no Markdown links or pictures, no raw HTML, no logins or tokens. */
 export function plain(v: unknown, max: number): string {
   if (typeof v !== "string") return "";

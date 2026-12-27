@@ -262,6 +262,7 @@ export class ZeusVoicePlayer {
     if (this.speakerPause) clearTimeout(this.speakerPause);
     this.releaseTimer = this.speakerPause = null;
     const speaker = this.speakerOut?.audio, native = this.native;
+    this.moveOnTap = null;
     this.rebuildAudio();
     this.native = null;
     emptyAudio(speaker);
@@ -471,6 +472,43 @@ export class ZeusVoicePlayer {
     }
   }
 
+  /** The output iOS would only move the reply to during a tap, until one comes. */
+  private moveOnTap: string | null = null;
+  /** True while a tap is needed to get the reply off the earpiece. */
+  onEarpiece: ((needsTap: boolean) => void) | null = null;
+
+  private offerMove(id: string | null) {
+    this.moveOnTap = id;
+    this.onEarpiece?.(!!id);
+  }
+
+  /** The devices changed, so the refused choice may be wrong now. The next reply looks again. */
+  forgetMove() { this.offerMove(null); }
+
+  /**
+   * Make the move iOS refused. Call it straight from a tap, with nothing awaited before it.
+   * Resolves with whether the phone accepted. Never rejects.
+   */
+  moveToSpeaker(): Promise<boolean> | null {
+    const id = this.moveOnTap;
+    const audio = this.speakerOut?.audio as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | undefined;
+    if (id === null || !this.streamToSpeaker || !audio?.setSinkId) return null;
+    this.moveOnTap = null;
+    const to = id ? "speaker" : "system";
+    return audio.setSinkId(id).then(() => {
+      this.onEvent?.("route", "tap / moved to " + to);
+      // A different speaker has a different echo.
+      this.resetEcho();
+      this.offerMove(null);
+      return true;
+    }, (e) => {
+      this.onEvent?.("route", "tap / move refused " + (e instanceof Error ? e.name : ""));
+      // Any other refusal would only come back after every tap.
+      this.offerMove(e instanceof Error && e.name === "NotAllowedError" ? id : null);
+      return false;
+    });
+  }
+
   /** Report where a loudspeaker reply is really going, and move it if iOS picked the earpiece. */
   async checkRoute() {
     if (!this.speakerOn || !this.speakerOut) return;
@@ -480,10 +518,15 @@ export class ZeusVoicePlayer {
       const { kind, external, speakerId } = await currentOutput();
       let action = "";
       const wanted = !external && kind === "earpiece" && speakerId ? speakerId : external ? "" : null;
+      let refused = false;
       if (wanted !== null && audio.setSinkId && (audio.sinkId ?? "") !== wanted) {
         action = await audio.setSinkId(wanted).then(() => " / moved to " + (wanted ? "speaker" : "system"),
-          (e) => " / move refused " + (e instanceof Error ? e.name : ""));
+          (e) => {
+            refused = e instanceof Error && e.name === "NotAllowedError";
+            return " / move refused " + (e instanceof Error ? e.name : "");
+          });
       }
+      this.offerMove(refused ? wanted : null);
       this.onEvent?.("route", `system ${kind}${external ? " / headphones" : ""} / session ${session?.type ?? "unsupported"} / context ${this.ctx?.sampleRate}${action}`);
     } catch { /* diagnostics only */ }
   }
@@ -804,6 +847,8 @@ export class ZeusVoicePlayer {
    * tapping Listen) to permanently unlock iOS Safari's Web Audio playback pipeline.
    */
   unlock(): void {
+    // The call's circle and mic button come through here, so they too make a move iOS refused without a tap.
+    void this.moveToSpeaker();
     this.settle(UNUSED_MS);
     if (nativePreferred()) this.primeNative();
     if (this.audioDead && !this.speaking) this.rebuildAudio();

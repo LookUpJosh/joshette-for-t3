@@ -102,7 +102,7 @@ interface Props {
   onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
 }
 
-const VOICE_VERSION = "21.6";
+const VOICE_VERSION = "21.7";
 /** After the phone says the mic is closed, how long its sound needs to follow. */
 const MIC_RELEASE_MS = 250;
 /** Words come this long after the sound of them. */
@@ -151,6 +151,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const [earlyMic, setEarlyMic] = useState(() => loadVoiceToggle("earlyMic"));
   const [outputMode, setOutputMode] = useState(loadOutputMode);
   const [routeInfo, setRouteInfo] = useState("");
+  /** iOS put the reply on the earpiece and will only move it during a tap. */
+  const [onEarpiece, setOnEarpiece] = useState(false);
+  useEffect(() => {
+    sharedVoicePlayer.onEarpiece = setOnEarpiece;
+    return () => { sharedVoicePlayer.onEarpiece = null; };
+  }, []);
   const [audioInfo, setAudioInfo] = useState("");
   const [testing, setTesting] = useState(false);
   const talkTestRef = useRef(false);
@@ -1519,7 +1525,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       const result = await sharedVoicePlayer.selectOutput(outputMode, nativeReplies);
       if (live) setRouteInfo(result);
     };
-    const changed = () => { sharedVoicePlayer.resetEcho(); void apply(); };
+    const changed = () => { sharedVoicePlayer.forgetMove(); sharedVoicePlayer.resetEcho(); void apply().then(() => sharedVoicePlayer.checkRoute()); };
     applyOutputRef.current = apply;
     void apply();
     navigator.mediaDevices?.addEventListener?.("devicechange", changed);
@@ -1561,6 +1567,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       quietOffRef.current = 0;
       guard.newCall();
       audioCheckedRef.current = settledRef.current = false;
+      sharedVoicePlayer.forgetMove();
       micStep(`call opened, voice ${VOICE_VERSION}, ${(navigator as Navigator & { standalone?: boolean }).standalone ? "installed app" : "browser"}`);
       // The chime takes the place of the short tone, once the mic is really open.
       listenOnSpeakerRef.current(!callChime.arm());
@@ -2228,6 +2235,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       : phase === "listening" && micState === "retrying" ? <span role="status">Checking the mic…</span>
       : phase === "listening" && micState === "permission" ? <span role="status">Allow the microphone if your iPhone asks.</span>
       : phase === "listening" && holding ? <span role="status">Take your time. I'm listening.</span>
+      : onEarpiece && outputMode === "speaker" ? <button type="button" className="pointer-events-auto min-h-11 underline"
+          onClick={() => { void sharedVoicePlayer.moveToSpeaker(); }}>Not on the loudspeaker? Tap here.</button>
       : outputMode === "handset" && !routeInfo.startsWith("Selected output") && routeInfo
         ? <span role="status">{routeInfo}</span>
         : stage === "muted" || stage === "tap" ? <span>{statusWord}</span> : null;

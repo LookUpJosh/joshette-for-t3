@@ -187,3 +187,46 @@ test("words that could not be sent go back in front of what is in the box", asyn
   giveBack("everything", "second"); giveBack("everything", "first");
   assert.match(localStorage.getItem("zeus-drafts"), /first\\nsecond/);
 });
+
+test("an earpiece move iOS refuses without a tap is made by the next tap", async t => {
+  const { ZeusVoicePlayer } = await import("../web/src/voiceAudio.ts");
+  const set = (k, v) => { const d = Object.getOwnPropertyDescriptor(globalThis, k); Object.defineProperty(globalThis, k, { value: v, configurable: true });
+    t.after(() => d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k]); };
+  const out = (deviceId, label) => ({ kind: "audiooutput", deviceId, label });
+  let devices = [out("default", "Default - Receiver"), out("s", "Speaker")];
+  set("navigator", { userAgent: "iPhone", mediaDevices: { enumerateDevices: async () => devices } });
+  let tapped = false, offered = false;
+  const audio = { sinkId: "", setSinkId: id => {
+    if (!tapped) return Promise.reject(Object.assign(new Error("no tap"), { name: "NotAllowedError" }));
+    audio.sinkId = id; return Promise.resolve();
+  } };
+  const player = new ZeusVoicePlayer(), events = [];
+  player.onEvent = (e, d) => events.push(e + " " + d);
+  player.onEarpiece = needs => { offered = needs; };
+  Object.assign(player, { speakerOn: true, speakerOut: { audio }, streamToSpeaker: true });
+  await player.checkRoute();
+  assert.equal(offered, true, "the call can ask for the tap");
+  assert.match(events.pop(), /earpiece.*move refused NotAllowedError/);
+
+  assert.equal(await player.moveToSpeaker(), false, "still refused: ask again");
+  assert.equal(offered, true);
+
+  tapped = true;
+  const moved = player.moveToSpeaker();
+  assert.equal(audio.sinkId, "s", "asked for within the tap itself");
+  assert.equal(await moved, true);
+  assert.equal(offered, false);
+  assert.equal(player.moveToSpeaker(), null, "only once");
+
+  // Headphones connected meanwhile: nothing left over may pull the sound off them.
+  Object.assign(audio, { sinkId: "" }); tapped = false;
+  await player.checkRoute();
+  player.forgetMove();
+  assert.equal(offered, false);
+  assert.equal(player.moveToSpeaker(), null);
+
+  // Earpiece mode chosen: the loudspeaker is not forced.
+  await player.checkRoute();
+  player.streamToSpeaker = false;
+  assert.equal(player.moveToSpeaker(), null);
+});

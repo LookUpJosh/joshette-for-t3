@@ -76,3 +76,51 @@ test("a toast never lies over a question's answers or its Undo", { skip: !browse
   await wait(700);
   assert.match((await p.js(toasts)).join(), /A session has a question/);
 });
+
+test("a toast never lies over the buttons of an approval card on a phone 375 wide", { skip: !browser && "no Edge or Chrome", timeout: 120_000 }, async (t) => {
+  const z = await lab(t);
+  for (let i = 0; i < 12; i++) z.store.addMessage({ channelId: "everything", role: i % 2 ? "assistant" : "user", source: "chat", content: "The plan covers the shed. ".repeat(8) });
+  const p = await phone(z);
+  await p.go(() => null);
+  assert.ok(await p.until(`!!document.querySelector("textarea.duet-composer-input")`), "the chat is open");
+  assert.equal(await p.js("innerWidth"), 375);
+  await wait(800);
+  const toast = () => z.service.emit({ type: "toast", payload: { title: "Another session finished", body: "Two files changed, and all is well.", session: true, tone: "info" } });
+  const ask = (id) => {
+    z.store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "I can tell the session.", cards: [{ id, kind: "approval", title: "Send a message to Paint the shed", body: "Use moss green, and paint the door too.", status: "pending",
+      createdAt: new Date().toISOString(), action: { type: "send_message", summary: "tell it", payload: { threadId: "t1", message: "Use moss green." } } }] }, true);
+    z.service.emitSnapshot(true);
+  };
+  const STACK = `document.querySelector(".pointer-events-none.fixed.right-4.z-50")`;
+  const shown = () => p.js(`${STACK}?.children.length ?? 0`);
+  const names = (id) => p.js(`[...document.querySelectorAll('[data-approval="${id}"] button')].map((b) => b.innerText.trim())`);
+  /** The buttons that a toast lies over, by even a line of pixels, or that a finger on their middle or a corner would miss. */
+  const covered = (id) => p.js(`(() => { const toasts = [...(${STACK}?.children ?? [])].map((e) => e.getBoundingClientRect());
+    return [...document.querySelectorAll('[data-approval="${id}"] button')].filter((b) => { const r = b.getBoundingClientRect();
+      const hit = [[.5, .5], [.1, .5], [.9, .5]].every(([x, y]) => document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)?.closest("button") === b);
+      return !hit || toasts.some((t) => t.left < r.right && t.right > r.left && t.top < r.bottom && t.bottom > r.top); }).map((b) => b.innerText.trim()); })()`);
+  const lifted = () => p.js(`(() => { const s = ${STACK}; return Math.round(s.offsetTop - s.getBoundingClientRect().top); })()`);
+  const onScreen = () => p.js(`(() => { const r = ${STACK}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth; })()`);
+
+  // A toast is up, in its own place. The card comes in under it, and then a second toast.
+  toast();
+  assert.ok(await p.until(`${STACK}?.children.length === 1`), "the toast is shown");
+  await wait(400);
+  assert.ok(await lifted() < 3, "give or take the rounding");
+  ask("a1");
+  assert.ok(await p.until(`document.querySelectorAll('[data-approval="a1"] button').length === 3`), "the approval is there");
+  assert.deepEqual(await names("a1"), ["Allow once", "Always allow (Add Rule)", "Dismiss"]);
+  await wait(600);
+  for (const count of [1, 2]) {
+    if (count === 2) { toast(); assert.ok(await p.until(`${STACK}?.children.length === 2`), "the second is shown"); await wait(400); }
+    assert.deepEqual(await covered("a1"), [], `every button is free with ${count} up`);
+    assert.ok(await onScreen(), "and the toasts are whole on screen");
+    assert.ok(await lifted() > 20, "they would have lain over the buttons, and moved up");
+  }
+  const at = await p.js(`(() => { const b = [...document.querySelectorAll('[data-approval="a1"] button')].at(-1), r = b.getBoundingClientRect(); return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }; })()`);
+  await p.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+  await p.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  assert.ok(await p.until(`!document.querySelector('[data-approval="a1"]')`, 4000), "one tap on Dismiss, with both toasts up, reaches it");
+  assert.equal(z.store.getAllPendingCards().some((c) => c.id === "a1"), false);
+  assert.equal(await shown(), 2, "no toast was dropped for it");
+});

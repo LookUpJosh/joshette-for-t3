@@ -1,4 +1,4 @@
-import type { T3TimelineItem } from "../types.js";
+import type { T3Thread, T3TimelineItem } from "../types.js";
 import { isWork } from "./checkIns.js";
 
 /**
@@ -29,7 +29,16 @@ export function withoutMarker(text: string): string {
 }
 
 const WAIT = /t3_background_wait"?$/;
+/**
+ * Only a tool call can be the wait. A message, a command's output or a file may quote one word for word. An item without
+ * a kind counts when T3 names its tool.
+ */
+const isToolCall = (it: T3TimelineItem) => { const kind = (it.type || it.kind || "").toLowerCase(); return kind ? /tool|mcp/.test(kind) : Boolean(it.toolName); };
 const nameOf = (it: T3TimelineItem) => it.toolName ?? (it.text ?? "").slice(0, 300).match(/"toolName":\s*"([^"]+)"/)?.[1] ?? it.title ?? "";
+
+/** How to read the last steps of a session that has just ended: the wait is among them, or it was not the reason to stop. */
+export const lastStepsOf = (t: Pick<T3Thread, "itemCount">) =>
+  ({ view: "activity", afterPosition: Math.max(0, (t.itemCount ?? 0) - 40), pageLimit: 100, maxCharsPerItem: 4000 }) as const;
 
 /**
  * Whether this run ended only to wait for its own background commands: T3 starts another run when they are done.
@@ -40,7 +49,7 @@ export function isParked(items: T3TimelineItem[], runId: string): boolean {
   const waiting = new Set<string>();
   for (const it of items) {
     if (it.runId !== undefined && it.runId !== runId) continue;
-    if (!WAIT.test(nameOf(it))) {
+    if (!isToolCall(it) || !WAIT.test(nameOf(it))) {
       if (isWork(it)) waiting.clear();
       continue;
     }

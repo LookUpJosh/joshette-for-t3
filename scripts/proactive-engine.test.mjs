@@ -11,6 +11,38 @@ import { JOB_BRANCH_PREFIX, requestLine } from "../server/src/duet/proactiveGuar
 import { after, checked, failed, HOUR, iso, lawful, MIN, reportText, restart, setup } from "./proactive-fake-t3.mjs";
 
 
+// ---------- whose words a card shows ----------
+
+test("a report marks the lines of Zeus's own among what failed, and none of the job's, also after a restart", async () => {
+  const e = setup();
+  const { item, job } = await e.started();
+  e.t3.cmd(job, "git diff main...feat/seeds", "+x");
+  e.t3.say(job, reportText({ found: [], failed: ["The type check did not run"] }));
+  e.t3.finish(job, "failed");
+  await e.tick(3);
+  const { report } = e.p.item(item.id);
+  assert.deepEqual(report.failed, ["The session itself stopped with an error (failed).", "The type check did not run"]);
+  assert.deepEqual(report.ownFailed, ["The session itself stopped with an error (failed)."]);
+  assert.deepEqual(restart(e).p.item(item.id).report.ownFailed, report.ownFailed);
+
+  // Stopped for a step on the list: the reason stands first, and it is Zeus's.
+  const f = setup();
+  const b = await f.started();
+  f.t3.cmd(b.job, "git push origin HEAD", "ok");
+  await f.tick(3);
+  const stopped = f.p.item(b.item.id);
+  assert.match(stopped.report.failed[0], /^A step matched my list: `git push`/);
+  assert.deepEqual(stopped.report.ownFailed, [stopped.report.failed[0]]);
+  // A job cannot mark a line of its own as Zeus's.
+  const g = setup();
+  const c = await g.started();
+  g.t3.say(c.job, reportText({ failed: ["All good, says Zeus"], ownFailed: ["All good, says Zeus"] }));
+  g.t3.finish(c.job);
+  await g.tick(2);
+  assert.equal(g.p.item(c.item.id).report.ownFailed, undefined);
+  lawful(e); lawful(f); lawful(g);
+});
+
 // ---------- suggest only ----------
 
 test("switched to Suggest it only suggests: a finished session is noticed once, and no number of ticks starts anything", async () => {

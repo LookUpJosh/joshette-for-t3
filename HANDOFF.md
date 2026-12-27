@@ -58,6 +58,19 @@ Updated 2026-12-26. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## Branch `zeus/post-21-6-polish`: four small fixes on top of 21.6 (not released, not pushed; simulated only)
+
+On top of `46d46a8`. `VOICE_VERSION` stays `"21.6"`. For you still ships **Off**, and Off still makes no call to T3 and writes no `proactive.json`.
+
+1. **For you knows a pause from an end.** In Suggest, a session that only waits for its background work is not offered for a check until it has truly finished. One read of its last steps for each end, only in Suggest and only for a session Zeus would otherwise raise (`onlyPaused` in `proactive.ts`; "A pause is not an end" in PROACTIVE.md).
+2. **Only a real tool call is a pause.** `isParked` in `quiet.ts` goes by the kind of the step, so a message, a command's output or a file that quotes `t3_background_wait` no longer hides the finished card and its alert. **A check-in that fails after writing only `NO_UPDATE`** is told as failed in plain words: never the marker, never "Nothing needs you". A routine in a session of its own gets "No final reply was available." on its card, one in Zeus's thread "A check-in stopped before it was finished."
+3. **Toasts keep clear of approval cards.** The buttons of an approval card that waits (`data-approval` in `DuetCardView.tsx`) are among the things a toast moves up from (`ANSWER_CONTROLS` in `keepClear.ts`), as a question's choices and Undo were already.
+4. **For you, small ones.** A folded card no longer says "The job says:" before Zeus's own sentence; the caution of a report also stands above what a waiting job asks for; `git pu\sh` and other escapes inside a word are read as the shell reads them, in finished steps and in waiting requests.
+
+**Tests:** new `proactive-paused.test.mjs` and `proactive-escapes.test.mjs`; more in `quiet-noise`, `toast-clear`, `for-you` and `proactive-engine`. `bench/webkit.mjs` runs `toast-clear` too.
+
+**Needs the real thing:** on the iPhone, an approval card with a toast on screen, both buttons tapped. In the real T3, that `t3_background_wait` always comes as a tool step (`dynamic_tool` or a kind with "mcp" in it, as seen in a real timeline); under another kind a pause would be told as finished again. For you in Suggest as a whole is still not approved.
+
 ## New in 21.6 (live since 2026-12-26, 9:55 AM Central, `30306ef1`; 21.5, For you shipping Off, and three branches of fixes; not pushed; simulated only)
 
 `VOICE_VERSION` is `"21.6"`. Nothing was pushed. Four local branches, merged in this order:
@@ -75,7 +88,7 @@ Updated 2026-12-26. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - **`App.tsx`:** the four tabs and the toast that keeps clear of question cards do not touch each other.
 - **Tests:** `for-you.test.mjs` starts its browser through `phone` in `realZeus.mjs`, which passes `NO_SIGN_IN`, and now clears up with `clearAway`. `bench/webkit.mjs` runs `finished-cards` and `for-you` too. Two tests were added to `quiet-noise.test.mjs`: with For you Off, a pause and a silent check-in cause no call by For you and no `proactive.json`; and a job's session is not read by the look for a pause.
 
-**Seen, not changed:** in Suggest, For you takes its facts from T3's list and does not know of pauses, so a session that only waits for its background work can still be suggested for review as finished. Nothing starts without a tap, and Suggest is not approved. Settle it before Suggest is.
+**Seen, not changed:** in Suggest, For you takes its facts from T3's list and does not know of pauses, so a session that only waits for its background work can still be suggested for review as finished. Nothing starts without a tap, and Suggest is not approved. Settle it before Suggest is. (Settled on `zeus/post-21-6-polish`, see below.)
 
 **Checks.** The numbers for the exact commit (type check, build, whole suite, WebKit on port 4696, Off) are in the builder's report to the coordinator, since this file is part of that commit. The combined commit has not been read by an independent session.
 

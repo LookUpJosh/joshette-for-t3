@@ -19,6 +19,8 @@ export interface Report {
   decision: string;
   uncertain: string[];
   failed: string[];
+  /** Of `failed`, the lines Zeus wrote: why it stopped the job, what it could not read or save. The rest are the job's. */
+  ownFailed?: string[];
   /** Zeus's own notes, from what it read of the job's steps. They say what was read, and no more. */
   checked: string[];
   /** Its notes that mean "I could not see this". Shown apart, so that they are not read past. */
@@ -29,6 +31,11 @@ export interface Report {
   problem?: string;
 }
 export const emptyReport = (): Report => ({ did: "", found: [], recommend: "", decision: "", uncertain: [], failed: [], checked: [] });
+/** Puts a line of Zeus's own among what failed, first unless `last`, and marks it as Zeus's. */
+export function ownFailure(report: Report, line: string, last = false): void {
+  report.failed = last ? [...report.failed, line] : [line, ...report.failed];
+  report.ownFailed = [...(report.ownFailed ?? []).filter((f) => report.failed.includes(f)), line];
+}
 
 const RULES = `Rules. Nobody is watching this session, so these are absolute.
 - This session runs in ask-first mode: a command or an edit waits for the user's tap in T3, and they may not be there. Prefer reading. If something you need is not approved, do without it and say so under "uncertain".
@@ -107,7 +114,7 @@ export function findingsMessage(report: Report): string {
 // ---------- reading it back ----------
 
 /**
- * Said on the card above a job's own words. They are untrusted text: hidden where they look like a login, and no list
+ * Said on the card above a job's own words, in a report and in a request that waits. They are untrusted text: hidden where they look like a login, and no list
  * of shapes knows every way of writing one.
  */
 export const REPORT_CAUTION = "The words below are the job's own, not mine, and I have not checked them. I hide what looks like a password or a key before I keep or show it. One the job printed in a form I do not know can still be in them, on this card and in what I keep on this PC.";

@@ -31,6 +31,11 @@ const Label = ({ children }: { children: ReactNode }) => (
   <div className="mt-3.5 mb-1 text-[10.5px] font-semibold tracking-[0.09em] uppercase" style={{ color: "var(--text-muted)" }}>{children}</div>
 );
 
+/** Stands above words that are a job's: whose they are, and that a login may still be in them. */
+const Caution = ({ children }: { children: ReactNode }) => (
+  <p className="mt-3 rounded-xl px-3 py-2 text-[11.5px] leading-snug" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }} data-fy="caution">{children}</p>
+);
+
 const Chip = ({ kind, children }: { kind: Kind; children: ReactNode }) => (
   <span className="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium" style={{ background: `var(--tint-${TINT[kind]}-bg)`, color: `var(--tint-${TINT[kind]}-fg)` }}>{children}</span>
 );
@@ -158,10 +163,12 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
     const bad = i.status !== "done" || Boolean(r.problem);
     // A job that had finished and was stopped afterwards: folded, the card leads with that and not with a finding.
     const mine = r.problem ?? (sinceBad(i) && !i.why ? i.after[0] : undefined);
+    // Among what failed stand lines of my own too, such as why I stopped the job. A report saved before they were marked has the reason in `why`.
+    const wroteMyself = (line: string) => Boolean(r.ownFailed?.includes(line)) || line === i.why;
     // Folded, the card leads with one line. Where that line is the job's, it says so.
-    const theirs = r.found[0]?.claim ?? r.failed[0] ?? r.did;
-    const lead = mine ?? theirs;
-    const jobWords = Boolean(r.did || r.found.length || r.recommend || r.decision || r.uncertain.length || r.failed.length);
+    const lead = mine ?? r.found[0]?.claim ?? r.failed[0] ?? r.did;
+    const jobSaysIt = !mine && (r.found.length > 0 || !r.failed.length || !wroteMyself(r.failed[0]));
+    const jobWords = Boolean(r.did || r.found.length || r.recommend || r.decision || r.uncertain.length || r.failed.some((f) => !wroteMyself(f)));
     return (
       <article key={i.id} data-fy="report" data-status={i.status} className={card} style={{ ...cardStyle, borderColor: bad ? "var(--border-strong)" : "var(--border-subtle)" }}>
         <button type="button" className="flex w-full items-start gap-2.5 text-left" aria-expanded={isOpen} onClick={() => setOpen((o) => ({ ...o, [i.id]: !isOpen }))}>
@@ -174,7 +181,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
               <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{ago(i.endedAt, now)}</span>
             </div>
             <div className="font-serif-duet mt-1.5 text-[17px] leading-snug font-semibold">{title(i)}</div>
-            {!isOpen && lead && <div className="fy-clamp mt-1 text-[13px] leading-snug" style={{ color: "var(--text-secondary)" }}>{!mine && <span style={{ color: "var(--text-muted)" }}>The job says: </span>}{lead}</div>}
+            {!isOpen && lead && <div className="fy-clamp mt-1 text-[13px] leading-snug" style={{ color: "var(--text-secondary)" }} data-fy="lead">{jobSaysIt && <span style={{ color: "var(--text-muted)" }}>The job says: </span>}{lead}</div>}
           </div>
           <ChevronDown className="mt-1 h-4 w-4 shrink-0 transition-transform" style={{ color: "var(--text-muted)", transform: isOpen ? "rotate(180deg)" : undefined }} />
         </button>
@@ -193,7 +200,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
 
             {r.problem && <p className="mt-3 rounded-xl px-3 py-2 text-[13px] leading-snug" style={{ background: "var(--warn-soft)", color: "var(--warn)" }}>{r.problem}</p>}
 
-            {jobWords && <p className="mt-3 rounded-xl px-3 py-2 text-[11.5px] leading-snug" style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }} data-fy="caution">{view.reportCaution}</p>}
+            {jobWords && <Caution>{view.reportCaution}</Caution>}
 
             {r.did && (<><Label>What the job says it did</Label><p className="text-[14px] leading-relaxed">{r.did}</p></>)}
 
@@ -396,7 +403,7 @@ export function ForYouView({ summary, onOpenSession, onOpenArtifact }: {
                       ) : i.status === "running" && i.job?.waiting ? (
                         <div className="mt-0.5 text-[12.5px] leading-snug" style={{ color: "var(--text-secondary)" }}>
                           <span className="font-medium" style={{ color: "var(--accent)" }}>Waiting for your tap in T3.</span>{" "}
-                          {i.job.asks ? <>It asks: <span className="fy-evidence break-words">{i.job.asks}</span>. </> : null}
+                          {i.job.asks ? <><Caution>{view.reportCaution}</Caution><span className="mt-1.5 block">It asks: <span className="fy-evidence break-words">{i.job.asks}</span>.</span></> : null}
                           I stop it if nobody answers within {Math.round(view.waitLimitMin / 60)} hours.
                         </div>
                       ) : (

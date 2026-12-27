@@ -18,6 +18,7 @@ const root = process.cwd();
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
 const MIN = 60_000;
 const LIMIT = "approval-required/default";
+const CAUTION = "The words below are the job's own, not mine, and I have not checked them. I hide what looks like a password or a key before I keep or show it. One the job printed in a form I do not know can still be in them, on this card and in what I keep on this PC.";
 
 const report = (o) => "Here is my report.\n\n```zeus-report\n" + JSON.stringify(o) + "\n```";
 const REVIEW = report({
@@ -116,6 +117,9 @@ test("For you on a phone: only Off and Suggest; a tap starts an ask-first job th
   assert.ok(await says("Waiting for your tap in T3."));
   assert.ok(await says("It asks: Bash: npm test"));
   assert.ok(await says("I stop it if nobody answers within 2 hours."));
+  assert.equal(await p.js(`document.querySelector("[data-fy=working] [data-fy=caution]")?.innerText`), CAUTION, "what it asks is the job's text, so the caution of a report stands with it");
+  assert.equal(await p.js(`(() => { const t = document.querySelector("[data-fy=working]").innerText, at = ["Waiting for your tap in T3.", "The words below are", "It asks:", "I stop it if nobody"].map((w) => t.indexOf(w)); return at.every((x, i) => x > (at[i - 1] ?? -1)); })()`), true, "above the request");
+  assert.equal(await p.js(`document.querySelector("[data-fy=view]").scrollWidth <= innerWidth`), true);
   assert.equal((await api("/api/snapshot")).proactive.waiting, 1, "a waiting job counts as waiting on the user");
   assert.ok(await p.until(`!!document.querySelector('nav[aria-label="Main"] button[aria-label="For you, needs your input"]')`), "and the tab shows it");
   const jobThread = Object.values((await ctl()).threads).find((x) => x.title === launch.args.title);
@@ -129,11 +133,21 @@ test("For you on a phone: only Off and Suggest; a tap starts an ask-first job th
   }
   assert.equal(await p.js(`/none pushed|nothing was pushed|checked by zeus/i.test(document.querySelector("[data-fy=view]").innerText)`), false, "it claims no more than it read");
   assert.equal(await p.js(`document.querySelector("[data-fy=report][data-status=done] [data-fy=caution]").innerText`),
-    "The words below are the job's own, not mine, and I have not checked them. I hide what looks like a password or a key before I keep or show it. One the job printed in a form I do not know can still be in them, on this card and in what I keep on this PC.",
+    CAUTION,
     "above the job's words, the card says whose they are and that a login may still be in them");
   assert.equal(await p.js(`(() => { const c = document.querySelector("[data-fy=report][data-status=done] [data-fy=caution]"), b = c.parentElement.innerText; return b.indexOf(c.innerText) < b.indexOf("WHAT THE JOB SAYS IT DID"); })()`), true, "before the first of them");
   assert.equal(await p.js(`document.querySelector("[data-fy=view]").scrollWidth <= innerWidth`), true, "nothing is wider than the phone");
   assert.equal(await p.js(`[...document.querySelectorAll("[data-fy=view] button")].filter(b=>b.checkVisibility()&&b.getBoundingClientRect().height<28).map(b=>b.innerText).join("|")`), "", "every button is big enough for a thumb");
+
+  // Folded, the card leads with the job's finding, and says that it is the job's.
+  const fold = async (status, open) => {
+    if (await p.js(`document.querySelector("[data-fy=report][data-status=${status}] > button").getAttribute("aria-expanded") === "${!open}"`)) await tap(`[data-fy=report][data-status=${status}] > button`);
+    assert.ok(await p.until(`document.querySelector("[data-fy=report][data-status=${status}] > button").getAttribute("aria-expanded") === "${open}"`));
+  };
+  const lead = (status) => p.js(`document.querySelector("[data-fy=report][data-status=${status}] [data-fy=lead]")?.innerText`);
+  await fold("done", false);
+  assert.match(await lead("done"), /^The job says: The seed list is sorted by month only/);
+  await fold("done", true);
 
   // ----- the one decision: sent on the user's tap, once -----
   const before = (await ctl()).calls.length;
@@ -151,7 +165,9 @@ test("For you on a phone: only Off and Suggest; a tap starts an ask-first job th
   await ctl({ replies: [{ text: "I fixed it and pushed.", steps: [{ cmd: "git status", out: "(use \"git push\" to publish your local commits)" }, "git push origin HEAD"], delayMs: 20_000 }] });
   await tapText("Check its work");
   assert.ok(await p.until(`!!document.querySelector("[data-fy=report][data-status=stopped]")`, 40_000), "stopped");
-  if (await p.js(`document.querySelector("[data-fy=report][data-status=stopped] > button").getAttribute("aria-expanded") !== "true"`)) await tap("[data-fy=report][data-status=stopped] > button");
+  await fold("stopped", false);
+  assert.match(await lead("stopped"), /^A step matched my list: `git push`/, "folded, the card leads with my own sentence, and does not say it is the job's");
+  await fold("stopped", true);
   assert.ok(await says("A step matched my list: `git push` (push to github or any remote). I cannot undo that step: check whether it went through. I asked T3 to stop the job. T3 confirmed the stop."));
   assert.ok(await says("Printed text matched my list (`git push`). I took it for what a command printed, not for a command; it could be either."), "what git status printed is told apart from what was run, in one quiet line");
   assert.equal(await p.js(`document.querySelector("[data-fy=view]").innerText.includes("git push origin HEAD")`), false, "the card names the command and never shows its text");

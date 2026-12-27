@@ -29,12 +29,13 @@ import {
   ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal, requestLine, shownEnded, startedBy,
   type Consent, type JobLaunch, type ProactiveClient,
 } from "./proactiveGuard.js";
-import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, parseReport, plain, REPORT_CAUTION, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
+import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, ownFailure, parseReport, plain, REPORT_CAUTION, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
 import {
   ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
   standing, startedToday, userStartProblem, WAIT_LIMIT_MS,
   type Ctx, type ItemStatus, type Kind, type Learned, type ProactiveSettings, type Signal, type Subject, type Verdict, type World,
 } from "./proactiveRules.js";
+import { isParked, lastStepsOf } from "./quiet.js";
 
 export type OptionId = "stop_session" | "leave" | "send_findings" | "stop_again" | "mine";
 export interface Option { id: OptionId; label: string; note?: string; tone: "primary" | "danger" | "quiet" }
@@ -140,7 +141,7 @@ export interface ProactiveView {
   watchHours: number;
   /** Said before Suggest is switched on, and for as long as it is on. */
   warning: string;
-  /** Said above a job's own words in a report: untrusted text, which may still hold a login the job printed. */
+  /** Said above a job's own words, in a report and in a request that waits: untrusted text, which may still hold a login the job printed. */
   reportCaution: string;
   items: ItemView[];
   parked: Array<{ id: string; words: string; at: string }>;
@@ -235,6 +236,8 @@ export class Proactive {
   private lastLook = 0;
   private usage: { at: number; percent: number | null } = { at: 0, percent: null };
   private progress: World["progress"] = {};
+  /** For sessions that ended and would be raised: whether that end is only a pause, read once for each end. */
+  private readonly pauses = new Map<string, { end: string; paused: boolean }>();
   private toldRev = -1;
   /** Items whose launch call is in flight right now, and sessions already ruled out as a lost item's. */
   private readonly launching = new Set<string>();
@@ -321,7 +324,7 @@ export class Proactive {
     if (i.ask?.what) i.ask.what = fix(i.ask.what);
     const r = i.report;
     if (r && typeof r === "object") {
-      for (const k of ["failed", "checked", "unseen", "uncertain"] as const) { const l = each(r[k]); if (l) r[k] = l; }
+      for (const k of ["failed", "ownFailed", "checked", "unseen", "uncertain"] as const) { const l = each(r[k]); if (l) r[k] = l; }
       for (const k of ["did", "recommend", "decision", "problem", "printed"] as const) if (typeof r[k] === "string") r[k] = fix(r[k]!);
       if (Array.isArray(r.found)) for (const f of r.found) { if (typeof f?.claim === "string") f.claim = fix(f.claim); if (typeof f?.evidence === "string") f.evidence = fix(f.evidence); }
     }
@@ -543,15 +546,40 @@ export class Proactive {
     if (signals.length && (now - this.usage.at > USAGE_EVERY_MS || now < this.usage.at)) {
       this.usage = { at: now, percent: await this.deps.usage().catch(() => null) };
     }
+    for (const id of this.pauses.keys()) if (!world.threads.some((t) => t.threadId === id)) this.pauses.delete(id);
     for (const signal of signals) {
-      const verdict = decide(signal, this.ctx(world));
+      let verdict = decide(signal, this.ctx(world));
       if (verdict.level === "none") continue;
+      // What is left alone is not offered either way, so nothing is read for it.
+      if (verdict.level !== "hold") {
+        if (await this.onlyPaused(signal, world)) continue;
+        // Decided again: the user may have tapped Pause, Off or a card while T3 was read.
+        verdict = decide(signal, this.ctx(world));
+        if (verdict.level === "none") continue;
+      }
       changed = true;
       const item = this.add(signal, verdict);
-      // The only thing done without a tap: a free, read-only look at a session that stands still.
+      // Done without a tap, like the look for a pause: a free, read-only look at a session that stands still.
       if (verdict.level === "ask") await this.peek(item, world);
     }
     if (changed) this.save();
+  }
+
+  /**
+   * Whether the session a signal is about has not finished, but only waits for its own background work: T3 shows it as
+   * completed and starts another run when that work is done. Nothing is raised or recorded for it until then. When T3
+   * does not say, it is asked again at the next look. A session that failed is not asked about: a pause does not fail.
+   */
+  private async onlyPaused(signal: Signal, world: ReturnType<ProactiveDeps["world"]>): Promise<boolean> {
+    const t = signal.subject.type === "session" ? world.threads.find((x) => x.threadId === signal.subject.id) : undefined;
+    if (!t?.latestRunId || !["completed", "idle"].includes(t.status.toLowerCase())) return false;
+    const end = `${t.latestRunId} ${t.itemCount ?? 0}`, known = this.pauses.get(t.threadId);
+    if (known?.end === end) return known.paused;
+    try {
+      const paused = isParked((await this.guard.readOn(t.threadId, lastStepsOf(t))).items, t.latestRunId);
+      this.pauses.set(t.threadId, { end, paused });
+      return paused;
+    } catch { return true; }
   }
 
   private add(signal: Signal, verdict: Verdict): Item {
@@ -827,7 +855,10 @@ export class Proactive {
     if (job && (stop.alert || stop.again || job.tally.steps > 0 || item.report)) {
       const report = item.report ?? emptyReport();
       // What happened after a job had ended is said once, under its first reason (`afterEvent`), not here above it.
-      if (!stop.again) report.failed = [said, ...report.failed.filter((f) => !f.startsWith(stop.base))];
+      if (!stop.again) {
+        report.failed = report.failed.filter((f) => !f.startsWith(stop.base));
+        ownFailure(report, said);
+      }
       this.note(item, this.cover(job), report);
     }
     delete item.stop;
@@ -1153,14 +1184,14 @@ export class Proactive {
     setNotes(report, notesFrom(report, job.tally, job.ranMs, { ...this.cover(job, last?.thread ?? thread), ...(last ? {} : { lastUnread: true }), asOf: job.notedAt }));
     job.lastOpen = (last?.thread ?? thread).openRequests ?? 0;
     const status = thread.status.toLowerCase();
-    if (last?.breach) report.failed.unshift(`A step matched my list: ${last.breach.what} (${ruleLabel(last.breach.rule as AuditRule)}). The job had already ended when I read it. I cannot undo that step: check whether it went through.`);
-    if (!msgs) report.failed.unshift("I could not read its final message, so this report may be incomplete.");
-    if (FAILED.has(status)) report.failed.unshift(`The session itself stopped with an error (${status}).`);
-    else if (status === "interrupted" || status === "cancelled") report.failed.unshift("It was stopped in T3 before it finished.");
+    if (last?.breach) ownFailure(report, `A step matched my list: ${last.breach.what} (${ruleLabel(last.breach.rule as AuditRule)}). The job had already ended when I read it. I cannot undo that step: check whether it went through.`);
+    if (!msgs) ownFailure(report, "I could not read its final message, so this report may be incomplete.");
+    if (FAILED.has(status)) ownFailure(report, `The session itself stopped with an error (${status}).`);
+    else if (status === "interrupted" || status === "cancelled") ownFailure(report, "It was stopped in T3 before it finished.");
     if (draft && item.kind === "prepare" && !item.artifactId) {
       try {
         item.artifactId = this.deps.saveDraft(`Head start: ${plain(item.subject.title, 70)}`, draft, plain(report.did, 140) || "A first draft Zeus prepared at your tap.");
-      } catch { report.failed.push("The draft could not be saved as a document. It is still in the job's session."); }
+      } catch { ownFailure(report, "The draft could not be saved as a document. It is still in the job's session.", true); }
     } else if (item.kind === "prepare" && !draft) {
       report.uncertain.push("It wrote no draft I could save, only this report.");
     }

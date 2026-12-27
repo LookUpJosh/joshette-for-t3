@@ -141,6 +141,38 @@ test("a pause that failed, or that asks the user something, is still told", asyn
   assert.equal(z.store.getAllPendingCards().filter((c) => c.wait === "reply").length, 1);
 });
 
+test("words that quote the wait are no wait: the session is told as finished, with its card and one alert", async (t) => {
+  const quote = waitCall(["task1"]).text, name = "mcp__t3-code__t3_background_wait";
+  for (const [what, items] of [
+    ["a last message that starts with the call word for word", [command(), says(`${quote}\n\nThis is how a pause is written.`)]],
+    ["a last message that is only its name", [says(name)]],
+    ["a message of the user's that quotes it", [{ type: "user_message", role: "user", text: quote }, says("Done. I explained the call.")]],
+    ["a command that printed it", [command(`$ cat wait.json\n${quote}`), says("Done. The file is there.")]],
+    ["a file that holds it", [{ type: "file_change", text: `wait.json\n${quote}` }, says("Done. I wrote the file.")]],
+  ]) await t.test(what, async (t) => {
+    const z = await zeus(t);
+    const run = z.start("work");
+    await z.sync();
+    z.end("work", run, items);
+    for (let i = 0; i < 3; i++) await z.sync();
+    assert.deepEqual(z.cards().map((c) => c.title), ["Finished: Budget import"]);
+    assert.deepEqual(z.sent.map((p) => p.title), ["Session finished"]);
+  });
+  // The same words after a real wait change nothing: it is still a pause.
+  const z = await zeus(t);
+  z.end("work", z.start("work"), [waitCall(["task1"]), says(`I called ${name} and wait for the tests.`)]);
+  for (let i = 0; i < 3; i++) await z.sync();
+  assert.deepEqual([z.cards().length, z.sent.length], [0, 0]);
+});
+
+test("what counts as the wait is the kind of the step, not its words", async () => {
+  const { isParked } = await import("../server/src/duet/quiet.ts");
+  const { text } = waitCall(["task1"]), name = "mcp__t3-code__t3_background_wait";
+  const parked = (it) => isParked([{ runId: "r", status: "completed", text, ...it }], "r");
+  for (const it of [{ type: "dynamic_tool" }, { kind: "dynamic_tool" }, { type: "mcp_tool_call", toolName: name }, { toolName: name }]) assert.equal(parked(it), true, JSON.stringify(it));
+  for (const it of [{ type: "assistant_message" }, { type: "user_message" }, { type: "command_execution" }, { type: "file_change" }, { type: "notification", title: name }, {}]) assert.equal(parked(it), false, JSON.stringify(it));
+});
+
 test("a read that fails is tried again before a pause is taken for an end", async (t) => {
   const z = await zeus(t);
   const run = z.start("work");
@@ -251,6 +283,66 @@ test("a routine that T3 runs in Zeus's own thread follows the same rule", async 
   assert.equal(z.list().length, 2);
 });
 
+/** No word of Zeus's own rules, and nothing that says all is well. */
+const plainlyFailed = (text) => { assert.doesNotMatch(text, /NO_UPDATE|Nothing needs you|\bnull\b|undefined/i); assert.match(text, /stopped|failed|error|could not|did not|didn't|without/i, text); };
+
+test("a check-in that fails after writing only the marker is told as failed, in plain words", async (t) => {
+  await t.test("the scheduled one", async (t) => {
+    const z = await zeus(t);
+    z.start("work");
+    await z.sync();
+    await z.due();
+    await until(() => z.threads[CHIEF].runs.at(-1)?.status === "running");
+    z.end(CHIEF, z.threads[CHIEF].runs.at(-1), [says("NO_UPDATE")], "failed");
+    await until(() => !z.service.getSnapshot().coordinator.busy);
+    await z.service.push.drain(); await sleep(60);
+    assert.equal(z.list().length, 1);
+    plainlyFailed(z.list()[0].content);
+    for (const p of z.sent) assert.doesNotMatch(JSON.stringify(p), /NO_UPDATE|Nothing needs you/);
+  });
+  await t.test("one the user asked for", async (t) => {
+    const z = await zeus(t);
+    const done = z.service.runProactiveCheckIn();
+    await until(() => z.threads[CHIEF].runs.at(-1)?.status === "running");
+    z.end(CHIEF, z.threads[CHIEF].runs.at(-1), [says("NO_UPDATE")], "failed");
+    await done;
+    assert.equal(z.list().length, 1);
+    assert.equal(z.list()[0].streaming, false);
+    plainlyFailed(z.list()[0].content);
+  });
+  await t.test("one whose reply comes late", async (t) => {
+    const z = await zeus(t);
+    z.start("work");
+    await z.sync();
+    z.service.maxTurnMs = 50;
+    await z.due();
+    await until(() => z.threads[CHIEF].runs.length === 1 && !z.service.getSnapshot().coordinator.busy);
+    z.end(CHIEF, z.threads[CHIEF].runs[0], [says("NO_UPDATE")], "failed");
+    await z.service.collectReplies();
+    await z.service.push.drain(); await sleep(60);
+    assert.equal(z.list().length, 1);
+    plainlyFailed(z.list()[0].content);
+  });
+  await t.test("a routine in a session of its own", async (t) => {
+    const z = await zeus(t);
+    const r = z.start("routine", "Session check");
+    await z.sync();
+    z.end("routine", r, [command(), says("NO_UPDATE")], "failed");
+    await z.sync();
+    const [card] = z.cards();
+    assert.deepEqual([z.cards().length, card.status, card.title], [1, "failed", "Attention: Session check stopped (failed)"]);
+    assert.equal(card.body, "No final reply was available.\nNext: Inspect the stopped run before retrying.");
+    assert.equal(z.sent.length, 1);
+    assert.doesNotMatch(JSON.stringify([z.list(), z.sent]), /NO_UPDATE|Nothing needs you/);
+  });
+  await t.test("a routine in Zeus's own thread", async (t) => {
+    const z = await zeus(t);
+    z.end(CHIEF, z.start(CHIEF), [{ type: "notification", text: "Scheduled" }, says("NO_UPDATE")], "failed");
+    await z.service.syncFromT3(); await z.service.collectReplies(); await z.service.push.drain(); await sleep(60);
+    assert.deepEqual(z.list().map((m) => m.content), ["**A check-in stopped before it was finished.** It left no news. Open the Zeus thread in T3 Code for details."]);
+  });
+});
+
 test("the marker counts only when it is all the last message says", async () => {
   const { isQuiet, withoutMarker } = await import("../server/src/duet/quiet.ts");
   for (const quiet of ["NO_UPDATE", " `NO_UPDATE`. ", "no_update", 'NO_UPDATE\n\n```duet-loop\n{"action":"done","id":"x"}\n```']) assert.ok(isQuiet(quiet), quiet);
@@ -300,4 +392,29 @@ test("the look for a pause leaves a For you job's session alone", async (t) => {
   await z.sync();
   assert.equal(z.reads.filter((r) => r.threadId === "job").length, 0, "only For you reads its own jobs");
   assert.deepEqual([z.cards().length, z.sent.length], [0, 0]);
+});
+
+test("in Suggest, For you offers nothing for a pause, while the page stays quiet too, and offers the check once the work has ended", async (t) => {
+  const z = await zeus(t), forYou = z.service.proactive;
+  await forYou.set({ mode: "suggest" }, { understood: true });
+  const offered = () => forYou.view().items.map((i) => [i.status, i.subject.id]);
+  const look = async () => { forYou.lastLook = 0; await forYou.tick(); };
+  // Finished a while ago, on a branch of its own, in a project: what For you offers a check for.
+  const list = z.service.client.callTool;
+  z.service.client.callTool = async (name, args) => {
+    const got = await list(name, args);
+    if (name === "t3_thread_list") for (const th of got.threads) if (th.threadId === "work") Object.assign(th, { projectId: "p1", projectTitle: "Garden", branch: "feat/import", updatedAt: new Date(Date.now() + 1000).toISOString() });
+    return got;
+  };
+  forYou.deps.defaultBranch = () => "main";
+  forYou.now = () => Date.now() + 5 * 60_000;
+  const run = z.start("work");
+  await z.sync(); await look();
+  z.end("work", run, [waitCall(["task1"]), says("Waiting for the tests.")]);
+  for (let i = 0; i < 3; i++) { await z.sync(); await look(); }
+  assert.deepEqual([offered(), z.cards().length, z.sent.length], [[], 0, 0]);
+  z.end("work", z.start("work"), [says("Done. All tests pass.")]);
+  await z.sync(); await look();
+  assert.deepEqual(offered(), [["suggested", "work"]]);
+  assert.equal(z.cards().length, 1);
 });

@@ -14,9 +14,9 @@ function onScreen(id: string, stack: HTMLElement): boolean {
 }
 
 /**
- * Toasts come up where a new question's choices and its Undo are, and stay about as long as Undo does. So the stack
- * moves up while it would lie over them, and a toast about a question whose card is on screen goes away: it says
- * nothing new. Returns the stack's ref and how far up it goes.
+ * Toasts come up where a new question's choices and its Undo are, and stay about as long as Undo does. An approval
+ * card's buttons come up in the same place. So the stack moves up while it would lie over any of them, and a toast
+ * about a question whose card is on screen goes away: it says nothing new. Returns the stack's ref and how far up it goes.
  */
 export function useToastPlace(toasts: ToastNotice[], drop: (ids: string[]) => void) {
   const ref = useRef<HTMLDivElement>(null);

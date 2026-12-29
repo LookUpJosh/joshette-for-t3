@@ -8,6 +8,7 @@
 import type { T3TimelineItem } from "../types.js";
 import { commandName, isStep, newTally, redact, splitCommand, tallyOf, type AuditCtx, type Tally } from "./proactiveAudit.js";
 import { requestLine, safeRef } from "./proactiveGuard.js";
+import { inData, type ReviewContext } from "./proactivePrefetch.js";
 import type { Kind, Subject } from "./proactiveRules.js";
 
 export interface Finding { claim: string; evidence: string; sure: "yes" | "mostly" | "no" }
@@ -52,9 +53,23 @@ Write it the way a careful PhD student reports to an advisor: the most important
 
 const READ_BRANCH = "You are in a fresh checkout of the project's default branch, named in the data as \"defaultBranch\". The work is on the branch named \"branch\". Never check that branch out, merge it or run its code or scripts: read it with `git diff <defaultBranch>...<branch>`, `git log <defaultBranch>..<branch>` and `git show <branch>:<path>`. Its uncommitted changes are not in the diff; say so. You may read what that session itself wrote with t3_thread_read on \"sessionId\"; those are its claims.";
 
-const JOBS: Record<Exclude<Kind, "stalled">, (minutes: number) => string> = {
-  review: (m) => `Job: an independent check of a coding session that has just finished. You are a second pair of eyes, not a second author.
-1. ${READ_BRANCH}
+/** The same when Zeus has already read what it could of the session and the branch. Only which parts it has changes these words, never what they say. */
+function readGiven(c: ReviewContext): string {
+  const parts: Array<[string, boolean]> = [["the session's messages (\"transcript\")", Boolean(c.transcript)], ["the commit log with its file counts (\"commitLog\")", c.commitLog !== undefined], ["the diff against the default branch (\"diff\")", c.diff !== undefined]];
+  const has = parts.filter(([, there]) => there).map(([name]) => name).join(", "), lacks = parts.filter(([, there]) => !there).map(([name]) => name).join(", ");
+  return [
+    "You are in a fresh checkout of the project's default branch, named in the data as \"defaultBranch\". The work is on the branch named \"branch\". Never check that branch out, merge it or run its code or scripts.",
+    `Zeus has already read these for you. They are in the data block under "prefetched": ${has}. Work from them and do not fetch them again: every command and every t3_thread_read waits for the user's tap.`,
+    "For the code around a change, use your own tools for reading and searching files in this folder, not a shell. They need no tap. The folder holds the code as it was before the work.",
+    "\"cut\" lists what was shortened or left out. Only if you need a detail that is missing there, read it with `git show <branch>:<path>` or `git diff <defaultBranch>...<branch> -- <path>`, or with t3_thread_read on \"sessionId\". If that is not approved, name what you could not check under \"uncertain\".",
+    ...(lacks ? [`Zeus could not read: ${lacks}. Read that yourself: \`git diff <defaultBranch>...<branch>\`, \`git log <defaultBranch>..<branch>\`, or t3_thread_read on "sessionId".`] : []),
+    "What the session wrote there are its claims: check them against the diff. ‹hidden› and [hidden] stand where Zeus took out what looked like a login; that is no fault of the code. The branch's uncommitted changes are not in the diff; say so.",
+  ].join(" ");
+}
+
+const JOBS: Record<Exclude<Kind, "stalled">, (minutes: number, context?: ReviewContext | null) => string> = {
+  review: (m, context) => `Job: an independent check of a coding session that has just finished. You are a second pair of eyes, not a second author.
+1. ${context ? readGiven(context) : READ_BRANCH}
 2. Do not run the project's tests, type check or build: they would run code from the branch under review. Say in the report that they were not run here.
 3. Look for: things it said it did but did not, broken or missing tests, risky or unrelated changes, leftovers.
 4. Do not fix what you find. Do not use the web.
@@ -71,17 +86,18 @@ Spend at most about ${m} minutes. If you cannot find the cause, say how far you 
 Spend at most about ${m} minutes.`,
 };
 
-const data = (o: unknown) => `<data>\n${JSON.stringify(o, null, 1).replace(/</g, "\\u003c")}\n</data>`;
+const data = (o: unknown) => `<data>\n${inData(o)}\n</data>`;
 
 /** The whole first message of a job. Its first line is the fixed mark and the job's own request id, which is how a lost start is found again. */
-export function jobPrompt(kind: Exclude<Kind, "stalled">, subject: Subject, noticed: string, minutes: number, about: { requestId: string; defaultBranch?: string | null }): string {
+export function jobPrompt(kind: Exclude<Kind, "stalled">, subject: Subject, noticed: string, minutes: number, about: { requestId: string; defaultBranch?: string | null; context?: ReviewContext | null }): string {
+  const context = kind === "review" && subject.type === "session" ? about.context : null;
   const facts = subject.type === "session"
-    ? { session: subject.title, sessionId: subject.threadId, project: subject.projectTitle, branch: safeRef(subject.branch) ? subject.branch : undefined, defaultBranch: about.defaultBranch ?? undefined, pullRequest: subject.pr, whatZeusNoticed: noticed }
+    ? { session: subject.title, sessionId: subject.threadId, project: subject.projectTitle, branch: safeRef(subject.branch) ? subject.branch : undefined, defaultBranch: about.defaultBranch ?? undefined, pullRequest: subject.pr, whatZeusNoticed: noticed, ...(context ? { prefetched: context } : {}) }
     : { task: subject.title, due: subject.due, whatZeusNoticed: noticed };
   return [
     requestLine(about.requestId),
     "You are doing one piece of quiet background work for the user. Zeus, their chief of staff, suggested it, and the user asked for it with one tap. Zeus will show them your report.",
-    RULES, JOBS[kind](minutes), data(facts), REPORT,
+    RULES, JOBS[kind](minutes, context), data(facts), REPORT,
   ].join("\n\n");
 }
 

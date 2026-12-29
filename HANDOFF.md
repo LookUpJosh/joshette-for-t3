@@ -68,6 +68,17 @@ Updated 2026-12-28. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## New in 21.10 (prepared on `zeus/21-10-review-audit-and-prefetch`, not live, not pushed)
+
+`VOICE_VERSION` is `"21.10"`. 21.9 (`0299636`) plus two changes to For you, which still ships **Off**.
+
+1. **A blind spot in reading a job's steps, closed.** T3 names a tool server's tool `server.tool` for Codex and ACP agents (Antigravity), and Zeus knew only Claude's `mcp__server__tool`. So `t3-code.t3_thread_send`, `t3-code.request_secret` or any connector called by such a job was noted as unchecked and did not stop it. Now every spelling is held to the same rules, in steps and in requests to approve. Also: T3's "Preparing workspace" entry is no longer listed as unknown, and `Format-Hex` counts as a reader. `ForEach-Object` stays unchecked.
+2. **A review gets the session's messages, the commit log and the diff with its first message** (`proactivePrefetch.ts`), so it need not wait for a tap for each. See "What a review is given" in PROACTIVE.md. The launch, its limits and the clean copy are unchanged.
+
+**Known:** the tap on a review now answers after these reads, usually well under a second, at worst after about 20 seconds. The hiding rules can also hide harmless code in the diff.
+
+**Tests:** new `proactive-prefetch.test.mjs` and `proactive-toolnames.test.mjs`. Simulated only: the names T3 gives were read in the installed T3's source, and no review with these data has run against the real T3. The numbers are in the builder's report to the coordinator.
+
 ## New in 21.9 (prepared on `zeus/21-9-branch-from-read`, not live, not pushed)
 
 `VOICE_VERSION` is `"21.9"`. 21.8 (`8432825` on `main`) plus one fix. For you still ships **Off**, and Off still makes no call to T3 and writes no `proactive.json`.

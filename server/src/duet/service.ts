@@ -278,6 +278,7 @@ export class DuetService {
         return providerInstanceId && model ? { instanceId: providerInstanceId, model } : undefined;
       },
       defaultBranch: (projectId) => defaultBranchOf(this.projects.find((p) => p.id === projectId)?.workspaceRoot),
+      projectRoot: (projectId) => this.projects.find((p) => p.id === projectId)?.workspaceRoot || null,
       saveDraft: (title, content, summary) => this.store.createArtifact({ title, type: "doc", content, summary, pinnedToSidebar: false }).id,
       deleteDraft: (id) => this.store.deleteArtifact(id),
       sendToSession: async (threadId, message) => { await this.sendToSession(threadId, message); },

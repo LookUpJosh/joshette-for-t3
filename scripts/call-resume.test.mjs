@@ -64,7 +64,9 @@ window.fetch = async (url, init) => {
   const at = String(url).split("?")[0];
   if (at === "/api/chat") { chats++; return json({ accepted: true }); }
   if (at === "/api/auth/status") return json({ authenticated: true, envManaged: false });
-  if (at === "/api/snapshot" || at === "/api/voice/warm") return json(SNAPSHOT);
+  // Busy while a reply is owed, or the call's check for lost replies gives up on it.
+  if (at === "/api/snapshot") return json({ ...SNAPSHOT, voiceCoordinator: { ...SNAPSHOT.voiceCoordinator, busy: !!window.owed }, coordinator: { ...SNAPSHOT.coordinator, busy: !!window.owed } });
+  if (at === "/api/voice/warm") return json(SNAPSHOT);
   if (at === "/api/voice/start-sound" || at === "/api/voice/speak") return new Response(wav(at.endsWith("speak") ? 2 : 0.8), { status: 200 });
   if (at === "/api/voice/event") voice.push(JSON.parse(init.body).detail);
   return json({});
@@ -101,9 +103,10 @@ window.run = async () => {
   if (!await until(() => window.mic?.open)) throw Error("m3: not listening");
   await wait(100);
   window.mic.onresult({ results: [[{ transcript: "And another." }]] });
+  window.owed = true;
   await until(() => chats === 3); await wait(200);
   await leave(); await wait(400); await back(); await wait(2500);
-  log.push("reply three");
+  log.push("reply three"); window.owed = false;
   stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: "m3", channelId: "everything", seq: 0, text: "Still here.", final: true }) }));
   await wait(1500); await until(() => window.mic?.open);
   // Left while Zeus speaks: the reply ends while the app is away, and its mic opens in the background.

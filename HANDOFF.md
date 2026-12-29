@@ -68,6 +68,16 @@ Updated 2026-12-28. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## New in 21.11 (prepared on `zeus/call-earpiece-resume`; simulated only)
+
+21.10 plus one call fix: after leaving the app or turning the screen off, Zeus hears the user again and prepares the loudspeaker again. See `docs/call-earpiece-resume.md`.
+
+**Cause (from the voice log, 2026-12-29):** the "app left" flag lived in an effect that every redraw replaced, so a return went unnoticed and the mic stayed closed. A mic asked for while away was refused and muted the call. The loudspeaker was prepared only once per call; that this is why the sound went to the earpiece is likely, not proven.
+
+**Limit:** iOS gives a web app no mic while the screen is off. This fix is about after unlock.
+
+**Not in it:** the end-of-speech fix (`zeus/end-of-speech`) and the call context work. Merge `main` into them before releasing.
+
 ## New in 21.10 (prepared on `zeus/21-10-review-audit-and-prefetch`, not live, not pushed)
 
 `VOICE_VERSION` is `"21.10"`. 21.9 (`0299636`) plus two changes to For you, which still ships **Off**.

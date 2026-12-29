@@ -135,7 +135,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
       : null;
 
   const { followingRef, away, onScroll, follow } = useFollowLatest(timelineRef, `${threadId}:${view}`);
-  useSelectScroll(timelineRef);
+  useSelectScroll(timelineRef, followingRef);
 
   const loadingSinceRef = useRef(0);
   /** By the clock. On a slow line the answer to the last one is still coming, and asking again would throw it away. */

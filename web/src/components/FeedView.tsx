@@ -189,8 +189,8 @@ export const FeedView: React.FC<Props> = ({
       : null;
 
   const elsewhereRef = useRef(false);
-  useSelectScroll(scrollRef);
   const { followingRef, away, onScroll, follow: followEnd, leave } = useFollowLatest(scrollRef, channel.id, elsewhereRef);
+  useSelectScroll(scrollRef, followingRef);
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId, elsewhereRef);
   const { messages, olderIds } = history;
   // The page closed right after a send, and Zeus had the message: it must not stand in the box as well.

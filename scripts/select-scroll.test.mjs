@@ -167,6 +167,20 @@ test("a highlight dragged to an edge scrolls the chat", { skip: !browser && "no 
     assert.equal(await run("new Promise(r => { addEventListener('copy', e => r(e.clipboardData.getData('text/plain')), { once: true }); document.execCommand('copy'); })"), text.trim(), "copied whole");
   });
 
+  await t.test("one flick to the edge, then held still: it starts all the same", async () => {
+    await open(100);
+    const room = await run("room()"), before = await top(), from = (room.top + room.bottom) / 2;
+    await mouse("mousePressed", 100, from);
+    // A single movement: the browser reports the highlight only after it.
+    await mouse("mouseMoved", 160, room.bottom + 20);
+    await wait(1500);
+    const moved = await top() - before;
+    await mouse("mouseReleased", 160, room.bottom + 20);
+    await settled();
+    assert.ok(moved > 200, `moved ${moved}`);
+    await clear();
+  });
+
   await t.test("no scroll for a click, a sideways drag, a new highlight or Select All", async () => {
     await open(100);
     const room = await run("room()"), y = room.bottom - 14, before = await top();
@@ -232,6 +246,22 @@ test("a highlight dragged to an edge scrolls the chat", { skip: !browser && "no 
     await clear();
     await run("document.querySelector('[aria-label=\"Scroll to latest\"]').click()"); await wait(2000);
     assert.ok(await gap() <= 1, "the arrow still goes there");
+  });
+
+  await t.test("a highlight taken up lets go of the end even while the chat grows at every step", async () => {
+    await clear();
+    await run("list().scrollTop = list().scrollHeight"); await wait(800);
+    const room = await run("room()"), before = await top();
+    await run(`(() => { const [n, o] = at(${room.bottom - 150}); getSelection().setBaseAndExtent(n, o + 6, n, o); })()`);
+    await wait(300);
+    await run("void (window.grow = setInterval(() => { const d = document.createElement('div'); d.style.height = '3px'; list().firstElementChild.append(d); }, 4))");
+    await run(`getSelection().extend(...at(${room.top + 30}))`);
+    await wait(2000);
+    await run("clearInterval(window.grow)");
+    const after = await settled();
+    assert.ok(after < before - 40, `${after} from ${before}`);
+    await clear();
+    await run("list().scrollTop = list().scrollHeight"); await wait(800);
   });
 
   await t.test("older messages are not dropped while part of a highlight is in them", async () => {

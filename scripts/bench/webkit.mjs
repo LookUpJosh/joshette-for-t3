@@ -26,7 +26,7 @@ if (!webkit) { console.error("WebKit is not here yet: node scripts/bench/webkit.
  * Left out: call-start, call-words and call-news need sound and speech; top-fade-smooth and fade-holes measure blur;
  * follow-latest holds a page so still that this build says nothing about boxes that grow out of sight.
  */
-const TESTS = ["loading", "by-hand", "chat-bottom", "history", "new-line", "document-sheet", "app-failures", "md-table", "below-clock", "cite", "search-chats", "session-runs", "finished-cards", "for-you", "toast-clear", "select-scroll"];
+const TESTS = ["loading", "by-hand", "chat-bottom", "history", "new-line", "document-sheet", "app-failures", "md-table", "below-clock", "cite", "search-chats", "session-runs", "finished-cards", "for-you", "toast-clear", "select-scroll", "select-scroll-check"];
 const failed = [], step = (name, ok) => { if (!ok) failed.push(name); };
 if (what === "long") step("long", run(["scripts/bench/webkitLong.mjs", ".webkit/bench-long"]));
 else if (what === "all") {

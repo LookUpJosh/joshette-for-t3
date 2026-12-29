@@ -100,7 +100,8 @@ function reach(list: HTMLElement, x: number, y: number, room: Span): void {
   if (node && node !== list && list.contains(node)) selection.extend(node, offset);
 }
 
-export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
+/** `followingRef`: whether the chat keeps to its end (followLatest.ts). Scrolling up from here ends that. */
+export function useSelectScroll(listRef: RefObject<HTMLElement | null>, followingRef: RefObject<boolean>): void {
   useEffect(() => {
     let frame = 0, last = 0, carry = 0;
     /** `marking`: the highlight has changed since the button went down, so this drag is making it. */
@@ -133,6 +134,8 @@ export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
       const by = Math.trunc(carry);
       carry -= by;
       const before = list.scrollTop;
+      // Said outright: a reply that grows at every step would otherwise hide that the reader is going up.
+      if (by < 0) followingRef.current = false;
       if (by) list.scrollTop += by;
       // At the end of the list there is nothing left to do until a grip moves again. A held mouse is still watched:
       // a reply or older messages may arrive there, and a still mouse sends nothing to say so.
@@ -194,8 +197,16 @@ export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
       const r = selection.getRangeAt(0), now = { startNode: r.startContainer, start: r.startOffset, endNode: r.endContainer, end: r.endOffset };
       const moved = movedEnd(was, now);
       was = now;
-      if (mouse) mouse.marking = true;
-      if (mouse || !moved || !list.contains(moved.node)) return;
+      if (mouse) {
+        mouse.marking = true;
+        // The browser may tell of the highlight only after the last movement, and a still mouse says nothing more.
+        if (mouseSpeed(mouse.y, roomOf(list), mouse.y - mouse.from)) {
+          document.documentElement.toggleAttribute("data-select-drag", true);
+          run();
+        }
+        return;
+      }
+      if (!moved || !list.contains(moved.node)) return;
       const box = boxAt(moved.node, moved.offset), room = roomOf(list);
       // A finger can only take an end to somewhere on the screen. One that is elsewhere was not dragged there.
       const view = window.visualViewport, from = view?.offsetTop ?? 0;
@@ -223,5 +234,5 @@ export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
       window.removeEventListener("blur", up);
       document.removeEventListener("selectionchange", changed);
     };
-  }, [listRef]);
+  }, [listRef, followingRef]);
 }

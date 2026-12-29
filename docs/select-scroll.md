@@ -36,3 +36,6 @@ under the finger, and whether its own scrolling adds to this one. Only a try on 
 - A mouse drag that starts on a button does not scroll the chat or stretch a highlight made before it.
 - Only an end that is on the screen is taken for a grip's. One that jumps further (a triple click) scrolls nothing.
 - A mouse held still at an end keeps highlighting what arrives there.
+- Scrolling up from a highlight says so to the pinning: a reply growing at every step could otherwise snap the
+  chat back to its end.
+- The browser may report a mouse's highlight only after the last movement, so the report starts the scroll too.

@@ -1,10 +1,14 @@
 # Handoff: Zeus for T3
 
-Updated 2026-12-28. Setup, run and security rules are in [AGENTS.md](./AGENTS.md). This file covers the current state only.
+Updated 2026-12-29. Setup, run and security rules are in [AGENTS.md](./AGENTS.md). This file covers the current state only.
 
 ## Start here
 
-**Live: voice 21.11** (`ae526f19`, since 2026-12-29, about 2:40 PM Central; For you left as the user had it, **Suggest**). 21.9 plus 21.10 (For you) plus the call fix: after leaving the app or turning the screen off, the user is heard again and the loudspeaker is prepared again. App code is `52a2e42`, passed by an independent session; `ae526f1` changes one test. Full suite on `52a2e42`: 1,107 of 1,114; the failing files passed alone except `for-you` (a known timing fault in that test since 21.10). WebKit bench not run. **Not confirmed on the iPhone.** Zeus still cannot hear while the screen is off. Known gap: if iOS sends only `pagehide` and a reply ends while away, the call can still be muted on return. Not in it: `zeus/false-asks` (failed its check), `zeus/end-of-speech`, the call context work.
+**Live: voice 21.12** (`0897dc8`, since 2026-12-29, about 4:00 PM Central; For you left as the user had it). 21.11 plus highlighting that scrolls the chat at its top and bottom edge; see "New in 21.12". Typecheck and build passed; full suite on the exact commit 1,115 of 1,129 together, the failing files then 58 of 59 alone, the one being `for-you` (fails the same without this change). WebKit bench passed on the code before the version string changed. **Not confirmed on the iPhone.**
+
+**Back to 21.11:** stop Zeus, rename `dist` to `dist-21.12` and `dist-21.11` to `dist`, start it. Nothing has to be restored. Data from just before the switch: `~/.t3/backups/zeus-pre-21.12/` (keep private).
+
+**Before that, voice 21.11** (`ae526f19`, since 2026-12-29, about 2:40 PM Central; For you left as the user had it, **Suggest**). 21.9 plus 21.10 (For you) plus the call fix: after leaving the app or turning the screen off, the user is heard again and the loudspeaker is prepared again. App code is `52a2e42`, passed by an independent session; `ae526f1` changes one test. Full suite on `52a2e42`: 1,107 of 1,114; the failing files passed alone except `for-you` (a known timing fault in that test since 21.10). WebKit bench not run. **Not confirmed on the iPhone.** Zeus still cannot hear while the screen is off. Known gap: if iOS sends only `pagehide` and a reply ends while away, the call can still be muted on return. Not in it: `zeus/false-asks` (failed its check), `zeus/end-of-speech`, the call context work.
 
 **Back to 21.10** (never ran live): stop Zeus, rename `dist` to `dist-21.11` and `dist-21.10` to `dist`, start it. **Back to 21.9:** same with `dist-21.9`. Nothing has to be restored. Data from just before the switch: `~/.t3/backups/zeus-pre-21.11/` (keep private).
 

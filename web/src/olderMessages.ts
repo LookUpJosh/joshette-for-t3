@@ -253,6 +253,9 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     if (!state.current.any) return;
     letGo.current = window.setTimeout(() => {
       if (!followingRef.current) return;
+      // Dropping them would take a highlight that reaches into them.
+      const mark = window.getSelection();
+      if (mark && !mark.isCollapsed && list.contains(mark.anchorNode)) return;
       flushSync(() => { setOlder([]); setMore(true); });
       list.scrollTop = list.scrollHeight;
     }, 1500);

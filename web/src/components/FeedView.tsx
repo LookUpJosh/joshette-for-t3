@@ -39,6 +39,7 @@ import { DuetCardView } from "./DuetCardView";
 import { ChatFade } from "./ChatFade";
 import { WaveformIcon } from "./DuetEmblem";
 import { useFollowLatest } from "../followLatest";
+import { useSelectScroll } from "../selectScroll";
 import { KeptRows, useOlderMessages } from "../olderMessages";
 import { ChannelItems } from "./ChannelItems";
 import { ReactionSaver, emojiName } from "../reactions";
@@ -188,6 +189,7 @@ export const FeedView: React.FC<Props> = ({
       : null;
 
   const elsewhereRef = useRef(false);
+  useSelectScroll(scrollRef);
   const { followingRef, away, onScroll, follow: followEnd, leave } = useFollowLatest(scrollRef, channel.id, elsewhereRef);
   const history = useOlderMessages(scrollRef, channel.id, live, followingRef, channel.lastReadMessageId, elsewhereRef);
   const { messages, olderIds } = history;

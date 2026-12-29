@@ -38,6 +38,7 @@ import type {
 } from "../../../server/src/types";
 import { api, newId } from "../api";
 import { useFollowLatest } from "../followLatest";
+import { useSelectScroll } from "../selectScroll";
 import { returnKeyHint, sendsMessage, useGrowingBox } from "../messageBox";
 import { giveBack, holdSending, keptNow, setKept, useDraft, withoutSent } from "../drafts";
 import { addFiles, dropFile, pasted, readyFiles, takeFiles, useFiles } from "../files";
@@ -134,6 +135,7 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
       : null;
 
   const { followingRef, away, onScroll, follow } = useFollowLatest(timelineRef, `${threadId}:${view}`);
+  useSelectScroll(timelineRef);
 
   const loadingSinceRef = useRef(0);
   /** By the clock. On a slow line the answer to the last one is still coming, and asking again would throw it away. */

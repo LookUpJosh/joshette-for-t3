@@ -25,6 +25,11 @@ textarea,
   -webkit-touch-callout: default;
 }
 
+/* While a mouse drags a highlight past the edge of the chat (selectScroll.ts): the text behind the bars, not the bars. */
+html[data-select-drag] :is([data-controls], [data-controls] *, .duet-cite) {
+  pointer-events: none !important;
+}
+
 .duet-cite {
   position: fixed;
   z-index: 45;

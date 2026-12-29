@@ -963,6 +963,12 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 
 **What to tell the user:** a call or Listen may still pause the game, and releasing does not restart it. Whether an iPhone web app can hold a call with the mic open without pausing another app's video is an open question. Probably not, unverified. Do not risk the confirmed call fixes for it.
 
+## Unreleased: highlighting past the screen (`zeus/select-scroll`, not live, not pushed)
+
+Dragging a highlight to the top or bottom of a chat or session now scrolls it (`web/src/selectScroll.ts`). Done criteria and limits: `docs/select-scroll.md`. No version bump yet (21.10 was in flight); give it one when it is released. Simulated only.
+
+**Needs the real iPhone:** long press a word, drag the end grip down to just above the message box and hold, then wiggle it: the chat should move up in steps and the highlight should keep growing. The same upward with the start grip. Then Copy and paste somewhere to check the whole text came. Also check that the grips and Copy menu survive the scrolling.
+
 ## Must not regress (confirmed by the user on the iPhone)
 
 - Loud first chime and loud first reply; the mic opens; talk-over works on the loudspeaker; the call goes on after an interruption.

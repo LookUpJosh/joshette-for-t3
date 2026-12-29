@@ -990,7 +990,7 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 
 ## Unreleased: highlighting past the screen (`zeus/select-scroll`, not live, not pushed)
 
-Dragging a highlight to the top or bottom of a chat or session now scrolls it (`web/src/selectScroll.ts`). Done criteria and limits: `docs/select-scroll.md`. No version bump yet (21.10 was in flight); give it one when it is released. Simulated only.
+Dragging a highlight to the top or bottom of a chat or session now scrolls it (`web/src/selectScroll.ts`). Done criteria and limits: `docs/select-scroll.md`. Merged with `main` at 21.11; no version bump of its own yet, so give it one when it is released. Simulated only.
 
 **Needs the real iPhone:** long press a word, drag the end grip down to just above the message box and hold, then wiggle it: the chat should move up in steps and the highlight should keep growing. The same upward with the start grip. Then Copy and paste somewhere to check the whole text came. Also check that the grips and Copy menu survive the scrolling.
 

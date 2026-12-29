@@ -20,7 +20,7 @@ Written before the code. Applies to the main chat and a session's transcript.
 
 ## Not in scope
 
-The document sheet, For you, Tasks. No release, no push, no version bump (21.10 is in flight).
+The document sheet, For you, Tasks. No release, no push, no version bump.
 
 ## Cannot be proven here
 

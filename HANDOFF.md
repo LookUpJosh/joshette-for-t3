@@ -988,11 +988,11 @@ If it still fails, read the `audio-return` line. `context none, speaker none, na
 
 **What to tell the user:** a call or Listen may still pause the game, and releasing does not restart it. Whether an iPhone web app can hold a call with the mic open without pausing another app's video is an open question. Probably not, unverified. Do not risk the confirmed call fixes for it.
 
-## Unreleased: highlighting past the screen (`zeus/select-scroll`, not live, not pushed)
+## New in 21.12: highlighting past the screen (simulated only)
 
-Dragging a highlight to the top or bottom of a chat or session now scrolls it (`web/src/selectScroll.ts`). Done criteria and limits: `docs/select-scroll.md`. Merged with `main` at 21.11; no version bump of its own yet, so give it one when it is released. Simulated only.
+`VOICE_VERSION` is `"21.12"`. 21.11 plus `zeus/select-scroll`. Dragging a highlight to the top or bottom of a chat or session now scrolls it (`web/src/selectScroll.ts`); older messages are no longer dropped while part of a highlight is in them. Done criteria and limits: `docs/select-scroll.md`. Tests: `select-scroll.test.mjs`, `select-scroll-check.test.mjs` (a second session's cases), both in the WebKit bench. Two fixes made after that session's check (unpin when going up; start after a single flick) have tests but no second reader.
 
-**Needs the real iPhone:** long press a word, drag the end grip down to just above the message box and hold, then wiggle it: the chat should move up in steps and the highlight should keep growing. The same upward with the start grip. Then Copy and paste somewhere to check the whole text came. Also check that the grips and Copy menu survive the scrolling.
+**Needs the real iPhone:** long press a word, drag the end grip down to just above the message box, then wiggle it: the chat should move up in steps and the highlight should keep growing. The same upward with the start grip. Then Copy and paste somewhere to check the whole text came. Check that the grips and Copy menu survive the scrolling, and try it once during a call.
 
 ## Must not regress (confirmed by the user on the iPhone)
 

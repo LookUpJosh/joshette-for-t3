@@ -708,7 +708,7 @@ export const App: React.FC = () => {
       setSettingsTab(tab ?? "connection");
     },
     onToggleGroup: (groupId: string) => {
-      void api.toggleGroup(groupId).then(setSnapshot);
+      void orTell(async () => setSnapshot(await api.toggleGroup(groupId)));
     },
     onChangeTheme: handleChangeTheme,
     // Drawn within the tap, so the iPhone lets the search box open the keyboard.
@@ -1245,11 +1245,11 @@ export const App: React.FC = () => {
         <PluginsSheet
           snapshot={snapshot}
           onClose={() => setPluginsOpen(false)}
-          onSetCoordinatorModel={async (providerInstanceId, model) => {
+          onSetCoordinatorModel={(providerInstanceId, model) => orTell(async () => {
             const next = await api.setCoordinatorModel(providerInstanceId, model);
             setSnapshot(next);
             pushToast({ title: "Coordinator Brain updated", body: model, tone: "success" });
-          }}
+          })}
           onOpenSettings={(tab) => setSettingsTab(tab ?? "connection")}
           onOpenMake={() => setActiveNav({ kind: "make" })}
           onOpenTasks={() => setActiveNav({ kind: "tasks" })}

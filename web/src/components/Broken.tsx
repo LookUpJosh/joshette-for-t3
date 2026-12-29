@@ -1,10 +1,15 @@
 import React from "react";
+import { api } from "../api";
+import { reportFault } from "../crashReport";
 
 /** When drawing the app fails, this shows in place of an empty page. */
 export class Broken extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
+  }
+  componentDidCatch(error: unknown) {
+    reportFault(api.voiceEvent, "web-crash", error);
   }
   render() {
     if (!this.state.failed) return this.props.children;

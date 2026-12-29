@@ -421,7 +421,8 @@ export class SessionPush {
       }
     } finally {
       this.sending = false;
-      atEnd();
+      // A save that fails here must neither end the drain in an error nor lose the next try.
+      try { atEnd(); } catch (err) { console.warn("[Zeus] Could not save the alert queue:", err instanceof Error ? err.message : err); }
       if (next < Infinity) {
         this.wake = setTimeout(() => void this.drain().catch(() => {}), Math.max(20, next - Date.now() + 20));
         this.wake.unref?.();

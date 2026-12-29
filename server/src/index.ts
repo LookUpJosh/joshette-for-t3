@@ -11,6 +11,7 @@ import {
   createHostAndOriginGuard,
   securityHeadersMiddleware,
 } from "./security.js";
+import { closeNow, guardProcess, logCrash } from "./crashGuard.js";
 import { compressJson, packedFiles, startPage } from "./compress.js";
 import { DuetStore } from "./store/db.js";
 
@@ -38,12 +39,15 @@ function getNetworkUrls(port: number): Array<{ label: string; url: string }> {
   return urls;
 }
 
+const dataDir = process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR;
+const logDir = dataDir || path.resolve(process.cwd(), ".duet-data");
+
 async function main() {
-  const dataDir = process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR;
   const store = new DuetStore(dataDir);
   const auth = new AuthManager(dataDir);
   store.logVoiceEvent("server-start", "");
   const duet = new DuetService(store);
+  guardProcess(logDir, () => store.flush());
   duet.startCommandWriter();
   duet.startOutcomeReader();
 
@@ -91,7 +95,12 @@ async function main() {
     });
   }
 
-  const server = app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, (error?: Error) => {
+    // Express hands a taken port to this callback. A second Zeus nobody can reach must not run beside the first.
+    if (error) {
+      logCrash(logDir, "could-not-listen", error);
+      process.exit(1);
+    }
     if (HOST === "0.0.0.0") {
       console.log(`[Zeus for T3] Daemon listening on all interfaces (port ${PORT}):`);
       for (const entry of getNetworkUrls(PORT)) {
@@ -109,6 +118,15 @@ async function main() {
     );
   });
 
+  const shutdown = () => {
+    duet.stop();
+    closeNow(server, () => process.exit(0));
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  // Only once the port is ours.
+  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   await duet.start();
   const snap = duet.getSnapshot();
   if (snap.connected) {
@@ -118,16 +136,9 @@ async function main() {
   } else {
     console.log(`[Zeus for T3] Waiting for T3 Code connection (${snap.connectionError ?? "not connected"})`);
   }
-
-  const shutdown = () => {
-    duet.stop();
-    server.close(() => process.exit(0));
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
 }
 
 main().catch((err) => {
-  console.error("[Zeus for T3] Fatal error:", err);
+  logCrash(logDir, "fatal", err);
   process.exit(1);
 });

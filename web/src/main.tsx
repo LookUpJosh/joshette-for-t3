@@ -1,7 +1,9 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { api } from "./api";
 import { Broken } from "./components/Broken";
+import { watchForFaults } from "./crashReport";
 import { markStart } from "./startup";
 import { appStyles, fonts } from "./styles";
 import { initTheme } from "./theme";
@@ -13,6 +15,7 @@ import "./components/quotes.css";
 import "./components/cards.css";
 
 initTheme();
+watchForFaults(api.voiceEvent);
 
 markStart("app");
 fonts();

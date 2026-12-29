@@ -9,6 +9,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** The most text of a call that can still be read through on a phone. Longer ones are allowed in T3. */
 export const REVIEW_LIMIT = 20_000;
+const LINE_LIMIT = 300;
 /** T3's own mark where it leaves out part of a long text. */
 const TRUNCATED = /output truncated for transport/;
 
@@ -66,6 +67,8 @@ function toolItem(items: Row[], approval: Row, request: Row): Row | null {
   return found.length === 1 && ["pending", "running", "waiting"].includes(str(found[0].status)) ? found[0] : null;
 }
 
+const sameRef = (a: Row, b: Row) => row(a.nativeItemRef).nativeId === row(b.nativeItemRef).nativeId && row(a.nativeItemRef).driver === row(b.nativeItemRef).driver;
+
 /** The call in full, or null where any of it is missing. */
 function describe(item: Row): CallPart[] | null {
   if (item.type === "command_execution") {
@@ -108,10 +111,11 @@ export async function readLive(projection: unknown, threadId: string, itemId: st
   // A session's state leaves out the text of changes and of long inputs. Both can be asked for by themselves.
   if (tool && request.status === "pending" && (tool.type === "file_change" || row(tool.input).truncated === true)) {
     const { id, type, title } = tool, full = row(row(await whole(str(id))).item);
-    tool = full.id === id && full.type === type ? { ...full, title } : null;
+    tool = full.id === id && full.type === type && full.threadId === threadId && sameRef(full, tool) ? { ...full, title } : null;
   }
   const call = tool ? describe(tool) : null;
-  const long = (call ?? []).reduce((n, c) => n + c.text.length, 0) > REVIEW_LIMIT;
+  const long = (call ?? []).reduce((n, c) => n + c.text.length, 0) > REVIEW_LIMIT
+    || (call ?? []).reduce((n, c) => n + c.text.split(/\r\n|\r|\n/).length, 0) > LINE_LIMIT;
   const missing = !shownBy ? OTHER_KIND
     : !call || call.some((c) => TRUNCATED.test(c.text)) ? NOT_WHOLE
     : long ? TOO_LONG

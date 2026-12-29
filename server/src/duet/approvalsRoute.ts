@@ -9,6 +9,14 @@ import { ApprovalRefusal, type Approvals } from "./approvals.js";
 
 const TAP_HEADER = "x-zeus-tap";
 
+function ownPage(req: Request): boolean {
+  try {
+    return new URL(req.headers.origin ?? "").host === String(req.headers.host ?? "").toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 export function registerApprovalRoutes(router: Router, approvals: Approvals, auth: AuthManager): void {
   const answers = new SlidingWindowRateLimiter(30, 60_000);
   const setups = new SlidingWindowRateLimiter(8, 10 * 60_000);
@@ -16,8 +24,8 @@ export function registerApprovalRoutes(router: Router, approvals: Approvals, aut
   const door = (limit: SlidingWindowRateLimiter, work: (body: Record<string, unknown>, id: string) => Promise<unknown>): RequestHandler => (req: Request, res) => {
     res.setHeader("Cache-Control", "no-store");
     const site = req.headers["sec-fetch-site"];
-    // Whether the Origin is Zeus's own was settled by the guard in front of every route. Here it must also be present.
-    if (!auth.verifySessionCookie(req) || !req.headers.origin || req.headers[TAP_HEADER] !== "1" || (site !== undefined && site !== "same-origin") || !req.is("application/json")) {
+    // The guard in front of every route also lets a few configured origins in. Here only the page Zeus itself serves counts.
+    if (!auth.verifySessionCookie(req) || !ownPage(req) || req.headers[TAP_HEADER] !== "1" || (site !== undefined && site !== "same-origin") || !req.is("application/json")) {
       res.status(403).json({ error: "This can only be done from Zeus itself, by the person signed in." });
       return;
     }

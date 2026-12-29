@@ -56,4 +56,11 @@ test("on a phone: turn it on, review the command, allow it; then deny another", 
   await tap("Deny");
   assert.ok(await p.until(`document.body.innerText.includes("Denied in Zeus.")`));
   assert.deepEqual(z.t3.state.dispatched.map((d) => d.decision), ["accept", "decline"]);
+
+  await z.ask({ n: 3, command: "ls" });
+  await tap("Review command");
+  assert.ok(await sees("Allow once"));
+  await z.duet.approvals.disconnect();
+  assert.ok(await p.until(`!${find("Allow once")} && !${find("Deny")}`), "turned off elsewhere: the answers go");
+  assert.ok(await sees("Go answer in T3"));
 });

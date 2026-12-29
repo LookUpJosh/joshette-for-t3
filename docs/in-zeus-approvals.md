@@ -13,7 +13,8 @@ This list was written before the code. The tests in `scripts/in-zeus-approvals*.
    request from T3 live and shows the exact tool call, unredacted, above the buttons.
 2. **Allow once** sends `accept`; **Deny** sends `decline`. The card then reads "Allowed in Zeus." or "Denied in Zeus."
    on every copy of it, and Zeus reads the session again from T3.
-3. A request answered or withdrawn in T3 meanwhile closes the card with the truth, and nothing is sent.
+3. A request answered or withdrawn in T3 meanwhile closes the card with the truth, and nothing is sent. If T3 has no
+   record of it at all, nothing is sent, and the next reading of the session settles the card.
 
 **Only the user's tap can answer**
 4. One HTTP route answers. It needs the browser's sign-in cookie (an access token is refused), the page's own
@@ -30,14 +31,17 @@ This list was written before the code. The tests in `scripts/in-zeus-approvals*.
    (Codex) or a title, so the call is taken from the tool's own entry in the session. If that is missing, cut, or longer
    than a phone screen can sensibly review, only **Deny** and "Go answer in T3" are offered, and the card says why.
 10. Characters that hide or reorder text are shown as visible marks.
-11. Two taps send one answer. If the connection drops after sending, Zeus looks at what T3 recorded and never guesses.
+11. Two taps at once send one answer. If the connection drops after sending, Zeus looks at what T3 recorded, never
+    guesses, and sends nothing again by itself. The user can review again while T3 still says "pending"; T3 takes only
+    the first answer.
 
 **The credential**
 12. Set up with one tap in Settings → Connection → Answer approvals in Zeus. It has exactly `orchestration:read orchestration:operate`; anything
     wider or narrower is refused.
 13. It is kept in its own file in the data folder, never in `state.json`, a snapshot, an event, a log, an error, or a
-    prompt, and it is sent only to T3 on this computer.
-14. **Turn off** deletes it and asks T3 to revoke it. If T3 can't, the user is told where to do so.
+    prompt, and it is sent only to T3 on this computer. It is renewed on a tap in its last week, only after T3 has just accepted it. One that
+    ran out or was revoked is turned on again only by the user.
+14. **Turn off** deletes it, stops an answer that has not gone yet, and asks T3 to revoke it. If T3 can't, the user is told where to do so.
 
 **It falls back**
 15. Not set up, expired, revoked, T3 unreachable, T3 changed by an update, a session on another computer: the card

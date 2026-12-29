@@ -35,15 +35,15 @@ export const ApprovalAnswer: React.FC<{ card: DuetCard; command: React.ReactNode
   const [armed, setArmed] = useState(false);
   const [note, setNote] = useState("");
   const [said, setSaid] = useState("");
-  useEffect(() => {
-    setArmed(false);
-    if (!review) return;
-    const timer = window.setTimeout(() => setArmed(true), ARM_MS);
-    return () => window.clearTimeout(timer);
-  }, [review]);
-
   const state = approvals?.status.state;
   const here = isHere(card), ready = here && state === "ready";
+  useEffect(() => {
+    setArmed(false);
+    if (!review || !ready) return;
+    const timer = window.setTimeout(() => setArmed(true), ARM_MS);
+    return () => window.clearTimeout(timer);
+  }, [review, ready]);
+
   const look = async () => {
     setBusy("review");
     setNote("");
@@ -70,7 +70,8 @@ export const ApprovalAnswer: React.FC<{ card: DuetCard; command: React.ReactNode
   const session = card.threadId && <button type="button" className="zq-link" onClick={onOpen}>See session</button>;
 
   if (said) return <p className="zq-context" role="status">{said}</p>;
-  if (review) {
+  // Turned off or in trouble meanwhile: the answers go with it.
+  if (review && ready) {
     return <>
       <ReviewView review={review} known={approvalParts(card).reason} />
       <p className="zq-context">Don't message this session until you've answered: a message cancels the request.</p>

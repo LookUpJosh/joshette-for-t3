@@ -176,9 +176,11 @@ export const readProjection = (c: ApprovalConnection, threadId: string) => c.cal
 export const readTurnItem = (c: ApprovalConnection, threadId: string, itemId: string) => c.call("orchestration.getTurnItem", { threadId, itemId });
 
 /** The only command this client can send. */
-export function respond(c: ApprovalConnection, to: { commandId: string; threadId: string; requestId: string; decision: "accept" | "decline" }): Promise<unknown> {
-  if (to.decision !== "accept" && to.decision !== "decline") return Promise.reject(fail("refused"));
-  return c.call("orchestration.dispatchCommand", {
+export async function respond(c: ApprovalConnection, to: { commandId: string; threadId: string; requestId: string; decision: "accept" | "decline" }): Promise<void> {
+  if (to.decision !== "accept" && to.decision !== "decline") throw fail("refused");
+  const taken = await c.call("orchestration.dispatchCommand", {
     type: "runtime-request.respond", commandId: to.commandId, threadId: to.threadId, requestId: to.requestId, decision: to.decision,
   });
+  // Only T3's own receipt counts as taken.
+  if (typeof (taken as { sequence?: unknown } | null)?.sequence !== "number") throw fail("protocol");
 }

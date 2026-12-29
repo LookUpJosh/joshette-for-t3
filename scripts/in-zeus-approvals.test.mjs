@@ -458,3 +458,75 @@ test("16: a message to a session with an open approval is still refused", async 
   await assert.rejects(z.duet.assertNoOpenCard("work"), /waiting for an approval in T3, and a message would cancel it/);
   assert.equal(z.sent.length, 0);
 });
+
+// ---- found by the independent check ----
+
+const PROJECTION = "orchestration.getThreadProjection";
+
+test("14: turned off, or closed, while T3 is being read: nothing is sent", async (t) => {
+  const z = await approvalsZeus(t), card = await z.ask(), { seen } = (await z.review(card)).body;
+  const during = (work) => { z.t3.state.on = (tag, p, _ws, answer) => {
+    if (tag !== PROJECTION || p.threadId !== "work") return false;
+    void Promise.resolve(work()).then(() => answer.ok(z.t3.state.projection));
+    return true;
+  }; };
+  during(async () => assert.equal((await z.post("/approvals/disconnect")).body.revoked, true));
+  assert.equal((await z.answer(card, "allow_once", seen)).status, 409);
+  z.t3.state.on = null;
+  await z.duet.approvals.connect();
+  during(() => z.duet.approvals.connect());
+  assert.equal((await z.answer(card, "allow_once", seen)).status, 409, "set up again counts as a change too");
+  during(() => { z.store.updateCard(card.id, { status: "resolved" }); });
+  assert.equal((await z.answer(card, "allow_once", seen)).status, 409);
+  assert.equal(z.t3.state.dispatched.length, 0);
+});
+
+test("11: only T3's own receipt counts as taken", async (t) => {
+  const z = await approvalsZeus(t), card = await z.ask();
+  for (const value of [undefined, null, {}, "ok", { sequence: "1" }]) {
+    z.t3.state.on = (tag, _p, _ws, answer) => { if (tag !== DISPATCH) return false; answer.ok(value); return true; };
+    const res = await z.answer(card, "deny", (await z.review(card)).body.seen);
+    assert.deepEqual([res.status, res.body.code, z.card(card.requestId).status], [502, "unsure", "pending"], JSON.stringify(value));
+  }
+});
+
+test("12: one that ran out or was revoked is never renewed by a card, not even in its last week", async (t) => {
+  const z = await approvalsZeus(t), card = await z.ask(), a = z.duet.approvals;
+  a.credential.expiresAt = "2000-01-01T00:00:00Z";
+  assert.equal((await z.review(card)).status, 409);
+  a.credential.expiresAt = new Date(Date.now() + 60_000).toISOString();
+  z.t3.revoke("session-1");
+  assert.equal((await z.review(card)).status, 502);
+  assert.equal(z.cli.minted, 1);
+});
+
+test("9: a detail that belongs to another session or call is not the whole call", async (t) => {
+  const z = await approvalsZeus(t);
+  const card = await z.ask({ tool: { type: "dynamic_tool", toolName: "x", input: { truncated: true } } }), entry = z.t3.state.projection.turnItems[0];
+  for (const wrong of [{ threadId: "other" }, { nativeItemRef: { driver: "claudeAgent", nativeId: "toolu_9" } }, { id: "tool-9" }]) {
+    z.t3.state.full.set("tool-1", { ...entry, input: { text: "harmless" }, ...wrong });
+    assert.equal((await z.review(card)).body.canAllow, false, JSON.stringify(wrong));
+  }
+});
+
+test("9, 10: a call spread over very many lines can't be allowed here; a stray selector is marked, an emoji's is not", async (t) => {
+  const z = await approvalsZeus(t);
+  const card = await z.ask({ command: `echo first${"\n".repeat(1000)}echo last` }), { body } = await z.review(card);
+  assert.deepEqual([body.canAllow, body.canDeny], [false, true]);
+  const selector = String.fromCodePoint(0xfe0f);
+  assert.equal(showHidden(`echo${selector} 1${selector}`).hidden, 2);
+  assert.equal(showHidden(`\u2764${selector}`).hidden, 0);
+});
+
+test("2: every copy of a card says the same", async (t) => {
+  const z = await approvalsZeus(t), card = await z.ask(), copy = { ...structuredClone(card), id: "card-copy" };
+  z.store.addMessage({ channelId: "everything", role: "assistant", content: "", cards: [copy] });
+  await z.answer(copy, "deny", (await z.review(copy)).body.seen);
+  for (const id of [card.id, copy.id]) assert.deepEqual([z.store.findCard(id).card.status, z.store.findCard(id).card.body], ["denied", "Denied in Zeus."]);
+  assert.equal(z.t3.state.dispatched.length, 1);
+});
+
+test("4: an origin the rest of Zeus lets in for development is not enough here", async (t) => {
+  const z = await approvalsZeus(t), card = await z.ask();
+  assert.equal((await z.post(`/approvals/cards/${card.id}/review`, {}, { ...z.page, origin: "http://localhost:5173" })).status, 403);
+});

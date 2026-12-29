@@ -16,7 +16,8 @@ const card = {
 const draw = (c, status) => renderToStaticMarkup(React.createElement(ApprovalsContext.Provider, { value: status ? { openSettings() {}, status } : null },
   React.createElement(DuetCardView, { card: c, onOpenSession() {}, onOpenArtifact() {}, onResolveCard: async () => {} }))).replace(/&#x27;/g, "'");
 const review = { title: "Approval requested", kind: "command", warnings: [], canAllow: true, canDeny: true, seen: "0".repeat(64) };
-const drawReview = (r) => renderToStaticMarkup(React.createElement(ApprovalAnswer, { card, command: null, onOpen() {}, first: { ...review, ...r } }));
+const drawReview = (r, state = "ready") => renderToStaticMarkup(React.createElement(ApprovalsContext.Provider, { value: { openSettings() {}, status: { state, note: "x" } } },
+  React.createElement(ApprovalAnswer, { card, command: null, onOpen() {}, first: { ...review, ...r } })));
 
 test("the card: as before without the feature, a hint while it is off, Review command once it is on", () => {
   const plain = draw(card);
@@ -75,6 +76,7 @@ test("the review: the whole command, then the answers, which wait a moment befor
   assert.match(denyOnly, /It can only be allowed in T3\./);
   assert.match(denyOnly, /zq-main"[^>]*>Go answer in T3/);
   assert.match(drawReview({ parts: [{ ...part, hidden: 2 }] }), /2 hidden or unusual characters/);
+  for (const state of ["off", "trouble"]) assert.doesNotMatch(drawReview({ parts: [part] }, state), /Allow once|>Deny</, "no answers once it is off");
   const css = fs.readFileSync("web/src/components/cards.css", "utf8");
   assert.doesNotMatch(/\.zq-review > pre \{[^}]*\}/.exec(css)[0], /max-height|overflow:/, "nothing is hidden below a fold");
 });

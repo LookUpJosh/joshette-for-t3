@@ -16,7 +16,7 @@ import { showHidden } from "./visibleText.js";
 
 const LABEL = "Zeus approvals";
 const FILE = "approvals-token.json";
-/** Within this long of its end, a tap that needs the credential renews it first, and tries that once an hour. */
+/** Within this long of its end, a tap renews the credential, and tries that once an hour. */
 const RENEW_MS = 7 * 24 * 3600_000;
 const RENEW_AGAIN_MS = 3600_000;
 const RECHECK_MS = 5 * 60_000;
@@ -251,21 +251,29 @@ export class Approvals {
     return card as OpenCard;
   }
 
-  private async open(): Promise<ApprovalConnection> {
-    if (!this.credential) throw new ApprovalRefusal(409, OFF_NOTE, "trouble");
-    const left = Date.parse(this.credential.expiresAt) - Date.now();
-    // Renewed only near its end. A credential refused before then may have been revoked on purpose, so it stays refused.
-    if (left < RENEW_MS && this.origin() && !this.trouble && Date.now() - this.renewTriedAt > RENEW_AGAIN_MS) {
-      this.renewTriedAt = Date.now();
-      await this.connect().then(() => { this.renewTriedAt = 0; }, () => {});
-    }
+  private async open(): Promise<{ c: ApprovalConnection; token: string }> {
+    const line = await this.dial();
+    const left = Date.parse(this.credential?.expiresAt ?? "") - Date.now();
+    if (!(left < RENEW_MS) || Date.now() - this.renewTriedAt < RENEW_AGAIN_MS) return line;
+    // Near its end, and T3 has just taken it. One that ran out or was revoked never gets here: only the user turns
+    // that on again.
+    this.renewTriedAt = Date.now();
+    const renewed = await this.connect().then(() => true, () => false);
+    if (!renewed) return line;
+    this.renewTriedAt = 0;
+    line.c.close();
+    return this.dial();
+  }
+
+  private async dial(): Promise<{ c: ApprovalConnection; token: string }> {
     const trouble = this.plainTrouble(), origin = this.origin(), token = this.credential?.accessToken;
     // Trouble from an earlier try may be over by now, so only what can be told without asking stops here.
-    if (trouble || !origin || !token) throw new ApprovalRefusal(409, trouble ?? OFF_NOTE, "trouble");
+    if (!token) throw new ApprovalRefusal(409, OFF_NOTE, "trouble");
+    if (trouble || !origin) throw new ApprovalRefusal(409, trouble ?? OFF_NOTE, "trouble");
     try {
       const c = await ApprovalConnection.open(origin, token, this.timeoutMs);
-      this.setTrouble(null);
-      return c;
+      if (this.credential?.accessToken === token) this.setTrouble(null);
+      return { c, token };
     } catch (err) {
       throw this.remember(err);
     }
@@ -309,7 +317,7 @@ export class Approvals {
 
   async review(cardId: string): Promise<ApprovalReview> {
     const card = this.take(cardId);
-    const c = await this.open();
+    const { c } = await this.open();
     try {
       const live = await this.current(c, card);
       const plain = (t: string) => showHidden(t).text;
@@ -349,13 +357,14 @@ export class Approvals {
       this.host.close(card, allow ? "approved" : "denied", note);
       return { done: allow ? "allowed" : "denied", note };
     };
-    const c = await this.open();
+    const { c, token } = await this.open();
     try {
       const live = await this.current(c, card);
       if (live.seen !== seen) throw new ApprovalRefusal(409, "The request changed while you were reading it. Look at it again.", "changed");
       if (allow ? !live.canAllow : !live.canDeny) throw new ApprovalRefusal(403, (allow && live.missing) || "T3 doesn't offer this answer here. Answer this one in T3.");
-      // The card can have closed while T3 was asked.
+      // While T3 was asked, the card can have closed, and approvals can have been turned off.
       this.take(card.id);
+      if (this.credential?.accessToken !== token || this.plainTrouble()) throw new ApprovalRefusal(409, this.status().note || "Approvals were set up again meanwhile. Look at it again.", "trouble");
       try {
         await respond(c, { commandId: `zeus-approval-${crypto.randomUUID()}`, threadId: card.threadId, requestId: live.requestId, decision: wire });
       } catch (err) {
@@ -367,13 +376,13 @@ export class Approvals {
     }
   }
 
-  /** The answer was not confirmed. T3's own record says whether it counted. It is never sent a second time. */
+  /** The answer was not confirmed. T3's own record says whether it counted. Nothing is sent again by itself. */
   private async whatHappened(card: OpenCard, requestId: string, wire: string, done: () => ApprovalResult, err: unknown): Promise<ApprovalResult> {
     // T3 said no, or nothing was heard. Only in the second case can the answer have counted.
     const refused = err instanceof ApprovalClientError && (err.code === "refused" || err.code === "unauthorized");
     let now: LiveApproval | null = null;
     try {
-      const c = await this.open();
+      const { c } = await this.dial();
       try { now = await this.read(c, card); } finally { c.close(); }
     } catch { /* still not known */ }
     if (now?.requestId === requestId && now.status !== "pending") {

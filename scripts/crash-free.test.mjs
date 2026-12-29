@@ -49,7 +49,7 @@ test("a stray failed promise is written down and Zeus goes on", async (t) => {
 test("a crash is written down and the state is saved before Zeus ends", async (t) => {
   const dir = tempDir(t);
   const { code } = await guarded(dir, `setTimeout(() => { throw new Error("boom in a timer"); }, 10);`);
-  assert.equal(code, 1);
+  assert.equal(code, 70);
   assert.match(fs.readFileSync(path.join(dir, "crash.log"), "utf8"), /crash Error: boom in a timer/);
   assert.ok(fs.existsSync(path.join(dir, "saved")));
 });

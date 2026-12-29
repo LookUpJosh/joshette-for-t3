@@ -42,13 +42,13 @@ Always start Zeus detached so it stays alive after your agent command exits (bou
 
 - **macOS / Linux:**
   ```bash
-  nohup node dist/server/index.js > /tmp/zeus-for-t3.log 2>&1 &
+  nohup node scripts/keep-running.mjs > /tmp/zeus-for-t3.log 2>&1 &
   ```
 - **Windows (PowerShell — survives outside sandbox Job Objects):**
   ```powershell
   $nodeExe = (Get-Command node).Source
   Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-    CommandLine = "`"$nodeExe`" dist\server\index.js"
+    CommandLine = "`"$nodeExe`" scripts\keep-running.mjs"
     CurrentDirectory = (Get-Location).Path
   }
   ```

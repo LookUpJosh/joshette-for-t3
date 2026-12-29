@@ -4,7 +4,7 @@ Updated 2026-12-29. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Waiting for the next release (in `main`, not in the live `dist`):** crash guards from the "Keep Zeus crash free" session, approved by the user for the next release. The server writes `crash.log`, survives a stray failed promise, ends on a taken port, stops while a page is connected, and survives a failed save while sending an alert; the page notes its own faults in the voice log; two silent taps now show an error. See `docs/stability.md`.
+**Waiting for the next release (in `main`, not in the live `dist`):** crash guards from the "Keep Zeus crash free" session, approved by the user for the next release. The server writes `crash.log`, survives a stray failed promise, ends on a taken port, stops while a page is connected, and survives a failed save while sending an alert; the page notes its own faults in the voice log; two silent taps now show an error. **Also auto-restart after a crash:** from that release on, start Zeus with `node scripts/keep-running.mjs` (or `start-duet.cmd`), not `dist/server/index.js`; stopping the server works as before. See `docs/stability.md`.
 
 **Live: voice 21.12** (`3519325`, since 2026-12-29, about 4:00 PM Central; For you left as the user had it). 21.11 plus highlighting that scrolls the chat at its top and bottom edge; see "New in 21.12". Typecheck and build passed; full suite on the exact commit 1,115 of 1,129 together, the failing files then 58 of 59 alone, the one being `for-you` (fails the same without this change). WebKit bench passed on the code before the version string changed. **Not confirmed on the iPhone.**
 

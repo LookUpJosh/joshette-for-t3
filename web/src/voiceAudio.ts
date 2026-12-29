@@ -348,11 +348,19 @@ export class ZeusVoicePlayer {
       audio.srcObject = node.stream;
       // A route change can pause the element mid-reply. Resume it, or fall back rather than go silent.
       audio.addEventListener("pause", () => {
-        if (this.speakerOn) void audio.play().catch(() => this.useDirectOutput("paused"));
+        // Away, iOS may refuse. Giving the element up then would leave the reply on the earpiece: resumeSpeaker tries again.
+        if (this.speakerOn) void audio.play().catch(() => { if (typeof document === "undefined" || !document.hidden) this.useDirectOutput("paused"); });
       });
       this.speakerOut = { ctx, node, audio };
     }
     return this.speakerOut!;
+  }
+
+  /** Back in the app: start the reply element again if iOS paused it. */
+  resumeSpeaker(): void {
+    const audio = this.speakerOut?.audio;
+    if (!this.speakerOn || this.speakerPause || !audio?.paused) return;
+    void audio.play().catch(() => this.useDirectOutput("paused"));
   }
 
   private warming: Promise<string> | null = null;

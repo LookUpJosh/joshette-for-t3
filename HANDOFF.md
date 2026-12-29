@@ -4,7 +4,11 @@ Updated 2026-12-28. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Live: voice 21.8** (`671baa6a`, `zeus/release-21-8`, since 2026-12-28, 7:44 PM Central; For you is **Off**). 21.7 with `zeus/post-21-6-polish` (`e11673e`) merged in, so the loudspeaker fix and the four small fixes are together; see "New in 21.8". The live build matches `main`, apart from this file. The installed iPhone app keeps its old version until it is fully closed and reopened. 1,061 of 1,061 tests and the WebKit bench passed on the exact commit; an independent session passed it too (116 of 116 targeted tests, WebKit, a start with empty data). Simulated only, not confirmed on the real iPhone or against the real T3.
+**Live: voice 21.11** (`ae526f19`, since 2026-12-29, about 2:40 PM Central; For you left as the user had it, **Suggest**). 21.9 plus 21.10 (For you) plus the call fix: after leaving the app or turning the screen off, the user is heard again and the loudspeaker is prepared again. App code is `52a2e42`, passed by an independent session; `ae526f1` changes one test. Full suite on `52a2e42`: 1,107 of 1,114; the failing files passed alone except `for-you` (a known timing fault in that test since 21.10). WebKit bench not run. **Not confirmed on the iPhone.** Zeus still cannot hear while the screen is off. Known gap: if iOS sends only `pagehide` and a reply ends while away, the call can still be muted on return. Not in it: `zeus/false-asks` (failed its check), `zeus/end-of-speech`, the call context work.
+
+**Back to 21.10** (never ran live): stop Zeus, rename `dist` to `dist-21.11` and `dist-21.10` to `dist`, start it. **Back to 21.9:** same with `dist-21.9`. Nothing has to be restored. Data from just before the switch: `~/.t3/backups/zeus-pre-21.11/` (keep private).
+
+**Before that, voice 21.8** (`671baa6a`, `zeus/release-21-8`, since 2026-12-28, 7:44 PM Central; For you is **Off**). 21.7 with `zeus/post-21-6-polish` (`e11673e`) merged in, so the loudspeaker fix and the four small fixes are together; see "New in 21.8". The live build matches `main`, apart from this file. The installed iPhone app keeps its old version until it is fully closed and reopened. 1,061 of 1,061 tests and the WebKit bench passed on the exact commit; an independent session passed it too (116 of 116 targeted tests, WebKit, a start with empty data). Simulated only, not confirmed on the real iPhone or against the real T3.
 
 **Back to 21.7:** stop Zeus, rename `dist` to something else and `dist-21.7` to `dist`, start it again. Nothing has to be restored. If For you was ever switched on, switch it Off first. The data from just before the switch is in `~/.t3/backups/zeus-pre-21.8/zeus-data-2026-12-29T01-44-12/` (UTC in the name, Zeus stopped; `...T01-39-47` was taken a few minutes earlier while it ran; keep both private).
 
@@ -67,6 +71,27 @@ Updated 2026-12-28. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Never commit names, personal paths, host names, secrets, `.duet-data/`, the chime file or the user's screenshots.
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
+
+## New in 21.11 (prepared on `zeus/call-earpiece-resume`; simulated only)
+
+21.10 plus one call fix: after leaving the app or turning the screen off, Zeus hears the user again and prepares the loudspeaker again. See `docs/call-earpiece-resume.md`.
+
+**Cause (from the voice log, 2026-12-29):** the "app left" flag lived in an effect that every redraw replaced, so a return went unnoticed and the mic stayed closed. A mic asked for while away was refused and muted the call. The loudspeaker was prepared only once per call; that this is why the sound went to the earpiece is likely, not proven.
+
+**Limit:** iOS gives a web app no mic while the screen is off. This fix is about after unlock.
+
+**Not in it:** the end-of-speech fix (`zeus/end-of-speech`) and the call context work. Merge `main` into them before releasing.
+
+## New in 21.10 (prepared on `zeus/21-10-review-audit-and-prefetch`, not live, not pushed)
+
+`VOICE_VERSION` is `"21.10"`. 21.9 (`0299636`) plus two changes to For you, which still ships **Off**.
+
+1. **A blind spot in reading a job's steps, closed.** T3 names a tool server's tool `server.tool` for Codex and ACP agents (Antigravity), and Zeus knew only Claude's `mcp__server__tool`. So `t3-code.t3_thread_send`, `t3-code.request_secret` or any connector called by such a job was noted as unchecked and did not stop it. Now every spelling is held to the same rules, in steps and in requests to approve. Also: T3's "Preparing workspace" entry is no longer listed as unknown, and `Format-Hex` counts as a reader. `ForEach-Object` stays unchecked.
+2. **A review gets the session's messages, the commit log and the diff with its first message** (`proactivePrefetch.ts`), so it need not wait for a tap for each. See "What a review is given" in PROACTIVE.md. The launch, its limits and the clean copy are unchanged.
+
+**Known:** the tap on a review now answers after these reads, usually well under a second, at worst after about 20 seconds. The hiding rules can also hide harmless code in the diff.
+
+**Tests:** new `proactive-prefetch.test.mjs` and `proactive-toolnames.test.mjs`. Simulated only: the names T3 gives were read in the installed T3's source, and no review with these data has run against the real T3. The numbers are in the builder's report to the coordinator.
 
 ## New in 21.9 (prepared on `zeus/21-9-branch-from-read`, not live, not pushed)
 

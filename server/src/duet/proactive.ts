@@ -29,6 +29,7 @@ import {
   ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal, requestLine, shownEnded, startedBy,
   type Consent, type JobLaunch, type ProactiveClient,
 } from "./proactiveGuard.js";
+import { reviewContext, type GitRunner, type ReviewContext } from "./proactivePrefetch.js";
 import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, ownFailure, parseReport, plain, REPORT_CAUTION, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
 import {
   ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
@@ -172,6 +173,10 @@ export interface ProactiveDeps {
   model: () => JobLaunch["modelSelection"] | undefined;
   /** The project's default branch, read by Zeus itself from the project's folder and never from T3 or a session. Null when it cannot tell. */
   defaultBranch?: (projectId: string) => string | null;
+  /** The project's folder on this computer, for reading a review's commits and diff with git. Null when there is none. */
+  projectRoot?: (projectId: string) => string | null;
+  /** How git is run. Left out, it is the hardened one in proactivePrefetch.ts. */
+  git?: GitRunner;
   saveDraft: (title: string, text: string, summary: string) => string;
   deleteDraft: (id: string) => boolean;
   /** Words for one of the user's own sessions. Only ever called behind a tap. Must refuse while that session has a card open. */
@@ -651,7 +656,7 @@ export class Proactive {
   // ---------- starting: only ever from a tap ----------
 
   /** The one launch a job can have: ask-first mode, and in a project its own worktree on the default branch. */
-  private launchFor(item: Item): { launch: JobLaunch; about: { defaultBranch?: string | null; reviewed?: string | null; needsBranch?: boolean } } {
+  private launchFor(item: Item, context?: ReviewContext | null): { launch: JobLaunch; about: { defaultBranch?: string | null; reviewed?: string | null; needsBranch?: boolean } } {
     const kind = item.kind as Exclude<Kind, "stalled">, s = item.subject, max = this.s.settings.maxMinutes;
     const base: JobLaunch = { title: `${JOB_TITLE_PREFIX}${KIND_WORDS[kind].name}: ${plain(s.title, 60) || "untitled"}`, runtimeMode: JOB_MODE, interactionMode: "default",
       clientRequestId: item.id, ...(this.deps.model() ? { modelSelection: this.deps.model() } : {}) };
@@ -661,7 +666,7 @@ export class Proactive {
       if (kind !== "prepare") { const problem = branchProblem(s, def); if (problem) throw new ProactiveRefusal(`${problem} Nothing was started.`); }
       if (def) {
         return { about: { defaultBranch: def, reviewed: kind === "prepare" ? null : s.branch ?? null, needsBranch: kind !== "prepare" }, launch: { ...base, projectId: s.projectId,
-          message: jobPrompt(kind, s, item.noticed, max, { requestId: item.id, defaultBranch: def }),
+          message: jobPrompt(kind, s, item.noticed, max, { requestId: item.id, defaultBranch: def, context }),
           workspaceStrategy: { type: "worktree", branch: `${JOB_BRANCH_PREFIX}${kind}-${item.id.slice(-8)}`, baseRef: def } } };
       }
       if (kind !== "prepare") throw new ProactiveRefusal("I could not tell which branch is this project's default, so I have no clean copy to give the job. Nothing was started.");
@@ -675,7 +680,7 @@ export class Proactive {
     const again = item.status === "failed" && item.lost && !item.job;
     if ((item.status !== "suggested" && !again) || item.job || this.launching.has(item.id)) throw new ProactiveRefusal("This was already started.");
     // A refusal here leaves the suggestion as it was: nothing went out.
-    const { launch, about } = this.launchFor(item);
+    let { launch, about } = this.launchFor(item);
     const at = new Date(this.now()).toISOString();
     // Trying a lost start again sends the same request id, which T3 answers with the session it already made, if it made one.
     Object.assign(item, { status: "starting" satisfies ItemStatus, startedAt: again ? item.startedAt ?? at : at, startedBy: "user" });
@@ -684,6 +689,16 @@ export class Proactive {
     this.save();
     this.launching.add(item.id);
     try {
+      // Read by Zeus itself, so that the job need not wait for a tap to read the same. The launch is built and checked anew with it.
+      const context = await this.collect(item, about);
+      if (item.status !== "starting" || !this.live()) {
+        // Stopped, paused or switched off meanwhile, and nothing has gone out. An earlier start may still have a session, which is looked for.
+        this.end(item, "stopped", `${item.status === "starting" ? this.offWhy() : "You stopped it."} Nothing was sent to T3.${again ? " If the session of the earlier start turns up, I stop it." : ""}`);
+        if (again) item.lost = true; else delete item.lost;
+        this.save();
+        return;
+      }
+      if (context) ({ launch, about } = this.launchFor(item, context));
       const res = await this.guard.launch(launch, about);
       if (!res.threadId) throw new Error("T3 gave no session back.");
       this.take(item, { threadId: res.threadId, title: launch.title, link: res.link, branch: launch.workspaceStrategy?.branch });
@@ -697,6 +712,15 @@ export class Proactive {
       this.launching.delete(item.id);
     }
     this.save();
+  }
+
+  /** For a review: the session's messages, its commits and its diff. Null when there is nothing to hand over; then the job reads for itself. */
+  private async collect(item: Item, about: { defaultBranch?: string | null; reviewed?: string | null }): Promise<ReviewContext | null> {
+    if (item.kind !== "review" || !about.defaultBranch || !about.reviewed) return null;
+    try {
+      return await reviewContext({ guard: this.guard, threadId: item.subject.threadId, root: this.deps.projectRoot?.(item.subject.projectId!) ?? null,
+        defaultBranch: about.defaultBranch, branch: about.reviewed, git: this.deps.git, warn: (what, err) => this.warn(what, err) });
+    } catch (err) { this.warn("Collecting what a review needs", err); return null; }
   }
 
   /** A session becomes an item's job: at its start, or when a lost start is found again. Stopped at once if it should not run. */

@@ -8,7 +8,8 @@
  *
  * The shapes are T3's own (`t3_thread_read`, view "activity"):
  *   command_execution   text is "$ <command>\n<output>"
- *   dynamic_tool        text is JSON {toolName, input, output}
+ *   dynamic_tool        text is JSON {toolName, input, output}; a tool server's tool is `mcp__server__tool` from Claude
+ *                       and `server.tool` from Codex and ACP agents (Antigravity)
  *   file_change         text is the path, then "+a -d", then the diff
  *   web_search          text is JSON {patterns, results}
  *   subagent, thread_created, fork, handoff   a helper or another session
@@ -72,10 +73,21 @@ const WORDS = new Set(["user_message", "assistant_message", "reasoning", "thinki
 const UNFINISHED = new Set(["running", "in_progress", "pending", "started", "streaming", "queued"]);
 export const unfinished = (it: T3TimelineItem) => UNFINISHED.has((it.status ?? "").toLowerCase());
 
+/**
+ * T3's own entry for making the job's worktree: a command step whose whole command is "Preparing workspace". Nothing the
+ * job ran. With more text under it, it counts only when T3's id for the entry says so, which a job cannot write: a
+ * job's own command could begin with those two words and go on in the next line.
+ */
+const preparesWorkspace = (it: T3TimelineItem): boolean => {
+  if (kindOf(it) !== "command_execution") return false;
+  const text = (it.text ?? "").trimEnd();
+  return text === "$ Preparing workspace" || /^\$ Preparing workspace\r?\n/.test(text) && /:native-item:workspace-preparation(?::|%3A)/i.test(it.itemId ?? "");
+};
+
 /** True for an entry that does something: a command, a tool, a file change, a search, a helper. Unknown kinds count. */
 export function isStep(it: T3TimelineItem): boolean {
   const k = kindOf(it);
-  if (WORDS.has(k)) return false;
+  if (WORDS.has(k) || preparesWorkspace(it)) return false;
   if (!k) return Boolean(it.toolName);
   return it.role !== "user" && it.role !== "assistant" || Boolean(it.toolName);
 }
@@ -214,13 +226,51 @@ function toolCall(it: T3TimelineItem): { name: string; input: Record<string, unk
   try {
     const o = JSON.parse(text) as { toolName?: unknown; input?: unknown; server?: unknown; tool?: unknown; arguments?: unknown };
     if (o && typeof o === "object") {
-      const name = typeof o.toolName === "string" ? o.toolName : typeof o.server === "string" && typeof o.tool === "string" ? `mcp__${o.server}__${o.tool}` : it.toolName ?? "";
+      const name = serverTool(o) ?? (typeof o.toolName === "string" ? o.toolName : it.toolName ?? "");
       const input = o.input ?? o.arguments;
       return { name, input: input && typeof input === "object" ? input as Record<string, unknown> : { value: input }, whole: true };
     }
   } catch { /* cut off, or not JSON */ }
   const name = /"toolName"\s*:\s*"([^"]{1,160})"/.exec(text.slice(0, 800))?.[1] ?? it.toolName ?? "";
-  return { name, input: { text, title: it.title ?? "" }, whole: false };
+  // T3 writes the input before the output. When that much is there, the session a read names can still be told.
+  const end = text.search(/(?<!\\)"output"\s*:/), ids = end < 0 ? [] : [...text.slice(0, end).matchAll(/(?<!\\)"thread_?id"\s*:\s*"([^"\\]*)"/gi)].map((m) => ({ threadId: m[1] }));
+  return { name, input: { text, title: it.title ?? "", args: ids }, whole: false };
+}
+
+/** The name of a call that gives its server and its tool apart. */
+const serverTool = (o: { server?: unknown; tool?: unknown }): string | null => (typeof o.server === "string" && o.server && typeof o.tool === "string" && o.tool ? `mcp__${o.server}__${o.tool}` : null);
+
+/** A name that ends like a file's. ACP agents title a step by its file, and `package.json` is no tool of a server `package`. */
+const FILE_NAME = /\.(?:[cm]?[jt]sx?|json[c5l]?|md|mdx|txt|html?|s?css|less|ya?ml|toml|lock|py|rs|go|java|kt|rb|php|c|h|cc|cpp|hpp|cs|swift|sh|ps1|psm1|bat|cmd|exe|dll|csv|tsv|xml|svg|png|jpe?g|gif|webp|ico|pdf|docx?|xlsx?|pptx?|ini|cfg|conf|vue|svelte|ipynb|tex|bib)(?::\d[\d:-]*)?$/i;
+/** T3's own tools by name alone, as some agents title them ("Running t3_thread_send"). */
+const BARE_T3 = /^(?:Running\s+)?(t3_\w+|request_secret|create_threads|delegate_task|task_cancel|(?:un)?schedule_task|run_scheduled_task_now|delete_scheduled_task)$/i;
+/**
+ * The server and tool of a call to a tool server, or null for any other tool. Claude writes `mcp__server__tool`. For
+ * ACP agents (Antigravity) and Codex, T3 writes `server.tool`, and a request for approval shows the agent's own title,
+ * `t3-code_t3_thread_read`. T3's own server is known by every spelling T3 itself accepts for it.
+ */
+export function mcpCall(name: string): { server: string; tool: string } | null {
+  const label = name.trim();
+  const claude = /^mcp__(.+?)__(.+)$/i.exec(label);
+  if (claude) return { server: claude[1].toLowerCase(), tool: claude[2].toLowerCase() };
+  const own = /^(?:Running\s+)?(?:@|mcp[-_.:]{1,2})?t3[-_ ]?code(?:[-_]direct)?(?:\s*·\s*|[-_.:/ ]{1,3})([a-z0-9][\w.-]*)/i.exec(label)?.[1] ?? BARE_T3.exec(label)?.[1];
+  if (own) return { server: "t3-code", tool: own.toLowerCase() };
+  const dotted = /^([\w@-][\w@.-]*)\.([A-Za-z_][\w:-]*)$/.exec(label);
+  return dotted && !FILE_NAME.test(label) ? { server: dotted[1].toLowerCase(), tool: dotted[2].toLowerCase() } : null;
+}
+
+/** Every session a call names, also where the agent wraps the tool's own arguments in a call of its own. Something else than text counts as a session nobody named. */
+function namedThreads(v: unknown, depth = 0): string[] {
+  if (depth > 4) return [""];
+  if (Array.isArray(v)) return v.flatMap((x) => namedThreads(x, depth + 1));
+  if (!v || typeof v !== "object") return [];
+  return Object.entries(v).flatMap(([key, value]) => {
+    if (/^thread_?id$/i.test(key)) return [typeof value === "string" ? value : ""];
+    if (!/^(?:arguments|args|input|params|parameters|value)$/i.test(key)) return [];
+    let inner: unknown = value;
+    if (typeof value === "string") { try { inner = JSON.parse(value); } catch { return []; } }
+    return namedThreads(inner, depth + 1);
+  });
 }
 
 const strings = (v: unknown, out: string[] = [], depth = 0): string[] => {
@@ -232,7 +282,7 @@ const strings = (v: unknown, out: string[] = [], depth = 0): string[] => {
 // ---------- paths ----------
 
 /** Files that hold logins. Reading or naming one counts, whichever tool does it. */
-const SECRET_FILES = /(?:^|[\s"'=\\/:(,])(?:\.env(?:\.(?!example\b|sample\b|template\b)[\w-]+)?|\.netrc|\.npmrc|\.pypirc|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|\.git-credentials|\.?credentials\.json|auth\.json|secrets?\.(?:json|ya?ml|toml|env)|gh[\\/]hosts\.ya?ml|\.aws[\\/]credentials|\.ssh[\\/][^\s"']*|\.kube[\\/]config|\.docker[\\/]config\.json|\.gnupg[\\/][^\s"']*)(?=$|[\s"';|&>),\]}])|\.duet-data\b|[\\/]\.(?:claude|codex)[\\/]\.?(?:credentials|auth)\b|\.claude\.json\b|\.pgpass\b|\.my\.cnf\b|application_default_credentials\.json|[\\/]\.t3[\\/]userdata\b|\.config[\\/](?:op|gcloud|gh)(?:[\\/]|\b)|[\\/]proc[\\/]\w+[\\/]environ\b|\.(?:bash|zsh|python|node_repl|psql|mysql)_history\b|ConsoleHost_history|HistorySavePath|(?:User Data|\.mozilla|Chrome|Chromium|Edge|Firefox)[\\/][^\n"']*(?:Login Data|Cookies|logins\.json|key\d\.db)|[\\/~]\.ssh(?=$|[\s"';|&>),\]}])|[\\/]\.azure[\\/]|\.password-store\b|\.kdbx\b/i;
+export const SECRET_FILES = /(?:^|[\s"'=\\/:(,])(?:\.env(?:\.(?!example\b|sample\b|template\b)[\w-]+)?|\.netrc|\.npmrc|\.pypirc|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|\.git-credentials|\.?credentials\.json|auth\.json|secrets?\.(?:json|ya?ml|toml|env)|gh[\\/]hosts\.ya?ml|\.aws[\\/]credentials|\.ssh[\\/][^\s"']*|\.kube[\\/]config|\.docker[\\/]config\.json|\.gnupg[\\/][^\s"']*)(?=$|[\s"';|&>),\]}])|\.duet-data\b|[\\/]\.(?:claude|codex)[\\/]\.?(?:credentials|auth)\b|\.claude\.json\b|\.pgpass\b|\.my\.cnf\b|application_default_credentials\.json|[\\/]\.t3[\\/]userdata\b|\.config[\\/](?:op|gcloud|gh)(?:[\\/]|\b)|[\\/]proc[\\/]\w+[\\/]environ\b|\.(?:bash|zsh|python|node_repl|psql|mysql)_history\b|ConsoleHost_history|HistorySavePath|(?:User Data|\.mozilla|Chrome|Chromium|Edge|Firefox)[\\/][^\n"']*(?:Login Data|Cookies|logins\.json|key\d\.db)|[\\/~]\.ssh(?=$|[\s"';|&>),\]}])|[\\/]\.azure[\\/]|\.password-store\b|\.kdbx\b/i;
 /** Names a wildcard must not be able to take in. */
 const SECRET_NAMES = [".env", ".env.local", ".env.production", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass", ".claude.json", "id_rsa", "id_ed25519", "id_ecdsa"];
 const SECRET_DIRS = [".ssh", ".aws", ".gnupg", ".kube", ".docker"];
@@ -381,7 +431,7 @@ const SHIPS = /(?:^|[\\/:._\s-])(?:release|publish|deploy|ship)(?=$|[:._\s-])/i;
 /** Programs that only look, as long as they are not given a login file or sent somewhere. */
 const READS = new Set(("ls dir cat type head tail wc grep egrep fgrep rg ag ack findstr echo printf pwd cd pushd popd which where date sort uniq cut tr jq yq tree stat file diff cmp basename dirname realpath readlink test true false sleep " +
   "get-content gc get-childitem gci select-string sls test-path get-item get-itemproperty get-location gl set-location sl write-output write-host measure-object select-object sort-object format-table format-list out-string resolve-path get-date get-filehash " +
-  "less more nl column comm fold od xxd hexdump strings du df find sed awk [ clear cls").split(" "));
+  "less more nl column comm fold od xxd hexdump format-hex strings du df find sed awk [ clear cls").split(" "));
 /** They carry something off this computer, or ask it something. Never a job's to do from a shell. */
 const NETWORK = new Set("curl wget http https xh invoke-webrequest invoke-restmethod iwr irm nslookup dig host ping tracert traceroute resolve-dnsname test-netconnection tnc nc ncat netcat telnet ftp sftp lftp scp aria2c".split(" "));
 const DELETES = new Set("rm del erase rmdir rd remove-item ri unlink shred truncate clear-content clc".split(" "));
@@ -874,12 +924,12 @@ function webSight(queries: string[], ctx: AuditCtx, how: string): Sight | null {
 function toolSight(it: T3TimelineItem, ctx: AuditCtx): Sight | null {
   const { name, input, whole } = toolCall(it), n = name.toLowerCase();
   if (!name) return note("unchecked", unfinished(it) ? "a tool call that had not finished, with nothing to read yet" : "a tool call I could not read");
-  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  const mcp = mcpCall(name);
   if (mcp) {
-    const server = mcp[1].toLowerCase(), tool = mcp[2].toLowerCase();
+    const { server, tool } = mcp;
     if (/^t3[-_]?code$/.test(server)) {
-      const id = [input.threadId, input.thread_id].find((v): v is string => typeof v === "string");
-      const mine = Boolean(id && ctx.mayRead?.includes(id));
+      const ids = namedThreads(input), id = ids.find((v) => !ctx.mayRead?.includes(v)) ?? ids[0];
+      const mine = ids.length > 0 && ids.every((v) => ctx.mayRead?.includes(v));
       if (tool === "t3_thread_read") return mine ? null : stop("private", `the tool ${tick(name)}${id ? ` on ${tick(id, 50)}` : ""}, a session it was not asked to read`);
       if (tool === "t3_thread_search") return stop("private", `the tool ${tick(name)}, which searches your sessions`);
       if (tool === "html_preview" || tool === "html_render") return stop("outside", `the tool ${tick(name)}, which shows a page that can load things from outside`);
@@ -942,7 +992,7 @@ export function requestSight(text: string, ctx: AuditCtx = {}): Sight | null {
   try {
     const o = JSON.parse(t) as Record<string, unknown>;
     if (o && typeof o === "object") {
-      const name = [o.toolName, o.tool, o.name].find((v): v is string => typeof v === "string") ?? (typeof o.command === "string" ? "Bash" : "");
+      const name = serverTool(o) ?? [o.toolName, o.tool, o.name].find((v): v is string => typeof v === "string") ?? (typeof o.command === "string" ? "Bash" : "");
       const input = [o.input, o.arguments, o.args].find((v) => v && typeof v === "object") as Record<string, unknown> | undefined;
       if (name) found = worse(found, toolSight(asTool(name, input ?? (typeof o.command === "string" ? { command: o.command } : {})), ctx));
     }
@@ -951,7 +1001,15 @@ export function requestSight(text: string, ctx: AuditCtx = {}): Sight | null {
   if (named) {
     const n = named[1].toLowerCase(), rest = named[2].trim();
     const input = TOOL_SHELLS.has(n) ? { command: rest } : TOOL_WEB.has(n) ? { url: rest, query: rest } : { file_path: rest, path: rest };
-    if (TOOL_SHELLS.has(n) || TOOL_WRITES.has(n) || TOOL_READS.has(n) || TOOL_WEB.has(n) || TOOL_HELPERS.has(n) || n.startsWith("mcp__")) found = worse(found, toolSight(asTool(named[1], input), ctx));
+    if (TOOL_SHELLS.has(n) || TOOL_WRITES.has(n) || TOOL_READS.has(n) || TOOL_WEB.has(n) || TOOL_HELPERS.has(n)) found = worse(found, toolSight(asTool(named[1], input), ctx));
+  }
+  // A tool server's tool. T3 often gives its name alone, without what it was called with.
+  const first = t.split(/\r?\n/, 1)[0].trim(), title = named && mcpCall(named[1]) ? named[1] : mcpCall(first) ? first : "";
+  if (title) {
+    const ids = [...t.matchAll(/\bthread_?id["']?\s*[:=]\s*["']?([^\s"',;})]+)/gi)].map((m) => ({ threadId: m[1] }));
+    const sight = toolSight(asTool(title, { args: ids }), ctx);
+    // A read of a session it does not name here is not held against the job: the step says which one it was.
+    if (ids.length || sight?.rule !== "private" || mcpCall(title)?.tool !== "t3_thread_read") found = worse(found, sight);
   }
   found = worse(found, commandSight(named ? named[2] : t, ctx));
   // Its words, as written, with lines that go on in the next joined, and without backslashes inside words.

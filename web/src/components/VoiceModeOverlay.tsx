@@ -102,7 +102,7 @@ interface Props {
   onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
 }
 
-const VOICE_VERSION = "21.9";
+const VOICE_VERSION = "21.10";
 /** After the phone says the mic is closed, how long its sound needs to follow. */
 const MIC_RELEASE_MS = 250;
 /** Words come this long after the sound of them. */

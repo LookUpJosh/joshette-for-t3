@@ -68,19 +68,22 @@ async function resolveT3CliPath(): Promise<string> {
   return "t3";
 }
 
-export async function createLocalPairingCode(): Promise<string> {
+/** Runs T3's own command line on this computer. Its errors can quote what it printed, so callers must not show them. */
+async function runT3Cli(args: string[]): Promise<string> {
   const cli = await resolveT3CliPath();
   const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(cli);
-  if (isWinCmd && /[&|<>^%\r\n]/.test(cli)) {
+  if (isWinCmd && [cli, ...args].some((part) => /[&|<>^%"\r\n]/.test(part))) {
     throw new Error("Refusing to execute T3 CLI path containing unsafe shell metacharacters.");
   }
   const { stdout } = isWinCmd
-    ? await execFileAsync("cmd.exe", ["/d", "/s", "/c", cli, "auth", "pairing", "create", "--ttl", "5m", "--label", "Zeus for T3", "--json"], {
-        timeout: 15_000,
-      })
-    : await execFileAsync(cli, ["auth", "pairing", "create", "--ttl", "5m", "--label", "Zeus for T3", "--json"], {
-        timeout: 15_000,
-      });
+    ? await execFileAsync("cmd.exe", ["/d", "/s", "/c", cli, ...args], { timeout: 15_000, windowsHide: true })
+    : await execFileAsync(cli, args, { timeout: 15_000 });
+  return stdout;
+}
+
+/** A one-time code. With `scopes` it can be exchanged for those and nothing more. */
+export async function createLocalPairingCode(label = "Zeus for T3", scopes: readonly string[] = []): Promise<string> {
+  const stdout = await runT3Cli(["auth", "pairing", "create", ...scopes.flatMap((s) => ["--scope", s]), "--ttl", "5m", "--label", label, "--json"]);
 
   const trimmed = stdout.trim();
   try {
@@ -101,6 +104,21 @@ export async function createLocalPairingCode(): Promise<string> {
     throw new Error("t3 auth pairing create returned empty output");
   }
   return last;
+}
+
+/** The ids of the signed-in clients T3 lists under this label with exactly these scopes. */
+export async function localT3Sessions(label: string, scopes: readonly string[]): Promise<string[]> {
+  const listed = JSON.parse(await runT3Cli(["auth", "session", "list", "--json"])) as unknown;
+  const wanted = [...scopes].sort().join(" ");
+  return (Array.isArray(listed) ? listed : []).flatMap((entry) => {
+    const s = entry as { sessionId?: unknown; scopes?: unknown; client?: { label?: unknown } } | null;
+    return typeof s?.sessionId === "string" && /^\w[\w:.-]{0,199}$/.test(s.sessionId) && s.client?.label === label
+      && Array.isArray(s.scopes) && [...s.scopes].sort().join(" ") === wanted ? [s.sessionId] : [];
+  });
+}
+
+export async function revokeLocalT3Session(sessionId: string): Promise<void> {
+  await runT3Cli(["auth", "session", "revoke", sessionId]);
 }
 
 function base64Url(buf: Buffer): string {

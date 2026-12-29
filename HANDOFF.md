@@ -6,6 +6,8 @@ Updated 2026-12-29. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 **Waiting for the next release (in `main`, not in the live `dist`):** crash guards from the "Keep Zeus crash free" session, approved by the user for the next release. The server writes `crash.log`, survives a stray failed promise, ends on a taken port, stops while a page is connected, and survives a failed save while sending an alert; the page notes its own faults in the voice log; two silent taps now show an error. See `docs/stability.md`.
 
+**On branch `zeus/in-zeus-approvals`, not in `main`, not approved for release:** Allow once and Deny for T3 approvals on the card in Zeus. Off until turned on in Settings → Connection. What it must do, how it works and its limits: `docs/in-zeus-approvals.md`. Tested only against a T3 stand-in; nothing real was paired or answered. **Needs the real T3 and iPhone:** Turn on, one Allow and one Deny on a harmless command, one edit, and Turn off (check that T3 lists no "Zeus approvals" client after it).
+
 **Live: voice 21.12** (`3519325`, since 2026-12-29, about 4:00 PM Central; For you left as the user had it). 21.11 plus highlighting that scrolls the chat at its top and bottom edge; see "New in 21.12". Typecheck and build passed; full suite on the exact commit 1,115 of 1,129 together, the failing files then 58 of 59 alone, the one being `for-you` (fails the same without this change). WebKit bench passed on the code before the version string changed. **Not confirmed on the iPhone.**
 
 Commit IDs from the 21.11 call fix on were rewritten before the push of 2026-12-29 (one sentence in a doc reworded; code unchanged). The IDs here are the new ones; older commit messages still name the old ones.

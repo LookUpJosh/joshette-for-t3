@@ -49,6 +49,7 @@ import { sharedVoicePlayer } from "../voiceAudio";
 import { useCopy } from "../useCopy";
 import { DEFAULT_VOICE_ID, VOICE_OPTIONS } from "../voices";
 import { AppearanceControl } from "./AppearanceControl";
+import { ApprovalsPanel } from "./ApprovalsPanel";
 import { CalendarPanel } from "./CalendarPanel";
 import { LimitNotice, UsagePanel } from "./UsagePanel";
 import type { ActiveNav } from "./Sidebar";
@@ -1103,6 +1104,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {snapshot.approvals && <ApprovalsPanel status={snapshot.approvals} />}
 
               {/* Appearance: System / Light / Dark */}
               <div

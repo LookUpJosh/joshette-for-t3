@@ -50,6 +50,16 @@
 .zq-command > summary:focus-visible, .zq-command > pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; }
 .zq-command > pre { margin: 0; max-height: 40vh; overflow: auto; border-top: 1px solid var(--border-strong); padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-primary); -webkit-overflow-scrolling: touch; }
 .zq-cut { border-top: 1px solid var(--border-strong); padding: 8px 12px; font-size: 13px; line-height: 1.45; color: var(--warn); }
+.zq-review { margin-top: 10px; }
+.zq-review > pre { margin: 0; border: 1px solid var(--border-strong); border-radius: 12px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; unicode-bidi: isolate; color: var(--text-primary); user-select: text; -webkit-user-select: text; }
+.zq-review > pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.zq-part { margin: 10px 0 4px; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.zq-decide { margin-top: 12px; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 12px; }
+.zq-decide > button { min-height: 52px; }
+.zq-decide > button:disabled { opacity: 0.55; }
+.zq-deny { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border-strong); border-radius: 14px; font-size: 16px; font-weight: 600; color: var(--text-primary); }
+.zq-to-t3 { display: inline-flex; align-items: center; gap: 6px; }
+.zq-hint-link { min-height: 44px; padding: 0 4px; font-weight: 600; text-decoration: underline; color: var(--text-primary); }
 .zq-options { margin-top: 14px; display: grid; gap: 8px; }
 .zq-option {
   display: flex;

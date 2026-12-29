@@ -531,6 +531,8 @@ export interface DuetWorkspaceSnapshot {
   pendingCards: DuetCard[];
   /** Zeus's own-initiative work, in brief. The For you tab asks for the rest when `rev` changes. */
   proactive?: import("./duet/proactive.js").ProactiveSummary;
+  /** Whether a T3 approval can be answered here, and in one sentence why not. */
+  approvals?: import("./duet/approvals.js").ApprovalsStatus;
   t3: {
     projects: T3Project[];
     threads: T3Thread[];

@@ -9,6 +9,7 @@ import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "
 import type { DuetMessage, DuetQuote, DuetWorkspaceSnapshot } from "../../server/src/types";
 import { emitCallNotice, type CallNotice } from "./callNews";
 import { api, ApiAuthError, newId, type ToastNotice } from "./api";
+import { ApprovalsContext } from "./approvals";
 import { useToastPlace } from "./useToastPlace";
 import { forgetDrafts } from "./drafts";
 import { takeForCall } from "./cite";
@@ -719,6 +720,7 @@ export const App: React.FC = () => {
   };
 
   return (
+    <ApprovalsContext.Provider value={snapshot.approvals ? { status: snapshot.approvals, openSettings: () => setSettingsTab("connection") } : null}>
     <div
       className="relative flex h-[var(--app-height,var(--screen-height))] w-screen overflow-hidden"
       style={{ background: "var(--bg-sidebar)", color: "var(--text-primary)" }}
@@ -1549,6 +1551,7 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </ApprovalsContext.Provider>
   );
 };
 

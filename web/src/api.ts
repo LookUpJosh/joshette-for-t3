@@ -18,6 +18,7 @@ import type { AnswerState } from "./answerFlow";
 import type { ChatHit } from "../../server/src/store/history";
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
+import type { ApprovalResult, ApprovalReview, ApprovalsStatus } from "../../server/src/duet/approvals";
 
 /** Without HTTPS a browser has no randomUUID. */
 export const newId = (): string => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
@@ -107,7 +108,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     throw new ApiAuthError((data as { error?: string }).error || "Authentication required");
   }
   if (!res.ok) {
-    throw Object.assign(new Error((data as { error?: string }).error || `Request failed (${res.status})`), { status: res.status });
+    throw Object.assign(new Error((data as { error?: string }).error || `Request failed (${res.status})`), { status: res.status, code: (data as { code?: string }).code });
   }
   return data as T;
 }
@@ -122,6 +123,10 @@ export interface PairingPayload {
 }
 
 export interface VoiceCompareView { lines: string[]; labels: string[]; pick: string | null; revealed: string[] | null }
+
+/** A request that stands for the user's own tap. The server takes these from Zeus's page only. */
+const tap = <T>(path: string, body: object = {}) =>
+  req<T>(`/api/approvals/${path}`, { method: "POST", headers: { "content-type": "application/json", "x-zeus-tap": "1" }, body: JSON.stringify(body) });
 
 const SPEAK_WITHIN_MS = 12_000;
 
@@ -157,6 +162,12 @@ export const api = {
   calendarNewKey: () => req<{ key: string; uploadPath: string; status: CalendarStatus }>("/api/calendar/key", { method: "POST" }),
   calendarEnabled: (enabled: boolean) => req<CalendarStatus>("/api/calendar/enabled", { method: "POST", body: JSON.stringify({ enabled }) }),
   calendarForget: () => req<CalendarStatus>("/api/calendar", { method: "DELETE" }),
+  approvalsConnect: (code?: string) => tap<ApprovalsStatus>("connect", code ? { code } : {}),
+  approvalsCheck: () => tap<ApprovalsStatus>("check"),
+  approvalsDisconnect: () => tap<ApprovalsStatus & { revoked: boolean }>("disconnect"),
+  approvalReview: (cardId: string) => tap<ApprovalReview>(`cards/${encodeURIComponent(cardId)}/review`),
+  approvalAnswer: (cardId: string, decision: "allow_once" | "deny", seen: string) =>
+    tap<ApprovalResult>(`cards/${encodeURIComponent(cardId)}/answer`, { decision, seen }),
   connectLocal: () => req<DuetWorkspaceSnapshot>("/api/connection/local", { method: "POST" }),
   connectRemote: (origin: string, pairingCode: string, access = "full-access") =>
     req<DuetWorkspaceSnapshot>("/api/connection/remote", {

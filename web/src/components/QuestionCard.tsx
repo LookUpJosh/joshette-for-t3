@@ -6,7 +6,8 @@ import { readQuestion } from "../../../server/src/duet/reactions";
 import { api } from "../api";
 import { deliver, findOut, unreachable, type AnswerCalls, type AnswerOutcome } from "../answerFlow";
 import { cardComputer } from "../cardComputer";
-import { CANCEL_WARNING, approvalLine, approvalParts } from "../approvalCard";
+import { approvalLine, approvalParts } from "../approvalCard";
+import { ApprovalAnswer } from "./ApprovalAnswer";
 import { Markdown } from "./Markdown";
 import { useKept } from "../drafts";
 import { useTypedAnswer } from "./QuestionForm";
@@ -260,18 +261,13 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
       <h3 className="zq-headline zq-says">{a.says}</h3>
       {a.notes && <p className="zq-context">{a.notes}</p>}
       {a.reason && <p className="zq-context"><span className="zq-why">Why it asks: </span>{a.reason}</p>}
-      {a.command && <details className="zq-command">
+      <ApprovalAnswer card={card} onOpen={open} command={a.command && <details className="zq-command">
         <summary>Show command</summary>
         <pre tabIndex={0} role="region" aria-label="The command, exactly as the session wrote it">{a.command}</pre>
         {a.cut && <p className="zq-cut">{a.cut === "t3"
           ? "T3 gave Zeus only part of this command. Open the session to see all of it."
           : "This card was saved by an older Zeus, which kept only the first 300 characters. Open the session to see all of it."}</p>}
-      </details>}
-      <p className="zq-context">{CANCEL_WARNING}</p>
-      <div className="zq-foot">
-        {card.threadLink && <a className="zq-main" href={card.threadLink} target="_blank" rel="noreferrer">Go answer in T3<ExternalLink className="h-3.5 w-3.5" /></a>}
-        {card.threadId && <button type="button" className="zq-link" onClick={open}>See session</button>}
-      </div>
+      </details>} />
     </>);
   }
 

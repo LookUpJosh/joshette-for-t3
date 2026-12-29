@@ -4,6 +4,7 @@ import { CheckIns, finishedLine, handedOn, threadIdsIn } from "./checkIns.js";
 import { describeTurnProblem, endedWell, findTurnError } from "./turnOutcome.js";
 import { SessionPush } from "./push.js";
 import { morningBriefAction } from "./briefSchedule.js";
+import { Approvals } from "./approvals.js";
 import { GoogleReader } from "./calendarGoogle.js";
 import { CalendarStore } from "./calendarStore.js";
 import { isReminderAction, loopOf, Reminders, type BriefPlan } from "./reminders.js";
@@ -220,6 +221,8 @@ export class DuetService {
 
   /** Work Zeus starts or suggests unasked, and the For you tab's list. See PROACTIVE.md. */
   readonly proactive: Proactive;
+  /** Answers T3 approvals from the user's own tap. Only approvalsRoute.ts calls its `answer`. See docs/in-zeus-approvals.md. */
+  readonly approvals: Approvals;
 
   constructor(readonly store: DuetStore) {
     this.pictures = new Pictures(store);
@@ -245,6 +248,13 @@ export class DuetService {
           card.metadata = { ...card.metadata, unlinked };
         }
       },
+      changed: () => this.emitSnapshot(),
+    });
+    this.approvals = new Approvals({
+      dir: store.dataDir,
+      connection: () => this.store.getState().connection,
+      card: (id) => this.store.findCard(id)?.card ?? null,
+      close: (card, status, note) => this.closeApproval(card, status, note),
       changed: () => this.emitSnapshot(),
     });
     this.calendar = new CalendarStore(store.dataDir);
@@ -1056,6 +1066,7 @@ export class DuetService {
       this.closeQuestion(card.threadId, card.requestId!, how === "completed" ? "Answered in T3."
         : how === "cancelled" ? "Closed in T3 without an answer." : "No longer open in T3.");
     }
+    if (this.store.getAllPendingCards().some(c => c.wait === "approval")) this.approvals.look();
     if (!this.store.getState().settings.notifyOnNeedsInput) return;
     for (const threadId of checked) {
       const t = threads.find(item => item.threadId === threadId);
@@ -4666,6 +4677,19 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
     void this.refreshAfterChange(false, threadId);
   }
 
+  /** An approval the user answered here, or one T3 says is over. T3 is read again for what the session does next. */
+  private closeApproval(card: DuetCard & { threadId: string; requestId: string }, status: "approved" | "denied" | "resolved", note: string): void {
+    this.closeQuestion(card.threadId, card.requestId, note);
+    if (status !== "resolved") this.store.updateCard(card.id, { status });
+    const wait = this.waits.get(card.threadId);
+    if (wait) wait.open = wait.open.filter((w) => w.id !== card.requestId);
+    const thread = this.threads.find((t) => t.threadId === card.threadId);
+    if (thread) this.flagWaiting(thread);
+    this.store.flush();
+    this.emitSnapshot();
+    void this.refreshAfterChange(false, card.threadId);
+  }
+
   private closeQuestion(threadId: string, requestId: string, note = "This request is no longer pending.") {
     const card = this.store.findCardByRequestId(threadId, requestId);
     if (card?.status === "pending") {
@@ -4687,6 +4711,8 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
     const key = JSON.stringify([threadId, requestId]);
     const card = this.store.findCardByRequestId(threadId, requestId);
     if (card && card.status !== "pending") throw Error("This question is already closed.");
+    // Not a question: T3 lists neither, and finding it "gone" there would close a card that still waits.
+    if (card?.wait === "secret" || card?.wait === "approval") throw Error("Answer this one in T3. Zeus never takes secrets or approvals for a session.");
     if (this.answering.has(key)) throw Error("An answer is already being sent.");
     this.answering.add(key);
     try {
@@ -4930,6 +4956,7 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
       loops: state.loops,
       pendingCards: this.store.getAllPendingCards(),
       proactive: this.proactive.summary(),
+      approvals: this.approvals.status(),
       t3: {
         projects,
         threads,

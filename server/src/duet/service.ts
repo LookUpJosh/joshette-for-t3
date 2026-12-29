@@ -1,7 +1,7 @@
 import { recoverCap } from "./recovery.js";
 import { hasWaiting, nextWaiting, waitingText } from "./waiting.js";
 import { CheckIns, finishedLine, handedOn, threadIdsIn } from "./checkIns.js";
-import { describeTurnProblem, findTurnError } from "./turnOutcome.js";
+import { describeTurnProblem, endedWell, findTurnError } from "./turnOutcome.js";
 import { SessionPush } from "./push.js";
 import { morningBriefAction } from "./briefSchedule.js";
 import { GoogleReader } from "./calendarGoogle.js";
@@ -62,7 +62,7 @@ import { dealtWith, DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedI
 import { Pictures, picturesElsewhere } from "./pictures.js";
 import { applyLoopBlocks } from "./loopBlocks.js";
 import { replaceBlocks } from "./fences.js";
-import { NOTHING_NEW, QUIET_RULE, isParked, isQuiet, withoutMarker } from "./quiet.js";
+import { NOTHING_NEW, QUIET_RULE, isParked, isQuiet, lastStepsOf, withoutMarker } from "./quiet.js";
 import { isOver, readSchedule, sayWhen } from "./schedules.js";
 import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
 import { summaryOf, versionList, withoutVersions } from "./documents.js";
@@ -1555,13 +1555,16 @@ export class DuetService {
         // A routine the user started themselves always shows that it ran.
         const nothingNew = !failed && isQuiet(reply), wasAsked = this.takeAskedRun(t.threadId, !parked && Boolean(reply));
         if (nothingNew && wasAsked) reply = NOTHING_NEW;
+        // It failed after writing only the marker. That word is for Zeus, so the card says that there was no reply.
+        const onlyMarker = failed && isQuiet(reply);
+        if (onlyMarker) reply = null;
         if (parked ? !(reply && askedInReply(reply)) : nothingNew && !wasAsked) {
           // Only a pause until its background work is done, or a scheduled check-in without news. The next run is told as ever.
           watch.threads[key] = { ...next, handled: done.latestRunId ?? undefined };
           continue;
         }
         const snippet = recovery ? recovery.notice.replace(". ", ". Next: ") : reply && plainSummary(reply);
-        if ((enabled() || mayAsk) && !snippet && (prev?.attempts ?? 0) < 2) {
+        if ((enabled() || mayAsk) && !snippet && !onlyMarker && (prev?.attempts ?? 0) < 2) {
           watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1 };
           if (!computer) this.outcomeWaiting = true;
           continue;
@@ -1602,10 +1605,7 @@ export class DuetService {
   private async isParked(t: T3Thread): Promise<boolean | null> {
     if (!this.client) return false;
     try {
-      // The wait is among the last steps, or it was not the reason to stop.
-      const { items } = await this.client.readThreadFromPosition(t.threadId, {
-        view: "activity", afterPosition: Math.max(0, (t.itemCount ?? 0) - 40), pageLimit: 100, maxCharsPerItem: 4000,
-      });
+      const { items } = await this.client.readThreadFromPosition(t.threadId, lastStepsOf(t));
       return isParked(items, t.latestRunId!);
     } catch {
       return null;
@@ -3021,7 +3021,8 @@ export class DuetService {
         threadStatus,
         items: turnItems,
         // A reaction is no answer to a question.
-        hasReply: Boolean(parsed.cleanText || parsed.cards.length || parsed.saved ||
+        // Nor is a check-in's marker, in one that did not end well.
+        hasReply: Boolean((params.source === "checkin" && !endedWell(endStatus) ? withoutMarker(parsed.cleanText) : parsed.cleanText) || parsed.cards.length || parsed.saved ||
           (parsed.reactions.length && !params.content.includes("?"))),
         provider: cap?.provider === "claudeAgent" ? `Claude (${cap.label})` : cap?.label || turnInstance || "The model",
         voice: isVoice,
@@ -3045,7 +3046,7 @@ export class DuetService {
       }
       // Its reply is still to come, and is told then if there is news in it.
       if (params.quiet && late) return assistantMsg;
-      if (params.source === "checkin") parsed.cleanText = withoutMarker(parsed.cleanText) || (nothing && !parsed.cards.length ? NOTHING_NEW : "");
+      if (params.source === "checkin") parsed.cleanText = withoutMarker(parsed.cleanText) || (nothing && !problem && !parsed.cards.length ? NOTHING_NEW : "");
 
       const finalCleanContent =
         [
@@ -3338,8 +3339,10 @@ export class DuetService {
     const reply = await this.readReply(channelId, raw, turn, plan);
     const instance = typeof run?.providerInstanceId === "string" ? run.providerInstanceId : null;
     const cap = this.capabilities.find((c) => c.instanceId === instance);
-    const problem = part.continued && ["completed", "idle"].includes(status) ? null : describeTurnProblem({
-      status, items: steps, hasReply: reply.hasReply, voice: false,
+    // The marker of a check-in that did not end well is no reply, and is not shown.
+    const onlyMarker = turn.source === "checkin" && !endedWell(status) && !reply.cards.length && isQuiet(reply.content);
+    const problem = part.continued && endedWell(status) ? null : describeTurnProblem({
+      status, items: steps, hasReply: reply.hasReply && !onlyMarker, voice: false,
       provider: cap?.provider === "claudeAgent" ? `Claude (${cap.label})` : cap?.label || instance || "The model",
     });
     if (turn.source === "checkin" && !problem) {
@@ -3350,6 +3353,8 @@ export class DuetService {
         return;
       }
       reply.content = nothing ? NOTHING_NEW : withoutMarker(reply.content);
+    } else if (turn.source === "checkin") {
+      reply.content = withoutMarker(reply.content);
     }
     const words = [reply.content || (part.continued ? "I answered this together with your next message." : ""), problem].filter(Boolean).join("\n\n");
     const whole = alone && plan && !problem && words;
@@ -3400,13 +3405,16 @@ export class DuetService {
     try {
       const reply = await this.readReply(record.channelId, raw, record);
       record.done = true;
-      const stopped = !["completed", "idle"].includes(String(run?.status ?? "completed").toLowerCase());
+      const stopped = !endedWell(String(run?.status ?? "completed").toLowerCase());
       // A check-in that T3 runs in this thread. Without news it is told only when the user started it.
       const nothing = !stopped && !reply.cards.length && isQuiet(part.texts.at(-1)?.text);
       const wasAsked = this.takeAskedRun(threadId, true);
       if (nothing && !wasAsked) return;
+      // Only a check-in writes the marker. One that stopped after it is told, as any that fails, without the word itself.
+      const onlyMarker = stopped && !reply.cards.length && isQuiet(reply.content);
       reply.content = nothing ? NOTHING_NEW : withoutMarker(reply.content);
-      const content = [reply.content, stopped && reply.content ? "**This stopped before it was finished.**" : ""].filter(Boolean).join("\n\n");
+      const content = onlyMarker ? "**A check-in stopped before it was finished.** It left no news. Open the Zeus thread in T3 Code for details."
+        : [reply.content, stopped && reply.content ? "**This stopped before it was finished.**" : ""].filter(Boolean).join("\n\n");
       if (!content) return;
       const at = part.texts.at(-1)?.createdAt;
       const msg = this.store.addMessage({

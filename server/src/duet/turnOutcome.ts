@@ -2,6 +2,8 @@ import type { T3TimelineItem } from "../types.js";
 import { isUsageCap } from "./recovery.js";
 
 const SUCCESS = new Set(["completed", "idle"]);
+/** Whether T3's status for a run says that it came to its end. */
+export const endedWell = (status: string | null): boolean => status !== null && SUCCESS.has(status);
 const STOPPED = new Set(["interrupted", "cancelled", "rolled_back"]);
 
 export interface TurnEnd {

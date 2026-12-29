@@ -10,8 +10,8 @@ export function coversAny(floating: Box, others: Box[]): boolean {
     && floating.left < o.right && floating.right > o.left && floating.top < o.bottom && floating.bottom > o.top);
 }
 
-/** Everything a question card can be answered, undone or left with. */
-export const ANSWER_CONTROLS = "[data-question] :is(button, a, textarea, summary)";
+/** Everything a question card can be answered, undone or left with, and the buttons of an approval card that waits. */
+export const ANSWER_CONTROLS = "[data-question] :is(button, a, textarea, summary), [data-approval] button";
 
 /**
  * How far a box must move up to lie over none of the others: 0 when it is clear where it is. Null when there is no

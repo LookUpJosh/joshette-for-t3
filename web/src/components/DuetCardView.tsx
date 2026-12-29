@@ -303,7 +303,7 @@ export const DuetCardView: React.FC<Props> = ({
       )}
 
       {isPending && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2" data-approval={card.id}>
           <button
             disabled={busy}
             onClick={() => void runAction("allow_once")}

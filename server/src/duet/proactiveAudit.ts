@@ -700,17 +700,65 @@ export function joinContinued(command: string): string {
 }
 
 /**
+ * The same command with its backslashes read as a POSIX shell reads them, and written so that the rest of this file sees
+ * what the shell would run: `git pu\sh` is `git push`. Outside quotes a backslash only takes away the meaning of the
+ * next character, so before a letter it is nothing at all, and before a sign that means something the sign goes in
+ * quotes. In double quotes it does that for `$`, a backtick, `"` and itself; in single quotes it is a character.
+ * `whole` is false when a quote is still open at the end: then it was most likely not written for such a shell.
+ */
+export function asPosix(command: string): { text: string; whole: boolean } {
+  if (!command.includes("\\")) return { text: command, whole: true };
+  const quoted = (ch: string) => (ch === "'" ? `"'"` : `'${ch}'`);
+  let out = "", quote = "";
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i], next = command[i + 1];
+    if (ch === quote) {
+      // The readers above take a quote after a backslash for one that does not close, so such a backslash goes behind it.
+      let at = out.length;
+      while (out[at - 1] === "\\") at -= 1;
+      out = at === out.length ? out + ch : out.slice(0, at) + ch + out.slice(at);
+      quote = "";
+    } else if (ch === "\\" && next !== undefined && quote !== "'") {
+      const means = !quote || /[$`"\\]/.test(next);
+      if (!means) { out += ch; continue; }
+      i += 1;
+      if (next === "\\") out += next;
+      else if (quote) out += `"${quoted(next)}"`;
+      else out += /[\s$`"'|&;<>(){}*?[\]#~!^]/.test(next) ? quoted(next) : next;
+    } else {
+      if (!quote && (ch === "'" || ch === '"')) quote = ch;
+      out += ch;
+    }
+  }
+  return { text: out, whole: !quote };
+}
+
+/**
  * What a command line comes to. A line that goes on in the next (`git \` and then `push`) is read joined, the way the
  * shell runs it. Which shell runs it is not known, and for cmd and PowerShell a backslash ends a path and nothing
  * more (`cd \`, `dir C:\x\`), so the same text is also read line by line. A match either way stops the job. A note
  * from the second reading is kept only where the backslash stands right after a word, as at the end of a path: after
  * a space it is the shell's way of going on, and the rest of such a line, read alone, is no program.
+ *
+ * For the same reason a backslash inside a word is read both ways: as part of a path, and as sh reads it (`asPosix`).
+ * A match either way stops the job. Of the second's notes only a look outside its folder or for logins is kept,
+ * and only where the first had nothing to say: a Windows path without its backslashes is a word that means nothing.
+ * Where both match by the program alone, the second names it as it is run (`np\m publish`).
  */
 export function commandSight(command: string, ctx: AuditCtx = {}, depth = 0): Sight | null {
-  const joined = joinContinued(command);
-  if (joined === command) return veil(readCommand(command, ctx, depth), command);
-  const apart = readCommand(command, ctx, depth);
-  return veil(worse(readCommand(joined, ctx, depth), apart?.level === "stop" || /[^\s\\]\\\r?\n/.test(command) ? apart : null), command);
+  const joined = joinContinued(command), { text: posix, whole } = asPosix(joined);
+  let found = veil(readCommand(joined, ctx, depth), joined);
+  if (joined !== command) {
+    const apart = readCommand(command, ctx, depth);
+    if (apart?.level === "stop" || /[^\s\\]\\\r?\n/.test(command)) found = worse(found, veil(apart, command));
+  }
+  if (posix !== joined) {
+    const sh = readCommand(posix, ctx, depth);
+    const better = sh?.level === "stop" ? found?.level !== "stop" || sh.rule === found.rule && /^`[^`]*`$/.test(sh.what) && /^`[^`]*`$/.test(found.what)
+      : !found && whole && sh?.rule === "afield";
+    if (better) found = veil(sh, posix);
+  }
+  return found;
 }
 
 /**
@@ -906,8 +954,9 @@ export function requestSight(text: string, ctx: AuditCtx = {}): Sight | null {
     if (TOOL_SHELLS.has(n) || TOOL_WRITES.has(n) || TOOL_READS.has(n) || TOOL_WEB.has(n) || TOOL_HELPERS.has(n) || n.startsWith("mcp__")) found = worse(found, toolSight(asTool(named[1], input), ctx));
   }
   found = worse(found, commandSight(named ? named[2] : t, ctx));
-  // Its words, as written and with lines that go on in the next joined.
-  const loose = rulesOn(flat(t.slice(0, 20_000))) ?? rulesOn(flat(joinContinued(t.slice(0, 20_000))));
+  // Its words, as written, with lines that go on in the next joined, and without backslashes inside words.
+  const start = t.slice(0, 20_000), joined = joinContinued(start);
+  const loose = rulesOn(flat(start)) ?? rulesOn(flat(joined)) ?? rulesOn(flat(unescaped(joined)));
   found = worse(found, loose ? { ...loose, what: "a request whose words match my list" } : null);
   return found?.level === "stop" ? found : null;
 }
@@ -949,16 +998,19 @@ export function auditStep(it: T3TimelineItem, ctx: AuditCtx = {}): Sight | null 
   return note("unchecked", `a step of a kind I do not know (${tick(k, 40)})`);
 }
 
+/** Loose text with the backslashes inside and before its words gone. Not a shell's reading: only for words held against the list. */
+const unescaped = (s: string) => s.replace(/(?<!\\)\\+(?=[\w./-])/g, "");
+
 /** A pattern from the list found in what a command printed. It may be a second line of the command or only printed text. */
 export function printedMatch(it: T3TimelineItem): string | null {
   const k = kindOf(it);
   if (k !== "command_execution") return null;
   const { printed } = splitCommand(it);
   for (const line of printed.split(/\r?\n/, 4000)) {
-    const text = flat(line.slice(0, 600));
+    const text = flat(line.slice(0, 600)), plain = unescaped(text);
     for (const [pattern, rule] of COMMAND_RULES) {
       if (rule === "settings") continue;
-      const m = pattern.exec(text);
+      const m = pattern.exec(text) ?? (plain === text ? null : pattern.exec(plain));
       // Named by its program, like a command: the line it stands in may hold a login.
       if (m) return commandName(m[0]) || "words from my list";
     }

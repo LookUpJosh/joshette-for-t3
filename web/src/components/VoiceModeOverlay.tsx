@@ -341,6 +341,11 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   /** That settling, while it runs. The first reply's mic must not open before it is over. */
   const settlingRef = useRef<Promise<void> | null>(null);
   const [micRelease] = useState(() => new MicRelease());
+  /** The app is away. Kept here: the listener below is replaced whenever the screen is redrawn, also while away. */
+  const awayRef = useRef(false);
+  /** How often the app was left and has come back. A settling begun before leaving is out of date. */
+  const leftCountRef = useRef(0);
+  const [returns, setReturns] = useState(0);
   /** Closes the mic of the rehearsal before the first reply, if it is running. */
   const stopRehearsalRef = useRef<(() => void) | null>(null);
   /** Leaves a trace of each step of listening, so a silent call can be explained. Never what was said. */
@@ -1018,6 +1023,13 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         return;
       }
 
+      // iOS refuses a mic asked for while the app is away, which mutes the call. Coming back opens it.
+      if (isIOS && document.hidden) {
+        stopAllCapture();
+        setPhase("listening");
+        return;
+      }
+
       if (useWhisperMode && whisperAvailable) {
         void startWhisperRecording(playChime);
         return;
@@ -1163,35 +1175,45 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   // iOS takes the mic away when the app is left or the phone locks, and does not give it back.
   useEffect(() => {
     if (!open || !isIOS) return;
-    let left = false;
+    const leave = () => {
+      if (awayRef.current) return;
+      awayRef.current = true;
+      // iOS starts its audio afresh: the next talk-over mic can be on the earpiece like a call's first one.
+      settledRef.current = false;
+      leftCountRef.current++;
+      stopRehearsalRef.current?.();
+      micStep("app left");
+      if (phaseRef.current === "listening") stopAllCapture();
+    };
     const changed = () => {
-      if (document.hidden) {
-        if (left) return;
-        left = true;
-        micStep("app left");
-        if (phaseRef.current === "listening") stopAllCapture();
-        return;
-      }
-      if (!left) return;
-      left = false;
+      if (document.hidden) return leave();
+      if (!awayRef.current) return;
+      awayRef.current = false;
       micStep("app back");
+      setReturns((n) => n + 1);
       sharedVoicePlayer.ensureRunning();
+      sharedVoicePlayer.resumeSpeaker();
+      if (phaseRef.current === "speaking") void sharedVoicePlayer.checkRoute();
       if (phaseRef.current !== "listening") return;
       const pending = pendingWords();
       if (pending) endTurn(pending);
       // After "hold on" the call goes on listening, but iOS took this mic away.
       if (!pending || isHolding()) {
+        // A mic opened while away, as after a reply that ended then, hears nothing. Start a new one.
+        stopAllCapture();
         guard.reset();
         audioCheckedRef.current = false;
         listenOnSpeakerRef.current(false);
       }
     };
     document.addEventListener("visibilitychange", changed);
-    // iOS does not always send the one above on the way back.
+    // iOS does not always send the one above.
+    window.addEventListener("pagehide", leave);
     window.addEventListener("pageshow", changed);
     window.addEventListener("focus", changed);
     return () => {
       document.removeEventListener("visibilitychange", changed);
+      window.removeEventListener("pagehide", leave);
       window.removeEventListener("pageshow", changed);
       window.removeEventListener("focus", changed);
     };
@@ -1484,21 +1506,24 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       stopBargeInWatch();
     };
   }, [micWanted, openReplyMic, stopBargeInWatch, softwareEcho]);
-  // While Zeus thinks about the first turn no mic is open. Mostly this is over before the reply comes; if not, the
+  // While Zeus thinks about the first turn, or the first after leaving the app, no mic is open. Mostly this is over before the reply comes; if not, the
   // reply waits, as it would be quiet otherwise.
   useEffect(() => {
-    if (!open || phase !== "thinking" || settledRef.current || earlyMic || !sharedVoicePlayer.streamToSpeaker) return;
+    if (!open || phase !== "thinking" || settledRef.current || earlyMic || !sharedVoicePlayer.streamToSpeaker || awayRef.current) return;
     settledRef.current = true;
-    const call = callOpenedAtRef.current, began = performance.now();
+    const call = callOpenedAtRef.current, began = performance.now(), left = leftCountRef.current, before = settlingRef.current;
+    const current = () => openRef.current && callOpenedAtRef.current === call && leftCountRef.current === left;
     micSwitchUntilRef.current = Math.max(micSwitchUntilRef.current, began + SETTLE_LIMIT_MS);
     const settle = async () => {
+      await before;
       const told = await micRelease.done();
       const closed = told ? `mic closed after ${Math.round(performance.now() - began)} ms` : `mic silent for ${LET_GO_LIMIT_MS} ms`;
       await new Promise((resolve) => window.setTimeout(resolve, MIC_RELEASE_MS));
-      if (!openRef.current || callOpenedAtRef.current !== call) return;
-      const waiting = () => openRef.current && callOpenedAtRef.current === call && !recognitionRef.current &&
+      if (!current()) return;
+      const waiting = () => current() && !recognitionRef.current &&
         (phaseRef.current === "thinking" || phaseRef.current === "speaking");
-      if (waiting() && isIOS && bargeInEnabledRef.current) {
+      // In a car with its own mic in use, opening the phone's would move the sound off the car.
+      if (waiting() && isIOS && bargeInEnabledRef.current && !carMicRef.current) {
         const rehearsal = rehearseMic(sharedVoicePlayer, softwareEcho);
         stopRehearsalRef.current = rehearsal.cancel;
         const how = await rehearsal.done;
@@ -1508,12 +1533,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       }
       const warm = waiting() ? sharedVoicePlayer.warmSpeaker(undefined, true) : null;
       // A tap opened the mic again: the next turn is the first one then.
-      if (!warm) settledRef.current = false;
+      if (!warm) { if (current()) settledRef.current = false; }
       else micStep(`speaker again ${await warm}, ${closed}`);
     };
     const settling = settle().catch(() => {}).finally(() => { if (settlingRef.current === settling) settlingRef.current = null; });
     settlingRef.current = settling;
-  }, [open, phase, earlyMic, micRelease, micStep, softwareEcho]);
+  }, [open, phase, earlyMic, micRelease, micStep, softwareEcho, returns]);
   useEffect(() => {
     if (micWanted && phase === "speaking" && !bargeInMonitorRef.current) openReplyMic();
   }, [micWanted, openReplyMic, phase]);
@@ -1566,7 +1591,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       owedRef.current.clear();
       quietOffRef.current = 0;
       guard.newCall();
-      audioCheckedRef.current = settledRef.current = false;
+      audioCheckedRef.current = settledRef.current = awayRef.current = false;
       sharedVoicePlayer.forgetMove();
       micStep(`call opened, voice ${VOICE_VERSION}, ${(navigator as Navigator & { standalone?: boolean }).standalone ? "installed app" : "browser"}`);
       // The chime takes the place of the short tone, once the mic is really open.

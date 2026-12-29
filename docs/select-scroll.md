@@ -33,3 +33,6 @@ under the finger, and whether its own scrolling adds to this one. Only a try on 
 - WebKit takes a drag onto the message box for one to the very end of the chat (31,000 characters in the test),
   and it did so before this change. While a mouse drag is at an edge, the bars now let the mouse through.
 - A grip is taken 70px from an edge, not 44, so that the chat scrolls before a finger reaches the Cite button.
+- A mouse drag that starts on a button does not scroll the chat or stretch a highlight made before it.
+- Only an end that is on the screen is taken for a grip's. One that jumps further (a triple click) scrolls nothing.
+- A mouse held still at an end keeps highlighting what arrives there.

@@ -103,7 +103,8 @@ function reach(list: HTMLElement, x: number, y: number, room: Span): void {
 export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     let frame = 0, last = 0, carry = 0;
-    let mouse: { x: number; y: number; from: number } | null = null;
+    /** `marking`: the highlight has changed since the button went down, so this drag is making it. */
+    let mouse: { x: number; y: number; from: number; marking: boolean } | null = null;
     /** For an iPhone's grips: the end that moved, and where the list is to bring it. */
     let nudge: { node: Node; offset: number; way: 1 | -1 } | null = null;
     let was: Ends | null = null;
@@ -121,7 +122,7 @@ export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
       last = now;
       const room = roomOf(list);
       let speed = 0;
-      if (mouse) speed = markIn(list) ? mouseSpeed(mouse.y, room, mouse.y - mouse.from) : 0;
+      if (mouse) speed = mouse.marking && markIn(list) ? mouseSpeed(mouse.y, room, mouse.y - mouse.from) : 0;
       else if (nudge && markIn(list) && nudge.node.isConnected) {
         const box = boxAt(nudge.node, nudge.offset);
         const left = !box ? 0 : nudge.way > 0 ? box.bottom - (room.bottom - ROOM) : room.top + ROOM - box.top;
@@ -133,8 +134,9 @@ export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
       carry -= by;
       const before = list.scrollTop;
       if (by) list.scrollTop += by;
-      // At the end of the list there is nothing left to do until the next move.
-      if (!speed || (by && list.scrollTop === before)) {
+      // At the end of the list there is nothing left to do until a grip moves again. A held mouse is still watched:
+      // a reply or older messages may arrive there, and a still mouse sends nothing to say so.
+      if (!speed || (!mouse && by && list.scrollTop === before)) {
         nudge = null;
         carry = 0;
         return;
@@ -152,7 +154,7 @@ export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
       nudge = null;
       stop();
       const list = listRef.current;
-      mouse = e.pointerType === "mouse" && e.button === 0 && list?.contains(e.target as Node) ? { x: e.clientX, y: e.clientY, from: e.clientY } : null;
+      mouse = e.pointerType === "mouse" && e.button === 0 && list?.contains(e.target as Node) ? { x: e.clientX, y: e.clientY, from: e.clientY, marking: false } : null;
     };
     const move = (e: PointerEvent) => {
       if (!mouse) return;
@@ -165,7 +167,7 @@ export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
     // let the mouse through to the chat behind them (quotes.css), and the highlight is kept to what can be read.
     const drag = (e: MouseEvent) => {
       const list = listRef.current;
-      if (!mouse || !list || !markIn(list)) return;
+      if (!mouse?.marking || !list || !markIn(list)) return;
       const room = roomOf(list);
       if (!mouseSpeed(e.clientY, room, e.clientY - mouse.from)) return;
       e.preventDefault();
@@ -192,9 +194,13 @@ export function useSelectScroll(listRef: RefObject<HTMLElement | null>): void {
       const r = selection.getRangeAt(0), now = { startNode: r.startContainer, start: r.startOffset, endNode: r.endContainer, end: r.endOffset };
       const moved = movedEnd(was, now);
       was = now;
+      if (mouse) mouse.marking = true;
       if (mouse || !moved || !list.contains(moved.node)) return;
       const box = boxAt(moved.node, moved.offset), room = roomOf(list);
-      const near = box && (moved.way > 0 ? box.bottom > room.bottom - GRIP_BAND : box.top < room.top + GRIP_BAND);
+      // A finger can only take an end to somewhere on the screen. One that is elsewhere was not dragged there.
+      const view = window.visualViewport, from = view?.offsetTop ?? 0;
+      const seen = box && box.bottom > from && box.top < from + (view?.height ?? window.innerHeight);
+      const near = seen && (moved.way > 0 ? box.bottom > room.bottom - GRIP_BAND : box.top < room.top + GRIP_BAND);
       nudge = near ? moved : null;
       if (near) run();
     };

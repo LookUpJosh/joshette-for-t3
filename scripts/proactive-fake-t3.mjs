@@ -40,7 +40,9 @@ const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]
 
 export function fakeT3(clock) {
   const calls = [], sessions = new Map(), byRequest = new Map();
-  const hooks = { launch: null, failRead: null, failInterrupt: false, lazyInterrupt: false, failFullText: false, failList: false, refuseLaunch: null, helperShowsStop: false };
+  const hooks = { launch: null, failRead: null, failInterrupt: false, lazyInterrupt: false, failFullText: false, failList: false, refuseLaunch: null, helperShowsStop: false, listOmits: false };
+  /** With hooks.listOmits, as the real T3 lists a session: no branch and no folder. Only reading it gives them. */
+  const listed = (s) => ({ ...s.thread, ...(hooks.listOmits ? { branch: null, worktreePath: null } : {}) });
   const get = (id) => { const s = sessions.get(id); if (!s) throw new Error(`no session ${id}`); return s; };
   const touch = (s) => { s.thread.itemCount = s.items.length; s.thread.updatedAt = iso(clock.now); };
   const add = (id, it) => {
@@ -78,7 +80,7 @@ export function fakeT3(clock) {
       calls.push({ m: "listThreads", opts });
       if (hooks.failList) throw new Error("T3 is busy");
       // The real list filters on status when asked to. A helper is "idle", so that filter never shows one.
-      return [...sessions.values()].map((s) => ({ ...s.thread })).filter((t) => !opts.activeWithSubagents || ACTIVE.has(t.status));
+      return [...sessions.values()].map(listed).filter((t) => !opts.activeWithSubagents || ACTIVE.has(t.status));
     },
     async readThread(id, opts = {}) {
       calls.push({ m: "readThread", id, opts });
@@ -157,7 +159,7 @@ export function fakeT3(clock) {
   };
   const allowed = new Set(Object.keys(api));
   const client = new Proxy(api, { get(t, k) { if (typeof k === "string" && !allowed.has(k)) throw new Error(`Zeus reached for T3's ${k}`); return t[k]; } });
-  return { client, calls, sessions, byRequest, hooks, get, ...drive, of: (m) => calls.filter((c) => c.m === m), status: (id) => get(id).thread.status,
+  return { client, calls, sessions, listed, byRequest, hooks, get, ...drive, of: (m) => calls.filter((c) => c.m === m), status: (id) => get(id).thread.status,
     jobs: () => [...sessions.entries()].filter(([, s]) => s.job).map(([id]) => id) };
 }
 
@@ -178,7 +180,7 @@ export function setup(o = {}) {
   const t3 = o.t3 ?? fakeT3(clock);
   const w = o.w ?? { connected: true, loops: [], memories: [], skip: new Set(), waiting: new Set(), usage: 20, defaultBranch: "main" };
   const log = o.log ?? { sent: [], drafts: [], deleted: [], alerts: [], changed: 0, taps: [] };
-  const world = () => ({ connected: w.connected, threads: [...t3.sessions.values()].filter((s) => !s.thread.parentThreadId).map((s) => ({ ...s.thread })).reverse(), loops: w.loops, memories: w.memories, skip: w.skip, waiting: w.waiting });
+  const world = () => ({ connected: w.connected, threads: [...t3.sessions.values()].filter((s) => !s.thread.parentThreadId).map(t3.listed).reverse(), loops: w.loops, memories: w.memories, skip: w.skip, waiting: w.waiting });
   const p = new Proactive({
     dir, now: () => clock.now, tz: () => "UTC", client: () => (w.connected ? t3.client : null), world, usage: async () => w.usage,
     model: () => ({ instanceId: "claude", model: "invented-model" }), defaultBranch: () => w.defaultBranch,

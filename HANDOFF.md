@@ -68,6 +68,18 @@ Updated 2026-12-28. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 - Keep the zigzag and the purple, Brian as the voice, the existing push key, and question text off the lock screen.
 - Report simulated tests separately from what still needs the real iPhone, and end with one clear question if you need the user.
 
+## New in 21.9 (prepared on `zeus/21-9-branch-from-read`, not live, not pushed)
+
+`VOICE_VERSION` is `"21.9"`. 21.8 (`8432825` on `main`) plus one fix. For you still ships **Off**, and Off still makes no call to T3 and writes no `proactive.json`.
+
+**Found on the real T3 (2026-12-28, supervised trial of Suggest):** `t3_thread_list` gives no `branch` and no `worktreePath`; `t3_thread_read` gives both. For you took them from the list, so it passed over every finished session without a pull request and held every failed one as having no branch. The tests' fake T3 listed both, which hid it.
+
+**The fix:** in Suggest, a session that ended and could be raised is read once for that end, and that one read gives the branch, the folder and whether it is only a pause. See "The branch comes from reading the session" in PROACTIVE.md. On the real T3 a session without a branch can still have a `worktreePath` (a scratch folder), so a folder without a branch raises nothing.
+
+**Known, not changed:** a failed session that 21.8 already held for a missing branch stays held for that run. The finished card's "on a branch" (`service.ts`) also takes the branch from the list, so it does not show on the real T3; it is only a label.
+
+**Tests:** new `proactive-branch-read.test.mjs`. In `proactive-fake-t3.mjs`, `hooks.listOmits` lists sessions as the real T3 does. Simulated only: Suggest with this fix has not run against the real T3. The numbers are in the builder's report to the coordinator.
+
 ## New in 21.8 (live since 2026-12-28, 7:44 PM Central, `671baa6a`; simulated only)
 
 `VOICE_VERSION` is `"21.8"`. 21.7 (`db2c2ac` on `main`) plus `zeus/post-21-6-polish` (`e11673e`). For you still ships **Off**, and Off still makes no call to T3 and writes no `proactive.json`.

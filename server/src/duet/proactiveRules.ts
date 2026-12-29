@@ -162,6 +162,29 @@ export function dueDay(dueAt: string | undefined, today: string): string | null 
   return iso ? iso[1] : firstDateIn(dueAt, today)?.ymd ?? null;
 }
 
+/**
+ * What would be raised about this session if it had work of its own, or null. T3's list of sessions gives neither a
+ * branch nor a folder (seen on the real T3; only reading the session does), so a listed session without both may still
+ * have a branch. Every other rule of `notice` is held here first, so nothing is read for a session it would leave out.
+ */
+export function unreadSignal(t: T3Thread, w: Omit<World, "threads" | "loops">): Signal | null {
+  const status = t.status.toLowerCase();
+  if (t.branch || t.worktreePath || !t.projectId || !(DONE.has(status) || FAILED.has(status))) return null;
+  // The folder only stands in for the answer: the signal is asked for its key and its words, and never raised.
+  const [s] = notice({ ...w, threads: [{ ...t, worktreePath: "unread" }], loops: [] });
+  return s ?? null;
+}
+
+/**
+ * The listed session with the branch and folder that reading it gave. A finished one without a pull request that has no
+ * branch, or worked on the default branch, has no diff to check and stays as listed, so nothing is raised or held for
+ * it. T3 names a folder for such a session too, so the folder alone says nothing.
+ */
+export function withRead(t: T3Thread, read: Pick<T3Thread, "branch" | "worktreePath">, defaultBranch: string | null): T3Thread {
+  if (DONE.has(t.status.toLowerCase()) && !t.pullRequests?.length && (!read.branch || read.branch === defaultBranch)) return t;
+  return { ...t, branch: read.branch, worktreePath: read.worktreePath };
+}
+
 export function notice(w: World): Signal[] {
   const out: Signal[] = [];
   const today = dayInZone(w.now, w.tz);

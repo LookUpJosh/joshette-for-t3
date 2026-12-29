@@ -32,7 +32,7 @@ import {
 import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, ownFailure, parseReport, plain, REPORT_CAUTION, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
 import {
   ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
-  standing, startedToday, userStartProblem, WAIT_LIMIT_MS,
+  standing, startedToday, unreadSignal, userStartProblem, WAIT_LIMIT_MS, withRead,
   type Ctx, type ItemStatus, type Kind, type Learned, type ProactiveSettings, type Signal, type Subject, type Verdict, type World,
 } from "./proactiveRules.js";
 import { isParked, lastStepsOf } from "./quiet.js";
@@ -183,6 +183,8 @@ export interface ProactiveDeps {
 
 const RUNNING = new Set(["running", "working", "in_progress", "starting", "streaming", "queued", "preparing"]);
 const FAILED = new Set(["failed", "error"]);
+/** Shown as finished, which a session that only waits for its own background work is too. A pause never shows as failed. */
+const hasEnded = (t: T3Thread) => ["completed", "idle"].includes(t.status.toLowerCase());
 const LOOK_EVERY_MS = 20_000;
 const HELPERS_EVERY_MS = 20_000;
 const USAGE_EVERY_MS = 5 * 60_000;
@@ -228,6 +230,9 @@ export function optionsFor(item: Item): Option[] {
   return [];
 }
 
+/** From one read of a session that ended: whether that end is only a pause, and the branch and folder T3's list leaves out. */
+interface EndRead { paused: boolean; branch: string | null; worktreePath: string | null }
+
 export class Proactive {
   readonly guard: ProactiveGuard;
   private readonly file: string;
@@ -236,8 +241,8 @@ export class Proactive {
   private lastLook = 0;
   private usage: { at: number; percent: number | null } = { at: 0, percent: null };
   private progress: World["progress"] = {};
-  /** For sessions that ended and would be raised: whether that end is only a pause, read once for each end. */
-  private readonly pauses = new Map<string, { end: string; paused: boolean }>();
+  /** For sessions that ended and would be raised: what reading them gave, once for each end. In memory only. */
+  private readonly ends = new Map<string, { end: string } & EndRead>();
   private toldRev = -1;
   /** Items whose launch call is in flight right now, and sessions already ruled out as a lost item's. */
   private readonly launching = new Set<string>();
@@ -541,12 +546,14 @@ export class Proactive {
     for (const id of Object.keys(this.progress)) if (!seen.has(id)) delete this.progress[id];
 
     let changed = alreadyChanged;
-    const signals = notice({ now, tz: this.tz(), since: Date.parse(this.s.since), threads: world.threads, loops: world.loops, own: this.guard.own, skip: world.skip,
-      waiting: world.waiting, progress: this.progress, stalledMin: this.s.settings.stalledMin });
+    for (const id of this.ends.keys()) if (!world.threads.some((t) => t.threadId === id)) this.ends.delete(id);
+    const facts = { now, tz: this.tz(), since: Date.parse(this.s.since), own: this.guard.own, skip: world.skip, waiting: world.waiting, progress: this.progress, stalledMin: this.s.settings.stalledMin };
+    const signals = notice({ ...facts, threads: await this.withBranches(world, facts), loops: world.loops });
+    // Pause or Off was tapped while T3 was read: nothing more is asked for or raised.
+    if (!this.live()) { if (alreadyChanged) this.save(); return; }
     if (signals.length && (now - this.usage.at > USAGE_EVERY_MS || now < this.usage.at)) {
       this.usage = { at: now, percent: await this.deps.usage().catch(() => null) };
     }
-    for (const id of this.pauses.keys()) if (!world.threads.some((t) => t.threadId === id)) this.pauses.delete(id);
     for (const signal of signals) {
       let verdict = decide(signal, this.ctx(world));
       if (verdict.level === "none") continue;
@@ -566,20 +573,45 @@ export class Proactive {
   }
 
   /**
+   * The listed sessions, with the branch and folder of each one that has ended and could be raised, read where the list
+   * gave neither. One that only paused is left out, and so is one T3 could not be read for: it is asked again at the
+   * next look. Nothing is read for what would not be offered anyway, nor once the user has tapped Pause or Off.
+   */
+  private async withBranches(world: ReturnType<ProactiveDeps["world"]>, facts: Parameters<typeof unreadSignal>[1]): Promise<T3Thread[]> {
+    const out: T3Thread[] = [];
+    for (const t of world.threads) {
+      const signal = unreadSignal(t, facts), verdict = signal && decide(signal, this.ctx(world));
+      // Held as "unsafe" here only says that the branch is not known yet.
+      if (!verdict || verdict.level === "none" || (verdict.level === "hold" && verdict.code !== "unsafe")) { out.push(t); continue; }
+      const read = await this.readEnd(t);
+      if (!read || (read.paused && hasEnded(t))) continue;
+      out.push(withRead(t, read, this.deps.defaultBranch?.(t.projectId!) ?? null));
+    }
+    return out;
+  }
+
+  /** The one read of a session's end, kept until the session changes. Null when T3 does not answer or shows it has moved on. */
+  private async readEnd(t: T3Thread): Promise<EndRead | null> {
+    const run = t.latestRunId ?? "", end = `${run} ${t.itemCount ?? 0}`, known = this.ends.get(t.threadId);
+    if (known?.end === end) return known;
+    try {
+      const { thread, items } = await this.guard.readOn(t.threadId, lastStepsOf(t));
+      if (RUNNING.has(thread.status?.toLowerCase()) || (thread.latestRunId && thread.latestRunId !== run)) return null;
+      const read = { end, paused: isParked(items, run), branch: thread.branch ?? null, worktreePath: thread.worktreePath ?? null };
+      this.ends.set(t.threadId, read);
+      return read;
+    } catch { return null; }
+  }
+
+  /**
    * Whether the session a signal is about has not finished, but only waits for its own background work: T3 shows it as
    * completed and starts another run when that work is done. Nothing is raised or recorded for it until then. When T3
    * does not say, it is asked again at the next look. A session that failed is not asked about: a pause does not fail.
    */
   private async onlyPaused(signal: Signal, world: ReturnType<ProactiveDeps["world"]>): Promise<boolean> {
     const t = signal.subject.type === "session" ? world.threads.find((x) => x.threadId === signal.subject.id) : undefined;
-    if (!t?.latestRunId || !["completed", "idle"].includes(t.status.toLowerCase())) return false;
-    const end = `${t.latestRunId} ${t.itemCount ?? 0}`, known = this.pauses.get(t.threadId);
-    if (known?.end === end) return known.paused;
-    try {
-      const paused = isParked((await this.guard.readOn(t.threadId, lastStepsOf(t))).items, t.latestRunId);
-      this.pauses.set(t.threadId, { end, paused });
-      return paused;
-    } catch { return true; }
+    if (!t?.latestRunId || !hasEnded(t)) return false;
+    return (await this.readEnd(t))?.paused ?? true;
   }
 
   private add(signal: Signal, verdict: Verdict): Item {

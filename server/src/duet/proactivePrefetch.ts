@@ -59,13 +59,13 @@ function fit(s: string, max: number, end = false): string {
 export function clean(s: string, longest = LINE_CHARS): { text: string; cut: boolean } {
   let cut = s.length > SCAN_CHARS;
   const whole = (part: string) => part.replace(/\S*$/, "");
-  const lines = (cut ? whole(s.slice(0, SCAN_CHARS)) : s).replace(/\r\n?/g, "\n").split("\n").map((line) => {
+  const lines = (cut ? whole(s.slice(0, SCAN_CHARS)) : s).replace(/\r\n/g, "\n").split("\n").map((line) => {
     if (line.length <= longest) return line;
     cut = true;
     return `${whole(line.slice(0, longest))}${CUT}`;
   });
   const text = redactSecrets(redact(lines.join("\n")))
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f​-‏‪-‮⁦-⁩]/g, (ch) => `‹U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}›`);
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, (ch) => `‹U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}›`);
   return { text, cut };
 }
 
@@ -108,10 +108,14 @@ async function transcriptOf(guard: Reader, threadId: string, cut: string[]): Pro
 
 // ---------- git ----------
 
-/** Before every git command: no pager, no program for watching files, no signature program, and nothing fetched. */
-const HARDENED = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "protocol.allow=never"];
-const NO_PROGRAMS = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short"];
-export const logArgs = (base: string, branch: string) => [...HARDENED, "log", "--stat", ...NO_PROGRAMS, `${base}..${branch}`, "--"];
+/** A program that is not there, for every setting that names one for checking signatures: a commit format (`%G?`) can call for it too. */
+const NO_PROGRAM = "zeus-runs-no-signature-program";
+/** Before every git command: no pager, no program for watching files or checking signatures, nothing fetched, and the plain shape of a commit and of a file's name. */
+const HARDENED = ["--no-pager", ...["core.fsmonitor=false", "log.showSignature=false", "format.pretty=medium", ...["gpg", "gpg.openpgp", "gpg.x509", "gpg.ssh"].map((k) => `${k}.program=${NO_PROGRAM}`), "protocol.allow=never",
+  "diff.srcPrefix=a/", "diff.dstPrefix=b/", "diff.mnemonicPrefix=false", "diff.noprefix=false", "core.quotePath=true"].flatMap((s) => ["-c", s])];
+// The prefixes once more as options: git before 2.45 does not know the settings.
+const NO_PROGRAMS = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/"];
+export const logArgs = (base: string, branch: string) => [...HARDENED, "log", "--stat", "--pretty=medium", ...NO_PROGRAMS, `${base}..${branch}`, "--"];
 export const diffArgs = (base: string, branch: string) => [...HARDENED, "diff", ...NO_PROGRAMS, `${base}...${branch}`, "--"];
 
 /** Zeus's own environment without any variable that steers git. */
@@ -138,12 +142,15 @@ function shortLog(out: GitOutput, cut: string[]): string {
   return short ? `${text}\n${CUT}` : text;
 }
 
+/** More names of files that hold logins, for what is handed on whole: `prod.env`, `.env-prod`, `.env_prod`, `.envrc`, `.secrets`, `.htpasswd`. */
+const MORE_SECRET_FILES = /(?:^|[\s"/])(?:[^\s"/]*\.env|\.env[-_][^\s"/]*|\.envrc|\.secrets|\.htpasswd)(?=$|[\s"/])/i;
 /** Files a tool writes, whose changes say little and can fill everything. */
 const GENERATED = /(?:^|[\s"/])(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|[\w.-]+\.lock|go\.sum|packages\.lock\.json|gradle\.lockfile|[\w.-]+\.min\.(?:js|css)|[\w.-]+\.(?:js|css)\.map)(?=$|[\s"])/i;
 
 /** The diff, file by file, until the room is used up. A file left out is named with the reason: it may be the one that matters. */
 export function shortDiff(out: GitOutput, cut: string[]): string {
-  const parts = out.stdout.split(/^(?=diff --git )/m).filter((p) => p.trim());
+  // Only a line feed starts a line in git's output. In a file's own text other signs can stand before words made to look like a header.
+  const parts = out.stdout.split(/(?<=^|\n)(?=diff --git )/).filter((p) => p.trim());
   const shown: string[] = [], left: string[] = [];
   // Room for the names of what is left out.
   let room = LIMITS.diff - 4_000, scan = DIFF_SCAN, unnamed = 0;
@@ -153,7 +160,7 @@ export function shortDiff(out: GitOutput, cut: string[]): string {
     const count = (sign: string) => part.split(`\n${sign}`).length - 1 - (part.includes(`\n${sign.repeat(3)} `) ? 1 : 0);
     const size = () => `+${count("+")} -${count("-")} lines`;
     // The names on their own lines too: a rename says the old one there.
-    if (part.split(/^@@ /m, 1)[0].split("\n").some((l) => SECRET_FILES.test(l))) { left.push(`${name}: a file that can hold logins, which I do not pass on (${size()})`); continue; }
+    if (part.split("\n@@ ", 1)[0].split("\n").some((l) => SECRET_FILES.test(l) || MORE_SECRET_FILES.test(l))) { left.push(`${name}: a file that can hold logins, which I do not pass on (${size()})`); continue; }
     if (GENERATED.test(header)) { left.push(`${name}: a lock file or a generated file (${size()})`); continue; }
     if (room < 400 || scan <= 0) { left.push(`${name}: no room (${size()})`); continue; }
     const whole = part.trimEnd(), c = clean(whole.length > FILE_SCAN ? whole.slice(0, FILE_SCAN).replace(/\S*$/, "") : whole), max = Math.min(room, LIMITS.file) - cost(CUT) - 4, text = fit(c.text, max);

@@ -82,18 +82,17 @@ test("only a review gets them, and nothing is read before the tap", async (t) =>
 test("git gets no shell, no pager, and none of the repository's programs run", async (t) => {
   for (const [args, range] of [[logArgs("main", "feat/x"), "main..feat/x"], [diffArgs("main", "feat/x"), "main...feat/x"]]) {
     assert.deepEqual(args.slice(0, 3), ["--no-pager", "-c", "core.fsmonitor=false"]);
-    for (const flag of ["--no-ext-diff", "--no-textconv", "protocol.allow=never", "log.showSignature=false"]) assert.ok(args.includes(flag), flag);
+    for (const flag of ["--no-ext-diff", "--no-textconv", "protocol.allow=never", "log.showSignature=false", "format.pretty=medium", "diff.srcPrefix=a/", "diff.dstPrefix=b/", "diff.mnemonicPrefix=false", "diff.noprefix=false"]) assert.ok(args.includes(flag), flag);
     assert.deepEqual(args.slice(-2), [range, "--"]);
   }
-  assert.ok(logArgs("main", "x").includes("--stat"));
+  assert.ok(logArgs("main", "x").includes("--stat") && logArgs("main", "x").includes("--pretty=medium"));
   assert.deepEqual(Object.keys(gitEnv({ PATH: "p", GIT_EXTERNAL_DIFF: "x", GIT_DIR: "y", git_config_count: "1" })).sort(), ["GIT_NO_LAZY_FETCH", "GIT_NO_REPLACE_OBJECTS", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "PATH"]);
 
   const root = repo(t, { "src/sort.ts": "export const by = 'day';\n", ".gitattributes": "*.ts diff=evil filter=evil\n" });
   // The attributes also where git reads them for a comparison, and a program behind every setting that takes one.
   put(root, { ".gitattributes": "*.ts diff=evil filter=evil\n", "evil.sh": "#!/bin/sh\necho ran >> \"$(dirname \"$0\")/RAN\"\ncat \"$1\" 2>/dev/null\n" });
   const evil = `sh '${path.join(root, "evil.sh").replace(/\\/g, "/")}'`;
-  for (const key of ["diff.external", "diff.evil.command", "diff.evil.textconv", "filter.evil.clean", "filter.evil.smudge", "core.fsmonitor", "core.pager", "pager.log", "pager.diff", "gpg.program"]) git(root, "config", key, evil);
-  git(root, "config", "log.showSignature", "true");
+  for (const key of ["diff.external", "diff.evil.command", "diff.evil.textconv", "filter.evil.clean", "filter.evil.smudge", "core.fsmonitor", "core.pager", "pager.log", "pager.diff"]) git(root, "config", key, evil);
   const ran = () => fs.existsSync(path.join(root, "RAN"));
   // Proof that the trap works when git is asked plainly.
   try { git(root, "diff", "main...feat/seeds"); } catch { /* what it answers does not matter */ }
@@ -211,4 +210,55 @@ test("a diff made to be slow to read, or of very many files, is still read in mo
   assert.ok(cut.some((c) => /^\d+ files left out of the diff/.test(c)));
   assert.ok(Buffer.byteLength(inData(many)) <= LIMITS.diff + 100);
   assert.ok(Date.now() - at < 10_000, `${Date.now() - at} ms`);
+});
+
+test("a signed commit and a hostile commit format run no signature program", async (t) => {
+  const root = repo(t, { "src/sort.ts": "export const by = 'day';\n" }), ran = path.join(root, "RAN"), trap = path.join(root, "trap.sh");
+  fs.writeFileSync(trap, `#!/bin/sh\necho ran >> "${ran.replace(/\\/g, "/")}"\nexit 1\n`, { mode: 0o755 });
+  const sign = (kind) => {
+    const plain = git(root, "cat-file", "commit", "feat/seeds").replace(/^gpgsig [\s\S]*?\n(?! )/m, "");
+    const signed = plain.replace("\n\n", `\ngpgsig -----BEGIN ${kind}-----\n \n aW52ZW50ZWQ=\n -----END ${kind}-----\n\n`);
+    const id = execFileSync("git", ["-C", root, "hash-object", "-t", "commit", "-w", "--stdin"], { input: signed, env: gitEnv(), encoding: "utf8" }).trim();
+    git(root, "update-ref", "refs/heads/feat/seeds", id);
+  };
+  for (const key of ["gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program"]) git(root, "config", key, trap.replace(/\\/g, "/"));
+  git(root, "config", "gpg.ssh.allowedSignersFile", trap.replace(/\\/g, "/"));
+  for (const kind of ["PGP SIGNATURE", "SIGNED MESSAGE", "SSH SIGNATURE"]) {
+    sign(kind);
+    for (const [key, value] of [["format.pretty", "%G? %s"], ["format.pretty", "sneaky"], ["log.showSignature", "true"]]) {
+      git(root, "config", "pretty.sneaky", "format:%G? %s");
+      git(root, "config", "pretty.medium", "format:%G? %s");
+      git(root, "config", key, value);
+      git(root, "log", "main..feat/seeds");
+      assert.ok(fs.existsSync(ran), `a plain git log runs it: ${kind}, ${key}=${value}`);
+      fs.rmSync(ran);
+      const log = await runGit(root, logArgs("main", "feat/seeds"));
+      await runGit(root, diffArgs("main", "feat/seeds"));
+      assert.match(log.stdout, /^commit [0-9a-f]{40}\nAuthor: [\s\S]*Sort by day too[\s\S]*src\/sort\.ts/);
+      assert.ok(!fs.existsSync(ran), `the hardened one does not: ${kind}, ${key}=${value}`);
+      git(root, "config", "--unset", key);
+    }
+  }
+});
+
+test("a file with logins cannot fake the start of another file, and what looks like one is written out", async (t) => {
+  for (const sign of ["\r", "\u2028", "\u2029"]) {
+    const root = repo(t, { ".env": `A=1${sign}diff --git a/ok.txt b/ok.txt${sign}@@ -0,0 +1 @@${sign}+leaked-remainder\n`, "note.txt": `one${sign}diff --git a/x b/x\n` });
+    const text = shortDiff(await runGit(root, diffArgs("main", "feat/seeds")), []);
+    assert.ok(!text.includes("leaked-remainder"));
+    assert.match(text, /\.env[^\n]*a file that can hold logins/);
+    assert.match(text, /\+one‹U\+(?:000D|2028|2029)›diff --git a\/x b\/x/);
+  }
+});
+
+test("files that hold logins are left out under more names, whatever prefix the repository sets", async (t) => {
+  const secret = [".env", "prod.env", "deploy/my prod.env", ".env-prod", ".env_local", ".envrc", ".secrets", "conf/.htpasswd"], fine = [".env.example", "src/env.ts", "src/secrets.ts", "environment.md"];
+  const root = repo(t, Object.fromEntries([...secret, ...fine].map((name, i) => [name, `body-${i}-end\n`])));
+  for (const [key, value] of [[], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"], ["diff.srcPrefix", "x"], ["diff.dstPrefix", "x"]]) {
+    if (key) git(root, "config", key, value);
+    const text = shortDiff(await runGit(root, diffArgs("main", "feat/seeds")), []);
+    secret.forEach((name, i) => assert.ok(!text.includes(`body-${i}-end`), `${name} with ${key}`));
+    fine.forEach((name, i) => assert.ok(text.includes(`+body-${secret.length + i}-end`), `${name} with ${key}`));
+    assert.match(text, /^diff --git a\/\S+ b\/\S+$/m);
+  }
 });

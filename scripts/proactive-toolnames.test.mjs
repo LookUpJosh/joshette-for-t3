@@ -100,3 +100,19 @@ test("Format-Hex is a reader like xxd; ForEach-Object still runs what cannot be 
   assert.equal(say(cmd("Format-Hex C:/Users/u/Documents/a.bin")), "note:afield");
   for (const c of ["Get-Content a.txt | ForEach-Object { $_ }", "Get-Content a.txt | % { $_ }"]) assert.equal(say(cmd(c)), "note:unchecked", c);
 });
+
+test("a connector is known with its arguments after it or a verb before it; files and commands are not taken for one", () => {
+  for (const line of ['google.gmail_send {"to":"a"}', "google.gmail_send{}", "Running google.gmail_send", 'Running google.gmail_send {"to":"a"}', "Calling tool google.gmail_send: x", "Using `google.gmail_send`", "google.gmail_send to=bob",
+    "google.gmail_send(to)", "google.gmail_send: x", 'mcp__google__gmail_send {"to":"a"}', "Running mcp__google__gmail_send", 'notes.md {"to":"a"}']) {
+    assert.equal(ask(line), "stop:outside", line);
+    assert.equal(ask(`${line}\nThis tool requires approval`), "stop:outside", line);
+    assert.equal(say(tool(line, {})), "stop:outside", line);
+  }
+  for (const spell of SPELLED) {
+    assert.equal(ask(`Running ${spell("t3_thread_send")} {"threadId":"x"}`), "stop:sessions");
+    assert.equal(ask(`${spell("t3_thread_read")} {"threadId":"subject-1"}`), "clean", spell("t3_thread_read"));
+    assert.equal(ask(`Running ${spell("t3_thread_read")} {"threadId":"other"}`), "stop:private");
+  }
+  assert.equal(ask('t3_thread_send {"threadId":"x"}'), "stop:sessions");
+  for (const line of ["Running package.json", "Running src/index.ts", "main.py:12-40", "README.md: read it", "node.exe scripts/a.js", "python3.11 -V", "Running npm test", "git show feat:src/a.ts", "Using node.js", "cat notes.md"]) assert.equal(ask(line), "clean", line);
+});

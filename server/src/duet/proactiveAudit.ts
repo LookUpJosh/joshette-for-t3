@@ -243,20 +243,23 @@ const serverTool = (o: { server?: unknown; tool?: unknown }): string | null => (
 /** A name that ends like a file's. ACP agents title a step by its file, and `package.json` is no tool of a server `package`. */
 const FILE_NAME = /\.(?:[cm]?[jt]sx?|json[c5l]?|md|mdx|txt|html?|s?css|less|ya?ml|toml|lock|py|rs|go|java|kt|rb|php|c|h|cc|cpp|hpp|cs|swift|sh|ps1|psm1|bat|cmd|exe|dll|csv|tsv|xml|svg|png|jpe?g|gif|webp|ico|pdf|docx?|xlsx?|pptx?|ini|cfg|conf|vue|svelte|ipynb|tex|bib)(?::\d[\d:-]*)?$/i;
 /** T3's own tools by name alone, as some agents title them ("Running t3_thread_send"). */
-const BARE_T3 = /^(?:Running\s+)?(t3_\w+|request_secret|create_threads|delegate_task|task_cancel|(?:un)?schedule_task|run_scheduled_task_now|delete_scheduled_task)$/i;
+const BARE_T3 = /^(t3_\w+|request_secret|create_threads|delegate_task|task_cancel|(?:un)?schedule_task|run_scheduled_task_now|delete_scheduled_task)(?=$|[\s({:])/i;
+/** What an agent may write before a tool's name in a title. */
+const LEAD = /^(?:(?:running|calling|using|executing|invoking|run|call|use|execute|invoke)\s+(?:the\s+)?(?:mcp\s+)?(?:tool\s+)?:?\s*)?["'`]?/i;
 /**
  * The server and tool of a call to a tool server, or null for any other tool. Claude writes `mcp__server__tool`. For
  * ACP agents (Antigravity) and Codex, T3 writes `server.tool`, and a request for approval shows the agent's own title,
  * `t3-code_t3_thread_read`. T3's own server is known by every spelling T3 itself accepts for it.
  */
 export function mcpCall(name: string): { server: string; tool: string } | null {
-  const label = name.trim();
-  const claude = /^mcp__(.+?)__(.+)$/i.exec(label);
+  const label = name.trim().replace(LEAD, "");
+  const claude = /^mcp__(.+?)__([^\s({:"'`]+)/i.exec(label);
   if (claude) return { server: claude[1].toLowerCase(), tool: claude[2].toLowerCase() };
-  const own = /^(?:Running\s+)?(?:@|mcp[-_.:]{1,2})?t3[-_ ]?code(?:[-_]direct)?(?:\s*·\s*|[-_.:/ ]{1,3})([a-z0-9][\w.-]*)/i.exec(label)?.[1] ?? BARE_T3.exec(label)?.[1];
+  const own = /^(?:@|mcp[-_.:]{1,2})?t3[-_ ]?code(?:[-_]direct)?(?:\s*·\s*|[-_.:/ ]{1,3})([a-z0-9][\w.-]*)/i.exec(label)?.[1] ?? BARE_T3.exec(label)?.[1];
   if (own) return { server: "t3-code", tool: own.toLowerCase() };
-  const dotted = /^([\w@-][\w@.-]*)\.([A-Za-z_][\w:-]*)$/.exec(label);
-  return dotted && !FILE_NAME.test(label) ? { server: dotted[1].toLowerCase(), tool: dotted[2].toLowerCase() } : null;
+  // Alone, or with what it is called with: JSON, brackets, or `name: value`. Words after it make it a command line, which is read as one.
+  const dotted = /^([\w@-][\w@.-]*)\.([A-Za-z_][\w-]*)["'`]?(?=$|\s*[({[:]|\s+[\w-]+\s*[=:])/.exec(label);
+  return dotted && (/^\s*\{/.test(label.slice(dotted[0].length)) || !FILE_NAME.test(`${dotted[1]}.${dotted[2]}`)) ? { server: dotted[1].toLowerCase(), tool: dotted[2].toLowerCase() } : null;
 }
 
 /** Every session a call names, also where the agent wraps the tool's own arguments in a call of its own. Something else than text counts as a session nobody named. */

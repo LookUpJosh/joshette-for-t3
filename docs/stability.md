@@ -16,6 +16,10 @@ A standing session watches for crashes, freezes, hangs and silent failures.
 
 Both need a release that includes them. Until then a server crash leaves no record.
 
+## Restart after a crash
+
+`scripts/keep-running.mjs` runs the server and starts it again when it crashed: an error nobody caught, out of memory, or a fault in Node itself. It does nothing when Zeus is stopped from outside (Ctrl+C, Task Manager, `Stop-Process`, a release) or could not start. It gives up after 5 crashes in 10 minutes. Every restart is written to `crash.log`. It does not notice a Zeus that hangs, and it does not start Zeus after the PC restarts.
+
 ## The daily check
 
 Read only, against the main checkout's `.duet-data`:

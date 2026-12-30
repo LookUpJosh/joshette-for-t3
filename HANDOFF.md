@@ -4,7 +4,7 @@ Updated 2026-12-29. Setup, run and security rules are in [AGENTS.md](./AGENTS.md
 
 ## Start here
 
-**Waiting for the next release (in `main`, not in the live `dist`):** crash guards from the "Keep Zeus crash free" session, approved by the user for the next release. The server writes `crash.log`, survives a stray failed promise, ends on a taken port, stops while a page is connected, and survives a failed save while sending an alert; the page notes its own faults in the voice log; two silent taps now show an error. See `docs/stability.md`.
+**Waiting for the next release (in `main`, not in the live `dist`):** crash guards from the "Keep Zeus crash free" session, approved by the user for the next release. The server writes `crash.log`, survives a stray failed promise, ends on a taken port, stops while a page is connected, and survives a failed save while sending an alert; the page notes its own faults in the voice log; two silent taps now show an error. **Also auto-restart after a crash:** from that release on, start Zeus with `node scripts/keep-running.mjs` (or `start-duet.cmd`), not `dist/server/index.js`; stopping the server works as before. See `docs/stability.md`.
 
 **On branch `zeus/in-zeus-approvals`, not in `main`, not approved for release:** Allow once and Deny for T3 approvals on the card in Zeus. Off until turned on in Settings → Connection. What it must do, how it works and its limits: `docs/in-zeus-approvals.md`. Tested only against a T3 stand-in; nothing real was paired or answered. **Needs the real T3 and iPhone:** Turn on, one Allow and one Deny on a harmless command, one edit, and Turn off (check that T3 lists no "Zeus approvals" client after it).
 

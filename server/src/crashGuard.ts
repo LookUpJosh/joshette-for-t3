@@ -3,6 +3,8 @@ import type { Server } from "node:http";
 import path from "node:path";
 
 const LIMIT = 256_000;
+/** What Zeus ends with after a crash, so that `scripts/keep-running.mjs` can tell it from being stopped. */
+export const CRASHED = 70;
 
 /** One entry in crash.log, in the data folder. Never throws: it runs when things have already gone wrong. */
 export function logCrash(dir: string, kind: string, error: unknown): void {
@@ -28,7 +30,7 @@ export function guardProcess(dir: string, save: () => void): void {
   process.on("uncaughtException", (error) => {
     logCrash(dir, "crash", error);
     try { save(); } catch (err) { logCrash(dir, "save-after-crash", err); }
-    process.exit(1);
+    process.exit(CRASHED);
   });
 }
 

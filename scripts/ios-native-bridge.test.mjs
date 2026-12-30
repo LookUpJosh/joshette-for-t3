@@ -222,6 +222,8 @@ test("ios/project.yml is a valid single-target XcodeGen spec with zero restricte
   assert.match(yml, /GENERATE_INFOPLIST_FILE:\s*NO/);
   assert.match(yml, /ASSETCATALOG_COMPILER_APPICON_NAME:\s*AppIcon/);
   assert.match(yml, /SWIFT_VERSION:\s*"5\.0"/);
+  assert.match(yml, /CODE_SIGN_STYLE:\s*Manual/);
+  assert.match(yml, /DEVELOPMENT_TEAM:\s*""/);
   assert.match(yml, /^schemes:\s*\n\s*Zeus:/m);
 
   // Single target = 1 free Apple ID slot.
@@ -302,22 +304,35 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   assert.match(zeusApp, /SecItemCopyMatching/);
   assert.match(zeusApp, /SecItemAdd/);
   assert.match(zeusApp, /AVCaptureMetadataOutput/);
+  assert.match(zeusApp, /saveNonce\s*\+=\s*1/);
+  assert.match(zeusApp, /if config\.baseOrigin != nil \{\s*showingServerEditor = true/s);
+  assert.match(zeusApp, /captureSession\.automaticallyConfiguresApplicationAudioSession\s*=\s*false/);
+  assert.match(zeusApp, /availableMetadataObjectTypes\.contains\(\.qr\)/);
 
   const deepLink = read("ios/Zeus/DeepLinkRouter.swift");
   assert.match(deepLink, /JSONSerialization\.data/);
   assert.match(deepLink, /\\u\{2028\}/);
   assert.match(deepLink, /window\.__zeusNativeOpen/);
+  assert.match(deepLink, /func consumePendingTarget\(id: UUID\)/);
 
   const badge = read("ios/Zeus/BadgeBridge.swift");
   assert.match(badge, /static let handlerName = "zeusBadge"/);
   assert.match(badge, /setBadgeCount/);
   assert.match(badge, /requestAuthorization\(options:\s*\[\.badge\]\)/);
+  assert.match(badge, /private func drainBadgeUpdates\(\) async/);
+  assert.match(badge, /Int\(exactly:\s*doubleValue\)/);
 
   const webShell = read("ios/Zeus/WebShellView.swift");
   assert.match(webShell, /WKWebsiteDataStore\.default\(\)|\.websiteDataStore\s*=\s*\.default\(\)/);
   assert.match(webShell, /SFSafariViewController/);
   assert.match(webShell, /UIApplication\.shared\.open/);
-  assert.match(webShell, /origin\.`protocol`/);
+  assert.match(webShell, /decidePolicyFor navigationAction: WKNavigationAction\s*\)\s*async -> WKNavigationActionPolicy/s);
+  assert.match(webShell, /decideMediaCapturePermissionsFor origin: WKSecurityOrigin,\s*initiatedBy frame: WKFrameInfo,\s*type: WKMediaCaptureType\s*\)\s*async -> WKPermissionDecision/s);
+  assert.match(webShell, /securityOrigin\.`protocol`/);
+  assert.match(webShell, /securityOrigin\.port/);
+  assert.match(webShell, /coordinator\.lastSaveNonce != saveNonce/);
+  assert.match(webShell, /if let pending = coordinator\.pendingStartURL/);
+  assert.match(webShell, /consumePendingTarget\(id:/);
   assert.match(webShell, /Change Server URL/);
   assert.match(webShell, /Retry/);
 });
@@ -331,6 +346,8 @@ test(".github/workflows/ios-unsigned-ipa.yml defines the free macos-latest unsig
   assert.match(wf, /brew install xcodegen/);
   assert.match(wf, /xcodegen generate/);
   assert.match(wf, /xcodebuild archive/);
+  assert.match(wf, /CODE_SIGN_STYLE=Manual/);
+  assert.match(wf, /DEVELOPMENT_TEAM=""/);
   assert.match(wf, /CODE_SIGNING_ALLOWED=NO/);
   assert.match(wf, /codesign --force --deep --sign -/);
   assert.match(wf, /Zeus-unsigned\.ipa/);

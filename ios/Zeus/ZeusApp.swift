@@ -16,6 +16,7 @@ struct ZeusApp: App {
                     WebShellContainerView(
                         baseOrigin: baseOrigin,
                         initialLoadURL: config.pendingInitialURL ?? baseOrigin,
+                        saveNonce: config.saveNonce,
                         router: router,
                         onFirstLoadCommitted: {
                             config.clearPendingInitialURL()
@@ -45,7 +46,9 @@ struct ZeusApp: App {
             .onChange(of: router.shouldOpenServerSetup) { shouldOpen in
                 if shouldOpen {
                     router.shouldOpenServerSetup = false
-                    showingServerEditor = true
+                    if config.baseOrigin != nil {
+                        showingServerEditor = true
+                    }
                 }
             }
         }
@@ -61,6 +64,7 @@ struct ZeusApp: App {
 final class ServerConfigStore: ObservableObject {
     @Published private(set) var baseOrigin: URL?
     @Published private(set) var pendingInitialURL: URL?
+    @Published private(set) var saveNonce = 0
 
     private static let service = "com.zeusfort3.zeus.server"
     private static let account = "baseOrigin"
@@ -111,6 +115,7 @@ final class ServerConfigStore: ObservableObject {
         }
         pendingInitialURL = normalized.initialURL
         baseOrigin = normalized.origin
+        saveNonce += 1
         return true
     }
 
@@ -122,6 +127,7 @@ final class ServerConfigStore: ObservableObject {
         Self.deleteFromKeychain()
         pendingInitialURL = nil
         baseOrigin = nil
+        saveNonce += 1
     }
 
     private static func loadFromKeychain() -> String? {
@@ -432,8 +438,16 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
         }
 
         captureSession.beginConfiguration()
+        captureSession.automaticallyConfiguresApplicationAudioSession = false
         captureSession.addInput(videoInput)
         captureSession.addOutput(metadataOutput)
+        guard metadataOutput.availableMetadataObjectTypes.contains(.qr) else {
+            captureSession.removeOutput(metadataOutput)
+            captureSession.removeInput(videoInput)
+            captureSession.commitConfiguration()
+            statusLabel.text = "QR scanning is not supported on this device. Paste your Zeus server URL instead."
+            return
+        }
         metadataOutput.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
         metadataOutput.metadataObjectTypes = [.qr]
         captureSession.commitConfiguration()

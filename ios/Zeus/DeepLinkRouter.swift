@@ -80,7 +80,9 @@ final class DeepLinkRouter: ObservableObject {
         }
     }
 
-    func consumePendingTarget() -> DeepLinkTarget? {
+    @discardableResult
+    func consumePendingTarget(id: UUID) -> DeepLinkTarget? {
+        guard pendingTargetID == id else { return nil }
         let target = pendingTarget
         pendingTarget = nil
         return target

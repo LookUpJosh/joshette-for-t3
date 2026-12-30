@@ -28,6 +28,9 @@ final class BadgeBridge: NSObject, WKScriptMessageHandler {
 
     private var lastRev: Double = -1
     private var authorizationRequested = false
+    private var latestRequestedCount: Int?
+    private var latestSequence: UInt64 = 0
+    private var activeTask: Task<Void, Never>?
 
     func register(on userContentController: WKUserContentController) {
         userContentController.add(WeakScriptMessageHandler(self), name: Self.handlerName)
@@ -53,22 +56,40 @@ final class BadgeBridge: NSObject, WKScriptMessageHandler {
             lastRev = rev
         }
 
-        let count = parsed.count
-        Task { @MainActor in
-            await self.updateSystemBadge(count: count)
+        latestRequestedCount = parsed.count
+        latestSequence &+= 1
+
+        if activeTask == nil {
+            activeTask = Task { @MainActor [weak self] in
+                await self?.drainBadgeUpdates()
+            }
         }
     }
 
-    private func updateSystemBadge(count: Int) async {
+    private func drainBadgeUpdates() async {
+        defer { activeTask = nil }
         let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
 
-        if settings.authorizationStatus == .notDetermined && !authorizationRequested {
-            authorizationRequested = true
-            _ = try? await center.requestAuthorization(options: [.badge])
+        while let targetCount = latestRequestedCount {
+            let targetSequence = latestSequence
+            let settings = await center.notificationSettings()
+
+            if settings.authorizationStatus == .notDetermined && !authorizationRequested {
+                authorizationRequested = true
+                _ = try? await center.requestAuthorization(options: [.badge])
+            }
+
+            // If a newer badge count arrived while checking settings/authorization, apply the latest instead.
+            if latestSequence != targetSequence {
+                continue
+            }
+
+            try? await center.setBadgeCount(targetCount)
+
+            if latestSequence == targetSequence {
+                latestRequestedCount = nil
+            }
         }
-
-        try? await center.setBadgeCount(count)
     }
 
     private static func parsePayload(_ body: Any) -> (count: Int, rev: Double?)? {
@@ -88,11 +109,10 @@ final class BadgeBridge: NSObject, WKScriptMessageHandler {
         // Reject booleans bridged as NSNumber.
         if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
         let doubleValue = number.doubleValue
-        guard doubleValue.isFinite, doubleValue >= 0, floor(doubleValue) == doubleValue else {
+        guard doubleValue.isFinite, doubleValue >= 0, let intValue = Int(exactly: doubleValue) else {
             return nil
         }
-        guard doubleValue <= Double(Int.max) else { return nil }
-        return Int(doubleValue)
+        return intValue
     }
 
     private static func extractFiniteDouble(_ value: Any?) -> Double? {

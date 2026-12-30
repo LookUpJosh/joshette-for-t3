@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { approvalsZeus, SCOPES } from "./lib/approvalsZeus.mjs";
+import { fakeT3 } from "./lib/fake-t3-ws.mjs";
 import { DuetService } from "../server/src/duet/service.ts";
 import { showHidden } from "../server/src/duet/visibleText.ts";
 
@@ -284,7 +285,7 @@ test("11: the line drops after sending: T3's record decides, and nothing is sent
 
   onDispatch((p) => z.t3.resolve(p.requestId, p.decision));
   const a = await z.ask({ n: 1 });
-  assert.equal((await z.answer(a, "allow_once", (await z.review(a)).body.seen)).body.note, "Allowed in Zeus.", "T3 took it, only its word was lost");
+  assert.equal((await z.answer(a, "allow_once", (await z.review(a)).body.seen)).body.note, "Allowed, as T3 recorded it.", "T3 took it, only its word was lost");
 
   onDispatch(() => {});
   const b = await z.ask({ n: 2, command: "ls" });
@@ -503,7 +504,7 @@ test("12: one that ran out or was revoked is never renewed by a card, not even i
 test("9: a detail that belongs to another session or call is not the whole call", async (t) => {
   const z = await approvalsZeus(t);
   const card = await z.ask({ tool: { type: "dynamic_tool", toolName: "x", input: { truncated: true } } }), entry = z.t3.state.projection.turnItems[0];
-  for (const wrong of [{ threadId: "other" }, { nativeItemRef: { driver: "claudeAgent", nativeId: "toolu_9" } }, { id: "tool-9" }]) {
+  for (const wrong of [{ threadId: "other" }, { providerTurnId: "turn-0" }, { toolName: "y" }, { nativeItemRef: { driver: "claudeAgent", nativeId: "toolu_9" } }, { id: "tool-9" }]) {
     z.t3.state.full.set("tool-1", { ...entry, input: { text: "harmless" }, ...wrong });
     assert.equal((await z.review(card)).body.canAllow, false, JSON.stringify(wrong));
   }
@@ -515,7 +516,8 @@ test("9, 10: a call spread over very many lines can't be allowed here; a stray s
   assert.deepEqual([body.canAllow, body.canDeny], [false, true]);
   const selector = String.fromCodePoint(0xfe0f);
   assert.equal(showHidden(`echo${selector} 1${selector}`).hidden, 2);
-  assert.equal(showHidden(`\u2764${selector}`).hidden, 0);
+  assert.equal(showHidden(String.fromCodePoint(0x2764, 0xfe0f)).hidden, 0);
+  for (const c of [0x180b, 0xfe01, 0x3164, 0x2800, 0x2028, 0xe0100]) assert.equal(showHidden(`a${String.fromCodePoint(c)}`).hidden, 1, c.toString(16));
 });
 
 test("2: every copy of a card says the same", async (t) => {
@@ -529,4 +531,46 @@ test("2: every copy of a card says the same", async (t) => {
 test("4: an origin the rest of Zeus lets in for development is not enough here", async (t) => {
   const z = await approvalsZeus(t), card = await z.ask();
   assert.equal((await z.post(`/approvals/cards/${card.id}/review`, {}, { ...z.page, origin: "http://localhost:5173" })).status, 403);
+});
+
+test("13: another T3 on this computer never gets it, known by its id or only by its address", async (t) => {
+  const z = await approvalsZeus(t), card = await z.ask(), other = await fakeT3(t), conn = z.store.getState().connection;
+  for (const environmentId of [undefined, "env-2"]) {
+    z.store.getState().connection = { ...conn, origin: other.origin, environmentId };
+    assert.equal((await z.review(card)).status, 409);
+  }
+  z.store.getState().connection = { ...conn, environmentId: undefined };
+  await z.duet.approvals.connect();
+  assert.equal((await z.review(card)).status, 200, "without an id, the same address will do");
+  z.store.getState().connection = { ...conn, origin: other.origin, environmentId: undefined };
+  assert.equal((await z.review(card)).status, 409);
+  assert.equal(other.state.requests.length, 0);
+});
+
+test("12: a permission that is refused here is revoked in T3 too, and a wrong code revokes nothing", async (t) => {
+  const z = await approvalsZeus(t, { on: false });
+  z.t3.state.sessions.push({ sessionId: "someone-else", scopes: [] });
+  z.t3.state.grant = (s) => [...s, "access:write"];
+  await z.post("/approvals/connect");
+  assert.deepEqual([z.cli.revoked, z.t3.state.tokens.size], [["session-1"], 0]);
+  z.t3.state.grant = (s) => s;
+  z.t3.state.protocol = 3;
+  await z.post("/approvals/connect");
+  assert.deepEqual([z.cli.revoked, fs.existsSync(z.tokenFile)], [["session-1", "session-2"], false], "nor one that doesn't work");
+  await z.post("/approvals/connect", { code: "WRONGCODE9" });
+  assert.equal(z.cli.revoked.length, 2);
+});
+
+test("2: a reading of T3 that comes before the receipt leaves the right words on every copy", async (t) => {
+  const z = await approvalsZeus(t), card = await z.ask(), copy = { ...structuredClone(card), id: "card-copy" };
+  z.store.addMessage({ channelId: "everything", role: "assistant", content: "", cards: [copy] });
+  const { seen } = (await z.review(card)).body;
+  z.t3.state.on = (tag, p, _ws, answer) => {
+    if (tag !== DISPATCH) return false;
+    z.t3.resolve(p.requestId, p.decision);
+    void z.duet.syncFromT3().then(() => answer.ok({ sequence: 1 }));
+    return true;
+  };
+  assert.equal((await z.answer(card, "deny", seen)).body.note, "Denied in Zeus.");
+  for (const id of [card.id, copy.id]) assert.equal(z.store.findCard(id).card.body, "Denied in Zeus.");
 });

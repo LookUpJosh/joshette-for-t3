@@ -4679,7 +4679,9 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
 
   /** An approval the user answered here, or one T3 says is over. T3 is read again for what the session does next. */
   private closeApproval(card: DuetCard & { threadId: string; requestId: string }, status: "approved" | "denied" | "resolved", note: string): void {
-    const copies = this.store.getAllPendingCards().filter((c) => c.wait === "approval" && c.threadId === card.threadId && c.requestId === card.requestId);
+    // A reading of T3 can have closed the card a moment before the receipt came. The receipt knows better.
+    const copies = Object.values(this.store.getState().messagesByChannel).flatMap((list) => list.flatMap((m) => m.cards ?? []))
+      .filter((c) => c.wait === "approval" && c.threadId === card.threadId && c.requestId === card.requestId && (c.status === "pending" || status !== "resolved"));
     this.closeQuestion(card.threadId, card.requestId, note);
     for (const c of copies) this.store.updateCard(c.id, { status, body: note, resolvedAt: new Date().toISOString() });
     const wait = this.waits.get(card.threadId);

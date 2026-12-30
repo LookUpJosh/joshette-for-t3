@@ -106,15 +106,11 @@ export async function createLocalPairingCode(label = "Zeus for T3", scopes: read
   return last;
 }
 
-/** The ids of the signed-in clients T3 lists under this label with exactly these scopes. */
-export async function localT3Sessions(label: string, scopes: readonly string[]): Promise<string[]> {
+/** The ids of every client signed in to T3. */
+export async function localT3Sessions(): Promise<string[]> {
   const listed = JSON.parse(await runT3Cli(["auth", "session", "list", "--json"])) as unknown;
-  const wanted = [...scopes].sort().join(" ");
-  return (Array.isArray(listed) ? listed : []).flatMap((entry) => {
-    const s = entry as { sessionId?: unknown; scopes?: unknown; client?: { label?: unknown } } | null;
-    return typeof s?.sessionId === "string" && /^\w[\w:.-]{0,199}$/.test(s.sessionId) && s.client?.label === label
-      && Array.isArray(s.scopes) && [...s.scopes].sort().join(" ") === wanted ? [s.sessionId] : [];
-  });
+  if (!Array.isArray(listed)) throw new Error("T3 did not list its sessions.");
+  return listed.flatMap(({ sessionId } = {} as { sessionId?: unknown }) => (typeof sessionId === "string" && /^\w[\w:.-]{0,199}$/.test(sessionId) ? [sessionId] : []));
 }
 
 export async function revokeLocalT3Session(sessionId: string): Promise<void> {

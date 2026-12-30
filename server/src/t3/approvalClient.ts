@@ -61,8 +61,8 @@ const sameScopes = (scope: unknown) => typeof scope === "string"
 
 export interface ApprovalToken { accessToken: string; expiresAt: string }
 
-/** Exchanges a one-time pairing code for a token with exactly the two scopes, however wide the code was. */
-export async function exchangeForApprovals(origin: string, code: string, timeoutMs = 10_000): Promise<ApprovalToken> {
+/** `onIssued` is called once T3 has made a token, also one that is then refused here. Exchanges a one-time pairing code for a token with exactly the two scopes, however wide the code was. */
+export async function exchangeForApprovals(origin: string, code: string, timeoutMs = 10_000, onIssued: () => void = () => {}): Promise<ApprovalToken> {
   const { status, body } = await post(origin, "/oauth/token", {
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -79,6 +79,7 @@ export async function exchangeForApprovals(origin: string, code: string, timeout
   if (status >= 500) throw fail("unreachable");
   if (status !== 200) throw new ApprovalClientError("refused", "T3 did not accept the pairing code. It works once and for a few minutes, so make a new one and try again.");
   if (typeof body.access_token !== "string" || !body.access_token) throw fail("protocol");
+  onIssued();
   if (!sameScopes(body.scope)) {
     throw new ApprovalClientError("refused", "That pairing code doesn't carry the two permissions approvals need, so Zeus did not keep it.");
   }

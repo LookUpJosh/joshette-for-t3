@@ -67,7 +67,9 @@ function toolItem(items: Row[], approval: Row, request: Row): Row | null {
   return found.length === 1 && ["pending", "running", "waiting"].includes(str(found[0].status)) ? found[0] : null;
 }
 
-const sameRef = (a: Row, b: Row) => row(a.nativeItemRef).nativeId === row(b.nativeItemRef).nativeId && row(a.nativeItemRef).driver === row(b.nativeItemRef).driver;
+/** Whether a detail asked for by itself is of the very call it was asked for. */
+const sameCall = (a: Row, b: Row) => row(a.nativeItemRef).nativeId === row(b.nativeItemRef).nativeId && row(a.nativeItemRef).driver === row(b.nativeItemRef).driver
+  && (["providerTurnId", "status", "toolName", "fileName"] as const).every((key) => (a[key] ?? null) === (b[key] ?? null));
 
 /** The call in full, or null where any of it is missing. */
 function describe(item: Row): CallPart[] | null {
@@ -111,7 +113,7 @@ export async function readLive(projection: unknown, threadId: string, itemId: st
   // A session's state leaves out the text of changes and of long inputs. Both can be asked for by themselves.
   if (tool && request.status === "pending" && (tool.type === "file_change" || row(tool.input).truncated === true)) {
     const { id, type, title } = tool, full = row(row(await whole(str(id))).item);
-    tool = full.id === id && full.type === type && full.threadId === threadId && sameRef(full, tool) ? { ...full, title } : null;
+    tool = full.id === id && full.type === type && full.threadId === threadId && sameCall(full, tool) ? { ...full, title } : null;
   }
   const call = tool ? describe(tool) : null;
   const long = (call ?? []).reduce((n, c) => n + c.text.length, 0) > REVIEW_LIMIT

@@ -51,7 +51,7 @@ export const ApprovalsPanel: React.FC<{ status: ApprovalsStatus }> = ({ status }
           onClick={() => void run("check", async () => ((await api.approvalsCheck()).state === "ready" ? "It works." : ""))}>{busy === "check" ? "Checking…" : "Check"}</button>}
         {on && <button type="button" disabled={Boolean(busy)} className="min-h-[44px] rounded-lg border px-4 py-2 text-xs font-medium disabled:opacity-50"
           onClick={() => void run("off", async () => ((await api.approvalsDisconnect()).revoked ? "Turned off, and T3 has revoked the permission."
-            : "Turned off here. To end the permission in T3 too, remove “Zeus approvals” in T3 under Settings → Connections."))}>{busy === "off" ? "Turning off…" : "Turn off"}</button>}
+            : "Turned off here. To end the permission in T3 too, remove “Zeus approvals”, or the name of the code you pasted, in T3 under Settings → Connections."))}>{busy === "off" ? "Turning off…" : "Turn off"}</button>}
       </div>
       {done && <p className="text-xs" role="status" style={muted}>{done}</p>}
       {error && <p className="text-xs" role="alert" style={{ color: "var(--err)" }}>{error}</p>}

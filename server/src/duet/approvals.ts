@@ -54,7 +54,8 @@ export class ApprovalRefusal extends Error {
   }
 }
 
-interface Credential { version: 1; accessToken: string; expiresAt: string; environmentId?: string; sessionId?: string }
+/** Which T3 it belongs to: by its id, or by its address where T3 gave Zeus no id. */
+interface Credential { version: 1; accessToken: string; expiresAt: string; origin: string; environmentId?: string; sessionId?: string }
 type OpenCard = DuetCard & { threadId: string; requestId: string };
 
 export interface ApprovalsHost {
@@ -74,7 +75,7 @@ export interface ApprovalsCli {
 
 const realCli: ApprovalsCli = {
   mint: () => createLocalPairingCode(LABEL, APPROVAL_SCOPES),
-  sessions: () => localT3Sessions(LABEL, APPROVAL_SCOPES),
+  sessions: localT3Sessions,
   revoke: revokeLocalT3Session,
 };
 
@@ -134,7 +135,8 @@ export class Approvals {
   private plainTrouble(): string | null {
     const c = this.credential, environment = this.host.connection()?.environmentId;
     if (!this.origin()) return "Approvals can be answered here only while Zeus is connected to T3 on its own computer.";
-    if (c?.environmentId && environment && c.environmentId !== environment) return "Zeus is connected to a different T3 than the one approvals were turned on for. Turn them on again in Settings.";
+    if (c?.environmentId && !environment) return "Zeus doesn't know yet which T3 it is connected to. Try again in a moment.";
+    if (c && (c.environmentId ? c.environmentId !== environment : c.origin !== this.origin())) return "Zeus is connected to a different T3 than the one approvals were turned on for. Turn them on again in Settings.";
     return c && Date.parse(c.expiresAt) <= Date.now() ? TROUBLE_WORDS.expired : null;
   }
 
@@ -167,18 +169,25 @@ export class Approvals {
         throw new ApprovalRefusal(502, "Zeus could not get a code from T3 by itself. Make a pairing code in T3 under Settings → Connections and paste it here.", "trouble");
       }
     }
-    let token;
+    // T3 doesn't say which of its signed-in clients a token belongs to. It is the one that wasn't there before.
+    const added = async () => {
+      const now = before && await this.cli.sessions().then((all) => all.filter((id) => !before.includes(id)), () => null);
+      return now?.length === 1 ? now[0] : undefined;
+    };
+    let token, issued = false;
     try {
-      token = await exchangeForApprovals(origin, one, this.timeoutMs);
+      token = await exchangeForApprovals(origin, one, this.timeoutMs, () => { issued = true; });
       // Tried before it is kept, so "on" always means it worked once.
       await this.probe(origin, token.accessToken);
     } catch (err) {
+      // Not kept here, so it shouldn't stay good in T3 either.
+      const unwanted = issued ? await added() : undefined;
+      if (unwanted) await this.cli.revoke(unwanted).catch(() => {});
       throw this.refusal(err);
     }
-    // T3 doesn't say which of its signed-in clients the token belongs to. It is the one that wasn't there before.
-    const mine = before && await this.cli.sessions().then((now) => now.filter((id) => !before.includes(id)), () => null);
+    const mine = await added();
     const old = this.credential?.sessionId, environmentId = this.host.connection()?.environmentId;
-    this.keep({ version: 1, ...token, ...(environmentId ? { environmentId } : {}), ...(mine?.length === 1 ? { sessionId: mine[0] } : {}) });
+    this.keep({ version: 1, origin, ...token, ...(environmentId ? { environmentId } : {}), ...(mine ? { sessionId: mine } : {}) });
     this.trouble = null;
     this.checkedAt = Date.now();
     if (old) await this.cli.revoke(old).catch(() => {});
@@ -352,8 +361,9 @@ export class Approvals {
 
   private async send(card: OpenCard, decision: ApprovalDecision, seen: string): Promise<ApprovalResult> {
     const allow = decision === "allow_once", wire = allow ? "accept" as const : "decline" as const;
-    const done = (): ApprovalResult => {
-      const note = allow ? "Allowed in Zeus." : "Denied in Zeus.";
+    const done = (confirmed = true): ApprovalResult => {
+      // Without T3's receipt, its record says what was decided but not from where.
+      const note = (allow ? "Allowed" : "Denied") + (confirmed ? " in Zeus." : ", as T3 recorded it.");
       this.host.close(card, allow ? "approved" : "denied", note);
       return { done: allow ? "allowed" : "denied", note };
     };
@@ -377,7 +387,7 @@ export class Approvals {
   }
 
   /** The answer was not confirmed. T3's own record says whether it counted. Nothing is sent again by itself. */
-  private async whatHappened(card: OpenCard, requestId: string, wire: string, done: () => ApprovalResult, err: unknown): Promise<ApprovalResult> {
+  private async whatHappened(card: OpenCard, requestId: string, wire: string, done: (confirmed: boolean) => ApprovalResult, err: unknown): Promise<ApprovalResult> {
     // T3 said no, or nothing was heard. Only in the second case can the answer have counted.
     const refused = err instanceof ApprovalClientError && (err.code === "refused" || err.code === "unauthorized");
     let now: LiveApproval | null = null;
@@ -386,7 +396,7 @@ export class Approvals {
       try { now = await this.read(c, card); } finally { c.close(); }
     } catch { /* still not known */ }
     if (now?.requestId === requestId && now.status !== "pending") {
-      if (!refused && now.status === "resolved" && now.decision === wire) return done();
+      if (!refused && now.status === "resolved" && now.decision === wire) return done(false);
       return { done: "closed", note: this.closeAsFound(card, now) };
     }
     if (refused) throw err.code === "unauthorized" ? this.remember(err) : new ApprovalRefusal(409, "T3 did not take the answer. Answer this one in T3.");

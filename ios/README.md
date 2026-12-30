@@ -1,0 +1,99 @@
+# Zeus Native iOS Shell (Free Apple ID / $0 Setup)
+
+This folder builds a lightweight, zero-secret native iOS wrapper for **Zeus for T3** using SwiftUI and `WKWebView`.
+
+## What It Gives You
+
+- **Instant UI updates without rebuilding the `.ipa`:** The app loads your live Zeus web UI over Tailscale HTTPS inside a persistent `WKWebView`.
+- **1-tap `zeus://` deep links:** Tapping a Bark notification jumps straight to the right question card, session, or chat inside Zeus (`zeus://open?question=...`, `?session=...`, or `?channel=...`).
+- **Local Home Screen icon badge:** Unread counts update on the Zeus app icon using iOS's local `UNUserNotificationCenter.setBadgeCount`, which works on a **free Apple ID** (no $99/year Apple Developer account or APNs entitlement needed).
+- **Zero private data baked into the `.ipa`:** Your Tailscale URL is never committed or hardcoded. You enter or scan it on first launch, and only the clean server origin is stored in your iPhone's Keychain.
+- **Zero idle audio interference:** This shell leaves the iOS audio session untouched so Spotify, Apple Music, AirPlay, and CarPlay work normally. *(Native locked-screen voice is planned for a separate follow-up milestone.)*
+
+---
+
+## Step 1 — Download `Zeus-unsigned.ipa` from GitHub Actions
+
+No Mac is required. GitHub Actions builds the unsigned `.ipa` automatically on `macos-latest`:
+
+1. Open your repository on GitHub and click the **Actions** tab.
+2. Select **Build Unsigned iOS IPA** in the left sidebar.
+3. Open the latest successful run (or click **Run workflow** to trigger a fresh build).
+4. Under **Artifacts**, download **`Zeus-unsigned-ipa`** and unzip it to get **`Zeus-unsigned.ipa`**.
+
+---
+
+## Step 2 — Install on iPhone with Sideloadly (Recommended on Windows)
+
+Sideloadly signs the `.ipa` with your free Apple ID using **1 of your 3 free active app slots**, with **zero conflict with Tailscale's VPN**.
+
+### One-time Windows prerequisites
+1. Install **iTunes (direct Apple installer, NOT the Microsoft Store version)** and **iCloud for Windows (direct Apple installer, NOT the Microsoft Store version)** if you don't already have Apple's USB drivers installed.
+2. Download and install **Sideloadly** for Windows from [sideloadly.io](https://sideloadly.io/).
+3. Plug your iPhone into your Windows PC via USB and tap **Trust** on the iPhone if prompted.
+
+### Install Zeus
+1. Open **Sideloadly** on Windows.
+2. Confirm your iPhone appears under **iDevice**.
+3. Drag and drop **`Zeus-unsigned.ipa`** onto the IPA box on the left.
+4. Enter your free **Apple ID** email.
+5. Click **Start** and enter your Apple ID password / 2FA code when prompted.
+6. Wait until Sideloadly shows **Done**.
+
+### Trust the app on your iPhone (one-time)
+1. On iPhone, open **Settings → General → VPN & Device Management**.
+2. Tap your Apple ID under **Developer App**, then tap **Trust**.
+3. If iOS prompts about **Developer Mode**, open **Settings → Privacy & Security → Developer Mode**, turn it **On**, and restart your iPhone.
+
+---
+
+## Step 3 — Enable Sideloadly Wi-Fi Auto-Refresh (7-Day Automatic Renewal)
+
+Free Apple ID signatures expire every 7 days. Because your Windows PC stays on at home, Sideloadly can renew Zeus automatically over Wi-Fi without touching Tailscale:
+
+1. With your iPhone still connected via USB once, open **iTunes** (or **Apple Devices**), select your iPhone, and enable **Sync with this iPhone over Wi-Fi** (click **Apply**).
+2. In **Sideloadly**, make sure the **Sideloadly Daemon** is running in your Windows system tray (it starts automatically on login by default).
+3. Verify your iPhone appears in Sideloadly with the **Wi-Fi** badge after unplugging USB.
+4. Check the **Automatic Refresh** option for Zeus in the Sideloadly Daemon tray menu.
+
+From now on, whenever your iPhone is on your home Wi-Fi and your PC is awake, Sideloadly re-signs Zeus automatically before the 7-day window expires.
+
+---
+
+## Step 4 — First Launch & Pairing
+
+1. Make sure **Tailscale** is connected on your iPhone.
+2. Open the **Zeus** app on your Home Screen.
+3. Either:
+   - **Paste** your Zeus Tailscale HTTPS address (for example, `https://your-host.your-tailnet.ts.net`), or
+   - Tap **Scan Pairing QR Code** and scan the QR code shown by `npm run pair` or Zeus Settings (this signs you in automatically and saves only the clean server origin in Keychain).
+4. When prompted for notification/badge permission, tap **Allow** so Zeus can show unread counts on its Home Screen icon.
+
+> **Tip:** To change your saved server URL later, tap **Change Server URL** on the offline recovery screen or open `zeus://setup` from Safari.
+
+---
+
+## Step 5 — Clean Home Screen Setup with Bark
+
+If you use Zeus's built-in Bark push alerts:
+
+1. Keep **Zeus** as your single icon on the Home Screen.
+2. Long-press the **Bark** app icon → **Remove App → Remove from Home Screen** (this hides Bark neatly in the App Library while keeping notifications active).
+3. Open **iPhone Settings → Notifications → Bark** and turn **Badges OFF** (leave Alerts and Sounds ON). That way, unread counts appear only on the Zeus icon.
+4. Tap your first Bark notification — iOS will ask once whether to allow Bark to open **Zeus** (`zeus://`). Tap **Open**. After that first confirmation, future taps jump straight into the exact question, session, or chat in Zeus.
+
+---
+
+## Optional Fallback: SideStore (For Extended Travel >7 Days Away From Home)
+
+If you travel away from your home PC for more than 7 days and want on-device refreshing over any Wi-Fi, you can sideload the same **`Zeus-unsigned.ipa`** with **SideStore** (uses 1 extra free app slot, leaving 2 of 3 slots).
+
+> **Important Tailscale note:** iOS only allows **one active Device VPN** at a time. Tailscale uses that slot, so SideStore's loopback VPN cannot run at the exact same moment as Tailscale.
+
+To automate SideStore refresh cleanly alongside Tailscale, create a 5-step **iOS Shortcuts Personal Automation** (scheduled overnight, e.g., 3:30 AM, set to **Run Immediately**):
+
+1. **Disconnect Tailscale** *(Tailscale Shortcut action)*
+2. **Connect WireGuard** *(your SideStore tunnel profile)*
+3. **Wait** `4` seconds
+4. **Refresh All Apps** *(SideStore Shortcut action)*
+5. **Connect Tailscale** *(reclaims the active VPN slot)*

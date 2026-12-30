@@ -60,6 +60,18 @@ export function cantReach(error: string | null | undefined): string {
   return `I can't reach your computer: ${error}`;
 }
 
+export type NativeOpenTarget = {
+  question?: unknown;
+  session?: unknown;
+  channel?: unknown;
+};
+
+declare global {
+  interface Window {
+    __zeusNativeOpen?: (target?: NativeOpenTarget | null) => boolean;
+  }
+}
+
 export const App: React.FC = () => {
   const {
     preference: themePreference,
@@ -151,6 +163,38 @@ export const App: React.FC = () => {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [jump, setJump] = useState<{ channelId: string; messageId: string } | null>(null);
+
+  // Native iOS shell warm-start deep link hook (zeus://open?question|session|channel).
+  useEffect(() => {
+    const clean = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const open = (target?: NativeOpenTarget | null): boolean => {
+      if (!target || typeof target !== "object") return false;
+      const question = clean(target.question);
+      const session = clean(target.session);
+      const channel = clean(target.channel);
+      if (session) {
+        setActiveNav({ kind: "session", threadId: session });
+      } else if (channel) {
+        setActiveNav({ kind: "channel", channelId: channel });
+      }
+      if (question) {
+        setQuestionId(question);
+      } else if (session || channel) {
+        setQuestionId(null);
+      }
+      if (question || session || channel) {
+        setMobileMenuOpen(false);
+        setSettingsTab(null);
+        setCommandPaletteOpen(false);
+        setSearchOpen(false);
+      }
+      return true;
+    };
+    window.__zeusNativeOpen = open;
+    return () => {
+      if (window.__zeusNativeOpen === open) delete window.__zeusNativeOpen;
+    };
+  }, []);
 
   // Toasts & native background notifications
   const [toasts, setToasts] = useState<ToastNotice[]>([]);

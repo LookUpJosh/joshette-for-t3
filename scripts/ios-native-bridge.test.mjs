@@ -1,0 +1,383 @@
+// Milestone 2 verification: web <-> native iOS WKWebView bridges (__zeusNativeOpen & zeusBadge)
+// plus structural/safety checks for ios/ XcodeGen project, Info.plist, AppIcon, and GitHub Actions IPA workflow.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { showBadge } from "../web/src/badge.ts";
+import { zeus as realZeus, phone as realPhone, browser } from "./lib/realZeus.mjs";
+
+const ROOT = process.cwd();
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+
+function fakeCaches() {
+  const boxes = new Map();
+  return {
+    boxes,
+    has: async (name) => boxes.has(name),
+    open: async (name) => {
+      const box = boxes.get(name) ?? boxes.set(name, new Map()).get(name);
+      return {
+        match: async (k) => box.get(k)?.clone(),
+        put: async (k, v) => { box.set(k, v); },
+        delete: async (k) => box.delete(k),
+        keys: async () => [...box.keys()],
+      };
+    },
+  };
+}
+
+test("showBadge forwards { count, rev } to WKWebView zeusBadge even when navigator.setAppBadge is absent", async () => {
+  const posted = [];
+  const nativeHandler = { postMessage: (msg) => posted.push(msg) };
+  const store = fakeCaches();
+
+  await showBadge({ count: 3, rev: 10 }, {}, store, 4000, nativeHandler);
+  await showBadge({ count: 1, rev: 5 }, {}, store, 4000, nativeHandler); // stale rev must be ignored
+  await showBadge({ count: 0, rev: 20 }, {}, store, 4000, nativeHandler);
+  await showBadge({ count: -1, rev: 30 }, {}, store, 4000, nativeHandler); // invalid count ignored
+  await showBadge({ count: 1.5, rev: 31 }, {}, store, 4000, nativeHandler); // non-integer ignored
+  await showBadge(undefined, {}, store, 4000, nativeHandler);
+
+  assert.deepEqual(posted, [
+    { count: 3, rev: 10 },
+    { count: 0, rev: 20 },
+  ]);
+});
+
+test("showBadge preserves navigator.setAppBadge alongside zeusBadge and isolates bridge errors", async () => {
+  const webCalls = [];
+  const nativeCalls = [];
+  const nav = {
+    setAppBadge: async (n) => webCalls.push(n),
+    clearAppBadge: async () => webCalls.push(0),
+  };
+
+  await showBadge({ count: 4, rev: 10 }, nav, fakeCaches(), 4000, {
+    postMessage: (m) => nativeCalls.push(m),
+  });
+  assert.deepEqual(nativeCalls, [{ count: 4, rev: 10 }]);
+  assert.deepEqual(webCalls, [4]);
+
+  // Native bridge throwing must never break PWA setAppBadge.
+  const webOnly = [];
+  await showBadge(
+    { count: 2, rev: 11 },
+    { setAppBadge: async (n) => webOnly.push(n), clearAppBadge: async () => webOnly.push(0) },
+    fakeCaches(),
+    4000,
+    { postMessage: () => { throw new Error("native bridge unavailable"); } },
+  );
+  assert.deepEqual(webOnly, [2]);
+
+  // Web setAppBadge throwing must not stop native bridge from receiving the count.
+  const nativeOnly = [];
+  await showBadge(
+    { count: 5, rev: 12 },
+    { setAppBadge: async () => { throw new Error("NotAllowedError"); }, clearAppBadge: async () => {} },
+    fakeCaches(),
+    4000,
+    { postMessage: (m) => nativeOnly.push(m) },
+  );
+  assert.deepEqual(nativeOnly, [{ count: 5, rev: 12 }]);
+});
+
+test("showBadge auto-discovers window.webkit.messageHandlers.zeusBadge by default", async () => {
+  const previousWindow = globalThis.window;
+  const posted = [];
+  globalThis.window = {
+    webkit: {
+      messageHandlers: {
+        zeusBadge: { postMessage: (msg) => posted.push(msg) },
+      },
+    },
+  };
+  try {
+    await showBadge({ count: 7, rev: 42 }, {}, fakeCaches());
+    assert.deepEqual(posted, [{ count: 7, rev: 42 }]);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test("real app: WKWebView zeusBadge bridge and window.__zeusNativeOpen route question, channel, and session cleanly", { skip: !browser && "no browser" }, async (t) => {
+  let gardenId = "";
+  const z = await realZeus(t, (store) => {
+    store.badge();
+    const garden = store.createChannel({ name: "garden" });
+    gardenId = garden.id;
+    store.addMessage({
+      channelId: "everything",
+      role: "assistant",
+      source: "chat",
+      content: "Main chat unread reply.",
+      createdAt: new Date(Date.now() + 1000).toISOString(),
+    });
+    store.addMessage({
+      channelId: garden.id,
+      role: "assistant",
+      source: "chat",
+      content: "Garden roses are blooming nicely.",
+      createdAt: new Date(Date.now() + 2000).toISOString(),
+    });
+    store.addMessage({
+      channelId: "everything",
+      role: "assistant",
+      source: "proactive",
+      content: "A session paused and needs your input.",
+      createdAt: new Date(Date.now() + 3000).toISOString(),
+      cards: [{
+        id: "card_q_native_1",
+        kind: "t3_question",
+        status: "pending",
+        title: "Native deep-link question check",
+        summary: "Choose a color to continue.",
+        threadId: "thread_native_1",
+        createdAt: new Date(Date.now() + 3000).toISOString(),
+      }],
+    });
+  });
+
+  const p = await realPhone(z);
+  const pageErrors = [];
+  await p.cdp("Page.addScriptToEvaluateOnNewDocument", {
+    source: `
+      window.__nativeBadges = [];
+      window.__hidden = true;
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => window.__hidden });
+      Object.defineProperty(navigator, "setAppBadge", { configurable: true, value: undefined });
+      Object.defineProperty(navigator, "clearAppBadge", { configurable: true, value: undefined });
+      window.webkit = {
+        messageHandlers: {
+          zeusBadge: { postMessage: (msg) => window.__nativeBadges.push(msg) }
+        }
+      };
+      window.addEventListener("error", (e) => { (window.__errs ||= []).push(e.message); });
+    `,
+  });
+
+  await p.go(null);
+
+  // 1. Native zeusBadge receives unread count while hidden even without navigator.setAppBadge.
+  assert.ok(
+    await p.until(`window.__nativeBadges.some((b) => b.count === 3 && typeof b.rev === "number")`),
+    "WKWebView zeusBadge bridge should receive initial unread count 3",
+  );
+
+  // 2. window.__zeusNativeOpen is registered and routes a question card cleanly.
+  assert.equal(await p.js(`typeof window.__zeusNativeOpen`), "function");
+  assert.equal(await p.js(`window.__zeusNativeOpen({ question: "card_q_native_1" })`), true);
+  assert.ok(
+    await p.until(`document.querySelector('section[role="dialog"][aria-label="A question from a session"]')?.textContent?.includes("Native deep-link question check")`),
+    "question deep link should open the question dialog with the matching card",
+  );
+
+  // 3. Routing to a channel closes the question dialog and opens that channel.
+  assert.equal(await p.js(`window.__zeusNativeOpen({ channel: ${JSON.stringify(gardenId)} })`), true);
+  assert.ok(
+    await p.until(`!document.querySelector('section[role="dialog"][aria-label="A question from a session"]') && document.body.textContent.includes("Garden roses are blooming nicely.")`),
+    "channel deep link should dismiss the question modal and show the target channel",
+  );
+
+  // 4. Making the page visible marks that channel read and pushes a lower badge count to zeusBadge.
+  await p.js(`window.__hidden = false; document.dispatchEvent(new Event("visibilitychange")); 1`);
+  assert.ok(
+    await p.until(`window.__nativeBadges.at(-1)?.count === 2`),
+    "reading the garden channel should forward updated badge count 2 to zeusBadge",
+  );
+
+  // 5. Routing to a session switches out of the channel view cleanly.
+  assert.equal(await p.js(`window.__zeusNativeOpen({ session: "thread_native_1" })`), true);
+  assert.ok(
+    await p.until(`!document.body.textContent.includes("Garden roses are blooming nicely.")`),
+    "session deep link should switch to the session view",
+  );
+
+  // 6. Malformed or empty inputs never throw; bare {} returns true without crashing.
+  assert.equal(await p.js(`window.__zeusNativeOpen(null)`), false);
+  assert.equal(await p.js(`window.__zeusNativeOpen("not-an-object")`), false);
+  assert.equal(await p.js(`window.__zeusNativeOpen({})`), true);
+
+  // 7. Injection-style query payload serialized through JSON matches DeepLinkRouter.nativeOpenScript safety.
+  const hostilePayload = JSON.stringify({ question: `"; window.__pwned = 1; //</script>` })
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")
+    .replace(/<\//g, "<\\/");
+  const ran = await p.js(`(function(){if(typeof window.__zeusNativeOpen==='function'){return Boolean(window.__zeusNativeOpen(${hostilePayload}));}return false;})()`);
+  assert.equal(ran, true);
+  assert.equal(await p.js(`Boolean(window.__pwned)`), false, "hostile query param must never execute as JS");
+
+  const errs = await p.js(`window.__errs || []`);
+  assert.deepEqual([...pageErrors, ...errs], []);
+});
+
+test("ios/project.yml is a valid single-target XcodeGen spec with zero restricted entitlements", () => {
+  const yml = read("ios/project.yml");
+  assert.match(yml, /^name:\s*Zeus\b/m);
+  assert.match(yml, /^\s*iOS:\s*"?16\.0"?/m);
+  assert.match(yml, /^\s*Zeus:\s*\n\s*type:\s*application\s*\n\s*platform:\s*iOS/m);
+  assert.match(yml, /excludes:\s*\n\s*-\s*Info\.plist/m, "Info.plist must be excluded from Copy Bundle Resources");
+  assert.match(yml, /INFOPLIST_FILE:\s*Zeus\/Info\.plist/);
+  assert.match(yml, /GENERATE_INFOPLIST_FILE:\s*NO/);
+  assert.match(yml, /ASSETCATALOG_COMPILER_APPICON_NAME:\s*AppIcon/);
+  assert.match(yml, /SWIFT_VERSION:\s*"5\.0"/);
+  assert.match(yml, /^schemes:\s*\n\s*Zeus:/m);
+
+  // Single target = 1 free Apple ID slot.
+  const targetTypes = yml.match(/^\s+type:\s+\S+/gm) ?? [];
+  assert.equal(targetTypes.length, 1, "must define exactly 1 target for free Apple ID budget");
+
+  // Zero restricted entitlements anywhere in project.yml.
+  for (const forbidden of ["CODE_SIGN_ENTITLEMENTS", "aps-environment", "associated-domains", "icloud", "app-groups", ".entitlements"]) {
+    assert.ok(!yml.toLowerCase().includes(forbidden.toLowerCase()), `project.yml must not include ${forbidden}`);
+  }
+});
+
+test("ios/Zeus/Info.plist is well-formed XML registering zeus:// without idle audio modes", () => {
+  const plist = read("ios/Zeus/Info.plist");
+  assert.match(plist, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+  assert.match(plist, /<plist version="1\.0">/);
+  assert.match(plist, /<\/plist>\s*$/);
+
+  // Basic balanced container tag check.
+  for (const tag of ["dict", "array", "key", "string"]) {
+    const opens = (plist.match(new RegExp(`<${tag}>`, "g")) ?? []).length;
+    const closes = (plist.match(new RegExp(`</${tag}>`, "g")) ?? []).length;
+    assert.equal(opens, closes, `Info.plist <${tag}> tags must be balanced (${opens} vs ${closes})`);
+  }
+
+  assert.match(plist, /<key>CFBundleURLTypes<\/key>/);
+  assert.match(plist, /<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>zeus<\/string>\s*<\/array>/);
+  assert.match(plist, /<key>NSCameraUsageDescription<\/key>/);
+  assert.match(plist, /<key>UILaunchScreen<\/key>/);
+  assert.match(plist, /<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/);
+
+  // No idle background audio mode and no blanket ATS weakening.
+  assert.ok(!plist.includes("UIBackgroundModes"), "Info.plist must not declare UIBackgroundModes in Milestone 2");
+  assert.ok(!plist.includes("NSAllowsArbitraryLoads"), "Info.plist must not disable ATS globally");
+});
+
+test("ios/Zeus/Assets.xcassets includes valid metadata and a crisp opaque 1024x1024 AppIcon PNG", () => {
+  const rootJson = JSON.parse(read("ios/Zeus/Assets.xcassets/Contents.json"));
+  assert.equal(rootJson.info.version, 1);
+
+  const launchBg = JSON.parse(read("ios/Zeus/Assets.xcassets/LaunchBackground.colorset/Contents.json"));
+  assert.equal(launchBg.colors.length, 2, "LaunchBackground should provide light and dark variants");
+
+  const appIconJson = JSON.parse(read("ios/Zeus/Assets.xcassets/AppIcon.appiconset/Contents.json"));
+  assert.equal(appIconJson.images.length, 1);
+  assert.equal(appIconJson.images[0].size, "1024x1024");
+  assert.equal(appIconJson.images[0].filename, "AppIcon-1024.png");
+
+  const png = fs.readFileSync(path.join(ROOT, "ios/Zeus/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"));
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], "AppIcon-1024.png must have valid PNG signature");
+  assert.equal(png.subarray(12, 16).toString("ascii"), "IHDR");
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const colorType = png[25];
+  assert.equal(width, 1024, "AppIcon width must be 1024");
+  assert.equal(height, 1024, "AppIcon height must be 1024");
+  assert.equal(colorType, 2, "AppIcon must be opaque RGB (colorType 2, no alpha channel)");
+});
+
+test("Swift shell files satisfy Milestone 2 architecture and leave audio session untouched", () => {
+  const swiftFiles = [
+    "ios/Zeus/ZeusApp.swift",
+    "ios/Zeus/WebShellView.swift",
+    "ios/Zeus/DeepLinkRouter.swift",
+    "ios/Zeus/BadgeBridge.swift",
+  ];
+  for (const file of swiftFiles) {
+    assert.ok(fs.existsSync(path.join(ROOT, file)), `${file} must exist`);
+  }
+  assert.ok(!fs.existsSync(path.join(ROOT, "ios/Zeus/NativeVoiceEngine.swift")), "Milestone 3 NativeVoiceEngine.swift must not be created yet");
+
+  const allSwift = swiftFiles.map(read).join("\n");
+  assert.ok(!allSwift.includes("AVAudioSession"), "AVAudioSession must remain completely untouched in Milestone 2");
+
+  const zeusApp = read("ios/Zeus/ZeusApp.swift");
+  assert.match(zeusApp, /@main\s+struct ZeusApp: App/);
+  assert.match(zeusApp, /\.onOpenURL/);
+  assert.match(zeusApp, /SecItemCopyMatching/);
+  assert.match(zeusApp, /SecItemAdd/);
+  assert.match(zeusApp, /AVCaptureMetadataOutput/);
+
+  const deepLink = read("ios/Zeus/DeepLinkRouter.swift");
+  assert.match(deepLink, /JSONSerialization\.data/);
+  assert.match(deepLink, /\\u\{2028\}/);
+  assert.match(deepLink, /window\.__zeusNativeOpen/);
+
+  const badge = read("ios/Zeus/BadgeBridge.swift");
+  assert.match(badge, /static let handlerName = "zeusBadge"/);
+  assert.match(badge, /setBadgeCount/);
+  assert.match(badge, /requestAuthorization\(options:\s*\[\.badge\]\)/);
+
+  const webShell = read("ios/Zeus/WebShellView.swift");
+  assert.match(webShell, /WKWebsiteDataStore\.default\(\)|\.websiteDataStore\s*=\s*\.default\(\)/);
+  assert.match(webShell, /SFSafariViewController/);
+  assert.match(webShell, /UIApplication\.shared\.open/);
+  assert.match(webShell, /origin\.`protocol`/);
+  assert.match(webShell, /Change Server URL/);
+  assert.match(webShell, /Retry/);
+});
+
+test(".github/workflows/ios-unsigned-ipa.yml defines the free macos-latest unsigned IPA pipeline", () => {
+  const wf = read(".github/workflows/ios-unsigned-ipa.yml");
+  assert.match(wf, /^name:\s*Build Unsigned iOS IPA/m);
+  assert.match(wf, /workflow_dispatch:/);
+  assert.match(wf, /"ios\/\*\*"/);
+  assert.match(wf, /runs-on:\s*macos-latest/);
+  assert.match(wf, /brew install xcodegen/);
+  assert.match(wf, /xcodegen generate/);
+  assert.match(wf, /xcodebuild archive/);
+  assert.match(wf, /CODE_SIGNING_ALLOWED=NO/);
+  assert.match(wf, /codesign --force --deep --sign -/);
+  assert.match(wf, /Zeus-unsigned\.ipa/);
+  assert.match(wf, /uses:\s*actions\/upload-artifact@v4/);
+  assert.match(wf, /if-no-files-found:\s*error/);
+});
+
+test("ios/README.md documents Sideloadly Wi-Fi Auto-Refresh, Bark cleanup, and SideStore fallback", () => {
+  const readme = read("ios/README.md");
+  assert.match(readme, /Zeus-unsigned\.ipa/);
+  assert.match(readme, /Sideloadly/i);
+  assert.match(readme, /Wi-Fi Auto-Refresh/i);
+  assert.match(readme, /App Library/i);
+  assert.match(readme, /SideStore/i);
+  assert.match(readme, /Tailscale/i);
+});
+
+test("public-repo safety: ios/ and workflow contain zero personal hostnames, IPs, paths, tokens, or Apple IDs", () => {
+  const textFiles = [
+    "ios/project.yml",
+    "ios/README.md",
+    "ios/Zeus/Info.plist",
+    "ios/Zeus/ZeusApp.swift",
+    "ios/Zeus/WebShellView.swift",
+    "ios/Zeus/DeepLinkRouter.swift",
+    "ios/Zeus/BadgeBridge.swift",
+    ".github/workflows/ios-unsigned-ipa.yml",
+  ];
+
+  const allowedPlaceholders = new Set([
+    "your-host.your-tailnet.ts.net",
+    "your-pc.tailnet.ts.net",
+  ]);
+
+  for (const rel of textFiles) {
+    const content = read(rel);
+    // Check for any real *.ts.net hostnames outside generic placeholders.
+    const tsHosts = content.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net/gi) ?? [];
+    for (const host of tsHosts) {
+      assert.ok(allowedPlaceholders.has(host.toLowerCase()), `${rel} contains non-placeholder tailnet host: ${host}`);
+    }
+    // No Tailscale CGNAT IPs (100.64.0.0/10) or LAN IPs.
+    assert.doesNotMatch(content, /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/, `${rel} must not contain a Tailscale IP`);
+    assert.doesNotMatch(content, /\b192\.168\.\d{1,3}\.\d{1,3}\b/, `${rel} must not contain a LAN IP`);
+    // No personal Windows/macOS user paths or email/Apple IDs.
+    assert.doesNotMatch(content, /[A-Z]:\\Users\\/i, `${rel} must not contain a Windows user path`);
+    assert.doesNotMatch(content, /\/Users\/[a-z0-9._-]+/i, `${rel} must not contain a macOS user path`);
+    assert.doesNotMatch(content, /[a-z0-9._%+-]+@(?:gmail|icloud|me|mac|outlook|hotmail|yahoo|proton)\.[a-z]{2,}/i, `${rel} must not contain a personal email/Apple ID`);
+  }
+});

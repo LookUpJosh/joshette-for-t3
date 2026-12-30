@@ -1,0 +1,52 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-unsigned-ipa.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen & Generate Project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Build Unsigned Release Archive
+        run: |
+          xcodebuild archive \
+            -project ios/Zeus.xcodeproj \
+            -scheme Zeus \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Zeus.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package & Ad-Hoc Sign Payload for Sideloadly / SideStore
+        run: |
+          mkdir -p build/ipa/Payload
+          ditto build/Zeus.xcarchive/Products/Applications/Zeus.app build/ipa/Payload/Zeus.app
+          rm -rf build/ipa/Payload/Zeus.app/_CodeSignature
+          rm -f build/ipa/Payload/Zeus.app/embedded.mobileprovision
+          # Ad-hoc signature prevents Sideloadly "macho sign/edit failed -18" errors
+          codesign --force --deep --sign - build/ipa/Payload/Zeus.app
+          (cd build/ipa && /usr/bin/zip -qry -X ../../Zeus-unsigned.ipa Payload)
+
+      - name: Upload Unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zeus-unsigned-ipa
+          path: Zeus-unsigned.ipa
+          if-no-files-found: error

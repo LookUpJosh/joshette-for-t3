@@ -316,7 +316,12 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   assert.match(deepLink, /func consumePendingTarget\(id: UUID\)/);
 
   const badge = read("ios/Zeus/BadgeBridge.swift");
+  assert.match(badge, /enum OriginKey/);
+  assert.match(badge, /securityOrigin\.`protocol`/);
+  assert.match(badge, /securityOrigin\.port/);
   assert.match(badge, /static let handlerName = "zeusBadge"/);
+  assert.match(badge, /message\.frameInfo\.isMainFrame/);
+  assert.match(badge, /OriginKey\.make\(for:\s*message\.frameInfo\.securityOrigin\)\s*==\s*allowedOriginKey/);
   assert.match(badge, /setBadgeCount/);
   assert.match(badge, /requestAuthorization\(options:\s*\[\.badge\]\)/);
   assert.match(badge, /private func drainBadgeUpdates\(\) async/);
@@ -326,12 +331,18 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   assert.match(webShell, /WKWebsiteDataStore\.default\(\)|\.websiteDataStore\s*=\s*\.default\(\)/);
   assert.match(webShell, /SFSafariViewController/);
   assert.match(webShell, /UIApplication\.shared\.open/);
+  assert.match(webShell, /badgeBridge\.allowedOriginKey\s*=/);
   assert.match(webShell, /decidePolicyFor navigationAction: WKNavigationAction\s*\)\s*async -> WKNavigationActionPolicy/s);
   assert.match(webShell, /decideMediaCapturePermissionsFor origin: WKSecurityOrigin,\s*initiatedBy frame: WKFrameInfo,\s*type: WKMediaCaptureType\s*\)\s*async -> WKPermissionDecision/s);
-  assert.match(webShell, /securityOrigin\.`protocol`/);
-  assert.match(webShell, /securityOrigin\.port/);
+  assert.match(webShell, /frame\.isMainFrame && isSameOrigin\(origin\)/);
+  assert.match(webShell, /navigationAction\.sourceFrame\.isMainFrame/);
   assert.match(webShell, /coordinator\.lastSaveNonce != saveNonce/);
   assert.match(webShell, /if let pending = coordinator\.pendingStartURL/);
+  assert.match(webShell, /guard !coordinator\.hasUncommittedFirstLoad else \{ return \}\s*if let target = router\.pendingTarget,/);
+  assert.match(webShell, /self\.lastHandledDeepLinkID == targetID/);
+  assert.match(webShell, /self\.currentOriginKey == expectedOriginKey/);
+  assert.match(webShell, /self\.lastSaveNonce == expectedSaveNonce/);
+  assert.match(webShell, /self\.lastReloadNonce == expectedReloadNonce/);
   assert.match(webShell, /consumePendingTarget\(id:/);
   assert.match(webShell, /Change Server URL/);
   assert.match(webShell, /Retry/);

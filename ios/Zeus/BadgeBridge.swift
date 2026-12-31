@@ -19,12 +19,38 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// Canonical origin identity (`scheme://host:port`) shared by navigation, media-capture, and JS bridge checks.
+enum OriginKey {
+    static func normalizedPort(scheme: String, port: Int?) -> Int {
+        if let port, port > 0 { return port }
+        if scheme == "https" { return 443 }
+        if scheme == "http" { return 80 }
+        return 0
+    }
+
+    static func make(for url: URL) -> String {
+        let scheme = (url.scheme ?? "").lowercased()
+        let host = (url.host ?? "").lowercased()
+        let port = normalizedPort(scheme: scheme, port: url.port)
+        return "\(scheme)://\(host):\(port)"
+    }
+
+    static func make(for securityOrigin: WKSecurityOrigin) -> String {
+        let scheme = securityOrigin.`protocol`.lowercased()
+        let host = securityOrigin.host.lowercased()
+        let port = normalizedPort(scheme: scheme, port: securityOrigin.port)
+        return "\(scheme)://\(host):\(port)"
+    }
+}
+
 /// Bridges `window.webkit.messageHandlers.zeusBadge.postMessage({ count, rev })` to
 /// local iOS app icon badges via `UNUserNotificationCenter.current().setBadgeCount(_:)`.
 /// Works on free Apple IDs with zero APNs entitlements.
 @MainActor
 final class BadgeBridge: NSObject, WKScriptMessageHandler {
     static let handlerName = "zeusBadge"
+
+    var allowedOriginKey: String = ""
 
     private var lastRev: Double = -1
     private var authorizationRequested = false
@@ -42,6 +68,8 @@ final class BadgeBridge: NSObject, WKScriptMessageHandler {
 
     func resetMonotonicState() {
         lastRev = -1
+        latestRequestedCount = nil
+        latestSequence &+= 1
     }
 
     func userContentController(
@@ -49,6 +77,11 @@ final class BadgeBridge: NSObject, WKScriptMessageHandler {
         didReceive message: WKScriptMessage
     ) {
         guard message.name == Self.handlerName else { return }
+        guard message.frameInfo.isMainFrame,
+              !allowedOriginKey.isEmpty,
+              OriginKey.make(for: message.frameInfo.securityOrigin) == allowedOriginKey else {
+            return
+        }
         guard let parsed = Self.parsePayload(message.body) else { return }
 
         if let rev = parsed.rev {

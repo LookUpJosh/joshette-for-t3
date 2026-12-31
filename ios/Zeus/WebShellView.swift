@@ -182,8 +182,10 @@ struct WebShellView: UIViewRepresentable {
         webView.backgroundColor = background
         webView.scrollView.backgroundColor = background
 
+        let initialOriginKey = OriginKey.make(for: baseOrigin)
         context.coordinator.webView = webView
-        context.coordinator.currentOriginKey = Coordinator.originKey(for: baseOrigin)
+        context.coordinator.currentOriginKey = initialOriginKey
+        context.coordinator.badgeBridge.allowedOriginKey = initialOriginKey
         context.coordinator.lastSaveNonce = saveNonce
         context.coordinator.lastReloadNonce = reloadNonce
 
@@ -208,9 +210,10 @@ struct WebShellView: UIViewRepresentable {
         context.coordinator.parent = self
         let coordinator = context.coordinator
 
-        let desiredOriginKey = Coordinator.originKey(for: baseOrigin)
+        let desiredOriginKey = OriginKey.make(for: baseOrigin)
         if coordinator.currentOriginKey != desiredOriginKey || coordinator.lastSaveNonce != saveNonce {
             coordinator.currentOriginKey = desiredOriginKey
+            coordinator.badgeBridge.allowedOriginKey = desiredOriginKey
             coordinator.lastSaveNonce = saveNonce
             coordinator.isPageLoaded = false
             coordinator.badgeBridge.resetMonotonicState()
@@ -247,6 +250,9 @@ struct WebShellView: UIViewRepresentable {
             return
         }
 
+        // Leave the link in the router through pairing and retries. didFinish
+        // updates loadState and clears pendingInitialURL, triggering another update with the page ready.
+        guard !coordinator.hasUncommittedFirstLoad else { return }
         if let target = router.pendingTarget,
            coordinator.lastHandledDeepLinkID != router.pendingTargetID {
             let targetID = router.pendingTargetID
@@ -254,7 +260,7 @@ struct WebShellView: UIViewRepresentable {
             DispatchQueue.main.async {
                 router.consumePendingTarget(id: targetID)
             }
-            coordinator.dispatchDeepLink(target: target, baseOrigin: baseOrigin)
+            coordinator.dispatchDeepLink(target: target, targetID: targetID, baseOrigin: baseOrigin)
         }
     }
 
@@ -279,42 +285,36 @@ struct WebShellView: UIViewRepresentable {
 
         init(parent: WebShellView) {
             self.parent = parent
-        }
-
-        static func normalizedPort(scheme: String, port: Int?) -> Int {
-            if let port, port > 0 { return port }
-            if scheme == "https" { return 443 }
-            if scheme == "http" { return 80 }
-            return 0
-        }
-
-        static func originKey(for url: URL) -> String {
-            let scheme = (url.scheme ?? "").lowercased()
-            let host = (url.host ?? "").lowercased()
-            let port = normalizedPort(scheme: scheme, port: url.port)
-            return "\(scheme)://\(host):\(port)"
-        }
-
-        static func originKey(for securityOrigin: WKSecurityOrigin) -> String {
-            let scheme = securityOrigin.`protocol`.lowercased()
-            let host = securityOrigin.host.lowercased()
-            let port = normalizedPort(scheme: scheme, port: securityOrigin.port)
-            return "\(scheme)://\(host):\(port)"
+            self.badgeBridge.allowedOriginKey = OriginKey.make(for: parent.baseOrigin)
         }
 
         func isSameOrigin(_ url: URL) -> Bool {
-            Self.originKey(for: url) == Self.originKey(for: parent.baseOrigin)
+            OriginKey.make(for: url) == OriginKey.make(for: parent.baseOrigin)
         }
 
-        func dispatchDeepLink(target: DeepLinkTarget, baseOrigin: URL) {
+        func isSameOrigin(_ securityOrigin: WKSecurityOrigin) -> Bool {
+            OriginKey.make(for: securityOrigin) == OriginKey.make(for: parent.baseOrigin)
+        }
+
+        func dispatchDeepLink(target: DeepLinkTarget, targetID: UUID, baseOrigin: URL) {
             guard let webView else { return }
 
             if isPageLoaded,
                let currentURL = webView.url,
                isSameOrigin(currentURL),
                let script = DeepLinkRouter.nativeOpenScript(for: target) {
+                let expectedOriginKey = currentOriginKey
+                let expectedSaveNonce = lastSaveNonce
+                let expectedReloadNonce = lastReloadNonce
                 webView.evaluateJavaScript(script) { [weak self, weak webView] result, error in
-                    guard let self, let webView else { return }
+                    guard let self,
+                          let webView,
+                          self.lastHandledDeepLinkID == targetID,
+                          self.currentOriginKey == expectedOriginKey,
+                          self.lastSaveNonce == expectedSaveNonce,
+                          self.lastReloadNonce == expectedReloadNonce else {
+                        return
+                    }
                     let handled = (error == nil) && ((result as? Bool) == true)
                     if !handled {
                         let fallbackURL = DeepLinkRouter.buildURL(baseURL: baseOrigin, target: target)
@@ -343,7 +343,10 @@ struct WebShellView: UIViewRepresentable {
             let scheme = (url.scheme ?? "").lowercased()
 
             if scheme == "zeus" {
-                parent.router.handleIncomingURL(url)
+                if navigationAction.sourceFrame.isMainFrame,
+                   isSameOrigin(navigationAction.sourceFrame.securityOrigin) {
+                    parent.router.handleIncomingURL(url)
+                }
                 return .cancel
             }
 
@@ -378,11 +381,13 @@ struct WebShellView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isPageLoaded = true
-            pendingStartURL = nil
             parent.loadState = .loaded
-            if hasUncommittedFirstLoad {
-                hasUncommittedFirstLoad = false
-                parent.onFirstLoadCommitted()
+            if let finishedURL = webView.url, isSameOrigin(finishedURL) {
+                pendingStartURL = nil
+                if hasUncommittedFirstLoad {
+                    hasUncommittedFirstLoad = false
+                    parent.onFirstLoadCommitted()
+                }
             }
         }
 
@@ -401,7 +406,11 @@ struct WebShellView: UIViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             isPageLoaded = false
             parent.loadState = .loading
-            webView.reload()
+            if let pending = pendingStartURL {
+                webView.load(URLRequest(url: pending))
+            } else {
+                webView.reload()
+            }
         }
 
         private func handleNavigationFailure(_ error: Error) {
@@ -428,7 +437,10 @@ struct WebShellView: UIViewRepresentable {
             let scheme = (url.scheme ?? "").lowercased()
 
             if scheme == "zeus" {
-                parent.router.handleIncomingURL(url)
+                if navigationAction.sourceFrame.isMainFrame,
+                   isSameOrigin(navigationAction.sourceFrame.securityOrigin) {
+                    parent.router.handleIncomingURL(url)
+                }
             } else if scheme == "http" || scheme == "https" {
                 if isSameOrigin(url) {
                     webView.load(URLRequest(url: url))
@@ -447,7 +459,7 @@ struct WebShellView: UIViewRepresentable {
             initiatedBy frame: WKFrameInfo,
             type: WKMediaCaptureType
         ) async -> WKPermissionDecision {
-            Self.originKey(for: origin) == Self.originKey(for: parent.baseOrigin) ? .grant : .deny
+            frame.isMainFrame && isSameOrigin(origin) ? .grant : .deny
         }
     }
 }

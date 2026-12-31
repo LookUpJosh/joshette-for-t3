@@ -58,6 +58,10 @@ struct WebShellContainerView: View {
                 },
                 onFirstLoadCommitted: onFirstLoadCommitted
             )
+            // Recreate the WKWebView (sharing cookies/storage via WKWebsiteDataStore.default())
+            // when the server URL or saveNonce changes so fragment-only pairing URLs (#token=...)
+            // always trigger a full document load and didFinish rather than a same-document hash scroll.
+            .id("\(OriginKey.make(for: baseOrigin))#\(saveNonce)")
             // Keep keyboard avoidance active while letting CSS handle top/bottom safe-area insets.
             .ignoresSafeArea(.container, edges: [.top, .bottom])
 
@@ -73,6 +77,12 @@ struct WebShellContainerView: View {
                 )
                 .transition(.opacity)
             }
+        }
+        .onChange(of: saveNonce) { _ in
+            loadState = .loading
+        }
+        .onChange(of: baseOrigin) { _ in
+            loadState = .loading
         }
         .sheet(item: $externalSafariURL) { item in
             SafariSheet(url: item.url)
@@ -266,6 +276,7 @@ struct WebShellView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         coordinator.badgeBridge.unregister(from: uiView.configuration.userContentController)
+        uiView.stopLoading()
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
     }
@@ -369,7 +380,7 @@ struct WebShellView: UIViewRepresentable {
             }
 
             // Hand custom app schemes (e.g., bark://addServer?..., mailto:, tel:) to iOS.
-            UIApplication.shared.open(url)
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
             return .cancel
         }
 
@@ -408,8 +419,10 @@ struct WebShellView: UIViewRepresentable {
             parent.loadState = .loading
             if let pending = pendingStartURL {
                 webView.load(URLRequest(url: pending))
-            } else {
+            } else if let current = webView.url, isSameOrigin(current) {
                 webView.reload()
+            } else {
+                webView.load(URLRequest(url: parent.baseOrigin))
             }
         }
 

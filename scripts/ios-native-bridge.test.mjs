@@ -330,7 +330,11 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   const webShell = read("ios/Zeus/WebShellView.swift");
   assert.match(webShell, /WKWebsiteDataStore\.default\(\)|\.websiteDataStore\s*=\s*\.default\(\)/);
   assert.match(webShell, /SFSafariViewController/);
-  assert.match(webShell, /UIApplication\.shared\.open/);
+  const policy = webShell.split("async -> WKNavigationActionPolicy")[1]?.split("func webView(")[0];
+  assert.match(policy, /UIApplication\.shared\.open\(url, options: \[:\], completionHandler: nil\)/);
+  assert.match(webShell, /\.id\("\\\(OriginKey\.make\(for: baseOrigin\)\)#\\\(saveNonce\)"\)/);
+  assert.match(webShell, /\.onChange\(of: saveNonce\)/);
+  assert.match(webShell, /uiView\.stopLoading\(\)/);
   assert.match(webShell, /badgeBridge\.allowedOriginKey\s*=/);
   assert.match(webShell, /decidePolicyFor navigationAction: WKNavigationAction\s*\)\s*async -> WKNavigationActionPolicy/s);
   assert.match(webShell, /decideMediaCapturePermissionsFor origin: WKSecurityOrigin,\s*initiatedBy frame: WKFrameInfo,\s*type: WKMediaCaptureType\s*\)\s*async -> WKPermissionDecision/s);

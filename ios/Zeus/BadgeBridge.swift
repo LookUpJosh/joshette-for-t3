@@ -64,6 +64,9 @@ final class BadgeBridge: NSObject, WKScriptMessageHandler {
 
     func unregister(from userContentController: WKUserContentController) {
         userContentController.removeScriptMessageHandler(forName: Self.handlerName)
+        resetMonotonicState()
+        activeTask?.cancel()
+        activeTask = nil
     }
 
     func resetMonotonicState() {
@@ -103,14 +106,17 @@ final class BadgeBridge: NSObject, WKScriptMessageHandler {
         defer { activeTask = nil }
         let center = UNUserNotificationCenter.current()
 
-        while let targetCount = latestRequestedCount {
+        while !Task.isCancelled, let targetCount = latestRequestedCount {
             let targetSequence = latestSequence
             let settings = await center.notificationSettings()
+            if Task.isCancelled { break }
 
             if settings.authorizationStatus == .notDetermined && !authorizationRequested {
                 authorizationRequested = true
                 _ = try? await center.requestAuthorization(options: [.badge])
             }
+
+            if Task.isCancelled { break }
 
             // If a newer badge count arrived while checking settings/authorization, apply the latest instead.
             if latestSequence != targetSequence {

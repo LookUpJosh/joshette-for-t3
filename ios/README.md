@@ -19,6 +19,7 @@ This test build is done when all of the following hold:
 2. **Real error recovery without dropping pairing:** When the server returns an unreachable/error HTTP status (for example `502` when the PC is awake but Zeus is stopped) or fails to connect, the app shows **Can't Reach Zeus** with **Retry** and **Change Server URL** and preserves any unfinished pairing URL until a real `2xx`/`3xx` load succeeds (auth responses `401`/`403` still render without showing the offline screen and also keep the pairing link intact).
 3. **Working attachment downloads:** Tapping a non-image chat attachment or image download opens the iOS Share / Save to Files sheet instead of doing nothing, and shows a visible alert if the download fails.
 4. **Core shell flows verified on iPhone (manual test checklist):** First-time pairing, chat, opening a `zeus://` deep link, saving a chat attachment, and seeing the error screen when Zeus is unreachable.
+5. On a command approval, tap **Open in T3**. Confirm T3 Code opens directly to that thread. If iOS cannot open the app, the same link should open in the Safari sheet.
 
 ## Definition of Done (Milestone 3 — Step 1: 2-Minute Locked-Screen Mic Spike)
 

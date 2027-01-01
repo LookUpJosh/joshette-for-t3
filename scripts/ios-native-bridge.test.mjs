@@ -406,8 +406,34 @@ test("Swift shell files preserve idle audio isolation, 401/403 pairing retention
   assert.match(webShell, /consumePendingTarget\(id:/);
   assert.match(webShell, /Change Server URL/);
   assert.match(webShell, /Retry/);
+});
 
-  const spike = read(spikeFile);
+test("T3 thread links preserve %3A on taps, downloads and JS window.open, with Safari fallback", () => {
+  const webShell = read("ios/Zeus/WebShellView.swift");
+  assert.match(webShell, /onOpenExternalHTTP:\s*\{\s*url in\s*openExternalHTTP\(url\)\s*\}/s);
+  assert.match(webShell, /static func isT3ThreadUniversalLink\(_ url: URL\) -> Bool/);
+  assert.match(webShell, /components\.scheme\?\.lowercased\(\) == "https"/);
+  assert.match(webShell, /components\.host\?\.lowercased\(\) == "app\.t3\.codes"/);
+  assert.match(webShell, /let encodedPath = components\.percentEncodedPath/);
+  assert.match(webShell, /encodedPath\.hasPrefix\("\/threads\/"\)/);
+  assert.match(webShell, /encodedPath\.dropFirst\("\/threads\/"\.count\)\.first, first != "\/"/);
+  assert.match(webShell, /value != "\." && value != "\.\."/);
+  assert.match(webShell, /UIApplication\.shared\.open\(url, options: \[\.universalLinksOnly: true\]\)/);
+  const openExternalBlock = webShell.split("private func openExternalHTTP(_ url: URL)")[1]?.split("private func cleanupSharedFileIfNeeded")[0] ?? "";
+  assert.match(openExternalBlock, /isT3ThreadUniversalLink\(url\)/);
+  assert.match(openExternalBlock, /if !opened \{\s*activeSheet = \.safari\(IdentifiableURL\(url: url\)\)\s*\}/s);
+  assert.ok(!openExternalBlock.includes("URLComponents"), "openExternalHTTP must pass original url untouched to preserve %3A");
+  const policy = webShell.split("async -> WKNavigationActionPolicy")[1]?.split("func webView(")[0];
+  assert.match(policy, /if navigationAction\.shouldPerformDownload[^]*?if !isSameOrigin\(url\) \{\s*parent\.onOpenExternalHTTP\(url\)/);
+  assert.match(policy, /if isSameOrigin\(url\) \{\s*return \.allow\s*\} else \{\s*parent\.onOpenExternalHTTP\(url\)\s*return \.cancel/);
+  const popup = webShell.split("createWebViewWith configuration:")[1]?.split("func webView(")[0];
+  assert.match(popup, /webView\.load\(URLRequest\(url: url\)\)\s*\}\s*\} else \{\s*parent\.onOpenExternalHTTP\(url\)/);
+  const safariPresentSites = (webShell.match(/activeSheet = \.safari\(/g) ?? []).length;
+  assert.equal(safariPresentSites, 2, "SafariSheet should only be presented inside openExternalHTTP (fallback + non-T3 links)");
+});
+
+test("Mic test uses the global AVAudioSession keys and releases audio after the test", () => {
+  const spike = read("ios/Zeus/BackgroundAudioSpike.swift");
   assert.match(spike, /static let targetDurationSeconds: TimeInterval = 120\.0/);
   assert.match(spike, /private enum AudioTapHelper/);
   assert.match(spike, /private enum AudioPlaybackHelper/);
@@ -419,6 +445,12 @@ test("Swift shell files preserve idle audio isolation, 401/403 pairing retention
   assert.match(spike, /setActive\(false, options:\s*\[\.notifyOthersOnDeactivation\]\)/);
   assert.match(spike, /AVAudioSession\.interruptionNotification/);
   assert.match(spike, /AVAudioSession\.routeChangeNotification/);
+  assert.match(spike, /AVAudioSessionInterruptionTypeKey/);
+  assert.match(spike, /AVAudioSessionInterruptionOptionKey/);
+  assert.match(spike, /AVAudioSessionRouteChangeReasonKey/);
+  assert.ok(!spike.includes("AVAudioSession.interruptionTypeKey"), "must use global AVAudioSessionInterruptionTypeKey");
+  assert.ok(!spike.includes("AVAudioSession.interruptionOptionKey"), "must use global AVAudioSessionInterruptionOptionKey");
+  assert.ok(!spike.includes("AVAudioSession.routeChangeReasonKey"), "must use global AVAudioSessionRouteChangeReasonKey");
   assert.match(spike, /AVAudioEngineConfigurationChange/);
   assert.match(spike, /didEnterBackgroundNotification/);
   assert.match(spike, /protectedDataWillBecomeUnavailableNotification/);

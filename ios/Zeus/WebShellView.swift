@@ -79,8 +79,7 @@ struct WebShellContainerView: View {
                 loadState: $loadState,
                 reloadNonce: reloadNonce,
                 onOpenExternalHTTP: { url in
-                    cleanupSharedFileIfNeeded()
-                    activeSheet = .safari(IdentifiableURL(url: url))
+                    openExternalHTTP(url)
                 },
                 onDownloadFinished: { fileURL in
                     cleanupSharedFileIfNeeded()
@@ -164,6 +163,21 @@ struct WebShellContainerView: View {
         } message: {
             Text(downloadErrorMessage ?? "Unable to save this file.")
         }
+    }
+
+    private func openExternalHTTP(_ url: URL) {
+        cleanupSharedFileIfNeeded()
+        if WebShellView.Coordinator.isT3ThreadUniversalLink(url) {
+            // Pass the original URL untouched so percent-encoded thread IDs (%3A) stay intact.
+            Task { @MainActor in
+                let opened = await UIApplication.shared.open(url, options: [.universalLinksOnly: true])
+                if !opened {
+                    activeSheet = .safari(IdentifiableURL(url: url))
+                }
+            }
+            return
+        }
+        activeSheet = .safari(IdentifiableURL(url: url))
     }
 
     private func cleanupSharedFileIfNeeded() {
@@ -427,6 +441,30 @@ struct WebShellView: UIViewRepresentable {
 
         static func isAttachmentDownloadURL(_ url: URL) -> Bool {
             url.path.hasPrefix("/api/uploads/")
+        }
+
+        /// Returns `true` only for `https://app.t3.codes/threads/...` Universal Links
+        /// (exact host match, standard HTTPS port, non-empty `/threads/` path without traversal).
+        /// Inspects `percentEncodedPath` read-only so encoded thread IDs (e.g. `%3A`) are never decoded or rewritten.
+        static func isT3ThreadUniversalLink(_ url: URL) -> Bool {
+            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  components.scheme?.lowercased() == "https",
+                  components.host?.lowercased() == "app.t3.codes",
+                  components.user == nil,
+                  components.password == nil,
+                  (components.port == nil || components.port == 443) else {
+                return false
+            }
+            let encodedPath = components.percentEncodedPath
+            guard encodedPath.hasPrefix("/threads/"),
+                  let first = encodedPath.dropFirst("/threads/".count).first, first != "/" else {
+                return false
+            }
+            // Check whole dot segments only. Dots within a thread ID are valid.
+            return encodedPath.split(separator: "/").allSatisfy { segment in
+                let value = String(segment).removingPercentEncoding
+                return value != "." && value != ".."
+            }
         }
 
         static func shouldDownloadResponse(_ navigationResponse: WKNavigationResponse) -> Bool {

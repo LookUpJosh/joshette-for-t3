@@ -483,8 +483,8 @@ final class BackgroundAudioSpikeController: ObservableObject {
         observerTokens.append(
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
                 let now = Date().timeIntervalSinceReferenceDate
-                let typeRaw = notification.userInfo?[AVAudioSession.interruptionTypeKey] as? UInt
-                let optionsRaw = notification.userInfo?[AVAudioSession.interruptionOptionKey] as? UInt
+                let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
                 DispatchQueue.main.async {
                     self?.handleInterruption(typeRaw: typeRaw, optionsRaw: optionsRaw, at: now)
                 }
@@ -494,7 +494,7 @@ final class BackgroundAudioSpikeController: ObservableObject {
         observerTokens.append(
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
                 let now = Date().timeIntervalSinceReferenceDate
-                let reasonRaw = notification.userInfo?[AVAudioSession.routeChangeReasonKey] as? UInt
+                let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                 DispatchQueue.main.async {
                     self?.handleRouteChange(reasonRaw: reasonRaw, at: now)
                 }

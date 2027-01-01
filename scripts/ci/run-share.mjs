@@ -58,6 +58,8 @@ for (const file of files) {
 const sum = (k) => all.reduce((n, r) => n + r[k], 0), bad = all.filter((r) => r.result !== "passed");
 const line = `Share ${share} of ${of}: ${all.length - bad.length} of ${all.length} files passed; ${sum("pass")} of ${sum("tests")} tests, ${sum("fail")} failed, ${sum("skipped")} skipped, ${sum("todo")} todo; ${Math.round((Date.now() - began) / 1000)} s`;
 console.log(line);
+// Readable without a sign-in, and what a fair split has to go by.
+console.log(`::notice title=Share ${share} of ${of}::${escaped([line, ...[...all].sort((x, y) => y.s - x.s).map((r) => `${r.s} s ${r.file}${r.skipped ? ` (${r.skipped} skipped)` : ""}`)].join("\n"))}`);
 if (process.env.GITHUB_STEP_SUMMARY) {
   const rows = [...bad, ...all.filter((r) => !bad.includes(r))].map((r) => `| ${r.file} | ${r.result} | ${r.pass} of ${r.tests} | ${r.skipped} | ${r.todo} | ${r.s} |`);
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [`### ${line}`, "", "| File | Result | Passed | Skipped | Todo | Seconds |", "| --- | --- | --- | --- | --- | --- |", ...rows, "", ""].join("\n"));

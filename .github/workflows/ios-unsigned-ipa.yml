@@ -23,7 +23,9 @@ jobs:
 
       - name: Build Unsigned Release Archive
         run: |
-          xcodebuild archive \
+          set -o pipefail
+          mkdir -p build
+          if ! xcodebuild archive \
             -project ios/Zeus.xcodeproj \
             -scheme Zeus \
             -configuration Release \
@@ -34,7 +36,12 @@ jobs:
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/xcodebuild.log; then
+            grep -E '(^| )error:' build/xcodebuild.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          fi
 
       - name: Package & Ad-Hoc Sign Payload for Sideloadly / SideStore
         run: |

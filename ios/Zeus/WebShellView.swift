@@ -676,7 +676,7 @@ struct WebShellView: UIViewRepresentable {
 
         func download(
             _ download: WKDownload,
-            decideDestinationUsingResponse response: URLResponse,
+            decideDestinationUsing response: URLResponse,
             suggestedFilename: String
         ) async -> URL? {
             let id = ObjectIdentifier(download)
@@ -771,7 +771,7 @@ struct WebShellView: UIViewRepresentable {
                     self?.attachDownload(download)
                 }
             } else {
-                UIApplication.shared.open(url)
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
             }
             return nil
         }

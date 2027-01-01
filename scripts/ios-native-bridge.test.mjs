@@ -370,7 +370,7 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   assert.match(webShell, /statusCode == 401 \|\| statusCode == 403/);
   assert.match(webShell, /if let statusCode = lastMainFrameErrorStatus/);
   assert.match(webShell, /WKDownloadDelegate/);
-  assert.match(webShell, /decideDestinationUsingResponse response: URLResponse,\s*suggestedFilename: String\s*\)\s*async -> URL\?/s);
+  assert.match(webShell, /decideDestinationUsing response: URLResponse,\s*suggestedFilename: String\s*\)\s*async -> URL\?/s);
   assert.match(webShell, /func downloadDidFinish\(_ download: WKDownload\)/);
   assert.match(webShell, /didFailWithError error: Error/);
   assert.match(webShell, /startDownload\(using:/);

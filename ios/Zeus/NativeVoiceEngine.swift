@@ -135,7 +135,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
                     let text = try await listen(recognizer)
                     switch CallOrder.of(text) {
                     case .end:
-                        end()
+                        stop(nil, tone: true)
                         return
                     case .wait: continue
                     case nil: break
@@ -151,7 +151,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
 
     func end() { stop(nil) }
 
-    private func stop(_ error: String?) {
+    private func stop(_ error: String?, tone wanted: Bool = false) {
         call?.cancel()
         call = nil
         recovery?.cancel()
@@ -167,7 +167,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         if Self.owner === self { Self.owner = nil }
         if ownsAudio {
             ownsAudio = false
-            if error != nil, !interrupted, let tone = try? AVAudioPlayer(data: stoppedTone()), tone.play() {
+            if wanted || error != nil, !interrupted, let tone = try? AVAudioPlayer(data: stoppedTone()), tone.play() {
                 Self.tone = tone
                 Task {
                     try? await Task.sleep(nanoseconds: 800_000_000)
@@ -286,12 +286,14 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
                   !graph.isRunning else { return }
             self.rebuild()
         }
-        watch(AVAudioSession.routeChangeNotification) { [weak self] _ in
+        watch(AVAudioSession.routeChangeNotification) { [weak self] note in
             guard let self, self.running else { return }
             self.describeRoute()
+            // Another output was connected or picked since. That is the newer choice, also for the rebuild below.
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let reason = raw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
+            if !self.speaker, reason == .newDeviceAvailable || reason == .override { self.forceSpeaker = false }
             if self.engine?.isRunning == false { self.rebuild() }
-            // Another output was picked or connected since. That is the newer choice.
-            else if !self.paused, !self.speaker { self.forceSpeaker = false }
         }
         watch(AVAudioSession.mediaServicesWereResetNotification) { [weak self] _ in
             self?.stop("iOS reset audio. Please start a new call.")

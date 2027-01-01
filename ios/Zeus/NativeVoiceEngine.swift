@@ -32,6 +32,12 @@ private final class SpeechInput: @unchecked Sendable {
     }
 }
 
+/// Typed words keep one id from the chat to the server, so that sending them again is still once.
+struct TypedWords {
+    let id = UUID().uuidString
+    let text: String
+}
+
 /// A reply as it arrives. Reading goes on while earlier sentences are spoken.
 @MainActor
 private final class IncomingReply {
@@ -44,7 +50,10 @@ private final class IncomingReply {
     var lines: [Line] = []
     var done = false
     var lost = false
-    init(_ text: String) { turn = CallTurn(text) }
+    init(_ text: String, id: String?) {
+        turn = CallTurn(text)
+        if let id { turn.id = id }
+    }
 }
 
 @MainActor
@@ -74,6 +83,9 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
     private var routeLines = 0
     private var usualPause = 1.5
     private var player: AVAudioPlayer?
+    /// Words typed in the chat during the call, waiting to be the next turn.
+    private var typed: [TypedWords] = []
+    private var sendingTyped: TypedWords?
     private var playbackDone = false
     private var recognition: SFSpeechRecognitionTask?
     private var generation = 0
@@ -134,15 +146,26 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
                 try activate()
                 observe()
                 while true {
-                    let text = try await listen(recognizer)
-                    switch CallOrder.of(text) {
-                    case .end:
-                        stop(nil, tone: true)
-                        return
-                    case .wait: continue
-                    case nil: break
+                    let spoken = try await listen(recognizer)
+                    let text: String
+                    var id: String?
+                    if let spoken {
+                        switch CallOrder.of(spoken) {
+                        case .end:
+                            stop(nil, tone: true)
+                            return
+                        case .wait: continue
+                        case nil: text = spoken
+                        }
+                    } else {
+                        // Typed words are a message, never a spoken command.
+                        guard !typed.isEmpty else { continue }
+                        let words = typed.removeFirst()
+                        sendingTyped = words
+                        text = words.text
+                        id = words.id
                     }
-                    try await converse(text, api)
+                    try await converse(text, id, api)
                     try await Task.sleep(nanoseconds: 350_000_000) // let speaker echo decay
                 }
             } catch {
@@ -152,6 +175,25 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
     }
 
     func end() { stop(nil) }
+
+    /// False when the call can no longer send them.
+    func say(_ words: TypedWords) -> Bool {
+        guard running else { return false }
+        typed.append(words)
+        objectWillChange.send()
+        return true
+    }
+
+    /// Typed words waiting for the reply before them to finish.
+    var queued: [String] { typed.map(\.text) }
+
+    /// Hands over what the server never took, once.
+    func takeUnsent() -> [TypedWords] {
+        let all = (sendingTyped.map { [$0] } ?? []) + typed
+        sendingTyped = nil
+        typed = []
+        return all
+    }
 
     private func stop(_ error: String?, tone wanted: Bool = false) {
         call?.cancel()
@@ -406,11 +448,13 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         recognition = nil
     }
 
-    private func listen(_ recognizer: SFSpeechRecognizer) async throws -> String {
+    /// What was said, or nil when typed words are waiting.
+    private func listen(_ recognizer: SFSpeechRecognizer) async throws -> String? {
         var failures = 0
         words = SpokenWords()
         while true {
             try await ready()
+            if !typed.isEmpty { return nil }
             if muted {
                 status = "Muted"
                 try await Task.sleep(nanoseconds: 150_000_000)
@@ -450,6 +494,11 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
             while token == generation {
                 try await Task.sleep(nanoseconds: 100_000_000)
                 guard token == generation else { break }
+                // Words half spoken are not dropped for typed ones.
+                if !typed.isEmpty && words.text.isEmpty {
+                    stopListening()
+                    return nil
+                }
                 if input.stalled || engine?.isRunning == false {
                     stalls += 1
                     // A mic that stays silent after three restarts is not going to hear. Say so instead of "Listening".
@@ -473,8 +522,8 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         }
     }
 
-    private func converse(_ text: String, _ api: CallTransport) async throws {
-        let incoming = IncomingReply(text)
+    private func converse(_ text: String, _ id: String?, _ api: CallTransport) async throws {
+        let incoming = IncomingReply(text, id: id)
         reply = ""
         let reader = Task {
             defer { incoming.done = true }
@@ -515,6 +564,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
                 if !accepted {
                     try await api.send(incoming.turn)
                     accepted = true
+                    sendingTyped = nil
                 }
                 let stream = try await api.events()
                 defer { stream.task.cancel() }

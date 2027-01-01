@@ -56,6 +56,7 @@ struct WebShellContainerView: View {
     let initialLoadURL: URL
     let saveNonce: Int
     @ObservedObject var router: DeepLinkRouter
+    let calls: CallHost
     let onCall: () -> Void
     let onFirstLoadCommitted: () -> Void
     let onChangeServerURL: () -> Void
@@ -77,6 +78,7 @@ struct WebShellContainerView: View {
                 initialLoadURL: initialLoadURL,
                 saveNonce: saveNonce,
                 router: router,
+                calls: calls,
                 onCall: onCall,
                 loadState: $loadState,
                 reloadNonce: reloadNonce,
@@ -123,6 +125,7 @@ struct WebShellContainerView: View {
             }
 
             if case .failed(let message) = loadState {
+                Color.clear.onAppear { calls.covered = true }.onDisappear { calls.covered = false }
                 OfflineRecoveryOverlay(
                     serverHost: baseOrigin.host ?? baseOrigin.absoluteString,
                     message: message,
@@ -257,6 +260,7 @@ struct WebShellView: UIViewRepresentable {
     let initialLoadURL: URL
     let saveNonce: Int
     @ObservedObject var router: DeepLinkRouter
+    let calls: CallHost
     let onCall: () -> Void
     @Binding var loadState: WebShellLoadState
     let reloadNonce: Int
@@ -280,6 +284,7 @@ struct WebShellView: UIViewRepresentable {
         // Register native JS bridges.
         context.coordinator.badgeBridge.register(on: config.userContentController)
         context.coordinator.registerCall(on: config.userContentController)
+        config.userContentController.add(WeakScriptMessageHandler(calls), name: CallHost.handlerName)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -296,6 +301,7 @@ struct WebShellView: UIViewRepresentable {
         let initialOriginKey = OriginKey.make(for: baseOrigin)
         context.coordinator.webView = webView
         context.coordinator.currentOriginKey = initialOriginKey
+        calls.attach(webView, originKey: initialOriginKey)
         context.coordinator.badgeBridge.allowedOriginKey = initialOriginKey
         context.coordinator.lastSaveNonce = saveNonce
         context.coordinator.lastReloadNonce = reloadNonce
@@ -325,6 +331,7 @@ struct WebShellView: UIViewRepresentable {
         if coordinator.currentOriginKey != desiredOriginKey || coordinator.lastSaveNonce != saveNonce {
             coordinator.currentOriginKey = desiredOriginKey
             coordinator.badgeBridge.allowedOriginKey = desiredOriginKey
+            calls.attach(webView, originKey: desiredOriginKey)
             coordinator.lastSaveNonce = saveNonce
             coordinator.isPageLoaded = false
             coordinator.lastMainFrameStatusCode = nil
@@ -383,6 +390,7 @@ struct WebShellView: UIViewRepresentable {
         coordinator.cancelAllDownloads(notify: false)
         coordinator.badgeBridge.unregister(from: uiView.configuration.userContentController)
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "zeusVoice", contentWorld: .defaultClient)
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: CallHost.handlerName)
         uiView.stopLoading()
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil

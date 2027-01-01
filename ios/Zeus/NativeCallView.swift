@@ -61,9 +61,8 @@ private struct CallRoutePicker: UIViewRepresentable {
 let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
 
 struct NativeCallView: View {
-    let origin: URL
+    @ObservedObject var voice: NativeVoiceEngine
     let close: () -> Void
-    @StateObject private var voice = NativeVoiceEngine()
 
     var body: some View {
         VStack(spacing: 20) {
@@ -115,7 +114,6 @@ struct NativeCallView: View {
         .background(Color(white: 0.07).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled()
-        .onAppear { voice.start(origin: origin) }
         .onChange(of: voice.ended) { if $0 { close() } }
         .onDisappear { voice.end() }
     }

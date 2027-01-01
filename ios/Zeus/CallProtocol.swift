@@ -2,7 +2,7 @@ import Foundation
 
 /// One immutable clientId for the lifetime of a turn, including a lost POST response.
 struct CallTurn {
-    let id = UUID().uuidString
+    var id = UUID().uuidString
     let text: String
     var body: [String: String] {
         ["source": "voice", "channelId": "everything", "content": text, "clientId": id]

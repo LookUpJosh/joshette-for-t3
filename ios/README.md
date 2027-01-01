@@ -6,9 +6,26 @@ This folder builds a lightweight, zero-secret native iOS wrapper for **Zeus for 
 
 - **Instant UI updates without rebuilding the `.ipa`:** The app loads your live Zeus web UI over Tailscale HTTPS inside a persistent `WKWebView`.
 - **1-tap `zeus://` deep links:** Tapping a Bark notification jumps straight to the right question card, session, or chat inside Zeus (`zeus://open?question=...`, `?session=...`, or `?channel=...`).
-- **Local Home Screen icon badge:** Unread counts update on the Zeus app icon using iOS's local `UNUserNotificationCenter.setBadgeCount`, which works on a **free Apple ID** (no $99/year Apple Developer account or APNs entitlement needed).
+- **Local Home Screen icon badge:** Unread counts update on the Zeus app icon using iOS's local `UNUserNotificationCenter.setBadgeCount`, which works on a **free Apple ID** (no $99/year Apple Developer account or APNs entitlement needed). **Note:** Because this uses a local JS bridge without APNs, the icon number only updates while the Zeus app's page is running (it does not update in the background while the app is closed or suspended).
+- **Native file downloads:** Non-image chat attachments and photo downloads use `WKDownload` and open the iOS Share / Save to Files sheet, with an error alert if a download fails.
 - **Zero private data baked into the `.ipa`:** Your Tailscale URL is never committed or hardcoded. You enter or scan it on first launch, and only the clean server origin is stored in your iPhone's Keychain.
 - **Zero idle audio interference:** This shell leaves the iOS audio session untouched so Spotify, Apple Music, AirPlay, and CarPlay work normally. *(Native locked-screen voice is planned for a separate follow-up milestone.)*
+
+## Definition of Done (Milestone 2 Test Build)
+
+This test build is done when all of the following hold:
+
+1. **Clean cloud Mac build:** GitHub Actions (`Build Unsigned iOS IPA`) compiles and archives `Zeus-unsigned.ipa` with zero errors from a clean branch containing only the iOS shell work and zero private data.
+2. **Real error recovery without dropping pairing:** When the server returns an unreachable/error HTTP status (for example `502` when the PC is awake but Zeus is stopped) or fails to connect, the app shows **Can't Reach Zeus** with **Retry** and **Change Server URL** and preserves any unfinished pairing URL until a real load succeeds (while still allowing auth responses such as `401`/`403`).
+3. **Working attachment downloads:** Tapping a non-image chat attachment or image download opens the iOS Share / Save to Files sheet instead of doing nothing, and shows a visible alert if the download fails.
+4. **Core shell flows verified on iPhone (manual test checklist):** First-time pairing, chat, opening a `zeus://` deep link, saving a chat attachment, and seeing the error screen when Zeus is unreachable.
+
+### Known Limits (Test Build)
+
+- **Icon badge updates only while running:** Unread badge counts update only while the app's page is open/running.
+- **No push notifications from this app yet:** Bark alerts are not live for this native app yet — keep your existing Home Screen Zeus web app until alerts are wired up.
+- **Make `blob:` document export:** Make's Export button creates a detached `blob:` anchor and calls `URL.revokeObjectURL()` synchronously right after `click()`. While `WKDownload` is wired for same-origin `blob:` download links (with a failure alert if WebKit rejects it), Make's blob export is not guaranteed to work in `WKWebView` without a future web-side/native export bridge and is treated as a known limit for this build.
+- **Locked-screen voice:** Deferred to Milestone 3.
 
 ---
 

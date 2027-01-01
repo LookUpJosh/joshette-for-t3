@@ -15,6 +15,18 @@ private struct IdentifiableURL: Identifiable {
     let url: URL
 }
 
+private enum ActiveWebSheet: Identifiable {
+    case safari(IdentifiableURL)
+    case shareFile(IdentifiableURL)
+
+    var id: UUID {
+        switch self {
+        case .safari(let item), .shareFile(let item):
+            return item.id
+        }
+    }
+}
+
 private struct SafariSheet: UIViewControllerRepresentable {
     let url: URL
 
@@ -27,8 +39,18 @@ private struct SafariSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
+private struct ShareSheet: UIViewControllerRepresentable {
+    let fileURL: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 /// Top-level SwiftUI container pairing the full-bleed `WKWebView` with an offline/Tailscale
-/// recovery screen and external `SFSafariViewController` sheet.
+/// recovery screen, external `SFSafariViewController` sheet, and native file share/save sheet.
 struct WebShellContainerView: View {
     let baseOrigin: URL
     let initialLoadURL: URL
@@ -39,7 +61,10 @@ struct WebShellContainerView: View {
 
     @State private var loadState: WebShellLoadState = .loading
     @State private var reloadNonce = 0
-    @State private var externalSafariURL: IdentifiableURL?
+    @State private var activeSheet: ActiveWebSheet?
+    @State private var pendingCleanupFileURL: URL?
+    @State private var isDownloading = false
+    @State private var downloadErrorMessage: String?
 
     var body: some View {
         ZStack {
@@ -54,7 +79,19 @@ struct WebShellContainerView: View {
                 loadState: $loadState,
                 reloadNonce: reloadNonce,
                 onOpenExternalHTTP: { url in
-                    externalSafariURL = IdentifiableURL(url: url)
+                    cleanupSharedFileIfNeeded()
+                    activeSheet = .safari(IdentifiableURL(url: url))
+                },
+                onDownloadFinished: { fileURL in
+                    cleanupSharedFileIfNeeded()
+                    pendingCleanupFileURL = fileURL
+                    activeSheet = .shareFile(IdentifiableURL(url: fileURL))
+                },
+                onDownloadFailed: { message in
+                    downloadErrorMessage = message
+                },
+                onDownloadingChanged: { active in
+                    isDownloading = active
                 },
                 onFirstLoadCommitted: onFirstLoadCommitted
             )
@@ -64,6 +101,25 @@ struct WebShellContainerView: View {
             .id("\(OriginKey.make(for: baseOrigin))#\(saveNonce)")
             // Keep keyboard avoidance active while letting CSS handle top/bottom safe-area insets.
             .ignoresSafeArea(.container, edges: [.top, .bottom])
+
+            if isDownloading {
+                VStack {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Downloading…")
+                            .font(.footnote.weight(.medium))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(radius: 4)
+                    .padding(.top, 12)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
 
             if case .failed(let message) = loadState {
                 OfflineRecoveryOverlay(
@@ -80,14 +136,40 @@ struct WebShellContainerView: View {
         }
         .onChange(of: saveNonce) { _ in
             loadState = .loading
+            isDownloading = false
         }
         .onChange(of: baseOrigin) { _ in
             loadState = .loading
+            isDownloading = false
         }
-        .sheet(item: $externalSafariURL) { item in
-            SafariSheet(url: item.url)
-                .ignoresSafeArea()
+        .sheet(item: $activeSheet, onDismiss: cleanupSharedFileIfNeeded) { sheet in
+            switch sheet {
+            case .safari(let item):
+                SafariSheet(url: item.url)
+                    .ignoresSafeArea()
+            case .shareFile(let item):
+                ShareSheet(fileURL: item.url)
+            }
         }
+        .alert(
+            "Download Failed",
+            isPresented: Binding(
+                get: { downloadErrorMessage != nil },
+                set: { if !$0 { downloadErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                downloadErrorMessage = nil
+            }
+        } message: {
+            Text(downloadErrorMessage ?? "Unable to save this file.")
+        }
+    }
+
+    private func cleanupSharedFileIfNeeded() {
+        guard let fileURL = pendingCleanupFileURL else { return }
+        pendingCleanupFileURL = nil
+        try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
     }
 }
 
@@ -162,6 +244,9 @@ struct WebShellView: UIViewRepresentable {
     @Binding var loadState: WebShellLoadState
     let reloadNonce: Int
     let onOpenExternalHTTP: (URL) -> Void
+    let onDownloadFinished: (URL) -> Void
+    let onDownloadFailed: (String) -> Void
+    let onDownloadingChanged: (Bool) -> Void
     let onFirstLoadCommitted: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -226,6 +311,7 @@ struct WebShellView: UIViewRepresentable {
             coordinator.badgeBridge.allowedOriginKey = desiredOriginKey
             coordinator.lastSaveNonce = saveNonce
             coordinator.isPageLoaded = false
+            coordinator.lastMainFrameErrorStatus = nil
             coordinator.badgeBridge.resetMonotonicState()
 
             let coldTarget = router.pendingTarget
@@ -250,6 +336,7 @@ struct WebShellView: UIViewRepresentable {
         if reloadNonce != coordinator.lastReloadNonce {
             coordinator.lastReloadNonce = reloadNonce
             coordinator.isPageLoaded = false
+            coordinator.lastMainFrameErrorStatus = nil
             if let pending = coordinator.pendingStartURL {
                 webView.load(URLRequest(url: pending))
             } else if let current = webView.url, coordinator.isSameOrigin(current) {
@@ -275,6 +362,7 @@ struct WebShellView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.cancelAllDownloads(notify: false)
         coordinator.badgeBridge.unregister(from: uiView.configuration.userContentController)
         uiView.stopLoading()
         uiView.navigationDelegate = nil
@@ -282,7 +370,13 @@ struct WebShellView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+        struct DownloadSession {
+            let download: WKDownload
+            var destinationURL: URL?
+            var didReportHTTPFailure = false
+        }
+
         var parent: WebShellView
         let badgeBridge = BadgeBridge()
         weak var webView: WKWebView?
@@ -293,10 +387,58 @@ struct WebShellView: UIViewRepresentable {
         var isPageLoaded = false
         var pendingStartURL: URL?
         var hasUncommittedFirstLoad = false
+        var lastMainFrameErrorStatus: Int?
+        var activeDownloads: [ObjectIdentifier: DownloadSession] = [:]
 
         init(parent: WebShellView) {
             self.parent = parent
             self.badgeBridge.allowedOriginKey = OriginKey.make(for: parent.baseOrigin)
+        }
+
+        /// Returns `true` when an HTTP status on the main frame represents an unreachable server
+        /// or error page (e.g. `502` when the PC is awake but Zeus is stopped).
+        /// Auth responses (`401`/`403`) from Zeus or a proxy are allowed to render rather than
+        /// triggering the offline recovery screen.
+        static func isUnreachableMainFrameStatus(_ statusCode: Int) -> Bool {
+            if statusCode == 401 || statusCode == 403 {
+                return false
+            }
+            return statusCode >= 400
+        }
+
+        static func httpStatusErrorMessage(_ statusCode: Int) -> String {
+            let reason = HTTPURLResponse.localizedString(forStatusCode: statusCode)
+            if reason.isEmpty {
+                return "Server returned HTTP \(statusCode)."
+            }
+            return "Server returned HTTP \(statusCode) (\(reason))."
+        }
+
+        static func isAttachmentDownloadURL(_ url: URL) -> Bool {
+            url.path.hasPrefix("/api/uploads/")
+        }
+
+        static func shouldDownloadResponse(_ navigationResponse: WKNavigationResponse) -> Bool {
+            if !navigationResponse.canShowMIMEType {
+                return true
+            }
+            if let httpResponse = navigationResponse.response as? HTTPURLResponse,
+               let disposition = httpResponse.value(forHTTPHeaderField: "Content-Disposition")?.lowercased(),
+               disposition.contains("attachment") {
+                return true
+            }
+            return false
+        }
+
+        static func sanitizeFilename(_ raw: String) -> String {
+            let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+            let base = URL(fileURLWithPath: normalized).lastPathComponent
+            let cleaned = String(base.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+                return "download"
+            }
+            return String(cleaned.prefix(180))
         }
 
         func isSameOrigin(_ url: URL) -> Bool {
@@ -305,6 +447,31 @@ struct WebShellView: UIViewRepresentable {
 
         func isSameOrigin(_ securityOrigin: WKSecurityOrigin) -> Bool {
             OriginKey.make(for: securityOrigin) == OriginKey.make(for: parent.baseOrigin)
+        }
+
+        func isSameOriginMainFrame(_ frame: WKFrameInfo) -> Bool {
+            frame.isMainFrame && isSameOrigin(frame.securityOrigin)
+        }
+
+        func attachDownload(_ download: WKDownload) {
+            let id = ObjectIdentifier(download)
+            activeDownloads[id] = DownloadSession(download: download)
+            download.delegate = self
+            parent.onDownloadingChanged(true)
+        }
+
+        func cancelAllDownloads(notify: Bool = true) {
+            let sessions = Array(activeDownloads.values)
+            activeDownloads.removeAll()
+            if notify {
+                parent.onDownloadingChanged(false)
+            }
+            for session in sessions {
+                session.download.cancel { _ in }
+                if let dir = session.destinationURL?.deletingLastPathComponent() {
+                    try? FileManager.default.removeItem(at: dir)
+                }
+            }
         }
 
         func dispatchDeepLink(target: DeepLinkTarget, targetID: UUID, baseOrigin: URL) {
@@ -354,9 +521,25 @@ struct WebShellView: UIViewRepresentable {
             let scheme = (url.scheme ?? "").lowercased()
 
             if scheme == "zeus" {
-                if navigationAction.sourceFrame.isMainFrame,
-                   isSameOrigin(navigationAction.sourceFrame.securityOrigin) {
+                if isSameOriginMainFrame(navigationAction.sourceFrame) {
                     parent.router.handleIncomingURL(url)
+                }
+                return .cancel
+            }
+
+            if navigationAction.shouldPerformDownload {
+                if scheme == "http" || scheme == "https" {
+                    if isSameOrigin(url), isSameOriginMainFrame(navigationAction.sourceFrame) {
+                        return .download
+                    }
+                    if !isSameOrigin(url) {
+                        parent.onOpenExternalHTTP(url)
+                    }
+                    return .cancel
+                }
+                if (scheme == "blob" || scheme == "data"),
+                   isSameOriginMainFrame(navigationAction.sourceFrame) {
+                    return .download
                 }
                 return .cancel
             }
@@ -384,13 +567,64 @@ struct WebShellView: UIViewRepresentable {
             return .cancel
         }
 
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse
+        ) async -> WKNavigationResponsePolicy {
+            guard navigationResponse.isForMainFrame else {
+                return .allow
+            }
+
+            if let httpResponse = navigationResponse.response as? HTTPURLResponse,
+               Self.isUnreachableMainFrameStatus(httpResponse.statusCode) {
+                let statusCode = httpResponse.statusCode
+                if let url = httpResponse.url, Self.isAttachmentDownloadURL(url), isPageLoaded {
+                    parent.onDownloadFailed("Couldn't download file (\(Self.httpStatusErrorMessage(statusCode))).")
+                    return .cancel
+                }
+                lastMainFrameErrorStatus = statusCode
+                isPageLoaded = false
+                parent.loadState = .failed(Self.httpStatusErrorMessage(statusCode))
+                return .cancel
+            }
+
+            if Self.shouldDownloadResponse(navigationResponse) {
+                return .download
+            }
+
+            lastMainFrameErrorStatus = nil
+            return .allow
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            navigationAction: WKNavigationAction,
+            didBecome download: WKDownload
+        ) {
+            attachDownload(download)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            navigationResponse: WKNavigationResponse,
+            didBecome download: WKDownload
+        ) {
+            attachDownload(download)
+        }
+
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            lastMainFrameErrorStatus = nil
             if !isPageLoaded {
                 parent.loadState = .loading
             }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if let statusCode = lastMainFrameErrorStatus {
+                isPageLoaded = false
+                parent.loadState = .failed(Self.httpStatusErrorMessage(statusCode))
+                return
+            }
             isPageLoaded = true
             parent.loadState = .loaded
             if let finishedURL = webView.url, isSameOrigin(finishedURL) {
@@ -438,6 +672,70 @@ struct WebShellView: UIViewRepresentable {
             parent.loadState = .failed(nsError.localizedDescription)
         }
 
+        // MARK: - WKDownloadDelegate
+
+        func download(
+            _ download: WKDownload,
+            decideDestinationUsingResponse response: URLResponse,
+            suggestedFilename: String
+        ) async -> URL? {
+            let id = ObjectIdentifier(download)
+            if let httpResponse = response as? HTTPURLResponse,
+               !(200...299).contains(httpResponse.statusCode) {
+                activeDownloads[id]?.didReportHTTPFailure = true
+                parent.onDownloadFailed("Couldn't download file (\(Self.httpStatusErrorMessage(httpResponse.statusCode))).")
+                return nil
+            }
+
+            let safeName = Self.sanitizeFilename(suggestedFilename)
+            let downloadDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("zeus-downloads", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+
+            do {
+                try FileManager.default.createDirectory(at: downloadDir, withIntermediateDirectories: true)
+            } catch {
+                activeDownloads[id]?.didReportHTTPFailure = true
+                parent.onDownloadFailed("Couldn't prepare temporary storage for \(safeName): \(error.localizedDescription)")
+                return nil
+            }
+
+            let fileURL = downloadDir.appendingPathComponent(safeName)
+            activeDownloads[id]?.destinationURL = fileURL
+            return fileURL
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            let id = ObjectIdentifier(download)
+            let session = activeDownloads.removeValue(forKey: id)
+            parent.onDownloadingChanged(!activeDownloads.isEmpty)
+
+            guard let fileURL = session?.destinationURL else {
+                parent.onDownloadFailed("Download completed, but the saved file could not be located.")
+                return
+            }
+            parent.onDownloadFinished(fileURL)
+        }
+
+        func download(
+            _ download: WKDownload,
+            didFailWithError error: Error,
+            resumeData: Data?
+        ) {
+            let id = ObjectIdentifier(download)
+            let session = activeDownloads.removeValue(forKey: id)
+            parent.onDownloadingChanged(!activeDownloads.isEmpty)
+
+            if let dir = session?.destinationURL?.deletingLastPathComponent() {
+                try? FileManager.default.removeItem(at: dir)
+            }
+
+            guard let session, !session.didReportHTTPFailure else {
+                return
+            }
+            parent.onDownloadFailed(error.localizedDescription)
+        }
+
         // MARK: - WKUIDelegate
 
         func webView(
@@ -450,15 +748,27 @@ struct WebShellView: UIViewRepresentable {
             let scheme = (url.scheme ?? "").lowercased()
 
             if scheme == "zeus" {
-                if navigationAction.sourceFrame.isMainFrame,
-                   isSameOrigin(navigationAction.sourceFrame.securityOrigin) {
+                if isSameOriginMainFrame(navigationAction.sourceFrame) {
                     parent.router.handleIncomingURL(url)
                 }
             } else if scheme == "http" || scheme == "https" {
                 if isSameOrigin(url) {
-                    webView.load(URLRequest(url: url))
+                    if (navigationAction.shouldPerformDownload || Self.isAttachmentDownloadURL(url)),
+                       isSameOriginMainFrame(navigationAction.sourceFrame) {
+                        webView.startDownload(using: navigationAction.request) { [weak self] download in
+                            self?.attachDownload(download)
+                        }
+                    } else {
+                        webView.load(URLRequest(url: url))
+                    }
                 } else {
                     parent.onOpenExternalHTTP(url)
+                }
+            } else if (scheme == "blob" || scheme == "data"),
+                      navigationAction.shouldPerformDownload,
+                      isSameOriginMainFrame(navigationAction.sourceFrame) {
+                webView.startDownload(using: navigationAction.request) { [weak self] download in
+                    self?.attachDownload(download)
                 }
             } else {
                 UIApplication.shared.open(url)

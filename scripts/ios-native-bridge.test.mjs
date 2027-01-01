@@ -208,6 +208,34 @@ test("real app: WKWebView zeusBadge bridge and window.__zeusNativeOpen route que
   assert.equal(ran, true);
   assert.equal(await p.js(`Boolean(window.__pwned)`), false, "hostile query param must never execute as JS");
 
+  // 8. Non-image attachment download endpoint matches WebShellView's WKDownload contract.
+  const uploadCheck = await p.js(`(async () => {
+    const up = await fetch("/api/uploads", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "notes.txt", mimeType: "text/plain", dataBase64: btoa("hello from zeus") }),
+    });
+    const att = await up.json();
+    const dl = await fetch(att.url);
+    const missing = await fetch("/api/uploads/nonexistent-id/missing.txt");
+    return {
+      upStatus: up.status,
+      url: att?.url,
+      dlStatus: dl.status,
+      contentType: dl.headers.get("content-type"),
+      disposition: dl.headers.get("content-disposition"),
+      text: await dl.text(),
+      missingStatus: missing.status,
+    };
+  })()`);
+  assert.equal(uploadCheck.upStatus, 200);
+  assert.match(uploadCheck.url, /^\/api\/uploads\/.+\/notes\.txt$/);
+  assert.equal(uploadCheck.dlStatus, 200);
+  assert.match(uploadCheck.contentType ?? "", /application\/octet-stream/i);
+  assert.match(uploadCheck.disposition ?? "", /attachment/i);
+  assert.equal(uploadCheck.text, "hello from zeus");
+  assert.equal(uploadCheck.missingStatus, 404);
+
   const errs = await p.js(`window.__errs || []`);
   assert.deepEqual([...pageErrors, ...errs], []);
 });
@@ -330,6 +358,7 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   const webShell = read("ios/Zeus/WebShellView.swift");
   assert.match(webShell, /WKWebsiteDataStore\.default\(\)|\.websiteDataStore\s*=\s*\.default\(\)/);
   assert.match(webShell, /SFSafariViewController/);
+  assert.match(webShell, /UIActivityViewController/);
   const policy = webShell.split("async -> WKNavigationActionPolicy")[1]?.split("func webView(")[0];
   assert.match(policy, /UIApplication\.shared\.open\(url, options: \[:\], completionHandler: nil\)/);
   assert.match(webShell, /\.id\("\\\(OriginKey\.make\(for: baseOrigin\)\)#\\\(saveNonce\)"\)/);
@@ -337,9 +366,18 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   assert.match(webShell, /uiView\.stopLoading\(\)/);
   assert.match(webShell, /badgeBridge\.allowedOriginKey\s*=/);
   assert.match(webShell, /decidePolicyFor navigationAction: WKNavigationAction\s*\)\s*async -> WKNavigationActionPolicy/s);
+  assert.match(webShell, /decidePolicyFor navigationResponse: WKNavigationResponse\s*\)\s*async -> WKNavigationResponsePolicy/s);
+  assert.match(webShell, /statusCode == 401 \|\| statusCode == 403/);
+  assert.match(webShell, /if let statusCode = lastMainFrameErrorStatus/);
+  assert.match(webShell, /WKDownloadDelegate/);
+  assert.match(webShell, /decideDestinationUsingResponse response: URLResponse,\s*suggestedFilename: String\s*\)\s*async -> URL\?/s);
+  assert.match(webShell, /func downloadDidFinish\(_ download: WKDownload\)/);
+  assert.match(webShell, /didFailWithError error: Error/);
+  assert.match(webShell, /startDownload\(using:/);
+  assert.match(webShell, /Download Failed/);
   assert.match(webShell, /decideMediaCapturePermissionsFor origin: WKSecurityOrigin,\s*initiatedBy frame: WKFrameInfo,\s*type: WKMediaCaptureType\s*\)\s*async -> WKPermissionDecision/s);
   assert.match(webShell, /frame\.isMainFrame && isSameOrigin\(origin\)/);
-  assert.match(webShell, /navigationAction\.sourceFrame\.isMainFrame/);
+  assert.match(webShell, /isSameOriginMainFrame\(navigationAction\.sourceFrame\)/);
   assert.match(webShell, /coordinator\.lastSaveNonce != saveNonce/);
   assert.match(webShell, /if let pending = coordinator\.pendingStartURL/);
   assert.match(webShell, /guard !coordinator\.hasUncommittedFirstLoad else \{ return \}\s*if let target = router\.pendingTarget,/);
@@ -370,8 +408,12 @@ test(".github/workflows/ios-unsigned-ipa.yml defines the free macos-latest unsig
   assert.match(wf, /if-no-files-found:\s*error/);
 });
 
-test("ios/README.md documents Sideloadly Wi-Fi Auto-Refresh, Bark cleanup, and SideStore fallback", () => {
+test("ios/README.md documents Definition of Done, badge runtime limit, Sideloadly Wi-Fi Auto-Refresh, Bark cleanup, and SideStore fallback", () => {
   const readme = read("ios/README.md");
+  assert.match(readme, /Definition of Done/i);
+  assert.match(readme, /Known Limits/i);
+  assert.match(readme, /only updates while.*running/i);
+  assert.match(readme, /blob:/i);
   assert.match(readme, /Zeus-unsigned\.ipa/);
   assert.match(readme, /Sideloadly/i);
   assert.match(readme, /Wi-Fi Auto-Refresh/i);

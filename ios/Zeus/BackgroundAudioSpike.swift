@@ -257,8 +257,16 @@ final class BackgroundAudioSpikeController: ObservableObject {
         min(1.0, max(0.0, elapsedSeconds / Self.targetDurationSeconds))
     }
 
+    private static weak var owner: BackgroundAudioSpikeController?
+    static var active: Bool { owner?.isStarting == true || owner?.isRunning == true }
+
     func start() {
         guard !isRunning, !isStarting else { return }
+        guard !Self.active, !NativeVoiceEngine.active else {
+            permissionError = "End the active call or mic test first."
+            return
+        }
+        Self.owner = self
         permissionError = nil
         isStarting = true
 

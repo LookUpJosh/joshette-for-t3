@@ -64,6 +64,7 @@ final class ZeusAppDelegate: NSObject, UIApplicationDelegate {
 private enum ActiveAppSheet: String, Identifiable {
     case serverEditor
     case micTest
+    case call
 
     var id: String { rawValue }
 }
@@ -86,6 +87,9 @@ struct ZeusApp: App {
                         initialLoadURL: config.pendingInitialURL ?? baseOrigin,
                         saveNonce: config.saveNonce,
                         router: router,
+                        onCall: {
+                            if activeSheet == nil { presentSheet(.call) }
+                        },
                         onFirstLoadCommitted: {
                             config.clearPendingInitialURL()
                         },
@@ -118,6 +122,10 @@ struct ZeusApp: App {
                     )
                 case .micTest:
                     BackgroundAudioSpikeView(onClose: { activeSheet = nil })
+                case .call:
+                    if let origin = config.baseOrigin {
+                        NativeCallView(origin: origin) { activeSheet = nil }
+                    }
                 }
             }
             .onOpenURL { url in
@@ -147,6 +155,7 @@ struct ZeusApp: App {
     }
 
     private func presentSheet(_ sheet: ActiveAppSheet) {
+        guard activeSheet != .call else { return }
         if activeSheet == nil || activeSheet == sheet {
             pendingSheetAfterDismiss = nil
             activeSheet = sheet

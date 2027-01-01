@@ -16,6 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check native voice turn ordering and reconnects
+        run: |
+          swiftc ios/Zeus/CallProtocol.swift ios/Tests/*.swift -o "$RUNNER_TEMP/call-tests"
+          "$RUNNER_TEMP/call-tests"
+
       - name: Install XcodeGen & Generate Project
         run: |
           brew install xcodegen

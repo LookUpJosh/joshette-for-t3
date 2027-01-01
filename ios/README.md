@@ -9,7 +9,15 @@ This folder builds a lightweight, zero-secret native iOS wrapper for **Zeus for 
 - **Local Home Screen icon badge:** Unread counts update on the Zeus app icon using iOS's local `UNUserNotificationCenter.setBadgeCount`, which works on a **free Apple ID** (no $99/year Apple Developer account or APNs entitlement needed). **Note:** Because this uses a local JS bridge without APNs, the icon number only updates while the Zeus app's page is running (it does not update in the background while the app is closed or suspended).
 - **Native file downloads:** Non-image chat attachments and photo downloads use `WKDownload` and open the iOS Share / Save to Files sheet, with an error alert if a download fails.
 - **Zero private data baked into the `.ipa`:** Your Tailscale URL is never committed or hardcoded. You enter or scan it on first launch, and only the clean server origin is stored in your iPhone's Keychain.
-- **Zero idle audio interference:** During normal use, this shell leaves the iOS audio session untouched so Spotify, Apple Music, AirPlay, and CarPlay work normally. `AVAudioSession` is only activated when you explicitly start the optional **Mic Test (2 min)** and is deactivated immediately when the test ends.
+- **Idle audio:** Only a call or the optional mic test activates the native audio session.
+
+## What done means for native calls
+
+- Start from **Talk to Zeus**, lock the phone, and have at least three exchanges with Brian, including a reply that starts while locked.
+- Unlock to one responsive call. Interrupt it with Siri or a phone call and verify both directions recover. If iOS refuses to give the mic back while locked, the call waits, and opening Zeus carries it on.
+- Check speaker, receiver, Bluetooth and car audio while parked. Disconnect and reconnect Tailscale mid-turn and check for missed or duplicate speech.
+- End Call releases the mic and playback. Verify music resumes and idle Zeus leaves AirPlay alone.
+- Safari and Home Screen calls continue to use the existing web implementation.
 
 ## Definition of Done (Milestone 2 Test Build)
 
@@ -35,7 +43,7 @@ Step 1 is done when all of the following hold on a real iPhone:
 - **Icon badge updates only while running:** Unread badge counts update only while the app's page is open/running.
 - **No push notifications from this app yet:** Bark alerts are not live for this native app yet — keep your existing Home Screen Zeus web app until alerts are wired up.
 - **Make `blob:` document export:** Make's Export button creates a detached `blob:` anchor and calls `URL.revokeObjectURL()` synchronously right after `click()`. While `WKDownload` is wired for same-origin `blob:` download links (with a failure alert if WebKit rejects it), Make's blob export is not guaranteed to work in `WKWebView` without a future web-side/native export bridge and is treated as a known limit for this build.
-- **Live locked-screen voice calls:** Not wired yet — Step 1 is only the standalone 2-minute local mic + playback test spike.
+- **Native calls:** Grant microphone and speech recognition access. This build requires on-device English recognition. Only the transcript goes to the existing Zeus chat. Wait for Brian to finish before speaking again. Two falling notes mean the call stopped. The native call does not read out session news between turns, as the web call does. The native call screen does not send pending web attachments or use the optional shadow test.
 
 ---
 

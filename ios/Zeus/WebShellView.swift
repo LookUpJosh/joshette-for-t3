@@ -56,6 +56,7 @@ struct WebShellContainerView: View {
     let initialLoadURL: URL
     let saveNonce: Int
     @ObservedObject var router: DeepLinkRouter
+    let onCall: () -> Void
     let onFirstLoadCommitted: () -> Void
     let onChangeServerURL: () -> Void
 
@@ -76,6 +77,7 @@ struct WebShellContainerView: View {
                 initialLoadURL: initialLoadURL,
                 saveNonce: saveNonce,
                 router: router,
+                onCall: onCall,
                 loadState: $loadState,
                 reloadNonce: reloadNonce,
                 onOpenExternalHTTP: { url in
@@ -255,6 +257,7 @@ struct WebShellView: UIViewRepresentable {
     let initialLoadURL: URL
     let saveNonce: Int
     @ObservedObject var router: DeepLinkRouter
+    let onCall: () -> Void
     @Binding var loadState: WebShellLoadState
     let reloadNonce: Int
     let onOpenExternalHTTP: (URL) -> Void
@@ -276,8 +279,7 @@ struct WebShellView: UIViewRepresentable {
 
         // Register native JS bridges.
         context.coordinator.badgeBridge.register(on: config.userContentController)
-        // Milestone 3 extension point: register NativeVoiceEngine ("zeusVoice") on
-        // config.userContentController here when native locked-screen voice is added.
+        context.coordinator.registerCall(on: config.userContentController)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -380,6 +382,7 @@ struct WebShellView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         coordinator.cancelAllDownloads(notify: false)
         coordinator.badgeBridge.unregister(from: uiView.configuration.userContentController)
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "zeusVoice", contentWorld: .defaultClient)
         uiView.stopLoading()
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil

@@ -12,7 +12,43 @@ if (!(Number.isInteger(share) && Number.isInteger(of) && share >= 1 && share <= 
 // Longer than the longest limit a test sets for itself (15 minutes).
 const LIMIT = 20 * 60_000;
 
-const files = fs.readdirSync(path.join(root, "scripts")).filter((f) => f.endsWith(".test.mjs") && f.includes(only)).sort().filter((_, i) => i % of === share - 1);
+// Seconds on a GitHub runner (run 53212055252), for the files that take 20 or more. Only the split uses them: a file that
+// is not here counts as 5 and runs all the same.
+const SECONDS = {
+  "call-deaf-check": 856, "call-reply-lock-check": 435, "call-resume-check": 397, "page-pictures-check": 389,
+  "natural-orders": 350, "page-pictures": 278, "call-reply-lock-recheck": 229, "make-check": 128,
+  "select-scroll-check": 101, "icon-badge": 97, "call-trouble": 96, "instant-alerts": 92,
+  "by-hand": 91, "natural-calls": 89, "late-replies": 80, "call-hold": 75,
+  "call-words": 74, "together": 74, "select-scroll": 70, "quiet-noise": 68,
+  "for-you": 63, "cite": 54, "make-bubble": 51, "kept-forms": 48,
+  "call-deaf": 45, "chat-bottom": 45, "call-resume": 44, "morning-brief": 44,
+  "move-data-recheck": 44, "older-stretch": 44, "move-data-check": 41, "sent-once": 41,
+  "call-reply-lock": 40, "echo-model": 40, "below-clock": 37, "waiting": 36,
+  "history": 34, "call-news": 32, "typed-kept": 31, "chat-use": 29,
+  "turn-outcome": 28, "move-data-last": 26, "toast-clear": 26, "paste": 25,
+  "search-chats": 25, "audio-release": 24, "proactive-prefetch": 23, "call-start": 22,
+  "loading": 22, "top-fade-smooth": 22, "voice-shadow-call": 22, "reliability": 21,
+  "watcher-fixes": 21,
+};
+const seconds = (f) => SECONDS[f.replace(".test.mjs", "")] ?? 5;
+
+// The longest file first, each to the share with the least to do so far. Every job works out the same split.
+const shares = Array.from({ length: of }, () => ({ files: [], s: 0 }));
+for (const f of fs.readdirSync(path.join(root, "scripts")).filter((f) => f.endsWith(".test.mjs") && f.includes(only)).sort().sort((a, b) => seconds(b) - seconds(a))) {
+  const least = shares.reduce((a, b) => (b.s < a.s ? b : a));
+  least.files.push(f); least.s += seconds(f);
+}
+const files = shares[share - 1].files;
+
+/** For now, until page-pictures-check is sorted out: it hides the browsers by changing these settings for the server it
+ * starts. Says for each whether a started program sees the change, and nothing else of the environment. */
+function hiding() {
+  const names = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"], none = "C:\\zeus-none";
+  const env = { ...process.env, ...Object.fromEntries(names.map((n) => [n, none])) };
+  const look = `console.log(${JSON.stringify(names)}.map((n) => n + (process.env[n] === ${JSON.stringify(none)} ? " hidden" : " NOT hidden")).join(", "))`;
+  const said = spawnSync(process.execPath, ["-e", look], { env, encoding: "utf8" }).stdout.trim();
+  console.log(`::notice title=Browser hiding::${said}; Chrome in Program Files: ${fs.existsSync("C:/Program Files/Google/Chrome/Application/chrome.exe") ? "yes" : "no"}`);
+}
 
 function run(file) {
   return new Promise((done) => {
@@ -48,6 +84,7 @@ const escaped = (s) => s.slice(0, 3500).replace(/%/g, "%25").replace(/\r/g, "").
 
 const all = [], began = Date.now();
 for (const file of files) {
+  if (file === "page-pictures-check.test.mjs") hiding();
   console.log(`::group::${file}`);
   const r = await run(file);
   console.log("::endgroup::");

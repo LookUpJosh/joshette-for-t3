@@ -20,10 +20,10 @@ test("retired names are gone from every screen", () => {
   assert.deepEqual(found, []);
 });
 
-test("one name per thing: Documents, Rules, What Zeus knows, Evening summary, See session", () => {
+test("one name per thing: Make, Rules, What Zeus knows, Evening summary, See session", () => {
   const read = (name) => shown(path.join(dir, "components", name));
-  assert.match(read("GlassNav.tsx"), /item\("cards", "Documents"/);
-  assert.match(read("MakeView.tsx"), />Documents<\/h1>/);
+  assert.match(read("GlassNav.tsx"), /item\("cards", "Make"/);
+  assert.match(read("MakeView.tsx"), />Make<\/h1>/);
   for (const label of ['label: "Rules"', 'label: "What Zeus knows"', 'label: "Connection"', "Evening summary"]) assert.ok(read("Modals.tsx").includes(label), label);
   assert.ok(read("SessionCard.tsx").includes("See session") && read("QuestionCard.tsx").includes("See session"));
   assert.match(read("QuestionForm.tsx"), /"Send"/);

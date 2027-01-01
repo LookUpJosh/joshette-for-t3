@@ -464,6 +464,7 @@ export class EchoCancelledBargeInMonitor {
 
   /** What the software filter saw in a reply nobody interrupted. */
   summary() { return this.spectral?.summary() ?? ""; }
+  echo() { return this.spectral?.echo() ?? null; }
 
   diagnostics() {
     return this.captureInfo +

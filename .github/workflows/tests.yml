@@ -1,0 +1,62 @@
+# The full test suite, split over standard Windows runners. See docs/github-tests.md.
+name: Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - zeus/github-tests
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests ${{ matrix.share }} of 8
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      # No test may reach a real push service.
+      ZEUS_PUSH_FAKE: "1"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          # A test builds an older commit by its id.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.21.0
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Look for a browser
+        shell: pwsh
+        run: |
+          $found = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ }
+          if (-not $found) { Write-Output "::error::No Edge or Chrome here, so the browser tests would skip themselves."; exit 1 }
+          $found | ForEach-Object { "$_ $((Get-Item $_).VersionInfo.ProductVersion)" }
+
+      - name: Typecheck
+        if: matrix.share == 1
+        run: npm run typecheck
+
+      - name: Run this share
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          # The usual folder has a shortened name on these runners (RUNNER~1), which a PC does not have.
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
+          node scripts/ci/run-share.mjs ${{ matrix.share }} 8
+          exit $LASTEXITCODE

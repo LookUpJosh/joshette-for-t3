@@ -13,6 +13,7 @@ import {
 } from "./security.js";
 import { closeNow, guardProcess, logCrash } from "./crashGuard.js";
 import { compressJson, packedFiles, startPage } from "./compress.js";
+import { clearMark, dataFolder, refuseWhileMoving, RUNNING, setMark } from "./dataFolder.js";
 import { DuetStore } from "./store/db.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,17 +40,35 @@ function getNetworkUrls(port: number): Array<{ label: string; url: string }> {
   return urls;
 }
 
-const dataDir = process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR;
-const logDir = dataDir || path.resolve(process.cwd(), ".duet-data");
+/** Known once `main` has found the data folder. Before that a fault goes to the console only. */
+let logDir: string | null = null;
+
+export function createGlobalJsonMiddleware(): express.RequestHandler {
+  // Bark pairing routes enforce their own token check and tight 16kb body limit inside createApiRouter.
+  const globalJson = express.json({ limit: "32mb" });
+  return (req, res, next) => {
+    if (req.path.startsWith("/api/bark/")) return next();
+    globalJson(req, res, next);
+  };
+}
 
 async function main() {
+  // Throws rather than begin on an old or an empty folder after the data was moved.
+  const dataDir = dataFolder({ root: path.resolve(__dirname, "../.."), base: process.cwd() });
+  // Marked before anything is read, and only then asked whether a move has begun: of a move and a start at the same moment one always sees the other.
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  setMark(dataDir, RUNNING);
+  process.on("exit", () => clearMark(dataDir, RUNNING));
+  refuseWhileMoving(dataDir);
+  logDir = dataDir;
   const store = new DuetStore(dataDir);
   const auth = new AuthManager(dataDir);
   store.logVoiceEvent("server-start", "");
   const duet = new DuetService(store);
-  guardProcess(logDir, () => store.flush());
+  guardProcess(dataDir, () => store.flush());
   duet.startCommandWriter();
   duet.startOutcomeReader();
+  duet.startPagePictures();
 
   const app = express();
   app.disable("x-powered-by");
@@ -60,7 +79,7 @@ async function main() {
   app.use(createHostAndOriginGuard());
   // The phone's calendar comes in here with its own key and its own small size limit, before the JSON parser below.
   app.all(CALENDAR_UPLOAD_PATH, ...calendarUploadHandlers(duet.calendar));
-  app.use(express.json({ limit: "32mb" }));
+  app.use(createGlobalJsonMiddleware());
 
   // Minimal unauthenticated health probe (never exposes internal T3 metadata)
   app.get("/api/health", (_req, res) => {
@@ -98,7 +117,7 @@ async function main() {
   const server = app.listen(PORT, HOST, (error?: Error) => {
     // Express hands a taken port to this callback. A second Zeus nobody can reach must not run beside the first.
     if (error) {
-      logCrash(logDir, "could-not-listen", error);
+      logCrash(dataDir, "could-not-listen", error);
       process.exit(1);
     }
     if (HOST === "0.0.0.0") {
@@ -114,7 +133,7 @@ async function main() {
     }
     const tokenHint = `${auth.getActiveToken().slice(0, 6)}...`;
     console.log(
-      `[Zeus for T3] Workspace authentication ENABLED (token prefix: ${tokenHint}, stored in .duet-data/auth.json)`,
+      `[Zeus for T3] Workspace authentication ENABLED (token prefix: ${tokenHint}, stored in ${path.join(dataDir, "auth.json")})`,
     );
   });
 
@@ -138,7 +157,25 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  logCrash(logDir, "fatal", err);
-  process.exit(1);
-});
+function isDirectEntry(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const normalize = (p: string) => {
+    let resolved: string;
+    try {
+      resolved = fs.realpathSync(p);
+    } catch {
+      resolved = path.resolve(p);
+    }
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(fileURLToPath(import.meta.url)) === normalize(path.resolve(entry));
+}
+
+if (isDirectEntry()) {
+  main().catch((err) => {
+    if (logDir) logCrash(logDir, "fatal", err);
+    else console.error("[Zeus] fatal:", err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

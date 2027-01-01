@@ -402,7 +402,10 @@ export interface MakeArtifact {
 }
 
 /** A document as the state lists it. Its text is fetched when it is opened, or every update would carry them all. */
-export type DocumentSummary = Omit<MakeArtifact, "content" | "versions">;
+export type DocumentSummary = Omit<MakeArtifact, "content" | "versions"> & {
+  /** A web page's picture, when there is one: the last part of its address. */
+  picture?: string;
+};
 
 export interface StandingRule {
   id: string;
@@ -481,6 +484,8 @@ export interface DuetSettings {
   voicePauseMs?: number;
   /** Voice the sentences after the first in groups of up to three. */
   voiceGrouping?: boolean;
+  /** A test that changes nothing in a call: beside it, a directly asked Claude is timed. Off unless turned on. See docs/voice-shadow.md. */
+  voiceShadow?: boolean;
   voiceCoordinatorThreadId?: string | null;
   /** The hidden session that puts a command into one plain sentence for an approval card. */
   commandReaderThreadId?: string | null;

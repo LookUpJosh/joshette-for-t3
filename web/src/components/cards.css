@@ -254,6 +254,32 @@
 .zt-facts { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--text-muted); overflow-wrap: anywhere; }
 .zt-facts:empty { display: none; }
 .zt-actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+.zt-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 4px;
+  color: var(--text-secondary);
+  font-size: 16px;
+}
+.zt-schedules { display: grid; gap: 4px; }
+.zt-schedule-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 4px;
+  color: var(--text-muted);
+}
+.zt-schedule-title { color: var(--text-primary); font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.zt-schedule-time { margin-top: 3px; font-size: 13px; color: var(--text-secondary); }
+.zt-manage-schedules {
+  justify-self: start;
+  min-height: 44px;
+  padding: 0 4px;
+  color: var(--accent);
+  font-size: 13px;
+}
 .zt-link { display: flex; min-height: 48px; width: 100%; align-items: center; gap: 12px; padding: 0 14px; text-align: left; font-size: 16px; color: var(--text-primary); }
 .zt-empty { padding: 4px 4px 0; font-size: 15px; line-height: 1.5; color: var(--text-muted); }
 .zt-add { display: grid; gap: 8px; border-radius: 18px; border: 1px solid var(--border-strong); background: var(--bg-surface); padding: 12px; }
@@ -266,10 +292,168 @@
 .zt-btn-main:disabled { opacity: 0.45; }
 .zt-add-two { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .zt-add-two select { width: auto; }
-.zt-session { display: flex; min-height: 56px; min-width: 0; flex: 1; align-items: center; gap: 12px; padding: 9px 14px; text-align: left; }
-.zt-dot { height: 9px; width: 9px; flex: none; border-radius: 999px; }
-.zt-sub { margin-top: 2px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--text-muted); }
-.zt-stop { margin: 6px 10px 6px 0; display: inline-flex; min-height: 44px; flex: none; align-items: center; gap: 6px; align-self: center; border-radius: 14px; border: 1px solid var(--err); padding: 0 12px; font-size: 14px; font-weight: 500; color: var(--err); }
 
 .zq-after { margin-top: 12px; }
 .zq-unknown { color: var(--warn); }
+
+/* Phase 1 Duet-style Tasks header controls, Important collapsible section, and sticky bottom quick-add bar */
+.zt-important-btn {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+}
+.zt-important-count {
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.zt-pause-pill {
+  display: inline-flex;
+  min-height: 40px;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.zt-pause-pill[data-paused="true"] {
+  border-color: transparent;
+  background: var(--accent-solid);
+  color: var(--accent-fg);
+}
+.zt-round-dot {
+  position: relative;
+}
+.zt-round-dot::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  height: 7px;
+  width: 7px;
+  border-radius: 999px;
+  background: var(--ok);
+}
+
+.zt-quick-bar {
+  pointer-events: none;
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(var(--nav-bottom) + var(--nav-space) + 8px);
+  z-index: 15;
+  padding: 0 16px;
+}
+.zt-quick-form {
+  pointer-events: auto;
+  margin: 0 auto;
+  max-width: 56rem;
+  border-radius: 26px;
+  border: 1px solid var(--composer-border);
+  background: var(--composer-bg);
+  box-shadow: var(--composer-shadow);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  padding: 6px 7px 6px 8px;
+}
+.zt-quick-form:focus-within {
+  border-color: var(--composer-focus-border);
+  box-shadow: var(--composer-focus-shadow);
+}
+.zt-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.zt-quick-opt-btn {
+  display: grid;
+  height: 36px;
+  width: 36px;
+  flex: none;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-muted);
+}
+.zt-quick-opt-btn[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.zt-quick-input {
+  min-width: 0;
+  flex: 1;
+  height: 38px;
+  background: transparent;
+  padding: 0 6px;
+  font-size: 16px;
+  color: var(--text-primary);
+  outline: none;
+}
+.zt-quick-input::placeholder {
+  color: var(--text-muted);
+}
+.zt-quick-submit {
+  display: inline-flex;
+  min-height: 40px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  padding: 0 15px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--accent-fg);
+}
+.zt-quick-submit[data-empty="true"] {
+  opacity: 0.55;
+}
+.zt-quick-submit:disabled {
+  opacity: 0.45;
+}
+.zt-quick-opts {
+  margin-top: 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  border-top: 1px solid var(--border-subtle);
+  padding: 8px 4px 2px;
+}
+.zt-quick-opts select {
+  width: auto;
+}
+
+.zt-task-list { padding: 0 2px; }
+.zt-task-list .zt-tick { width: 36px; }
+.zt-task-list .zt-more { padding-left: 36px; }
+.zt-task-list .zt-main { padding-right: 4px; }
+.zt-task-list .zt-row + .zt-row { border-top-color: color-mix(in srgb, var(--border-subtle) 65%, transparent); }
+
+.zt-task-toggle { width: 100%; text-align: left; }
+.zt-task-chevron { flex: none; color: var(--text-muted); transition: transform 150ms ease; }
+
+/* Keep the question popup inside the keyboard-adjusted app viewport on iOS.
+   The dialog owns scrolling, and a focused reply stays visible while it shrinks. */
+:root[data-keyboard] div:has(> section[aria-label="A question from a session"]) {
+  bottom: auto;
+  height: var(--app-height);
+  padding-top: max(0.75rem, var(--safe-top));
+}
+:root[data-keyboard] section[aria-label="A question from a session"] {
+  max-height: 100%;
+  overscroll-behavior-y: contain;
+}
+:root[data-keyboard] section[aria-label="A question from a session"] .zq-box:focus {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+}

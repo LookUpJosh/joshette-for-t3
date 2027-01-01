@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import QRCode from "qrcode";
+import { dataFolder } from "../server/src/dataFolder.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -46,7 +47,7 @@ function detectTailscaleHttpsUrl() {
 function readLocalAccessToken() {
   const envToken = (process.env.ZEUS_AUTH_TOKEN || process.env.JOSHETTE_AUTH_TOKEN || process.env.DUET_AUTH_TOKEN || "").trim();
   if (envToken) return envToken;
-  const authPath = path.join(ROOT, ".duet-data", "auth.json");
+  const authPath = path.join(dataFolder({ root: ROOT }), "auth.json");
   if (!fs.existsSync(authPath)) {
     throw new Error(`No auth file found at ${authPath}. Start Zeus first (npm run setup).`);
   }

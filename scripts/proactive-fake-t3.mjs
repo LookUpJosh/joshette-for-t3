@@ -184,6 +184,7 @@ export function setup(o = {}) {
   const p = new Proactive({
     dir, now: () => clock.now, tz: () => "UTC", client: () => (w.connected ? t3.client : null), world, usage: async () => w.usage,
     model: () => ({ instanceId: "claude", model: "invented-model" }), defaultBranch: () => w.defaultBranch,
+    git: o.git, projectRoot: o.projectRoot,
     saveDraft: (title, text, summary) => { const id = `art_${log.drafts.length + 1}`; log.drafts.push({ id, title, text, summary }); return id; },
     deleteDraft: (id) => { log.deleted.push(id); return true; },
     sendToSession: async (threadId, message) => { if (w.sendFails) throw new Error(w.sendFails); log.sent.push({ threadId, message }); t3.wake(threadId); },

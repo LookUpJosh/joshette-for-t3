@@ -9,15 +9,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { lastBackup } from "./backup.mjs";
+import { dataFolder, moveOutOf } from "../server/src/dataFolder.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const JSON_MODE = process.argv.includes("--json");
 const PORT = Number(process.env.ZEUS_PORT || process.env.JOSHETTE_PORT || process.env.DUET_PORT || process.env.PORT || 4310);
-const DATA_DIR = path.resolve(
-  repoRoot,
-  process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR || ".duet-data",
-);
+let DATA_DIR;
+try { DATA_DIR = dataFolder({ root: repoRoot }); } catch (err) {
+  if (JSON_MODE) console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
+  else console.error(`[Zeus Status] Error: ${err.message}`);
+  process.exit(1);
+}
 const AUTH_PATH = path.join(DATA_DIR, "auth.json");
 const T3_HOME = process.env.T3CODE_HOME || path.join(os.homedir(), ".t3");
 
@@ -88,6 +92,8 @@ async function main() {
     localUrl: `http://127.0.0.1:${PORT}`,
     tailscaleHttpsUrl,
     authFileExists: fs.existsSync(AUTH_PATH),
+    dataDir: DATA_DIR,
+    lastBackup: lastBackup(moveOutOf(path.join(repoRoot, ".duet-data"))?.backups),
     t3RuntimePresent,
     ...status,
   };
@@ -106,6 +112,8 @@ async function main() {
   }
   console.log(`  Tailscale HTTPS:  ${tailscaleHttpsUrl || "Not configured"}`);
   console.log(`  Auth File:        ${report.authFileExists ? AUTH_PATH : "Not initialized"}`);
+  console.log(`  Data Folder:      ${DATA_DIR}`);
+  if (report.lastBackup) console.log(`  Last Backup:      ${report.lastBackup}`);
   process.exit(report.ok ? 0 : 1);
 }
 

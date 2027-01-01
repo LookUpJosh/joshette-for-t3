@@ -16,8 +16,9 @@
     "status": "node scripts/status.mjs",
     "pair": "node scripts/pair.mjs",
     "backup": "node scripts/backup.mjs",
-    "start": "node dist/server/index.js",
-    "start:lan": "node dist/server/index.js --lan",
+    "move-data": "node scripts/move-data.mjs",
+    "start": "node scripts/keep-running.mjs",
+    "start:lan": "node scripts/keep-running.mjs --lan",
     "typecheck": "tsc -p server/tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit"
   },
   "dependencies": {

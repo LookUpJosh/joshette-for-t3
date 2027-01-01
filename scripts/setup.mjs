@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { dataFolder } from "../server/src/dataFolder.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -29,10 +30,12 @@ const ENABLE_TAILSCALE = args.has("--tailscale");
 const PRINT_TOKEN = args.has("--print-token");
 
 const PORT = Number(process.env.ZEUS_PORT || process.env.JOSHETTE_PORT || process.env.DUET_PORT || process.env.PORT || 4310);
-const DATA_DIR = path.resolve(
-  repoRoot,
-  process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR || ".duet-data",
-);
+let DATA_DIR;
+try { DATA_DIR = dataFolder({ root: repoRoot }); } catch (err) {
+  if (JSON_MODE) console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
+  else console.error(`[Zeus Setup] Error: ${err.message}`);
+  process.exit(1);
+}
 const AUTH_PATH = path.join(DATA_DIR, "auth.json");
 const T3_HOME = process.env.T3CODE_HOME || path.join(os.homedir(), ".t3");
 

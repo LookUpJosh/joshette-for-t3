@@ -59,7 +59,6 @@ export const DEFAULT_SETTINGS: ProactiveSettings = {
 export const ALLOW_RULES_WARNING = "A job runs as your own Claude in T3. Allow rules you have saved there (every \"always allow\" you tapped, and what your settings files permit) also apply inside these jobs: whatever they allow runs without waiting for your tap. T3's own tools may also run without asking for a tap: with them a job can start, message or stop other sessions and make schedules. Ask-first mode only holds back what your rules and T3 do not already allow, and I only read a job's steps after they happen.";
 
 /** However many the user taps, never more than this run at once. */
-export const HARD_AT_ONCE = 3;
 /** A job that waits this long for the user's answer in T3 is stopped. */
 export const WAIT_LIMIT_MS = 2 * 3_600_000;
 export const SETTLE_MS = 2 * 60_000;
@@ -67,7 +66,7 @@ export const FRESH_MS = 6 * 3_600_000;
 export const COOL_MS = 6 * 3_600_000;
 export const PROMISE_MS = 4 * 3_600_000;
 export const PROMISE_MAX_MS = 7 * 86_400_000;
-export const EXPIRE_MS = 48 * 3_600_000;
+export const EXPIRE_MS = 5 * 24 * 3_600_000;
 export const KEEP_MS = 30 * 86_400_000;
 export const MUTE_MS = 14 * 86_400_000;
 export const MAX_OPEN = 6;
@@ -118,6 +117,7 @@ export interface ItemFacts {
   createdAt: string;
   startedAt?: string;
   startedBy?: "user";
+  outdatedAt?: string;
 }
 
 export interface Learned {
@@ -146,6 +146,10 @@ export interface World {
   waiting: ReadonlySet<string>;
   /** For each running session: its step count, and since when it has not changed. */
   progress: Record<string, { count: number; at: number }>;
+  /** Additional child/subagent threads (when not already included in `threads`). */
+  subagents?: T3Thread[];
+  /** Observed activity timestamps for subagent threads (covers step/run changes even without updatedAt bumps). */
+  subagentProgress?: Readonly<Record<string, { at: number }>>;
   stalledMin: number;
 }
 
@@ -155,6 +159,48 @@ const FAILED = new Set(["failed", "error"]);
 const RED = new Set(["failing", "failure", "failed", "error"]);
 const quote = (s: string) => `"${redact(s.replace(/\s+/g, " ").replace(/"/g, "'").trim()).slice(0, 80)}"`;
 const mins = (ms: number) => { const m = Math.round(ms / 60_000); return m < 90 ? `${m} minutes` : `${Math.round(m / 6) / 10} hours`; };
+
+/** Parses a thread's latest activity timestamp (`updatedAt`, falling back to `createdAt`), or 0 when missing/invalid. */
+export function threadActivityAt(t: Pick<T3Thread, "updatedAt" | "createdAt">, now?: number): number {
+  const u = Date.parse(t.updatedAt ?? "");
+  const c = Date.parse(t.createdAt ?? "");
+  const raw = Number.isFinite(u) && u > 0 ? u : Number.isFinite(c) && c > 0 ? c : 0;
+  if (!raw) return 0;
+  return now !== undefined ? Math.min(raw, now) : raw;
+}
+
+/**
+ * Latest activity timestamp across all descendant subagent threads of `parentId` (at any depth, whether still running,
+ * idle, or recently completed), or null when none have recorded activity. Copies the user made (`fork`) are excluded.
+ */
+export function latestSubagentActivity(
+  parentId: string,
+  threads: readonly T3Thread[],
+  progress?: Readonly<Record<string, { at: number }>>,
+  now?: number,
+): number | null {
+  const under = new Set<string>([parentId]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const t of threads) {
+      if (!t.parentThreadId || !under.has(t.parentThreadId) || under.has(t.threadId)) continue;
+      if (t.relationshipToParent === "fork" || isTaken(t.threadId)) continue;
+      under.add(t.threadId);
+      grew = true;
+    }
+  }
+  if (under.size <= 1) return null;
+  let latest = 0;
+  for (const t of threads) {
+    if (t.threadId === parentId || !under.has(t.threadId) || t.relationshipToParent === "fork") continue;
+    const ts = threadActivityAt(t, now);
+    const obs = progress?.[t.threadId]?.at ?? 0;
+    const obsClamped = Number.isFinite(obs) && obs > 0 ? (now !== undefined ? Math.min(obs, now) : obs) : 0;
+    const best = Math.max(ts, obsClamped);
+    if (best > latest) latest = best;
+  }
+  return latest > 0 ? latest : null;
+}
 
 export function dueDay(dueAt: string | undefined, today: string): string | null {
   if (!dueAt) return null;
@@ -188,6 +234,7 @@ export function withRead(t: T3Thread, read: Pick<T3Thread, "branch" | "worktreeP
 export function notice(w: World): Signal[] {
   const out: Signal[] = [];
   const today = dayInZone(w.now, w.tz);
+  const allForSubagents = w.subagents?.length ? [...w.threads, ...w.subagents] : w.threads;
   for (const t of w.threads) {
     // A session on another computer is left alone: nothing is noticed about it, so nothing is started or offered for it.
     if (isTaken(t.threadId) || (t.projectId && isTaken(t.projectId))) continue;
@@ -206,9 +253,13 @@ export function notice(w: World): Signal[] {
 
     if (RUNNING.has(status)) {
       const p = w.progress[t.threadId];
-      if (p && !waiting && w.now - p.at >= w.stalledMin * 60_000) {
-        out.push({ key: `stalled:${t.threadId}:${run || "run"}`, kind: "stalled", subject, firsthand: true, text,
-          noticed: `${quote(t.title)} is still running but has added nothing for ${mins(w.now - p.at)}.` });
+      if (p && !waiting) {
+        const subAt = latestSubagentActivity(t.threadId, allForSubagents, w.subagentProgress, w.now);
+        const lastAt = Math.max(p.at, subAt ?? 0);
+        if (w.now - lastAt >= w.stalledMin * 60_000) {
+          out.push({ key: `stalled:${t.threadId}:${run || "run"}`, kind: "stalled", subject, firsthand: true, text,
+            noticed: `${quote(t.title)} is still running but has added nothing for ${mins(w.now - lastAt)}.` });
+        }
       }
       continue;
     }
@@ -355,7 +406,7 @@ export function decide(s: Signal, c: Ctx): Verdict {
   if (c.items.some((i) => i.key === s.key)) return v("none", "repeat");
   const same = c.items.filter((i) => i.subject.id === s.subject.id && family(i.kind) === family(s.kind));
   if (same.some((i) => OPEN.has(i.status))) return v("none", "busy");
-  if (same.some((i) => c.now - Date.parse(i.createdAt) < COOL_MS)) return v("none", "cooling");
+  if (same.some((i) => !i.outdatedAt && c.now - Date.parse(i.createdAt) < COOL_MS)) return v("none", "cooling");
 
   const parked = parkedBy(s.text, c.parked, c.parkedNotes);
   if (parked) return v("hold", "parked", `Parked: ${parked}.`);
@@ -374,14 +425,10 @@ export function decide(s: Signal, c: Ctx): Verdict {
   return v("suggest", "ok");
 }
 
-/** What a tap on Start is held to: the switch, the connection and the user's own two limits. */
-export function userStartProblem(c: Pick<Ctx, "connected" | "items" | "settings" | "now" | "tz">): string | null {
-  const set = c.settings;
-  if (set.mode === "off") return "I am switched off, so I start nothing. Switch me to Suggest first.";
-  if (set.paused) return "I am paused, so I start nothing. Resume me first.";
+/** A manual start still requires Suggest mode, an unpaused engine and T3 access. */
+export function userStartProblem(c: Pick<Ctx, "connected" | "settings">): string | null {
+  if (c.settings.mode === "off") return "I am switched off, so I start nothing. Switch me to Suggest first.";
+  if (c.settings.paused) return "I am paused, so I start nothing. Resume me first.";
   if (!c.connected) return "T3 is not reachable right now.";
-  const at = Math.min(set.atOnce, HARD_AT_ONCE);
-  if (runningNow(c.items) >= at) return `${at === 1 ? "One job is" : `${at} jobs are`} already running, which is the limit you set. Wait for it to finish, or stop one.`;
-  if (startedToday(c.items, c.now, c.tz) >= set.perDay) return `${set.perDay} ${set.perDay === 1 ? "job has" : "jobs have"} been started today, which is the limit you set. Raise it under How I work if you want this one.`;
   return null;
 }

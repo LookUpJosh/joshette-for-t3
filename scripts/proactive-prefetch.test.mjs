@@ -58,7 +58,10 @@ test("a review starts with the session's messages, the commit log and the diff i
   assert.match(p.diff, /^diff --git a\/src\/sort\.ts b\/src\/sort\.ts[\s\S]*-export const by = 'month';\n\+export const by = 'day';/);
   assert.deepEqual([p.cut, p.missing], [[], []]);
   assert.match(message, /do not fetch them again/);
-  assert.match(message, /use your own tools for reading and searching files in this folder, not a shell/);
+  assert.match(message, /built-in Read, Grep and Glob first/);
+  assert.match(message, /one plain git command at a time.*full commit IDs/);
+  assert.match(message, /Skip nonessential commands.*"uncertain"/);
+  assert.match(message, /An empty or missing diff cannot establish that the work was never done/);
   assert.match(message, /Never check that branch out, merge it or run its code or scripts/);
   assert.equal(launch.runtimeMode, "approval-required");
   assert.deepEqual([launch.workspaceStrategy.type, launch.workspaceStrategy.baseRef], ["worktree", "main"]);
@@ -67,11 +70,34 @@ test("a review starts with the session's messages, the commit log and the diff i
   lawful(e);
 });
 
+test("a review still sees the change after the branch is merged and main moves on", async (t) => {
+  quiet(t);
+  const root = repo(t, { "src/sort.ts": "export const by = 'day';\n" });
+  const base = git(root, "rev-parse", "main").trim();
+  const head = git(root, "rev-parse", "feat/seeds").trim();
+  // The user taps after the merge but before the next watcher poll.
+  const { data } = await reviewed(root, { before: () => {
+    git(root, "merge", "--ff-only", "feat/seeds");
+    put(root, { "unrelated.txt": "later work\n" });
+    git(root, "add", "-A"); git(root, "commit", "-qm", "Later work");
+  } });
+  assert.deepEqual(data.prefetched.comparison, { base, head, source: "branch creation" });
+  assert.match(data.prefetched.diff, /by = 'day'/);
+  assert.doesNotMatch(data.prefetched.diff, /unrelated/);
+
+  git(root, "reflog", "expire", "--expire=now", "refs/heads/feat/seeds");
+  const missing = await reviewContext({ root, defaultBranch: "main", branch: "feat/seeds",
+    threadId: "session", guard: { read: async () => ({ thread: { status: "completed" },
+      items: [{ role: "user", text: "Sort the seeds by day." }] }) }, warn: () => {} });
+  assert.deepEqual(missing.missing, ["the commit log", "the diff"]);
+  assert.equal(missing.diff, undefined);
+});
+
 test("only a review gets them, and nothing is read before the tap", async (t) => {
   quiet(t);
   let ran = 0;
   await reviewed("C:/invented", { git: async () => { ran += 1; return { stdout: "", cut: false }; }, before: () => assert.equal(ran, 0) });
-  assert.equal(ran, 2);
+  assert.equal(ran, 1);
   const about = { requestId: "pro_0123456789ab", defaultBranch: "main" }, s = { type: "session", id: "a", threadId: "a", title: "x", branch: "feat/x" };
   const context = { diff: "SEEN", cut: [], missing: [] };
   assert.ok(jobPrompt("review", s, "n", 5, { ...about, context }).includes("SEEN"));
@@ -145,7 +171,7 @@ test("a large diff is cut to size, says where, and names every file it leaves ou
   assert.ok(p.cut.some((c) => c.includes("src/big.tsx")) && p.cut.includes("the first request") && p.cut.includes("the final reply"));
   assert.match(p.transcript.finalReply, /^START [\s\S]*Zeus cut this here[\s\S]* END$/, "the end of a reply is kept");
   assert.ok(Buffer.byteLength(inData(p.diff)) <= LIMITS.diff + 100, String(Buffer.byteLength(inData(p.diff))));
-  assert.ok(Buffer.byteLength(message) < 85_000, String(Buffer.byteLength(message)));
+  assert.ok(Buffer.byteLength(message) < 115_000, String(Buffer.byteLength(message)));
   // Output that git was stopped in the middle of.
   const cut = [];
   assert.match(shortDiff({ stdout: "diff --git a/x b/x\n+1", cut: true }, cut), /the diff is longer than I read/);
@@ -261,4 +287,13 @@ test("files that hold logins are left out under more names, whatever prefix the 
     fine.forEach((name, i) => assert.ok(text.includes(`+body-${secret.length + i}-end`), `${name} with ${key}`));
     assert.match(text, /^diff --git a\/\S+ b\/\S+$/m);
   }
+});
+
+test("a medium review includes the last file and the ends of individual large files", () => {
+  const cut = [];
+  const stdout = ["a", "b", "c"].map(name =>
+    `diff --git a/${name}.ts b/${name}.ts\n` + "+const example = 1;\n".repeat(970) + `+// end ${name}\n`).join("");
+  const diff = shortDiff({ stdout, cut: false }, cut);
+  assert.deepEqual(cut, []);
+  for (const name of ["a", "b", "c"]) assert.ok(diff.includes("// end " + name));
 });

@@ -39,13 +39,23 @@ export class ListenGuard {
   /** The mic has worked in this call, so a new turn or an interruption is trusted at once and shows no warning. */
   private openedInCall = false;
   private startedAt = 0;
+  /** The app was left, and no word has come since. A mic iOS gives back then can look open and hear nothing. */
+  private suspect = false;
+  /** One of this turn's retries was for a mic that opened too fast, not for one that ended or failed. */
+  private hurried = false;
 
   constructor(private act: GuardActions, private watchOpening: boolean) {}
 
   newCall() {
     this.clear();
     this.retries = 0;
-    this.retrying = this.heardInCall = this.refreshed = this.openedInCall = false;
+    this.retrying = this.heardInCall = this.refreshed = this.openedInCall = this.suspect = false;
+  }
+
+  /** Back in the app: mics are doubted again until a word arrives. A quiet user is still not muted for it. */
+  returned() {
+    this.suspect = true;
+    this.refreshed = false;
   }
 
   clear() {
@@ -57,6 +67,7 @@ export class ListenGuard {
   start(permission: MicPermission) {
     this.clear();
     if (!this.retrying) this.retries = 0;
+    if (!this.retrying) this.hurried = false;
     if (!this.retrying) this.act.show("opening");
     this.retrying = false;
     this.startedAt = Date.now();
@@ -71,7 +82,8 @@ export class ListenGuard {
   /** False when the mic only claims to be open and is being restarted. */
   opened(): boolean {
     this.clear();
-    if (this.watchOpening && !this.openedInCall && Date.now() - this.startedAt < TOO_FAST_MS && this.retries === 0) {
+    if (this.watchOpening && (!this.openedInCall || this.suspect) && Date.now() - this.startedAt < TOO_FAST_MS && this.retries === 0) {
+      this.hurried = true;
       this.again("opened too fast", "", 600);
       return false;
     }
@@ -89,7 +101,7 @@ export class ListenGuard {
   /** Later in a call silence is only someone thinking. At the start it may be a mic that hears nothing. */
   private expectWords() {
     this.clear();
-    if (this.heardInCall || !this.watchOpening) return;
+    if ((this.heardInCall && !this.suspect) || !this.watchOpening) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       if (this.refreshed) return this.act.show("deaf");
@@ -101,6 +113,7 @@ export class ListenGuard {
   heard() {
     this.clear();
     this.heardInCall = true;
+    this.suspect = false;
     this.retries = 0;
     this.act.show("open");
   }
@@ -108,7 +121,7 @@ export class ListenGuard {
   /** It ended without a word. False means this turn is simply over. */
   endedEmpty(): boolean {
     this.clear();
-    if (this.heardInCall && this.retries >= (this.watchOpening ? 1 : 2)) return false;
+    if (this.heardInCall && this.retries - Number(this.hurried) >= (this.watchOpening ? 1 : 2)) return false;
     this.again("ended, nothing heard", "", 420);
     // The mic works, the user is only quiet.
     if (this.heardInCall) this.act.show("open");

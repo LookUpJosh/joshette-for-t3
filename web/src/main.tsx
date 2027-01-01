@@ -13,6 +13,7 @@ import "./components/forYou.css";
 import "./components/mdTable.css";
 import "./components/quotes.css";
 import "./components/cards.css";
+import "./components/make.css";
 
 initTheme();
 watchForFaults(api.voiceEvent);

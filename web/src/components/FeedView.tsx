@@ -836,6 +836,7 @@ export const FeedView: React.FC<Props> = ({
                       onOpenSession={onOpenSession}
                       onOpenArtifact={onOpenArtifact}
                       onPinArtifact={onPinArtifact}
+                      artifact={card.kind === "artifact_created" ? snapshot.artifacts.find((item) => item.id === card.artifactId) : undefined}
                       onShowQuestion={summaryCards.has(card.id) ? showSummary : undefined}
                       asking={Boolean(askingCard(card, pendingCards))}
                       onAskAboutSession={askAbout(card)}
@@ -1240,7 +1241,7 @@ export const FeedView: React.FC<Props> = ({
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  <span>Documents</span>
+                  <span>Make</span>
                 </button>
               </div>
             )}

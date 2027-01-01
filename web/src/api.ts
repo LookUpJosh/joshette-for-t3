@@ -16,6 +16,7 @@ import type {
 import { tryDone, tryId } from "./drafts";
 import type { AnswerState } from "./answerFlow";
 import type { ChatHit } from "../../server/src/store/history";
+import type { ShadowAnswer } from "./voiceShadow";
 import type { UsageReport } from "../../server/src/duet/usage";
 import type { CalendarStatus } from "../../server/src/duet/calendarStore";
 import type { ApprovalResult, ApprovalReview, ApprovalsStatus } from "../../server/src/duet/approvals";
@@ -122,6 +123,41 @@ export interface PairingPayload {
   ttlSec: number;
 }
 
+export interface BarkPushLast {
+  id: string;
+  kind: string;
+  test?: boolean;
+  queued: string;
+  accepted?: string;
+  error?: string;
+  skipped?: string;
+}
+
+export interface BarkPushSetup {
+  configured: boolean;
+  paired: boolean;
+  enabled: boolean;
+  aesKeyHint?: string;
+  deviceKeyHint?: string;
+  pairToken?: string;
+  aesKey?: string;
+  serverUrl?: string;
+  addServerUrl?: string;
+  deviceType?: "ios" | "watchos";
+  isHttps?: boolean;
+  webPushDeviceCount?: number;
+  pairedAt?: string;
+  updatedAt?: string;
+  last?: BarkPushLast;
+}
+
+export interface BarkPushTestResult {
+  ok: true;
+  paired: boolean;
+  enabled: boolean;
+  last?: BarkPushLast;
+}
+
 export interface VoiceCompareView { lines: string[]; labels: string[]; pick: string | null; revealed: string[] | null }
 
 /** A request that stands for the user's own tap. The server takes these from Zeus's page only. */
@@ -144,6 +180,22 @@ export const api = {
       body: JSON.stringify(baseUrl ? { baseUrl } : {}),
     }),
   authRotate: () => req<{ token: string }>("/api/auth/rotate", { method: "POST" }),
+  barkSetup: () => req<BarkPushSetup>("/api/push/bark/setup"),
+  barkCreateSetup: (rotate = false) =>
+    req<BarkPushSetup>("/api/push/bark/setup", {
+      method: "POST",
+      body: JSON.stringify({ rotate }),
+    }),
+  barkSetEnabled: (enabled: boolean) =>
+    req<BarkPushSetup>("/api/push/bark/enabled", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  barkTest: () => req<BarkPushTestResult>("/api/push/bark/test", { method: "POST" }),
+  barkUnlink: () =>
+    req<{ ok: boolean; configured: boolean; paired: boolean; enabled: boolean }>("/api/push/bark", {
+      method: "DELETE",
+    }),
 
   getSnapshot: () => req<DuetWorkspaceSnapshot>("/api/snapshot"),
   olderMessages: (channelId: string, before?: string) =>
@@ -229,6 +281,9 @@ export const api = {
   /** Playback events only, never what was said. */
   voiceEvent: (event: string, detail = "") =>
     void req("/api/voice/event", { method: "POST", body: JSON.stringify({ event, detail }) }).catch(() => {}),
+  /** Shadow test of a faster reply (docs/voice-shadow.md). Asked once, never again, and dropped when the user goes on talking. */
+  voiceShadow: (body: { said: string; channelId: string; n: number }, signal: AbortSignal) =>
+    req<{ replies: ShadowAnswer[]; ms: number; busy?: boolean }>("/api/voice/shadow", { method: "POST", body: JSON.stringify(body), signal }),
 
   runMorningBrief: () => req<{ accepted: boolean }>("/api/proactive/morning-brief", { method: "POST" }),
   runEndOfDayWrapUp: () => req<{ accepted: boolean }>("/api/proactive/eod-wrap", { method: "POST" }),
@@ -308,7 +363,8 @@ export const api = {
   /** One document with its text. */
   artifact: (id: string) => req<{ artifact: MakeArtifact }>(`/api/artifacts/${encodeURIComponent(id)}`),
   createArtifact: (payload: {
-    title: string;
+    /** May be left out with a `generatePrompt`: Zeus then names it. */
+    title?: string;
     type: MakeArtifactType;
     content?: string;
     summary?: string;

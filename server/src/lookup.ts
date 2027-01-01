@@ -5,20 +5,23 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { followMove } from "./dataFolder.js";
 import { byUrgency, dueText } from "./duet/contextBuilder.js";
 import { isInternalSessionEvent } from "./duet/internalThreads.js";
 import { quoteHint } from "./duet/quotes.js";
 import { MessageHistory, searchMessages } from "./store/history.js";
 import type { DuetChannel, DuetLoop, DuetMessage, MakeArtifact } from "./types.js";
 
-const [dataDir, command, ...rest] = process.argv.slice(2), asked = rest.join(" ").trim();
+const [givenDir, command, ...rest] = process.argv.slice(2), asked = rest.join(" ").trim();
 /** A document longer than this is cut. Zeus must not send a cut one back as the whole. */
 const DOC_CHARS = 60_000;
 
 function main(): string {
-  if (!dataDir || !["search", "around", "doc", "docs", "tasks"].includes(command) || (command !== "docs" && command !== "tasks" && !asked)) {
+  if (!givenDir || !["search", "around", "doc", "docs", "tasks"].includes(command) || (command !== "docs" && command !== "tasks" && !asked)) {
     return 'Use: search "two or three key words", or: around <message id>, or: doc <document id>, or: docs, or: tasks';
   }
+  // An older conversation may still name the folder the data was moved out of.
+  const dataDir = followMove(givenDir);
   const state = JSON.parse(fs.readFileSync(path.join(dataDir, "state.json"), "utf8")) as { channels: DuetChannel[]; messagesByChannel: Record<string, DuetMessage[]>; artifacts?: MakeArtifact[]; loops?: DuetLoop[] };
   if (command === "tasks") {
     const open = byUrgency(state.loops ?? []);

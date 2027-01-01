@@ -23,17 +23,20 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DuetLoop, DuetMemoryItem, T3Thread, T3TimelineItem } from "../types.js";
+import { isTaken } from "../t3/computerIds.js";
 import { computerTimeZone } from "./dates.js";
+import { checkBranchMerged, type BranchMergeOptions, type BranchMergeState } from "./gitBranch.js";
+import { isInternalThreadTitle } from "./internalThreads.js";
 import { cleanReason, count, headTail, isOpenApproval, isStep, newTally, requestSight, ruleLabel, unfinished, type AuditCtx, type AuditRule, type Sight, type Tally } from "./proactiveAudit.js";
 import {
   ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal, requestLine, shownEnded, startedBy,
   type Consent, type JobLaunch, type ProactiveClient,
 } from "./proactiveGuard.js";
-import { reviewContext, type GitRunner, type ReviewContext } from "./proactivePrefetch.js";
+import { reviewComparison, reviewContext, type GitRunner, type ReviewContext } from "./proactivePrefetch.js";
 import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, ownFailure, parseReport, plain, REPORT_CAUTION, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
 import {
-  ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
-  standing, startedToday, unreadSignal, userStartProblem, WAIT_LIMIT_MS, withRead,
+  ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, latestSubagentActivity, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
+  standing, startedToday, threadActivityAt, unreadSignal, userStartProblem, WAIT_LIMIT_MS, withRead,
   type Ctx, type ItemStatus, type Kind, type Learned, type ProactiveSettings, type Signal, type Subject, type Verdict, type World,
 } from "./proactiveRules.js";
 import { isParked, lastStepsOf } from "./quiet.js";
@@ -121,9 +124,15 @@ export interface Item {
   /** It worked again after it had ended, and nothing T3 shows tells who started that. Not stopped; open until the user answers. */
   ask?: { run: string | null; at: string; what: string };
   report?: Report;
+  reviewComparison?: NonNullable<ReviewContext["comparison"]>;
+  outdatedAt?: string;
+  /** Keep a stable Tasks row while each review attempt keeps its own launch ID. */
+  reviewCardId?: string;
   /** The look at a stalled session. Its steps are data. */
   look?: { steps: string[]; silentMin: number; count: number; at: string };
   chosen?: { id: OptionId; at: string };
+  /** Set when the user dismisses a finished report (done/failed/stopped) from the active list. Does not change status/endedAt so the post-end watch keeps running. */
+  dismissedAt?: string;
   feedback?: "useful" | "not_useful";
   artifactId?: string;
   undone?: boolean;
@@ -139,6 +148,7 @@ export interface ProactiveView {
   usage: number | null;
   waitLimitMin: number;
   /** How long a job is still looked at after it has ended. */
+  jobMode: string;
   watchHours: number;
   /** Said before Suggest is switched on, and for as long as it is on. */
   warning: string;
@@ -177,6 +187,8 @@ export interface ProactiveDeps {
   projectRoot?: (projectId: string) => string | null;
   /** How git is run. Left out, it is the hardened one in proactivePrefetch.ts. */
   git?: GitRunner;
+  /** Checks whether a session branch is already merged or deleted. Left out, uses checkBranchMerged in gitBranch.ts. */
+  branchMerged?: (opts: BranchMergeOptions) => Promise<BranchMergeState>;
   saveDraft: (title: string, text: string, summary: string) => string;
   deleteDraft: (id: string) => boolean;
   /** Words for one of the user's own sessions. Only ever called behind a tap. Must refuse while that session has a card open. */
@@ -224,13 +236,13 @@ export function optionsFor(item: Item): Option[] {
     { id: "stop_again", label: "Stop it", tone: "danger", note: "I ask T3 to stop it, within the ask-first limit it was started with. Nothing is deleted." },
     { id: "mine", label: "I continued it", tone: "quiet", note: "Then it is yours: I stop looking at it and never stop it." },
   ];
-  if (item.chosen) return [];
+  if (item.chosen || item.dismissedAt || item.outdatedAt) return [];
   if (item.kind === "stalled" && item.status === "asking") return [
     { id: "stop_session", label: "Stop it", tone: "danger", note: "Ends its current run. Nothing is deleted. If it has moved on since, I stop nothing." },
     { id: "leave", label: "Leave it running", tone: "quiet" },
   ];
   if (item.kind === "review" && item.status === "done" && item.report?.found.length && !item.report.problem) return [
-    { id: "send_findings", label: "Send these findings to the session", tone: "primary", note: "Starts that session again, with its own permissions. The findings go as a quote, marked as a job's unverified claims. Refused while it is running." },
+    { id: "send_findings", label: "Send fixes", tone: "primary", note: "Starts that session again, with its own permissions. The findings go as a quote, marked as an independent reviewer's unverified claims. Refused while it is running." },
   ];
   return [];
 }
@@ -246,14 +258,19 @@ export class Proactive {
   private lastLook = 0;
   private usage: { at: number; percent: number | null } = { at: 0, percent: null };
   private progress: World["progress"] = {};
+  /** Observed step/run changes on child/subagent threads, so activity registers even if updatedAt lags. */
+  private subagentProgress: Record<string, { count: number; runId: string; at: number }> = {};
   /** For sessions that ended and would be raised: what reading them gave, once for each end. In memory only. */
   private readonly ends = new Map<string, { end: string } & EndRead>();
   private toldRev = -1;
   /** Items whose launch call is in flight right now, and sessions already ruled out as a lost item's. */
   private readonly launching = new Set<string>();
+  private readonly sendingFindings = new Set<string>();
   private readonly ruledOut = new Map<string, Set<string>>();
   /** T3's list of sessions, asked for at most once in one tick or one tap. */
   private listed: Promise<T3Thread[]> | null = null;
+  /** Branch merge-state checks cached within one tick. */
+  private readonly checkedBranches = new Map<string, Promise<BranchMergeState>>();
   private readonly now: () => number;
   private readonly tz: () => string;
 
@@ -407,7 +424,7 @@ export class Proactive {
   summary(): ProactiveSummary {
     const { mode, paused } = this.s.settings;
     const waiting = this.s.items.filter((i) => i.status === "suggested" || i.status === "asking" || (i.status === "running" && i.job?.waiting)
-      || (i.ask && !i.yours) || (i.status === "done" && !i.feedback && !i.chosen && optionsFor(i).length > 0)).length;
+      || (i.ask && !i.yours) || (i.status === "done" && !i.feedback && !i.chosen && !i.dismissedAt && optionsFor(i).length > 0)).length;
     return { mode, paused, waiting, running: runningNow(this.s.items), rev: this.s.rev };
   }
 
@@ -419,6 +436,7 @@ export class Proactive {
       today: { started: startedToday(this.s.items, now, this.tz()), limit: set.perDay },
       usage: this.usage.percent,
       waitLimitMin: Math.round(WAIT_LIMIT_MS / 60_000),
+      jobMode: JOB_MODE,
       watchHours: WATCH_MS / 3_600_000,
       warning: ALLOW_RULES_WARNING,
       reportCaution: REPORT_CAUTION,
@@ -444,7 +462,7 @@ export class Proactive {
     const lines = this.s.items.filter((i) => Date.parse(i.createdAt) >= day && i.status !== "held" && i.status !== "expired").slice(0, 6).map((i) =>
       `- ${KIND_WORDS[i.kind].name.toLowerCase()} of ${i.subject.type} ${i.subject.id}: ${i.status === "suggested" ? "suggested, not started" : i.status}${i.job?.waiting && i.status === "running" ? ", waiting for the user's tap in T3" : ""}`);
     if (!lines.length) return "";
-    return `Suggested work (the For you tab; these lines are Zeus's own records):\n${lines.join("\n")}\nNothing here starts without the user's tap in For you, and you cannot start, read, message or stop these jobs. If the user asks about one, point them to For you.`;
+    return `Suggested work (the Tasks tab; these lines are Zeus's own records):\n${lines.join("\n")}\nNothing here starts without the user's tap in Tasks, and you cannot start, read, message or stop these jobs. If the user asks about one, point them to Tasks.`;
   }
 
   // ---------- settings, parking, learning ----------
@@ -466,7 +484,7 @@ export class Proactive {
     this.s.settings = next;
     const live = this.live();
     // Coming back from off or from a pause starts from now: nothing that happened meanwhile is dug up.
-    if (!wasLive && live) { this.s.since = new Date(this.now()).toISOString(); this.progress = {}; this.lastLook = 0; }
+    if (!wasLive && live) { this.s.since = new Date(this.now()).toISOString(); this.progress = {}; this.subagentProgress = {}; this.lastLook = 0; }
     // A tap that changes nothing writes nothing.
     if ((Object.keys(next) as Array<keyof ProactiveSettings>).some((k) => before[k] !== next[k])) this.save();
     // Every time Pause or Off is set, not only the first: the stop goes to every session of mine.
@@ -507,6 +525,7 @@ export class Proactive {
     if (this.busy) return;
     this.busy = true;
     this.listed = null;
+    this.checkedBranches.clear();
     try {
       await this.adoptOrphans().catch((err) => this.warn("Looking for a lost start", err));
       // Paused or off, however it came about (a restart included): whatever still runs is stopped.
@@ -518,14 +537,15 @@ export class Proactive {
       const now = this.now();
       if (!force && now >= this.lastLook && now - this.lastLook < LOOK_EVERY_MS) return;
       this.lastLook = now;
-      // Off with no card open: there is nothing to close and nothing to notice.
-      if (this.s.settings.mode === "off" && !this.s.items.some((i) => i.status === "suggested" || i.status === "asking")) return;
+      if (!this.live() && !this.s.items.some((item) => item.status === "suggested" || item.status === "asking" ||
+        (item.kind === "review" && item.status === "done" && item.report && !item.chosen && !item.dismissedAt && !item.outdatedAt))) return;
       const world = this.deps.world();
       if (!world.connected) return;
       // Cards whose reason has gone are closed even while paused: an old card must not outlive what it was about.
-      const closed = this.expire(world);
-      if (this.live()) await this.look(world, closed);
-      else if (closed) this.save();
+      const closed = await this.expire(world);
+      const retired = await this.retireOutdatedReviews(world);
+      if (this.live()) await this.look(world, closed || retired);
+      else if (closed || retired) this.save();
     } finally {
       this.busy = false;
     }
@@ -536,6 +556,109 @@ export class Proactive {
   private ctx(world: ReturnType<ProactiveDeps["world"]>): Ctx {
     return { now: this.now(), tz: this.tz(), settings: this.s.settings, connected: world.connected, items: this.s.items, parked: this.s.parked.map((p) => p.words),
       parkedNotes: parkedNotes(world.memories), learned: this.s.learned, usage: this.usage.percent, defaultBranch: (id) => this.deps.defaultBranch?.(id) ?? null };
+  }
+
+  /** Tracks observed step/run changes on child subagent threads without minting a fake fresh timestamp on first sight. */
+  private recordSubagents(threads: readonly T3Thread[], now: number, prune: boolean): void {
+    const seen = new Set<string>();
+    for (const t of threads) {
+      if (!t.parentThreadId || t.relationshipToParent === "fork" || isTaken(t.threadId)) continue;
+      seen.add(t.threadId);
+      const count = t.itemCount ?? 0, runId = t.latestRunId ?? "", ts = threadActivityAt(t, now);
+      const prev = this.subagentProgress[t.threadId];
+      if (!prev) {
+        this.subagentProgress[t.threadId] = { count, runId, at: ts };
+      } else if (prev.count !== count || prev.runId !== runId) {
+        this.subagentProgress[t.threadId] = { count, runId, at: now };
+      } else if (now < prev.at) {
+        this.subagentProgress[t.threadId] = { count, runId, at: Math.min(ts || now, now) };
+      } else if (ts > prev.at) {
+        this.subagentProgress[t.threadId] = { count, runId, at: ts };
+      }
+    }
+    if (prune) {
+      for (const id of Object.keys(this.subagentProgress)) if (!seen.has(id)) delete this.subagentProgress[id];
+    }
+  }
+
+  /** Returns merged child/subagent threads from `world.threads` and T3's `withSubagents` list (cached per tick). */
+  private async subagentsFor(world: ReturnType<ProactiveDeps["world"]>, now: number): Promise<T3Thread[]> {
+    const byId = new Map<string, T3Thread>();
+    for (const t of world.threads) if (t.parentThreadId) byId.set(t.threadId, t);
+    let gotAll = false;
+    try {
+      const all = await this.allThreads();
+      gotAll = true;
+      for (const t of all) {
+        if (!t.parentThreadId) continue;
+        const existing = byId.get(t.threadId);
+        if (!existing || threadActivityAt(t, now) > threadActivityAt(existing, now) || (t.itemCount ?? 0) > (existing.itemCount ?? 0)) {
+          byId.set(t.threadId, t);
+        }
+      }
+    } catch {
+      this.listed = null;
+    }
+    const list = [...byId.values()];
+    this.recordSubagents(list, now, gotAll);
+    return list;
+  }
+
+  /** Returns a plain reason when a session's branch is already merged into default or deleted, or null otherwise. */
+  private async mergedReason(subject: Subject): Promise<string | null> {
+    if (subject.type !== "session" || !subject.projectId || !subject.branch) return null;
+    const defaultBranch = this.deps.defaultBranch?.(subject.projectId) ?? null;
+    if (!defaultBranch) return null;
+    const root = this.deps.projectRoot?.(subject.projectId) ?? null;
+    const worktreePath = subject.worktreePath ?? null;
+    if (!root && !worktreePath) return null;
+    const cacheKey = `${root ?? ""}\0${worktreePath ?? ""}\0${defaultBranch}\0${subject.branch}`;
+    let pending = this.checkedBranches.get(cacheKey);
+    if (!pending) {
+      const opts: BranchMergeOptions = { root, worktreePath, defaultBranch, branch: subject.branch };
+      pending = (this.deps.branchMerged ?? checkBranchMerged)(opts).catch(() => "unknown" as const);
+      this.checkedBranches.set(cacheKey, pending);
+    }
+    const state = await pending;
+    if (state === "merged") return `Branch ${subject.branch} is already merged into ${defaultBranch}.`;
+    if (state === "deleted") return `Branch ${subject.branch} no longer exists, so there is nothing left to review.`;
+    return null;
+  }
+
+  private async comparisonFor(subject: Subject): Promise<Item["reviewComparison"]> {
+    const { projectId, branch } = subject;
+    if (!projectId || !branch) return undefined;
+    const defaultBranch = this.deps.defaultBranch?.(projectId), root = this.deps.projectRoot?.(projectId);
+    if (!defaultBranch || !root) return undefined;
+    return reviewComparison({ root, defaultBranch, branch, git: this.deps.git }).catch(() => undefined);
+  }
+
+  private async reviewFreshness(item: Item, thread: Pick<T3Thread, "latestRunId" | "branch">): Promise<"current" | "outdated" | "unknown"> {
+    if (!item.reviewComparison) {
+      return item.subject.runId && thread.latestRunId && item.subject.runId !== thread.latestRunId ? "outdated" : "current";
+    }
+    if (thread.branch && thread.branch !== item.subject.branch) return "outdated";
+    const current = await this.comparisonFor(item.subject);
+    if (!current) return "unknown";
+    return current.base === item.reviewComparison.base && current.head === item.reviewComparison.head ? "current" : "outdated";
+  }
+
+  private markReviewOutdated(item: Item): void {
+    item.outdatedAt = new Date(this.now()).toISOString();
+  }
+
+  private async retireOutdatedReviews(world: ReturnType<ProactiveDeps["world"]>): Promise<boolean> {
+    let changed = false;
+    const threads = new Map(world.threads.map((thread) => [thread.threadId, thread]));
+    for (const item of this.s.items) {
+      if (item.kind !== "review" || item.status !== "done" || !item.report || item.outdatedAt || item.dismissedAt || item.chosen) continue;
+      const thread = threads.get(item.subject.id);
+      if (thread && await this.reviewFreshness(item, thread) === "outdated" && !item.outdatedAt && !item.chosen && !item.dismissedAt) {
+        this.markReviewOutdated(item);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   private async look(world: ReturnType<ProactiveDeps["world"]>, alreadyChanged: boolean): Promise<void> {
@@ -549,30 +672,65 @@ export class Proactive {
       if (!p || p.count !== n || now < p.at) this.progress[t.threadId] = { count: n, at: now };
     }
     for (const id of Object.keys(this.progress)) if (!seen.has(id)) delete this.progress[id];
+    this.recordSubagents(world.threads, now, false);
 
     let changed = alreadyChanged;
     for (const id of this.ends.keys()) if (!world.threads.some((t) => t.threadId === id)) this.ends.delete(id);
-    const facts = { now, tz: this.tz(), since: Date.parse(this.s.since), own: this.guard.own, skip: world.skip, waiting: world.waiting, progress: this.progress, stalledMin: this.s.settings.stalledMin };
+
+    // Fetch child/subagent threads only when a running parent could actually cross the stall threshold.
+    const stallThresholdMs = this.s.settings.stalledMin * 60_000;
+    const knownKeys = new Set(this.s.items.map((i) => i.key));
+    const maybeStalled = world.threads.some((t) => {
+      if (!RUNNING.has(t.status.toLowerCase())) return false;
+      if (isTaken(t.threadId) || (t.projectId && isTaken(t.projectId))) return false;
+      if (this.guard.own.has(t.threadId) || world.skip.has(t.threadId) || t.parentThreadId || isInternalThreadTitle(t.title) || t.title.startsWith(JOB_TITLE_PREFIX)) return false;
+      if (world.waiting.has(t.threadId) || t.hasPendingRequest) return false;
+      const p = this.progress[t.threadId];
+      if (!p || now - p.at < stallThresholdMs) return false;
+      return !knownKeys.has(`stalled:${t.threadId}:${t.latestRunId || "run"}`);
+    });
+    const subagents = maybeStalled ? await this.subagentsFor(world, now) : [];
+    if (!this.live()) { if (changed) this.save(); return; }
+
+    const facts = { now, tz: this.tz(), since: Date.parse(this.s.since), own: this.guard.own, skip: world.skip, waiting: world.waiting, progress: this.progress, subagents, subagentProgress: this.subagentProgress, stalledMin: this.s.settings.stalledMin };
     const signals = notice({ ...facts, threads: await this.withBranches(world, facts), loops: world.loops });
     // Pause or Off was tapped while T3 was read: nothing more is asked for or raised.
     if (!this.live()) { if (alreadyChanged) this.save(); return; }
-    if (signals.length && (now - this.usage.at > USAGE_EVERY_MS || now < this.usage.at)) {
-      this.usage = { at: now, percent: await this.deps.usage().catch(() => null) };
+    const hasStartableWork = signals.length > 0 || this.s.items.some((item) => item.status === "suggested" || (item.status === "failed" && item.lost && !item.job));
+    if (hasStartableWork && (now - this.usage.at > USAGE_EVERY_MS || now < this.usage.at)) {
+      const percent = await this.deps.usage().catch(() => null);
+      changed ||= percent !== this.usage.percent;
+      this.usage = { at: now, percent };
     }
-    for (const signal of signals) {
+    for (const original of signals) {
+      const previousReview = original.kind === "review"
+        ? this.s.items.find((item) => item.kind === "review" && item.subject.id === original.subject.id && Boolean(item.report))
+        : undefined;
+      // A branch may move without T3 starting a new turn. Give that revision its own attempt ID.
+      const signal = previousReview?.outdatedAt && previousReview.subject.runId === original.subject.runId && previousReview.reviewComparison
+        ? { ...original, key: `${original.key}:after:${previousReview.id}` }
+        : original;
       let verdict = decide(signal, this.ctx(world));
       if (verdict.level === "none") continue;
       // What is left alone is not offered either way, so nothing is read for it.
       if (verdict.level !== "hold") {
+        if (signal.kind === "review" && await this.mergedReason(signal.subject)) continue;
         if (await this.onlyPaused(signal, world)) continue;
-        // Decided again: the user may have tapped Pause, Off or a card while T3 was read.
+        // Decided again: the user may have tapped Pause, Off or a card while T3 or git was read.
+        verdict = decide(signal, this.ctx(world));
+        if (verdict.level === "none") continue;
+      }
+      if (previousReview?.reviewComparison) {
+        const freshness = await this.reviewFreshness(previousReview, { latestRunId: signal.subject.runId, branch: signal.subject.branch });
+        if (freshness !== "outdated") continue;
         verdict = decide(signal, this.ctx(world));
         if (verdict.level === "none") continue;
       }
       changed = true;
       const item = this.add(signal, verdict);
+      if (previousReview) item.reviewCardId = previousReview.reviewCardId ?? previousReview.id;
       // Done without a tap, like the look for a pause: a free, read-only look at a session that stands still.
-      if (verdict.level === "ask") await this.peek(item, world);
+      if (verdict.level === "ask") await this.peek(item, world, subagents);
     }
     if (changed) this.save();
   }
@@ -630,23 +788,42 @@ export class Proactive {
   }
 
   /** Closes suggestions nobody touched, and ones whose reason has gone. True when something changed. */
-  private expire(world: ReturnType<ProactiveDeps["world"]>): boolean {
+  private async expire(world: ReturnType<ProactiveDeps["world"]>): Promise<boolean> {
     let changed = false;
     const now = this.now(), threads = new Map(world.threads.map((t) => [t.threadId, t])), loops = new Map(world.loops.map((l) => [l.id, l]));
     const close = (i: Item, why: string) => { i.status = "expired"; i.why = why; i.endedAt = new Date(now).toISOString(); changed = true; };
+    let subagents: T3Thread[] | null = null;
     for (const i of this.s.items) {
       if (i.status !== "suggested" && i.status !== "asking") continue;
       if (i.subject.type === "session") {
         const t = threads.get(i.subject.id);
         if (i.kind === "stalled") {
           if (t && (!RUNNING.has(t.status.toLowerCase()) || (i.look && (t.itemCount ?? 0) !== i.look.count) || (i.subject.runId && t.latestRunId && t.latestRunId !== i.subject.runId))) { close(i, "It moved on by itself."); continue; }
-        } else if (t && (RUNNING.has(t.status.toLowerCase()) || (i.subject.runId && t.latestRunId && t.latestRunId !== i.subject.runId))) { close(i, "The session has moved on since."); continue; }
+          if (t && RUNNING.has(t.status.toLowerCase()) && this.s.settings.mode !== "off") {
+            subagents ??= await this.subagentsFor(world, now);
+            if ((i.status as ItemStatus) !== "asking") continue;
+            const subAt = latestSubagentActivity(i.subject.id, subagents.length ? [...world.threads, ...subagents] : world.threads, this.subagentProgress, now);
+            if (subAt !== null && (subAt > Date.parse(i.createdAt) || now - subAt < this.s.settings.stalledMin * 60_000)) {
+              // Only this automatically resolved stall may recur in the same run.
+              i.key += `:resumed:${i.id}`;
+              close(i, "A helper session under it is still making progress.");
+              continue;
+            }
+          }
+        } else {
+          if (t && (RUNNING.has(t.status.toLowerCase()) || (i.subject.runId && t.latestRunId && t.latestRunId !== i.subject.runId))) { close(i, "The session has moved on since."); continue; }
+          if (i.kind === "review" && i.status === "suggested" && this.s.settings.mode !== "off") {
+            const why = await this.mergedReason(i.subject);
+            if ((i.status as ItemStatus) !== "suggested") continue;
+            if (why) { close(i, why); continue; }
+          }
+        }
       } else {
         const l = loops.get(i.subject.id);
         if (!l || l.status !== "open" || l.threadId) { close(i, "The task was done or picked up meanwhile."); continue; }
       }
       if (now - Date.parse(i.createdAt) >= EXPIRE_MS) {
-        close(i, "You did not pick this up in two days, so I let it go.");
+        close(i, "You did not pick this up in 5 days, so I let it go.");
         if (i.kind !== "stalled") this.learned(i.kind, "no");
       }
     }
@@ -699,6 +876,8 @@ export class Proactive {
         return;
       }
       if (context) ({ launch, about } = this.launchFor(item, context));
+      item.reviewComparison = context?.comparison;
+      this.save();
       const res = await this.guard.launch(launch, about);
       if (!res.threadId) throw new Error("T3 gave no session back.");
       this.take(item, { threadId: res.threadId, title: launch.title, link: res.link, branch: launch.workspaceStrategy?.branch });
@@ -1264,7 +1443,7 @@ export class Proactive {
   }
 
   /** A free, read-only look at a stalled session's last steps. */
-  private async peek(item: Item, world: ReturnType<ProactiveDeps["world"]>): Promise<void> {
+  private async peek(item: Item, world: ReturnType<ProactiveDeps["world"]>, subagents: readonly T3Thread[] = []): Promise<void> {
     const t = world.threads.find((x) => x.threadId === item.subject.id), p = this.progress[item.subject.id];
     const n = t?.itemCount ?? 0;
     let steps: string[] = [];
@@ -1272,7 +1451,10 @@ export class Proactive {
       const res = await this.guard.readOn(item.subject.id, { view: "activity", ...(n > 30 ? { afterPosition: n - 30 } : {}), pageLimit: 60, maxPages: 2, maxCharsPerItem: 300 });
       steps = lastSteps(res.items);
     } catch { /* The question still stands without them. */ }
-    item.look = { steps, count: n, silentMin: Math.round((this.now() - (p?.at ?? this.now())) / 60_000), at: new Date(this.now()).toISOString() };
+    const at = this.now();
+    const subAt = latestSubagentActivity(item.subject.id, subagents.length ? [...world.threads, ...subagents] : world.threads, this.subagentProgress, at);
+    const lastAt = Math.max(p?.at ?? 0, subAt ?? 0) || at;
+    item.look = { steps, count: n, silentMin: Math.round((at - lastAt) / 60_000), at: new Date(at).toISOString() };
   }
 
   // ---------- what the user taps ----------
@@ -1287,8 +1469,8 @@ export class Proactive {
       case "start": {
         const again = item.status === "failed" && item.lost && !item.job && item.kind !== "stalled";
         if (item.status !== "suggested" && !again) throw new Error(item.status === "running" || item.status === "starting" || item.status === "stopping" ? "This is already running." : "This can no longer be started.");
-        // Paused, off, offline or past the user's own limits: nothing is sent to T3.
-        const problem = userStartProblem({ connected: world.connected, items: this.s.items.filter((i) => i !== item || !again), settings: this.s.settings, now, tz: this.tz() });
+        // The explicit start is still subject to the pause switch and T3 availability.
+        const problem = userStartProblem({ connected: world.connected, settings: this.s.settings });
         if (problem) throw new Error(problem);
         try { await this.start(item); }
         catch (err) { if (err instanceof ProactiveRefusal) throw new Error(err.message); throw err; }
@@ -1297,9 +1479,18 @@ export class Proactive {
         break;
       }
       case "dismiss":
-        if (item.status !== "suggested" && item.status !== "asking") throw new Error("This is already closed.");
-        if (item.status === "suggested") this.learned(item.kind, "no");
-        this.end(item, "dismissed");
+        if (item.status === "suggested" || item.status === "asking") {
+          if (item.status === "suggested") this.learned(item.kind, "no");
+          this.end(item, "dismissed");
+        } else if (item.status === "starting" || item.status === "running" || item.status === "stopping") {
+          throw new Error("Stop it first.");
+        } else if (item.status === "done" || item.status === "failed" || item.status === "stopped") {
+          if (item.ask && !item.yours) throw new Error("Answer whether you continued this session first.");
+          if (item.dismissedAt) throw new Error("This is already dismissed.");
+          item.dismissedAt = new Date(now).toISOString();
+        } else {
+          throw new Error("This is already closed.");
+        }
         break;
       case "never":
         if (OPEN.has(item.status) && item.status !== "suggested" && item.status !== "asking") throw new Error("Stop it first.");
@@ -1365,13 +1556,26 @@ export class Proactive {
       this.end(item, "done", `You stopped it. ${CONFIRMED}`);
       return;
     }
-    // send_findings
-    const { thread } = await this.guard.read(item.subject.id, { limit: 1, maxCharsPerItem: 1 });
-    if (!ended(thread.status)) throw new Error("That session is running. I never interrupt a running session, so try again when it has stopped.");
-    if (item.subject.runId && thread.latestRunId && thread.latestRunId !== item.subject.runId) throw new Error("That session has done new work since this review, so these findings may no longer fit. I sent nothing.");
-    this.guard.permit(consent("send_findings"), "send_findings");
-    await this.deps.sendToSession(item.subject.id, findingsMessage(item.report!));
-    item.chosen = { id: option.id, at };
-    if (!item.feedback) { this.learned(item.kind, "yes"); item.feedback = "useful"; }
+    // Reserve the handoff before reading T3 so simultaneous taps cannot send twice.
+    if (this.sendingFindings.has(item.id)) throw new Error("These findings are already being sent.");
+    this.sendingFindings.add(item.id);
+    try {
+      const { thread } = await this.guard.read(item.subject.id, { limit: 1, maxCharsPerItem: 1 });
+      if (!ended(thread.status)) throw new Error("That session is running. I never interrupt a running session, so try again when it has stopped.");
+      const freshness = await this.reviewFreshness(item, thread);
+      if (freshness === "outdated") {
+        this.markReviewOutdated(item);
+        this.save();
+        throw new Error("The reviewed change has moved on. This review is in Resolved and no findings were sent.");
+      }
+      if (freshness === "unknown") throw new Error("I could not verify the current change against the review. No findings were sent.");
+      if (!optionsFor(item).some((option) => option.id === "send_findings")) throw new Error("Send fixes is no longer open on this card.");
+      this.guard.permit(consent("send_findings"), "send_findings");
+      await this.deps.sendToSession(item.subject.id, findingsMessage(item.report!));
+      item.chosen = { id: option.id, at };
+      if (!item.feedback) { this.learned(item.kind, "yes"); item.feedback = "useful"; }
+    } finally {
+      this.sendingFindings.delete(item.id);
+    }
   }
 }

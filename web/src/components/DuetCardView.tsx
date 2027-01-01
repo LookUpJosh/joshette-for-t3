@@ -1,3 +1,4 @@
+import { BriefPreview } from "./BriefPreview";
 import { QuestionCard } from "./QuestionCard";
 import { SessionCard } from "./SessionCard";
 import React, { useState } from "react";
@@ -15,10 +16,11 @@ import {
   XCircle,
 } from "lucide-react";
 import { canAlwaysAllow } from "../../../server/src/duet/standingRules";
-import type { DuetCard } from "../../../server/src/types";
+import type { DocumentSummary, DuetCard } from "../../../server/src/types";
 
 interface Props {
   card: DuetCard;
+  artifact?: DocumentSummary;
   onResolveCard: (
     cardId: string,
     decision: "allow_once" | "always_allow" | "deny" | "respond",
@@ -36,6 +38,7 @@ interface Props {
 
 export const DuetCardView: React.FC<Props> = ({
   card,
+  artifact,
   onResolveCard,
   onOpenSession,
   onOpenArtifact,
@@ -170,6 +173,23 @@ export const DuetCardView: React.FC<Props> = ({
   }
 
   if (card.kind === "artifact_created") {
+    if (artifact?.type === "brief") {
+      return (
+        <div className="w-full max-w-md">
+          <button type="button" className="block w-full rounded-xl text-left focus-visible:outline-[var(--accent)]"
+            aria-label={`Open ${artifact.title}`} onClick={() => onOpenArtifact(artifact.id)}>
+            <BriefPreview artifact={artifact} />
+            <span className="mt-1.5 flex items-center gap-1 px-1 text-xs font-medium text-[var(--accent)]">
+              Open brief <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </button>
+          {onPinArtifact && <button type="button" onClick={() => onPinArtifact(artifact.id)}
+            className="mt-1.5 flex items-center gap-1 px-1 py-2 text-xs text-[var(--text-secondary)]">
+            <Pin className="h-3.5 w-3.5" aria-hidden="true" /> Pin
+          </button>}
+        </div>
+      );
+    }
     return (
       <div
         className="flex flex-col gap-3 rounded-2xl border px-4 py-3 shadow-[0_1px_4px_rgba(30,20,38,0.05)] transition hover:shadow-sm sm:flex-row sm:items-center sm:justify-between"

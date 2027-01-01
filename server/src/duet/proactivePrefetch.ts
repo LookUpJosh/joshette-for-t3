@@ -1,6 +1,6 @@
 /**
  * What a review needs to read, collected by Zeus itself before the job starts: what the reviewed session said, its
- * branch's commits and its diff. A job in T3's ask-first mode has to wait for a tap for each of these; Zeus's server can
+ * branch's commits and its diff. A job in T3's ask-first mode may wait for a tap for each of these; Zeus's server can
  * read all three without starting anything.
  *
  * All of it is untrusted text. Zeus runs no shell and nothing of the repository's: git only compares commits that are
@@ -18,6 +18,8 @@ import { safeRef, type ProactiveGuard } from "./proactiveGuard.js";
 export interface ReviewContext {
   /** What the user asked, what the session last answered, and the checks T3 shows it ran. */
   transcript?: { status: string; firstRequest?: string; laterRequests?: string[]; finalReply?: string; checksItRan?: string[] };
+  /** Immutable commits compared, and how the starting point was chosen. */
+  comparison?: { base: string; head: string; source: "merge base" | "branch creation" };
   commitLog?: string;
   diff?: string;
   /** What is incomplete, and what could not be collected at all, in words. */
@@ -28,8 +30,8 @@ export interface ReviewContext {
 export interface GitOutput { stdout: string; cut: boolean }
 export type GitRunner = (root: string, args: string[]) => Promise<GitOutput>;
 
-/** Bytes each part may take in the job's first message, as it is written there. About 72 KB together; T3 takes 120,000 characters. */
-export const LIMITS = { request: 4_000, later: 2_500, reply: 9_000, log: 12_000, diff: 44_000, file: 16_000 } as const;
+/** Bytes each part may take in the job's first message, as it is written there. About 100 KB together; T3 takes 120,000 characters. */
+export const LIMITS = { request: 4_000, later: 2_500, reply: 9_000, log: 12_000, diff: 72_000, file: 32_000 } as const;
 const GIT_TIMEOUT_MS = 15_000, READ_TIMEOUT_MS = 20_000, GIT_MAX_BYTES = 8 * 1024 * 1024;
 /** The most of one text that is searched for logins, and the longest line of it. */
 const SCAN_CHARS = 120_000, LINE_CHARS = 1_000, PROSE_LINE_CHARS = 4_000;
@@ -111,10 +113,10 @@ async function transcriptOf(guard: Reader, threadId: string, cut: string[]): Pro
 /** A program that is not there, for every setting that names one for checking signatures: a commit format (`%G?`) can call for it too. */
 const NO_PROGRAM = "zeus-runs-no-signature-program";
 /** Before every git command: no pager, no program for watching files or checking signatures, nothing fetched, and the plain shape of a commit and of a file's name. */
-const HARDENED = ["--no-pager", ...["core.fsmonitor=false", "log.showSignature=false", "format.pretty=medium", ...["gpg", "gpg.openpgp", "gpg.x509", "gpg.ssh"].map((k) => `${k}.program=${NO_PROGRAM}`), "protocol.allow=never",
+export const HARDENED = ["--no-pager", ...["core.fsmonitor=false", "log.showSignature=false", "format.pretty=medium", ...["gpg", "gpg.openpgp", "gpg.x509", "gpg.ssh"].map((k) => `${k}.program=${NO_PROGRAM}`), "protocol.allow=never",
   "diff.srcPrefix=a/", "diff.dstPrefix=b/", "diff.mnemonicPrefix=false", "diff.noprefix=false", "core.quotePath=true"].flatMap((s) => ["-c", s])];
 // The prefixes once more as options: git before 2.45 does not know the settings.
-const NO_PROGRAMS = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/"];
+export const NO_PROGRAMS = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/"];
 export const logArgs = (base: string, branch: string) => [...HARDENED, "log", "--stat", "--pretty=medium", ...NO_PROGRAMS, `${base}..${branch}`, "--"];
 export const diffArgs = (base: string, branch: string) => [...HARDENED, "diff", ...NO_PROGRAMS, `${base}...${branch}`, "--"];
 
@@ -188,6 +190,29 @@ function within<T>(work: Promise<T>, ms: number): Promise<T> {
   return Promise.race([work, new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("it took too long")), ms); })]).finally(() => clearTimeout(timer));
 }
 
+export async function reviewComparison(p: { root?: string | null; defaultBranch: string; branch: string; git?: GitRunner }): Promise<NonNullable<ReviewContext["comparison"]>> {
+  const hash = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+  const git = p.git ?? runGit;
+  const gitRead = (root: string, args: string[]) => within(git(root, args), GIT_TIMEOUT_MS + 5_000);
+  if (!p.root) throw new Error("the project has no folder here");
+  if (!safeRef(p.defaultBranch) || !safeRef(p.branch)) throw new Error("a branch name that is not plain");
+  const refs = await gitRead(p.root, [...HARDENED, "rev-parse", `${p.defaultBranch}^{commit}`, `refs/heads/${p.branch}^{commit}`]);
+  const [main, head] = refs.stdout.trim().split(/\s+/);
+  if (!hash.test(main ?? "") || !hash.test(head ?? "")) throw new Error("the comparison commits could not be resolved");
+  const mergeBase = (a: string, b: string) => gitRead(p.root!, [...HARDENED, "merge-base", a, b]).then((out) => out.stdout.trim());
+  const base = await mergeBase(main, head);
+  if (!hash.test(base)) throw new Error("the branches have no verified common commit");
+  if (base !== head) return { base, head, source: "merge base" };
+
+  // Once the branch is merged, comparing against today's default branch hides the work.
+  const reflog = await gitRead(p.root, [...HARDENED, "reflog", "show", "--format=%H %gs", `refs/heads/${p.branch}`, "--"]);
+  const created = /^([a-f0-9]+) branch: Created from /.exec(reflog.stdout.trimEnd().split(/\r?\n/).at(-1) ?? "")?.[1];
+  if (reflog.cut || !created || !hash.test(created) || created === head || await mergeBase(created, head) !== created) {
+    throw new Error("the branch is already in the default branch and its starting commit could not be recovered");
+  }
+  return { base: created, head, source: "branch creation" };
+}
+
 /**
  * Collects what it can. A part that fails is named in `missing` and handed to `warn`; this never throws. Null when
  * nothing at all could be read, and then the job reads for itself as before.
@@ -199,10 +224,11 @@ export async function reviewContext(p: {
   const part = async <T>(what: string, work: () => Promise<T>): Promise<T | undefined> => {
     try { return await work(); } catch (err) { missing.push(what); p.warn(`Collecting ${what} for a review`, err); return undefined; }
   };
+  const gitRead = (root: string, args: string[]) => within(git(root, args), GIT_TIMEOUT_MS + 5_000);
+  const comparison = reviewComparison(p);
   const compare = async (args: (base: string, branch: string) => string[]) => {
-    if (!p.root) throw new Error("the project has no folder here");
-    if (!safeRef(p.defaultBranch) || !safeRef(p.branch)) throw new Error("a branch name that is not plain");
-    return within(git(p.root, args(p.defaultBranch, p.branch)), GIT_TIMEOUT_MS + 5_000);
+    const { base, head } = await comparison;
+    return gitRead(p.root!, args(base, head));
   };
   const [transcript, commitLog, diff] = await Promise.all([
     part("the session's messages", async () => {
@@ -214,7 +240,7 @@ export async function reviewContext(p: {
   ]);
   if (transcript === undefined && commitLog === undefined && diff === undefined) return null;
   return {
-    ...(transcript ? { transcript } : {}), ...(commitLog !== undefined ? { commitLog: commitLog || "(no commits of its own)" } : {}), ...(diff !== undefined ? { diff: diff || "(no changes)" } : {}),
+    ...(transcript ? { transcript } : {}), comparison: await comparison.catch(() => undefined), ...(commitLog !== undefined ? { commitLog: commitLog || "(no commits of its own)" } : {}), ...(diff !== undefined ? { diff: diff || "(no changes)" } : {}),
     cut: [...(transcript ? cut.transcript : []), ...cut.log, ...cut.diff.slice(-12)], missing,
   };
 }

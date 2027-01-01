@@ -268,7 +268,7 @@ try {
   });
 
   await onPhone("a document: open, change, save", async (p) => {
-    await nav(p, "Documents"); await tap(p, p.getByRole("button", { name: /Trip plan/ })); await has(p, "Leave at nine.");
+    await nav(p, "Make"); await tap(p, p.getByRole("button", { name: /Trip plan/ })); await has(p, "Leave at nine.");
     await tap(p, button(p, "Edit")); const box = p.locator('textarea[aria-label="Document text"]').last(); await box.tap(); await box.press("Control+End"); await p.keyboard.type(" Bring water.");
     // The snapshot lists documents without their text.
     const saved = () => p.evaluate(async () => {

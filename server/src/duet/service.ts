@@ -59,14 +59,17 @@ import type {
   T3TimelineItem,
   T3Wait,
 } from "../types.js";
+import { nameFromRequest, usableName } from "./makeName.js";
 import { dealtWith, DIRECT_PREFIX, homeOf, prune, sentAs, splitReplies, startedInBackground, type ReplyLedger, type ReplyPart, type ReplyTurn } from "./replies.js";
 import { Pictures, picturesElsewhere } from "./pictures.js";
 import { applyLoopBlocks } from "./loopBlocks.js";
 import { replaceBlocks } from "./fences.js";
 import { NOTHING_NEW, QUIET_RULE, isParked, isQuiet, lastStepsOf, withoutMarker } from "./quiet.js";
 import { isOver, readSchedule, sayWhen } from "./schedules.js";
-import { channelItems, CoordinatorContextManager, documentLines } from "./contextBuilder.js";
+import { channelItems, CoordinatorContextManager, documentLines, voiceRecap } from "./contextBuilder.js";
+import { logShadow, SHADOW_HEADER, ShadowRunner, type ShadowReply } from "./shadowVoice.js";
 import { summaryOf, versionList, withoutVersions } from "./documents.js";
+import { PagePictures } from "./pagePictures.js";
 import { Proactive } from "./proactive.js";
 import { JOB_TITLE_PREFIX } from "./proactiveGuard.js";
 import { defaultBranchOf } from "./gitDefault.js";
@@ -108,6 +111,7 @@ function formatLocalDate(d: Date): string {
 
 export class DuetService {
   readonly events = new EventEmitter();
+  pagePictures: PagePictures | null = null;
   private client: T3McpClient | null = null;
   private connectionError: string | null = null;
   private httpsUrl: string | null = null;
@@ -131,6 +135,8 @@ export class DuetService {
   private voiceCoordinatorEnsurePromise: Promise<string> | null = null;
   private coordinatorHighWaterPos = new Map<string, number>();
   private contextManager = new CoordinatorContextManager();
+  /** The shadow test of a faster call reply. Made on first use, and only while the switch is on. */
+  private shadow: ShadowRunner | null = null;
   private voiceReasoningEnsuredFor = new Set<string>();
 
   // Efficiency & SSE state
@@ -228,6 +234,7 @@ export class DuetService {
     this.pictures = new Pictures(store);
     this.push = new SessionPush(store);
     this.push.watchedUntil = (channelId) => this.watchedUntil(channelId);
+    this.push.iconUrl = () => (this.httpsUrl ? `${this.httpsUrl.replace(/\/+$/, "")}/icon-192.png` : undefined);
     this.computers = new Computers(store.dataDir, {
       client: () => this.client,
       own: () => this.ownName(),
@@ -297,8 +304,8 @@ export class DuetService {
       alert: (item, what) => {
         const waits = item.status === "running" && item.job?.waiting, again = what === "again", ask = what === "ask";
         this.push.enqueue({ id: again || ask ? `${item.id}:${what}:${Date.now()}` : waits ? `${item.id}:waiting` : item.id, title: "Zeus has something for you",
-          body: ask ? "A job that had ended is working again, and I cannot tell whether you continued it. I have not stopped it. Open For you."
-            : again ? "A job that had ended started working again. I asked T3 to stop it. Open For you." : waits ? "A job you started is waiting for your tap in T3." : "Open For you to read the report.",
+          body: ask ? "A job that had ended is working again, and I cannot tell whether you continued it. I have not stopped it. Open Tasks."
+            : again ? "A job that had ended started working again. I asked T3 to stop it. Open Tasks." : waits ? "A job you started is waiting for your tap in T3." : "Open Tasks to read the report.",
           threadId: "", failed: again || ask || (!waits && item.status !== "done") });
         void this.push.drain();
       },
@@ -368,6 +375,7 @@ export class DuetService {
 
   stop(): void {
     this.watchStopped = this.stopped = true;
+    this.shadow?.stop();
     this.push.stop();
     this.t3Events?.close();
     if (this.watchTimer) {
@@ -487,10 +495,10 @@ export class DuetService {
   private computeNextWatchIntervalMs(): number {
     if (this.outcomeWaiting) return 2500;
     const settings = this.store.getState().settings;
-    if (settings.notifyOnNeedsInput && (this.activeSseClients || this.store.getState().push?.devices.length)) {
+    if (settings.notifyOnNeedsInput && (this.activeSseClients || this.push.hasActiveDevices())) {
       return Math.max(2500, Math.min(5000, settings.sessionWatchIntervalSec * 1000));
     }
-    if (this.activeSseClients === 0 && !this.store.getState().push?.devices.length) {
+    if (this.activeSseClients === 0 && !this.push.hasActiveDevices()) {
       return 30_000;
     }
     const baseMs = Math.max(2500, (this.store.getState().settings.sessionWatchIntervalSec || 4) * 1000);
@@ -1003,6 +1011,16 @@ export class DuetService {
       projectId: () => this.store.getState().settings.coordinatorProjectId,
       threadId: () => this.store.getState().settings.commandReaderThreadId ?? null,
       setThreadId: id => { this.store.updateSettings({ commandReaderThreadId: id }); },
+    });
+  }
+
+  /** Pictures of web pages for their cards in Make. Not while the user is on a call: speech needs this computer more. */
+  startPagePictures(): void {
+    this.pagePictures = new PagePictures({
+      dir: path.join(this.store.dataDir, "page-pictures"),
+      pages: () => this.store.getState().artifacts,
+      changed: () => this.emitSnapshot(),
+      wait: () => this.voiceCoordinatorBusy || Date.now() - this.lastInCall < 180_000,
     });
   }
 
@@ -2383,8 +2401,61 @@ export class DuetService {
     this.emitSnapshot();
   }
 
+  /** What a stand-in call brain is told: the real one's briefing, without the chat lines, which change with every turn. */
+  private shadowSystem(channelId?: string): string {
+    const state = this.store.getState();
+    const channel = state.channels.find((c) => c.id === channelId) ?? state.channels[0];
+    // Its own manager each time: the real call's record of what it has been told is not touched.
+    const built = new CoordinatorContextManager().buildEnvelope({
+      mode: "voice", coordId: "shadow", channel, userMessage: "",
+      ...this.everywhere(),
+      ...channelItems(channel.id, state.memories, state.loops, state.channels),
+      rules: state.rules, channelMessages: [],
+      coordThreadId: state.settings.coordinatorThreadId, voiceCoordThreadId: state.settings.voiceCoordinatorThreadId,
+    });
+    return `${SHADOW_HEADER}\n\n${built.message.replace(/\n?\[SPOKEN BY USER\]\n?$/, "")}`;
+  }
+
+  /** The switch went off: nothing is left waiting. */
+  shadowVoiceOff(): void {
+    this.shadow?.stop();
+    this.shadow = null;
+  }
+
+  /**
+   * Shadow test (docs/voice-shadow.md): what a directly asked Claude would say to the words heard so far, and whether
+   * the user sounds finished. Nothing is spoken, shown or sent to T3. Null while the switch is off.
+   */
+  async shadowVoice(params: { channelId?: string; said: string; n?: number; signal?: AbortSignal }): Promise<{ replies: Array<Omit<ShadowReply, "text">>; ms: number; busy?: boolean } | null> {
+    const state = this.store.getState();
+    if (!state.settings.voiceShadow || this.stopped) return null;
+    const said = params.said.replace(/\s+/g, " ").trim().slice(0, 2000);
+    if (!said) return { replies: [], ms: 0 };
+    const startedAt = performance.now();
+    const channel = state.channels.find((c) => c.id === params.channelId) ?? state.channels[0];
+    const recap = voiceRecap((state.messagesByChannel[channel.id] ?? []).filter((m) => !isInternalSessionEvent(m) && Boolean(m.content?.trim())));
+    const asked = (this.shadow ??= new ShadowRunner(this.store.dataDir)).ask(
+      this.shadowSystem(channel.id),
+      `${recap.length ? `The call and the chat so far, newest last:\n${recap.join("\n")}\n\n` : ""}[HEARD FROM THE CALLER SO FAR, up to a short pause]\n${said}`,
+      params.signal,
+      // The phone counts from when this request began, so gathering the briefing is part of every time.
+      startedAt,
+    );
+    if (!asked) return { replies: [], ms: 0, busy: true };
+    void asked.whole.then((replies) => logShadow(this.store.dataDir, {
+      n: params.n ?? 0, said, ...(params.signal?.aborted ? { dropped: true } : {}),
+      replies: replies.map((r) => ({ model: r.model, verdict: r.verdict, verdictMs: r.verdictMs, sentenceMs: r.sentenceMs, handoff: r.handoff, text: r.text, ...(r.error ? { error: r.error } : {}) })),
+    })).catch(() => {});
+    const first = await asked.first;
+    return { replies: first.map(({ text: _kept, ...r }) => r), ms: Math.round(performance.now() - startedAt) };
+  }
+
   async prewarmVoiceSession(): Promise<DuetWorkspaceSnapshot> {
+    this.lastInCall = Date.now();
     warmVoiceTts(this.store.getState().settings.voiceId);
+    if (this.store.getState().settings.voiceShadow && !this.stopped) {
+      try { (this.shadow ??= new ShadowRunner(this.store.dataDir)).warm(this.shadowSystem()); } catch (err) { console.warn("[Zeus] Shadow voice warm-up failed:", err); }
+    }
     if (this.client) {
       try {
         await this.ensureVoiceCoordinatorThread();
@@ -2406,7 +2477,12 @@ export class DuetService {
   /** Replaceable in tests, which must not reach the speech service. */
   speak = synthesizeSpeech;
 
+  /** When something last happened in a call. 0 when it is known to be over. */
+  private lastInCall = 0;
+
   logVoiceEvent(event: string, detail: string): void {
+    if (event === "call closed") this.lastInCall = 0;
+    else if (/^(?:mic|route|first-audio|start-chime|talk-over|call-news)/.test(event)) this.lastInCall = Date.now();
     this.store.logVoiceEvent(event, detail);
   }
 
@@ -2420,6 +2496,39 @@ export class DuetService {
    * depends on the provider.
    */
   async postChatMessage(params: { channelId: string; content: string; attachments?: DuetAttachment[]; quotes?: DuetQuote[]; clientId?: string; told?: string }): Promise<void> {
+    const command = params.content.trim().toLowerCase().replace(/[\u201c\u201d"]/g, "").replace(/[.!?]+$/, "");
+    if (!params.told && !params.attachments?.length && (
+      command === "check all suggested reviews" ||
+      command === "check all the work in tasks that still needs a review"
+    )) {
+      const { channelId, content, clientId, quotes } = params;
+      const request = this.store.addMessage({
+        channelId, content, clientId, quotes, role: "user", source: "chat", deliveryStatus: "delivered",
+      });
+      try {
+        this.store.flush();
+      } catch {
+        this.store.removeMessage(channelId, request.id);
+        throw new Error("Zeus could not save your message, so no reviews were started. Try again.");
+      }
+      this.emitSnapshot();
+      const reviews = this.proactive.view().items.filter((item) => item.kind === "review" && item.status === "suggested");
+      const results: string[] = [];
+      for (const review of reviews) {
+        try {
+          await this.proactive.act(review.id, "start");
+          results.push(`Started: ${review.subject.title}`);
+        } catch (err) {
+          results.push(`${review.subject.title}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      this.store.addMessage({
+        channelId, role: "assistant", source: "chat",
+        content: results.length ? results.map((result) => `- ${result}`).join("\n") : "There are no suggested reviews to start in Tasks.",
+      });
+      this.emitSnapshot();
+      return;
+    }
     const { messagesByChannel } = this.store.getState();
     // With T3 away it waits too, and goes out by itself when T3 is back.
     if (!this.client || (!this.coordinatorBusy && !hasWaiting(messagesByChannel) && !this.connectionError)) {
@@ -2471,6 +2580,8 @@ export class DuetService {
     wrap?: boolean;
     /** A scheduled check-in: it is in the chat only when it has something to say. */
     quiet?: boolean;
+    /** How what this turn makes is named, see `ReplyTurn.make`. */
+    make?: ReplyTurn["make"];
     clientId?: string;
     /** Already in the chat: messages that waited for this turn. */
     waited?: DuetMessage[];
@@ -2686,7 +2797,8 @@ export class DuetService {
         pictureFolders: this.pictures.settings().folders,
         documents: documentLines(state.artifacts),
         rules: state.rules,
-        channelMessages: (state.messagesByChannel[channelId] ?? []).filter(m => !isInternalSessionEvent(m) && m.deliveryStatus !== "waiting"),
+        // A call also hears of messages still waiting for Zeus: the user may well be asking about one.
+        channelMessages: (state.messagesByChannel[channelId] ?? []).filter(m => !isInternalSessionEvent(m) && (isVoice || m.deliveryStatus !== "waiting")),
         excludeMessageIds: excludeIds,
         coordThreadId: state.settings.coordinatorThreadId,
         voiceCoordThreadId: state.settings.voiceCoordinatorThreadId,
@@ -2700,7 +2812,7 @@ export class DuetService {
       turn = {
         // A new thread begins at place 0.
         key: "", base: before.items.length || baselineMaxPos ? baselineMaxPos : -1, channelId, messageId: assistantMsg.id, userMessageId: userMsg?.id ?? "", source: params.source, at: Date.now(),
-        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}), ...(params.wrap ? { wrap: true } : {}), ...(params.quiet ? { quiet: true } : {}),
+        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}), ...(params.wrap ? { wrap: true } : {}), ...(params.quiet ? { quiet: true } : {}), ...(params.make ? { make: params.make } : {}),
       };
       this.liveTurns.add(turn);
       this.followTurn(coordId, turn, before);
@@ -2729,6 +2841,7 @@ export class DuetService {
         }
       } catch (sendErr) {
         reactions.putBack();
+        this.contextManager.notSent(coordId);
         // If sending failed (especially on bootstrap/rollover), reset context state so next turn re-bootstraps cleanly
         if (built.isBootstrap) {
           this.contextManager.resetThread(coordId);
@@ -3549,6 +3662,8 @@ export class DuetService {
     let cleanText = rawText;
     /** What Zeus meant to do and could not, said at the end of the reply. */
     const problems: string[] = [];
+    /** Counts for the first new document of the turn. */
+    let naming = turn?.make;
 
     // 0. Extract ```duet-react blocks (quick emoji acknowledgment on the latest user message)
     const takeReactions = () => cleanText = replaceBlocks(cleanText, "react", (inner) => {
@@ -3596,13 +3711,14 @@ export class DuetService {
             ...(bodyRaw ? { content: body(existing.type) } : {}),
           }, "zeus")!
           : this.store.createArtifact({
-            title: meta.title?.trim().slice(0, 200) || "Untitled Artifact",
+            title: (naming ? naming.title ?? usableName(meta.title, naming.asked) ?? nameFromRequest(naming.asked) : meta.title?.trim().slice(0, 200)) || "Untitled Artifact",
             type: meta.type,
             summary: meta.summary?.slice(0, 1000) || "",
             content: body() || meta.summary || "",
             channelId,
             pinnedToSidebar: false,
           });
+        if (!existing) naming = undefined;
         cards.push({
           id: uid("card"),
           kind: "artifact_created",
@@ -4817,29 +4933,33 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
     return res;
   }
 
-  async generateMakeArtifact(params: { title: string; type: MakeArtifactType; prompt: string }): Promise<MakeArtifact> {
+  /** Without a title Zeus names it in the same reply. A typed title is kept as it is. */
+  async generateMakeArtifact(params: { title?: string; type: MakeArtifactType; prompt: string }): Promise<MakeArtifact> {
+    const typed = params.title?.trim() || undefined, title = typed ?? nameFromRequest(params.prompt);
     if (!this.client) {
       return this.store.createArtifact({
-        title: params.title,
+        title,
         type: params.type,
         summary: params.prompt.slice(0, 120),
-        content: `# ${params.title}\n\n${params.prompt}`,
+        content: `# ${title}\n\n${params.prompt}`,
         pinnedToSidebar: false,
       });
     }
     const beforeIds = new Set(this.store.getState().artifacts.map((a) => a.id));
     const msg = await this.sendChatMessage({
       channelId: "everything",
-      content: `Create a living **Make** artifact titled "${params.title}" of type "${params.type}".\n\nInstructions:\n${params.prompt}\n\nYou MUST output a \`\`\`duet-artifact block containing the complete artifact.`,
+      content: `Create a living **Make** artifact ${typed ? `titled "${typed}" ` : ""}of type "${params.type}".${typed ? "" : ` For its "title", choose a short, descriptive name yourself: 2 to 7 words in sentence case that say what it is, not the wording of the request.`}\n\nInstructions:\n${params.prompt}\n\nYou MUST output a \`\`\`duet-artifact block containing the complete artifact.`,
       source: "chat",
       skipUserEcho: true,
+      make: { ...(typed ? { title: typed } : {}), asked: params.prompt.slice(0, 300) },
     });
-    const created = this.store.getState().artifacts.find((a) => !beforeIds.has(a.id));
+    // Newest first, so the last is the first one made: the one that carries the name.
+    const created = this.store.getState().artifacts.filter((a) => !beforeIds.has(a.id)).at(-1);
     if (created) return created;
     if (msg.late) throw new Error("This is taking longer than 5 minutes. It will appear in Make when it is done.");
     if (msg.failed) throw new Error(prepareTextForSpeech(msg.content));
     return this.store.createArtifact({
-      title: params.title,
+      title,
       type: params.type,
       summary: params.prompt.slice(0, 120),
       content: msg.content,
@@ -4953,7 +5073,10 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
           msgs.some(isInternalSessionEvent) ? msgs.filter((m) => !isInternalSessionEvent(m)) : msgs,
         ]),
       ),
-      artifacts: state.artifacts.map(summaryOf),
+      artifacts: state.artifacts.map((art) => {
+        const picture = this.pagePictures?.of(art);
+        return picture ? { ...summaryOf(art), picture } : summaryOf(art);
+      }),
       rules: state.rules,
       memories: state.memories,
       loops: state.loops,

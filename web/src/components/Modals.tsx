@@ -1,6 +1,6 @@
 import { capabilitiesFor, isHere, otherComputer } from "../computers";
 import { isHelperThread } from "../../../server/src/t3/computerIds";
-import { configurePush, preparePush, pushStatus, type PushSetup } from "../api";
+import { api, configurePush, preparePush, pushStatus, type BarkPushSetup, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AskFirst } from "./AskFirst";
 import { draftNow, setDraft, unless, useDraft, useField } from "../drafts";
@@ -51,6 +51,7 @@ import { DEFAULT_VOICE_ID, VOICE_OPTIONS } from "../voices";
 import { AppearanceControl } from "./AppearanceControl";
 import { ApprovalsPanel } from "./ApprovalsPanel";
 import { CalendarPanel } from "./CalendarPanel";
+import { ProactiveControlsPanel } from "./ProactiveControlsPanel";
 import { LimitNotice, UsagePanel } from "./UsagePanel";
 import type { ActiveNav } from "./Sidebar";
 
@@ -814,6 +815,430 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({
         </div>
       </form>
     </ModalShell>
+  );
+};
+
+const BarkPushSection: React.FC<{
+  webPushEnabled: boolean;
+  onDisableWeb: () => Promise<void>;
+}> = ({ webPushEnabled, onDisableWeb }) => {
+  const [setup, setSetup] = useState<BarkPushSetup | null>(null);
+  const [oneTime, setOneTime] = useState<{ aesKey?: string; serverUrl?: string; addServerUrl?: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [confirmAction, setConfirmAction] = useState<"unlink" | "replace" | "clearWeb" | null>(null);
+  const [copiedKey, copyKey] = useCopy();
+  const [copiedUrl, copyUrl] = useCopy();
+
+  const refreshStatus = async () => {
+    setError("");
+    setBusy("Checking Bark status...");
+    try {
+      const next = await api.barkSetup();
+      setSetup(next);
+      if (next.paired) {
+        setOneTime(null);
+        setNote("Bark is connected.");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const startSetup = async (rotate: boolean) => {
+    setError("");
+    setNote("");
+    setConfirmAction(null);
+    setBusy(rotate ? "Making new setup keys..." : "Creating Bark setup...");
+    try {
+      const next = await api.barkCreateSetup(rotate);
+      const { aesKey, pairToken: _pairToken, serverUrl, addServerUrl, ...status } = next;
+      setSetup(status);
+      if (next.aesKey || next.serverUrl || next.addServerUrl) {
+        setOneTime({ aesKey, serverUrl, addServerUrl });
+        setNote("Copy the encryption key into Bark first, then tap Add Server in Bark.");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const toggleEnabled = async (enabled: boolean) => {
+    if (busy) return;
+    setError("");
+    setNote("");
+    setBusy(enabled ? "Turning Bark alerts on..." : "Turning Bark alerts off...");
+    try {
+      const next = await api.barkSetEnabled(enabled);
+      setSetup(next);
+      setNote(enabled ? "Bark alerts are on." : "Bark alerts are paused. Your setup is kept.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const disableWebAlerts = async () => {
+    setError("");
+    setNote("");
+    setBusy("Turning off Home Screen / web alerts...");
+    try {
+      await onDisableWeb();
+      setConfirmAction(null);
+      setNote("Home Screen / web alerts are turned off. Bark alerts stay on.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    setError("");
+    api.barkSetup().then((next) => {
+      if (live) setSetup(next);
+    }).catch((e) => {
+      if (live) setError(e instanceof Error ? e.message : String(e));
+    }).finally(() => {
+      if (live) setLoading(false);
+    });
+    return () => { live = false; };
+  }, []);
+
+  const sendTest = async () => {
+    if (busy) return;
+    setError("");
+    setNote("");
+    setBusy("Sending test alert...");
+    try {
+      const res = await api.barkTest();
+      setSetup((prev) => (prev ? { ...prev, paired: res.paired, enabled: res.enabled, last: res.last } : prev));
+      setNote("Apple accepted the test alert. Check your iPhone. If Bark says Decryption Failed, tap Replace key and repeat both setup steps.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      api.barkSetup().then(setSetup).catch(() => {});
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const unlink = async () => {
+    setError("");
+    setNote("");
+    setBusy("Removing Bark setup...");
+    try {
+      await api.barkUnlink();
+      setSetup((prev) => ({
+        configured: false,
+        paired: false,
+        enabled: false,
+        isHttps: prev?.isHttps,
+        webPushDeviceCount: prev?.webPushDeviceCount,
+      }));
+      setOneTime(null);
+      setConfirmAction(null);
+      setNote("Bark removed. Its pairing address and encryption key were erased.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const paired = Boolean(setup?.paired);
+  const active = Boolean(setup?.paired && setup?.enabled);
+  const webDevices = webPushEnabled ? setup?.webPushDeviceCount ?? 0 : 0;
+  const statusColor = active ? "var(--ok)" : setup?.configured ? "var(--warn, #d97706)" : "var(--text-muted)";
+  const statusText = loading
+    ? "Checking..."
+    : active
+      ? `On${setup?.deviceType ? ` (${setup.deviceType === "watchos" ? "Apple Watch" : "iPhone"})` : ""}`
+      : paired
+        ? "Paused (off)"
+        : setup?.configured
+          ? "Waiting for Bark app"
+          : "Off";
+
+  return (
+    <div
+      className="space-y-3 rounded-xl border p-4"
+      style={{ borderColor: "var(--border-subtle)" }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-semibold">
+          <ShieldCheck className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+          <span>iPhone Alerts (Bark)</span>
+        </div>
+        <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+          <span className="h-2 w-2 rounded-full" style={{ background: statusColor }} />
+          <span>{statusText}</span>
+        </div>
+      </div>
+
+      <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+        Send Zeus lock-screen alerts to the free Bark app on your iPhone. Alerts are encrypted on this computer before
+        they go to Apple, so Apple cannot read your message text. Each alert includes a link to the Zeus iPhone app.
+      </p>
+
+      {error && (
+        <p role="alert" className="text-xs" style={{ color: "var(--err)" }}>
+          {error}
+        </p>
+      )}
+      {note && (
+        <p role="status" className="text-xs" style={{ color: "var(--ok)" }}>
+          {note}
+        </p>
+      )}
+      {busy && (
+        <p className="flex items-center gap-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          {busy}
+        </p>
+      )}
+
+      {!loading && !setup?.configured && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => void startSetup(false)}
+            className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50"
+            style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
+          >
+            <Bell className="h-3.5 w-3.5" />
+            Set up Bark alerts
+          </button>
+        </div>
+      )}
+
+      {setup?.configured && (
+        <div className="space-y-3 text-xs">
+          {paired && (
+            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}>
+              <span className="font-medium">Send alerts to this iPhone via Bark</span>
+              <input
+                type="checkbox"
+                checked={active}
+                disabled={!!busy}
+                onChange={(e) => void toggleEnabled(e.target.checked)}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+            </label>
+          )}
+
+          {active && webDevices > 0 && (
+            <div className="space-y-2 rounded-lg border px-3 py-2.5 text-[11px]" style={{ borderColor: "var(--warn, #d97706)", color: "var(--text-secondary)" }}>
+              <p>
+                Home Screen / web alerts are also turned on ({webDevices} {webDevices === 1 ? "device" : "devices"}).
+                While both are on, you may receive two copies of each alert. You can turn off Home Screen / web alerts below without
+                turning off Bark.
+              </p>
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => setConfirmAction("clearWeb")}
+                className="rounded-lg border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                style={{ borderColor: "var(--border-strong)", background: "var(--bg-surface)", color: "var(--text-primary)" }}
+              >
+                Turn off Home Screen / web alerts
+              </button>
+            </div>
+          )}
+
+          {setup.isHttps === false && (
+            <p className="rounded-lg border px-2.5 py-2 text-[11px]" style={{ borderColor: "var(--warn, #d97706)", color: "var(--text-secondary)" }}>
+              This address is HTTP. On iPhone, open Zeus over your private HTTPS address (Tailscale) before pairing Bark.
+            </p>
+          )}
+
+          {oneTime && (
+            <div className="space-y-2.5 rounded-lg border p-3" style={{ borderColor: "var(--accent)", background: "var(--bg-subtle)" }}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">One-time setup (shown once)</span>
+                <button
+                  type="button"
+                  onClick={() => setOneTime(null)}
+                  className="text-[11px] underline"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Hide keys
+                </button>
+              </div>
+              <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                For safety, this encryption key and pairing link will not be shown again after you leave this screen.
+              </p>
+
+              {oneTime.aesKey && (
+                <div className="space-y-1.5 rounded-lg border p-2.5" style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
+                  <div className="font-medium">1. Copy this encryption key into Bark</div>
+                  <div className="flex items-center gap-2">
+                    <code
+                      className="font-mono-duet flex-1 select-all break-all rounded-md border px-2 py-1.5 text-[11px]"
+                      style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+                    >
+                      {oneTime.aesKey}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void copyKey(oneTime.aesKey!)}
+                      className="shrink-0 rounded-xl border px-3 py-1.5 text-xs font-medium"
+                      style={{ borderColor: "var(--border-strong)", background: "var(--bg-surface)" }}
+                    >
+                      {copiedKey || "Copy key"}
+                    </button>
+                  </div>
+                  <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    In Bark: tap <strong>Settings</strong> &gt; <strong>Push Encryption</strong> &gt; Algorithm: <strong>AES256</strong>,
+                    Mode: <strong>CBC</strong>, Padding: <strong>pkcs7</strong>, paste the key, then tap <strong>Done</strong>.
+                    (No IV is needed — Zeus creates a fresh random IV for every alert.)
+                  </p>
+                </div>
+              )}
+
+              {(oneTime.addServerUrl || oneTime.serverUrl) && (
+                <div className="space-y-1.5 rounded-lg border p-2.5" style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
+                  <div className="font-medium">2. Connect Zeus in the Bark app</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {oneTime.addServerUrl && (
+                      <a
+                        href={oneTime.addServerUrl}
+                        className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                        style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                        Add Server in Bark (1 tap)
+                      </a>
+                    )}
+                    {oneTime.serverUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void copyUrl(oneTime.serverUrl!)}
+                        className="rounded-xl border px-3 py-2 text-xs font-medium"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+                      >
+                        {copiedUrl || "Copy server address"}
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    After Bark saves the server, come back here and tap <strong>Check status</strong>, then <strong>Send test alert</strong>.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!oneTime && (
+            <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              Encryption key saved{setup.aesKeyHint ? ` (${setup.aesKeyHint})` : ""} — hidden for safety.
+              {!paired ? " Bark has not connected yet. If you closed this screen before copying the key, tap Replace key below." : ""}
+            </p>
+          )}
+
+          {setup.last && (
+            <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              Last alert ({setup.last.test ? "test" : setup.last.kind}):{" "}
+              {setup.last.error
+                ? `failed (${setup.last.error})`
+                : setup.last.skipped
+                  ? `skipped (${setup.last.skipped})`
+                  : setup.last.accepted
+                    ? `accepted by Apple at ${new Date(setup.last.accepted).toLocaleString()}`
+                    : "queued"}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!!busy || !active}
+              onClick={() => void sendTest()}
+              className="flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              style={{ borderColor: "var(--border-strong)", background: "var(--bg-surface)" }}
+            >
+              <Check className="h-3.5 w-3.5" />
+              Send test alert
+            </button>
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={() => void refreshStatus()}
+              className="flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Check status
+            </button>
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={() => (paired ? setConfirmAction("replace") : void startSetup(true))}
+              className="flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              Replace key
+            </button>
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={() => setConfirmAction("unlink")}
+              className="flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              style={{ borderColor: "var(--err)", color: "var(--err)", background: "var(--err-soft)" }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Remove Bark
+            </button>
+          </div>
+
+          {confirmAction === "clearWeb" && (
+            <AskFirst
+              label="Turn off Home Screen / web alerts?"
+              ask="This pauses browser and Home Screen alerts on all devices. You can turn them back on above."
+              yes="Turn off web alerts"
+              doing="Turning off..."
+              keep="Keep both"
+              onYes={disableWebAlerts}
+              onKeep={() => setConfirmAction(null)}
+            />
+          )}
+
+          {confirmAction === "replace" && (
+            <AskFirst
+              label="Replace Bark key?"
+              ask="Bark alerts will pause until you paste the new key and add the new server link in the Bark app."
+              yes="Replace key"
+              doing="Making new key..."
+              keep="Keep current"
+              onYes={() => startSetup(true)}
+              onKeep={() => setConfirmAction(null)}
+            />
+          )}
+
+          {confirmAction === "unlink" && (
+            <AskFirst
+              label="Remove Bark alerts?"
+              ask="This erases the pairing link and encryption key and stops sending alerts through Bark until you set it up again."
+              yes="Remove Bark"
+              doing="Removing..."
+              keep="Keep Bark"
+              onYes={unlink}
+              onKeep={() => setConfirmAction(null)}
+            />
+          )}
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -1752,6 +2177,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* TAB 4: PROACTIVE & MORNING BRIEF */}
           {tab === "proactive" && (
             <div className="space-y-4">
+              <ProactiveControlsPanel
+                summary={snapshot.proactive}
+                defaultExpanded={false}
+                heading="Background reviews (How I work)"
+              />
+
               <div
                 className="space-y-3 rounded-xl border p-4"
                 style={{ borderColor: "var(--border-subtle)" }}
@@ -1995,6 +2426,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <p className="text-xs">On iPhone, open Zeus from the Home Screen over HTTPS. With two Zeus icons on one iPhone, alerts go to the one where you turned them on last. Alerts may show result text on your lock screen.</p>
               </div>
+              <BarkPushSection
+                webPushEnabled={Boolean(snapshot.settings.browserNotifications)}
+                onDisableWeb={() => onUpdateSettings({ browserNotifications: false })}
+              />
             </div>
           )}
 

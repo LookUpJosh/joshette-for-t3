@@ -10,6 +10,8 @@ const typeInto = (sel, text) => `(() => { const el = document.querySelector(${JS
 const tap = (label, within = "document") => `(() => { const b = [...${within}.querySelectorAll("button")].find((b) => b.getClientRects().length && (b.getAttribute("aria-label") === ${JSON.stringify(label)} || b.textContent.trim() === ${JSON.stringify(label)})); b?.click(); return Boolean(b); })()`;
 const shows = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
 /** A task's row opens to its details, where Edit and Delete are. */
+/** Tasks without a due date are folded away until this is tapped. */
+const openUndated = `(() => { const b = [...document.querySelectorAll("[data-tasks-page] button")].find((b) => b.textContent.includes("To do without a due date")); if (b && b.getAttribute("aria-expanded") !== "true") b.click(); return Boolean(b); })()`;
 const openTask = (title) => `(() => { const b = [...document.querySelectorAll(".zt-main")].find((b) => b.textContent.includes(${JSON.stringify(title)})); if (b && b.getAttribute("aria-expanded") !== "true") b.click(); return Boolean(b); })()`;
 const alertSays = (text) => `[...document.querySelectorAll('[role="alert"]')].some((a) => a.textContent.includes(${JSON.stringify(text)}))`;
 
@@ -80,7 +82,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
   await t.test("a document in Make: a look saves nothing, a failed save keeps the text, a change by Zeus is not written over", async () => {
     await open(null);
-    assert.ok(await js(tap("Documents")));
+    assert.ok(await js(tap("Make")));
     await see(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
     await see(tap("Edit")); const box = 'textarea[aria-label="Document text"]'; await see(`document.querySelector('${box}')`);
     const before = (await doc()).updatedAt;
@@ -92,7 +94,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     await see(alertSays("Not saved. Your text is still here. The disk is full."));
     p.setHold(null);
     await open(null); // a reload
-    await js(tap("Documents"));
+    await js(tap("Make"));
     await see(`[...document.querySelectorAll("button")].some((b) => b.textContent.includes("Trip plan") && (b.click(), true))`);
     await see(tap("Edit")); await see(`document.querySelector('${box}')?.value === "Leave at ten."`, "the text is still there after a reload");
 
@@ -189,7 +191,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
 
     const long = "https://example.com/" + "a".repeat(170);
     const { loop } = await api("/api/loops", "POST", { title: long }); await api(`/api/loops/${loop.id}`, "PATCH", { notes: "n".repeat(700), dueAt: "d".repeat(80) });
-    await open(null); await js(tap("Tasks")); await see(openTask(long)); await see(tap(`Edit ${long}`));
+    await open(null); await js(tap("Tasks")); await see(openUndated); await see(openTask(long)); await see(tap(`Edit ${long}`));
     let wide = `Math.max(...[...document.querySelectorAll("main *")].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect().right))`;
     p.setHold((url, r) => r.method === "PATCH"); await js(typeInto("form textarea", "Short"));
     await js(tap("Save")); await see(tap("Saving…")); assert.ok(await js(`document.querySelector("form textarea").matches(":disabled")`));
@@ -286,7 +288,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     const { loop } = await api("/api/loops", "POST", { title: "Clean the gutters", notes: "Ladder first" });
     const f = `form[aria-label="Edit Clean the gutters"]`;
     // A task opens on a tap; Edit is inside it.
-    await open(null); await js(tap("Tasks")); await see(tap("Clean the gutters")); await see(tap("Edit Clean the gutters")); await see(`document.querySelector('${f}')`);
+    await open(null); await js(tap("Tasks")); await see(openUndated); await see(tap("Clean the gutters")); await see(tap("Edit Clean the gutters")); await see(`document.querySelector('${f}')`);
     await js(typeInto(`${f} textarea`, "Mine\nin two lines")); await wait(200);
     await open(null); await js(tap("Tasks")); await see(`document.querySelector('${f} textarea')?.value === "Mine\\nin two lines"`, "after a reload");
     await api(`/api/loops/${loop.id}`, "PATCH", { notes: "Zeus was here" });
@@ -306,8 +308,8 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
   });
 
   await t.test("Add a routine shows its form", async () => {
-    // Routines stand behind their own row of the Tasks page.
-    await open(null); await js(tap("Tasks")); await see(`(() => { const b = [...document.querySelectorAll("button.zt-link")].find((b) => b.innerText.includes("routine")); b?.click(); return Boolean(b); })()`);
+    // The form is behind "Manage schedules", under the Scheduled list.
+    await open(null); await js(tap("Tasks")); await see(tap("Manage schedules"));
     await see(tap("Add a routine")); await wait(400);
     const box = await js(`(() => { const f = [...document.querySelectorAll("form")].find((f) => /schedule/i.test(f.innerText) || f.querySelector("textarea")), r = f.getBoundingClientRect(); return [r.top, r.bottom]; })()`);
     assert.ok(box[0] >= 0 && box[0] < 500, JSON.stringify(box));
@@ -325,6 +327,7 @@ test("done by hand, on the phone", { skip: !browser && "no Edge or Chrome", time
     const look = async (where) => assert.deepEqual(await js(small), [], where);
     await look("the chat");
     assert.ok(await js(tap("Tasks"))); await see(`document.querySelector('button[aria-label="Add a task"]')`); await js(`document.querySelector('button[aria-label="Add a task"]').click()`); await see(`document.querySelector('form[aria-label="Add a task"] input')`); await look("tasks, with the form for a new one");
+    await see(openUndated); await see(`document.querySelector(".zt-main")`);
     assert.ok(await js(`(() => { const row = document.querySelector(".zt-main"); row?.click(); return Boolean(row); })()`), "a task to open"); await see(`document.querySelector('button[aria-label^="Edit "]')`);
     assert.ok(await js(`(() => { const b = document.querySelector('button[aria-label^="Edit "]'); b?.click(); return Boolean(b); })()`)); await see(`document.querySelector("form textarea")`); await look("a task being edited"); await js(tap("Cancel"));
     assert.ok(await js(tap("Open settings")));

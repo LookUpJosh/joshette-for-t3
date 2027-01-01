@@ -66,8 +66,8 @@ test("E3 T3 stops answering reads for one job: the time limit still stops it, an
   e.finished();
   await e.tick(2);
   const [next] = e.items("suggested");
-  await assert.rejects(e.tap(next.id, "start"), /already running, which is the limit you set/);
-  assert.equal(e.t3.of("launchThread").length, 1, "no second job beside one that may still run");
+  await e.tap(next.id, "start");
+  assert.equal(e.t3.of("launchThread").length, 2, "a second job starts only on the explicit tap");
   lawful(e);
 });
 
@@ -304,8 +304,8 @@ test("E13 the clock is set back while a job runs, and across a day: no longer ru
   await f.p.set({ paused: false });
   f.finished();
   await f.tick(2);
-  await assert.rejects(f.tap(f.items("suggested")[0].id, "start"), /started today, which is the limit you set/);
-  assert.equal(f.t3.of("launchThread").length, 1);
+  await f.tap(f.items("suggested")[0].id, "start");
+  assert.equal(f.t3.of("launchThread").length, 2);
   lawful(e); lawful(f);
 });
 

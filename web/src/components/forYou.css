@@ -60,12 +60,111 @@
 .fy-switch[data-on] > span { transform: translateX(18px); }
 
 .fy-time {
-  height: 34px;
+  height: 36px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  padding: 0 6px;
-  font-size: 13px;
+  padding: 0 8px;
+  font-size: 16px;
   font-variant-numeric: tabular-nums;
 }
+
+/* Duet-style status-first proactive task cards */
+.dt-card {
+  border-radius: 22px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 14px 15px;
+  box-shadow: 0 1px 4px rgba(30, 20, 38, 0.04);
+  overflow-wrap: anywhere;
+}
+.dt-card-grid {
+  display: flex;
+  align-items: stretch;
+  gap: 11px;
+}
+.dt-rail {
+  display: flex;
+  width: 24px;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 1px;
+}
+.dt-ring {
+  display: grid;
+  height: 22px;
+  width: 22px;
+  flex: none;
+  place-items: center;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+}
+.dt-ring-ready {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.dt-ring-needs {
+  border-color: color-mix(in srgb, var(--warn) 48%, transparent);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.dt-ring-working {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.dt-ring-stopped {
+  border-color: color-mix(in srgb, var(--err) 45%, transparent);
+  background: var(--err-soft);
+  color: var(--err);
+}
+.dt-connector {
+  margin-top: 6px;
+  width: 1.5px;
+  flex: 1;
+  min-height: 10px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+}
+.dt-preview {
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  padding: 9px 11px;
+}
+.dt-actions-3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.dt-actions-3 > .fy-btn {
+  padding-left: 12px;
+  padding-right: 12px;
+  font-size: 12.5px;
+}
+.dt-history-btn {
+  display: flex;
+  min-height: 46px;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  text-align: left;
+}
+.dt-history-dot {
+  height: 7px;
+  width: 7px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--border-strong);
+}
+
+.dt-report-row { border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: 10px 4px; }
+.dt-report-heading { display: block; width: 100%; min-height: 44px; text-align: left; }
+.dt-report-lead { color: var(--text-secondary); }
+.dt-report-artifact { display: block; width: min(100%, 260px); margin-top: 10px; text-align: left; }
+.dt-report-file { display: flex; min-height: 44px; align-items: center; gap: 6px; border-radius: 12px; background: var(--bg-subtle); padding: 8px; }

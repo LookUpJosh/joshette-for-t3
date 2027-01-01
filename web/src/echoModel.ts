@@ -299,6 +299,12 @@ export class SpectralTalkDetector {
     return { triggered, speechMs: this.speechMs, excessBands: excess };
   }
 
+  /** How loud Zeus came back into the mic, in dB. Null until that was really measured. */
+  echo(): number | null {
+    const { lag, gain } = this.path;
+    return this.wasReady && lag !== null ? Math.round(gain.reduce((a, b) => a + b, 0) / gain.length) : null;
+  }
+
   /** Why a reply was not interrupted, for the voice log. Empty if Zeus was never heard. */
   summary() {
     if (!this.audible) return "";

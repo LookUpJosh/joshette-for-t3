@@ -242,22 +242,16 @@ test("learning: four no's in a row and a kind goes quiet for two weeks; yes neve
   assert.equal(learn(learn(NEW_LEARNED, "no", NOW), "yes", NOW).run, 1, "a yes ends a run of no");
 });
 
-test("a tap on Start is held to the switch, the connection and the user's own two limits; the clock cannot buy a start", () => {
+test("manual starts depend on the switch and connection, with usage counts available for reporting", () => {
   const item = (more) => ({ key: "k", kind: "review", status: "done", subject: { id: "x" }, createdAt: iso(NOW - HOUR), ...more });
   const say = (more = {}) => userStartProblem({ connected: true, items: [], settings: ON, now: NOW, tz: "UTC", ...more });
   assert.equal(say(), null);
   assert.match(say({ settings: { ...ON, mode: "off" } }), /switched off/);
   assert.match(say({ settings: { ...ON, paused: true } }), /paused/);
   assert.match(say({ connected: false }), /not reachable/);
-  for (const status of ["running", "starting", "stopping"]) assert.match(say({ items: [item({ status })] }), /One job is already running/, status);
-  assert.equal(say({ items: [item({ status: "running" })], settings: { ...ON, atOnce: 2 } }), null);
-  assert.match(say({ items: Array.from({ length: 3 }, () => item({ status: "running" })), settings: { ...ON, atOnce: 99 } }), /3 jobs are already running/, "never more than three, whatever is saved");
   const started = (n, at) => Array.from({ length: n }, () => item({ startedBy: "user", startedAt: iso(at) }));
-  assert.match(say({ items: started(4, NOW - HOUR) }), /4 jobs have been started today/);
-  assert.equal(say({ items: started(3, NOW - HOUR) }), null);
-  assert.equal(say({ items: started(4, NOW - 26 * HOUR) }), null, "yesterday's do not count");
-  assert.equal(startedToday(started(4, NOW + 26 * HOUR), NOW, "UTC"), 4, "a start dated ahead of the clock counts: the clock was set back");
-  assert.match(say({ items: started(4, NOW + 26 * HOUR) }), /started today/);
+  assert.equal(say({ items: [...started(12, NOW - HOUR), item({ status: "running" })], settings: { ...ON, perDay: 0, atOnce: 1 } }), null);
+  assert.equal(startedToday(started(4, NOW + 26 * HOUR), NOW, "UTC"), 4, "a start dated ahead of the clock counts");
   assert.equal(runningNow([item({ status: "running" }), item({ status: "stopping" }), item({ status: "starting" }), item({ status: "stopped" })]), 3);
   assert.ok(OPEN.has("stopping"));
 });

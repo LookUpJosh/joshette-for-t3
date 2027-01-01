@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { dueDate, dueWords, groupTasks, todayOf, watchDay } from "../web/src/taskGroups.ts";
 import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
 import { TasksView } from "../web/src/components/TasksView.tsx";
+import { GlassNav } from "../web/src/components/GlassNav.tsx";
+import { Sidebar } from "../web/src/components/Sidebar.tsx";
+import { ProactiveReportCard } from "../web/src/components/ProactiveTaskCard.tsx";
 
 const TODAY = "2026-12-24";
 let n = 0;
@@ -54,31 +57,33 @@ test("tasks are ordered by urgency: overdue, today, this week, later, no date; b
   assert.deepEqual(groupTasks([], TODAY), []);
 });
 
-const snapshot = (more = {}) => ({ connected: true, loops: [], pendingCards: [], coordinator: { threadId: "coord" }, voiceCoordinator: { threadId: null },
-  t3: { threads: [], projects: [], scheduledTasks: [] }, settings: {}, ...more });
+const snapshot = (more = {}) => ({ connected: true, loops: [], pendingCards: [], channels: [{ id: "everything", name: "Everything", icon: "sun", unreadCount: 0 }], groups: [], artifacts: [],
+  coordinator: { threadId: "coord" }, voiceCoordinator: { threadId: null },
+  t3: { threads: [], projects: [], scheduledTasks: [], pendingRequests: [], linkedEnvironments: [] }, settings: {}, ...more });
 const noop = async () => {};
 const draw = (snap) => renderToStaticMarkup(React.createElement(TasksView, { snapshot: snap, onResolveCard: noop, onOpenSession: () => {}, onOpenArtifact: () => {}, onInterruptSession: noop,
   onOpenNewSession: () => {}, onRunMorningBrief: noop, onRunEndOfDayWrapUp: noop, onAddLoop: noop, onUpdateLoop: noop, onEditLoop: noop, onDeleteLoop: noop, onCreateScheduledTask: noop,
   onDeleteScheduledTask: noop, onRunScheduledTaskNow: noop, onSyncNow: noop }));
 const day = (offset) => { const d = new Date(Date.now() + offset * 86_400_000); return todayOf(d); };
 
-test("the tab: one word for a header, what needs you first, then tasks by urgency, and sessions and routines as one row each", () => {
+test("the tab: one word for a header, Important first, then tasks by urgency, More rows, and sticky bottom quick-add bar", () => {
   const threads = [...Array(36)].map((_, i) => ({ threadId: `t${i}`, title: `Session number ${i}`, status: i < 3 ? "running" : "completed", providerInstanceId: "claudeAgent", model: "claude-opus-5-6" }));
   threads.push({ threadId: "coord", title: "Zeus Chief of Staff", status: "running" });
   const html = draw(snapshot({
     loops: [task("Order seed potatoes"), task("Send chapter 4 draft", day(-2), "high"), task("Pay the water bill", day(0)), task("Old one", day(-9), "normal", { status: "done" })],
     pendingCards: [{ id: "q1", kind: "t3_question", status: "pending", title: "Choice", threadId: "t1", requestId: "r1", projectTitle: "Recipe site", createdAt: "x",
       questions: [{ id: "q1", question: "Which search should the site use?", options: [{ label: "Inside the site" }, { label: "Hosted" }] }] }],
-    t3: { threads, projects: [], scheduledTasks: [{ id: "s1", title: "Weekly tidy", prompt: "Tidy", enabled: true }] },
+    t3: { threads, projects: [], scheduledTasks: [{ id: "s1", title: "Weekly tidy", prompt: "Tidy", enabled: true, schedule: { type: "fixed_time", timeOfDay: "15:00", weekdays: [5] }, nextRunAt: "2027-01-01T15:00:00" }, { id: "s2", title: "Paused tidy", enabled: false }], pendingRequests: [], linkedEnvironments: [] },
   }));
   const at = (words) => { const i = html.indexOf(words); assert.ok(i >= 0, `shows: ${words}`); return i; };
-  const order = [">Tasks</h1>", 'aria-label="Check for changes"', 'aria-label="Add a task"', "Needs you", "Which search should the site use?", "Overdue", "Send chapter 4 draft", "2 days late",
-    "Today", "Pay the water bill", "No date", "Order seed potatoes", "1 done", "36 sessions · 3 running", "3 routines"].map(at);
+  const order = [">Tasks</h1>", 'aria-label="Check for changes"', 'aria-label="Background review controls"', "Important", "Which search should the site use?", "Overdue", "Send chapter 4 draft", "2 days late",
+    "Today", "Pay the water bill", "To do without a due date · 1", "Background reviews · Off", "Scheduled · 1", "Weekly tidy", "Every Friday at 15:00", "Next run", "Manage schedules", "Resolved · 1", 'placeholder="Add a task..."'].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b), "in this order");
   // The words that were retired, the long header and the lists that moved out.
-  for (const gone of ["Loops", "Automations", "ommitment", "Waiting for Your Review", "New T3 Session", "Session number 5", "claude-opus", "Weekly tidy", "Old one", "Track open", "What needs doing?"]) {
+  for (const gone of ["Loops", "Automations", "ommitment", "Waiting for Your Review", "New T3 Session", "36 sessions · 3 running", "Session number 5", "Order seed potatoes", "claude-opus", "Paused tidy", "Old one", "Track open", "What needs doing?"]) {
     assert.ok(!html.includes(gone), `not shown: ${gone}`);
   }
+  assert.match(html, /aria-expanded="false" data-fy="history-toggle"/);
   assert.match(html, /class="zt-due zt-due-late">2 days late</);
   assert.match(html, /class="zt-due zt-due-today">Today</);
   assert.ok(!/\d{4}-\d\d-\d\d</.test(html), "no date as digits");
@@ -87,11 +92,64 @@ test("the tab: one word for a header, what needs you first, then tasks by urgenc
 test("the tab with nothing in it says so, and when the computer can't be reached it does not say all is clear", () => {
   const empty = draw(snapshot());
   assert.match(empty, /Nothing on your plate\./);
-  assert.ok(!empty.includes("Needs you"));
-  assert.match(empty, /0 sessions/);
+  assert.ok(!empty.includes('aria-label="Important"'));
+  assert.doesNotMatch(empty, /0 sessions/);
   const away = draw(snapshot({ connected: false }));
   assert.match(away, /can&#x27;t reach your computer/);
   assert.ok(!/all clear/i.test(away));
+});
+
+test("GlassNav has 3-tab glass pill (Chat, Tasks, Make) plus separate Sessions button and no For you tab", () => {
+  const html = renderToStaticMarkup(React.createElement(GlassNav, { tab: "tasks", needsYou: true, computerOpen: false, onSelect: () => {}, onComputer: () => {} }));
+  const labels = [...html.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(labels, ["Main", "Chat", "Tasks, needs your input", "Make", "Sessions on your computer"]);
+  assert.ok(!/For you/i.test(html), "For you tab is gone");
+});
+
+test("Sidebar removes For you dock button and folds proactive waiting into Tasks badge", () => {
+  const html = renderToStaticMarkup(React.createElement(Sidebar, {
+    snapshot: snapshot({ proactive: { mode: "suggest", paused: false, waiting: 2, running: 0, rev: 1 } }),
+    activeNav: { kind: "tasks" },
+    themePreference: "system",
+    onSelectNav: () => {},
+    onOpenNewSession: () => {},
+    onOpenNewChannel: () => {},
+    onOpenSettings: () => {},
+    onToggleGroup: () => {},
+    onChangeTheme: () => {},
+    onOpenSearch: () => {},
+  }));
+  assert.ok(!/For you/i.test(html), "no For you button in Sidebar");
+  assert.match(html, />2<\/span>/, "proactive waiting count folded into Tasks badge");
+});
+
+test("ProactiveReportCard leads with its summary and keeps actions behind details", () => {
+  const base = {
+    id: "pro_1", key: "k1", kind: "review", status: "done",
+    subject: { type: "session", id: "s1", title: "Sort the seed list" },
+    noticed: 'Session "Sort the seed list" finished.', firsthand: true,
+    createdAt: "2026-12-24T10:00:00Z", endedAt: "2026-12-24T10:05:00Z",
+    label: "Review", terms: "", after: [], options: [],
+    report: { did: "Read the diff.", found: [], recommend: "", decision: "", uncertain: [], failed: [], checked: [] },
+  };
+  const zeroFindingsHtml = renderToStaticMarkup(React.createElement(ProactiveReportCard, {
+    item: base, now: Date.parse("2026-12-24T10:10:00Z"), busy: null, reportCaution: "Caution",
+    onAct: () => {}, onOpenSession: () => {}, onOpenArtifact: () => {},
+  }));
+  assert.match(zeroFindingsHtml, /Ready for review/);
+  assert.match(zeroFindingsHtml, /Independent reviewer: /);
+  assert.match(zeroFindingsHtml, /aria-expanded="false" data-fy="toggle-details"/);
+  assert.doesNotMatch(zeroFindingsHtml, /data-fy="send-fixes"|data-fy="dismiss-report"/);
+  assert.ok(!/What I found|I recommend/i.test(zeroFindingsHtml));
+
+  const stoppedHtml = renderToStaticMarkup(React.createElement(ProactiveReportCard, {
+    item: { ...base, status: "stopped", why: "Stopped by Zeus.", report: { ...base.report, failed: ["Stopped by Zeus."], ownFailed: ["Stopped by Zeus."] } },
+    now: Date.parse("2026-12-24T10:10:00Z"), busy: null, reportCaution: "Caution",
+    onAct: () => {}, onOpenSession: () => {}, onOpenArtifact: () => {},
+  }));
+  assert.match(stoppedHtml, /Stopped/);
+  assert.match(stoppedHtml, /Stopped by Zeus/);
+  assert.ok(!stoppedHtml.includes("Independent reviewer: Stopped by Zeus."), "Zeus's own stop sentence is not prefixed as the reviewer's words");
 });
 
 // ---- Round two ----
@@ -169,6 +227,11 @@ test("on a phone: Tasks regroups when the day changes, and runs on under the top
     // Midnight passes while the app is open: the phone's clock is moved on a day, and the app comes back to the front.
     await p.js(`(() => { const Real = Date, skip = 86400000; window.Date = class extends Real { constructor(...a) { super(...(a.length ? a : [Real.now() + skip])); } static now() { return Real.now() + skip; } }; window.dispatchEvent(new Event("focus")); })()`);
     assert.ok(await p.until(`(${group.slice(0, -2)})() === "Today | Today"`), `regrouped without leaving the tab (${await p.js(group)})`);
+
+    const undated = `[...document.querySelectorAll("[data-tasks-page] button")].find(b => b.textContent.includes("To do without a due date"))`;
+    assert.equal(await p.js(`${undated}.getAttribute("aria-expanded")`), "false");
+    await p.js(`${undated}.click()`);
+    assert.ok(await p.until(`document.querySelector("[data-tasks-page]").textContent.includes("Chore number 0")`));
 
     // The page is not cut off under the top controls: it scrolls on behind them and fades as the chat does.
     // This Zeus has no T3, so a notice about that sits under the controls. It is put away here: the page is what is measured.

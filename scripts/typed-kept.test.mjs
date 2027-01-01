@@ -51,20 +51,19 @@ test("messages, files, answers and edits on the phone", { skip: !browser && "no 
 
   await it("a task deleted while it is being changed: the text stays, and can be added again", `
     const task = { id: "t1", title: "Paint the shed", notes: "", priority: "normal", owner: "user", status: "open", channelId: "everything", createdAt: "x", updatedAt: "x" };
-    z.show({ loops: [task] }); await nav("Tasks"); document.querySelector('[data-task="t1"] .zt-main').click(); await wait(150); z.tap("Edit Paint the shed"); await wait(150); await type("Blue, two coats", document.querySelector('form[aria-label="Edit Paint the shed"] textarea'));
+    z.show({ loops: [task] }); await nav("Tasks"); await go("To do without a due date"); document.querySelector('[data-task="t1"] .zt-main').click(); await wait(150); z.tap("Edit Paint the shed"); await wait(150); await type("Blue, two coats", document.querySelector('form[aria-label="Edit Paint the shed"] textarea'));
     z.show({ loops: [] }); await wait(200); const kept = has("“Paint the shed” was deleted while you were changing it") && has("Blue, two coats");
     let added; const real = z.answer; z.answer = (at, body) => { if (at === "/api/loops") { added = body; return reply({ snapshot: z.snap }); } return real(at); };
     [...document.querySelectorAll("button")].find(b => b.innerText === "Add it again").click(); await wait(300); return { kept, title: added.title, notes: added.notes, gone: !has("Blue, two coats") };`,
   (r) => assert.deepEqual(r, { kept: true, title: "Paint the shed", notes: "Blue, two coats", gone: true }));
 
-  await it("Tasks: a schedule says when it runs, and a long list of sessions can be opened out", `
-    z.show({ t3: { ...z.snap.t3, threads: Array.from({ length: 12 }, (_, i) => thread("s" + i, "Session number " + i + ".")), scheduledTasks: [{ id: "x", title: "Watering", prompt: "Water", schedule: { type: "fixed_time", timeOfDay: "09:05", weekdays: [1, 2, 3, 4, 5] } }] } });
-    // Routines and sessions each stand behind their own row of the Tasks page.
-    const row = word => [...document.querySelectorAll("button.zt-link")].find(b => b.innerText.includes(word)), back = () => document.querySelector("button.zt-back").click();
-    await nav("Tasks"); row("routine").click(); await wait(200); const when = has("Every weekday at 09:05"); back(); await wait(200); row("session").click(); await wait(200);
-    const main = () => (document.body.innerText.match(/Session number 11\\./g) ?? []).length; const before = main(); [...document.querySelectorAll("button")].find(b => b.innerText === "Show all 12").click(); await wait(200);
-    return { when, more: main() > before };`,
-  (r) => assert.deepEqual(r, { when: true, more: true }));
+  await it("Tasks: a schedule says when it runs, there and under Manage schedules, and Sessions lists every one at work", `
+    z.show({ t3: { ...z.snap.t3, threads: Array.from({ length: 12 }, (_, i) => ({ ...thread("s" + i, "Session number " + i + "."), status: "running" })), scheduledTasks: [{ id: "x", title: "Watering", prompt: "Water", schedule: { type: "fixed_time", timeOfDay: "09:05", weekdays: [1, 2, 3, 4, 5] } }] } });
+    await nav("Tasks"); const when = has("Every weekday at 09:05"); await go("Manage schedules"); const managed = has("Every weekday at 09:05");
+    document.querySelector("button.zt-back").click(); await wait(200); z.tap("Sessions on your computer"); await wait(400);
+    const panel = document.querySelector('aside[aria-label="Sessions on your computer"], section[aria-label="Sessions on your computer"], div[aria-label="Sessions on your computer"]');
+    return { when, managed, last: Boolean(panel?.innerText.includes("Session number 11.")) };`,
+  (r) => assert.deepEqual(r, { when: true, managed: true, last: true }));
 
   await it("a message to a session that arrived after all leaves the box again, and is never sent under a new name", `
     const items = [], sends = []; z.show({ t3: { ...z.snap.t3, threads: [thread("garden", "Garden work")] } });

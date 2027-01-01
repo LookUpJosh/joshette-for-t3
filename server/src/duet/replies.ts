@@ -25,6 +25,8 @@ export interface ReplyTurn {
   wrap?: boolean;
   /** A scheduled check-in, which says nothing when it has no news. */
   quiet?: boolean;
+  /** Something for Make: the title the user typed, or without one the request (its start), to name what Zeus makes. */
+  make?: { title?: string; asked: string };
   /** Its actions have begun. After a crash they are offered again, never run again. */
   acting?: boolean;
   /** Commands this turn left running, whose end can start a run of its own. */

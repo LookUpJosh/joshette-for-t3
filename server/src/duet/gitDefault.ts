@@ -14,7 +14,7 @@ function read(file: string): string | null {
 }
 
 /** The folder that holds the repository's refs, also when `root` is itself a worktree. */
-function gitDir(root: string): string | null {
+export function gitDir(root: string): string | null {
   const dot = path.join(root, ".git");
   try {
     if (fs.statSync(dot).isDirectory()) return dot;

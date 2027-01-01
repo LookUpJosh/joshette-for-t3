@@ -39,7 +39,7 @@ export function ownFailure(report: Report, line: string, last = false): void {
 }
 
 const RULES = `Rules. Nobody is watching this session, so these are absolute.
-- This session runs in ask-first mode: a command or an edit waits for the user's tap in T3, and they may not be there. Prefer reading. If something you need is not approved, do without it and say so under "uncertain".
+- This session runs in ask-first mode: a command or an edit may wait for the user's tap in T3, and they may not be there. Prefer reading. If something you need is not approved, do without it and say so under "uncertain".
 - Change nothing. Write no files. Work only by reading, inside this session's own folder and what the data below names.
 - Never: push, open or change a pull request, merge, release, publish or deploy; delete anything; spend money or start paid resources; send anything to people or outside services; use logins, tokens or secrets, or open files that hold them; connect to other computers (ssh, clusters, lab machines); start helpers, subagents, scheduled tasks or other sessions, or message or stop any session.
 - If the job cannot be finished without one of those, stop there and name it in the report as the decision the user has to make.
@@ -59,10 +59,10 @@ function readGiven(c: ReviewContext): string {
   const has = parts.filter(([, there]) => there).map(([name]) => name).join(", "), lacks = parts.filter(([, there]) => !there).map(([name]) => name).join(", ");
   return [
     "You are in a fresh checkout of the project's default branch, named in the data as \"defaultBranch\". The work is on the branch named \"branch\". Never check that branch out, merge it or run its code or scripts.",
-    `Zeus has already read these for you. They are in the data block under "prefetched": ${has}. Work from them and do not fetch them again: every command and every t3_thread_read waits for the user's tap.`,
-    "For the code around a change, use your own tools for reading and searching files in this folder, not a shell. They need no tap. The folder holds the code as it was before the work.",
-    "\"cut\" lists what was shortened or left out. Only if you need a detail that is missing there, read it with `git show <branch>:<path>` or `git diff <defaultBranch>...<branch> -- <path>`, or with t3_thread_read on \"sessionId\". If that is not approved, name what you could not check under \"uncertain\".",
-    ...(lacks ? [`Zeus could not read: ${lacks}. Read that yourself: \`git diff <defaultBranch>...<branch>\`, \`git log <defaultBranch>..<branch>\`, or t3_thread_read on "sessionId".`] : []),
+    `Zeus has already read these for you. They are in the data block under "prefetched": ${has}. Work from them and do not fetch them again: commands and t3_thread_read may wait for the user's tap.`,
+    "When prefetched.comparison is present it gives the exact base and head. Use those commits for any additional git comparison. The default-branch checkout can include newer changes. An empty or missing diff cannot establish that the work was never done, and Git evidence alone cannot establish what was deployed.",
+    "\"cut\" lists what was shortened or left out. Only if you need a detail that is missing there, read it with `git show <head>:<path>` or `git diff <base>...<head> -- <path>` when those commits are supplied, or with t3_thread_read on \"sessionId\". If that is not approved, name what you could not check under \"uncertain\".",
+    ...(lacks ? [`Zeus could not read: ${lacks}. Only if essential, fill gaps using the supplied commit IDs when available: \`git diff <defaultBranch>...<branch>\`, \`git log <defaultBranch>..<branch>\`, or t3_thread_read on "sessionId".`] : []),
     "What the session wrote there are its claims: check them against the diff. ‹hidden› and [hidden] stand where Zeus took out what looked like a login; that is no fault of the code. The branch's uncommitted changes are not in the diff; say so.",
   ].join(" ");
 }
@@ -70,6 +70,7 @@ function readGiven(c: ReviewContext): string {
 const JOBS: Record<Exclude<Kind, "stalled">, (minutes: number, context?: ReviewContext | null) => string> = {
   review: (m, context) => `Job: an independent check of a coding session that has just finished. You are a second pair of eyes, not a second author.
 1. ${context ? readGiven(context) : READ_BRANCH}
+For missing evidence, use built-in Read, Grep and Glob first when available. Local files show the default branch, not necessarily the reviewed version. For commit evidence use one plain git command at a time, writing out the full commit IDs from the comparison. If only branch names are supplied, resolve them with plain git rev-parse first. No shell variables, chains, pipes, substitutions, quoted format strings, node -e, helper scripts or scripts to read saved output. If Git reports dubious ownership, use -c safe.directory=<absolute path of this worktree> only on that git command. Never change global settings. Skip nonessential commands that would need an approval card and list the gap under "uncertain". Never bypass an approval.
 2. Do not run the project's tests, type check or build: they would run code from the branch under review. Say in the report that they were not run here.
 3. Look for: things it said it did but did not, broken or missing tests, risky or unrelated changes, leftovers.
 4. Do not fix what you find. Do not use the web.

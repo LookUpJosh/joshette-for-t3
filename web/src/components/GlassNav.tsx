@@ -1,7 +1,7 @@
-import { Laptop, ListTodo, Sparkle } from "lucide-react";
-import type { ReactNode } from "react";
+import { Laptop, ListTodo } from "lucide-react";
+import React, { type ReactNode } from "react";
 
-export type NavTab = "chat" | "tasks" | "foryou" | "cards";
+export type NavTab = "chat" | "tasks" | "cards";
 
 const ChatIcon = () => (
   <svg viewBox="0 0 24 24" className="h-6 w-6" fill="currentColor" aria-hidden="true">
@@ -20,12 +20,10 @@ const CardsIcon = () => (
   </svg>
 );
 
-/** Phone navigation: a glass pill of tabs and a separate button for the computer's sessions. */
-export function GlassNav({ tab, needsYou, forYou = false, computerOpen, onSelect, onComputer }: {
+/** Phone navigation: a 3-tab glass pill (Chat, Tasks, Make) and a separate button for the computer's sessions. */
+export function GlassNav({ tab, needsYou, computerOpen, onSelect, onComputer }: {
   tab: NavTab;
   needsYou: boolean;
-  /** Zeus has a suggestion, a question or a report with a decision waiting in For you. */
-  forYou?: boolean;
   computerOpen: boolean;
   onSelect: (tab: NavTab) => void;
   onComputer: () => void;
@@ -58,8 +56,7 @@ export function GlassNav({ tab, needsYou, forYou = false, computerOpen, onSelect
       <div className="duet-glass pointer-events-auto flex h-[60px] flex-1 rounded-full p-[5px]">
         {item("chat", "Chat", tab === "chat" ? <ChatIcon /> : <ChatOutline />)}
         {item("tasks", "Tasks", <ListTodo className="h-6 w-6" strokeWidth={1.8} />, needsYou)}
-        {item("foryou", "For you", <Sparkle className="h-6 w-6" strokeWidth={1.8} fill={tab === "foryou" ? "currentColor" : "none"} />, forYou)}
-        {item("cards", "Documents", <CardsIcon />)}
+        {item("cards", "Make", <CardsIcon />)}
       </div>
       <button
         type="button"

@@ -23,11 +23,11 @@ test("deleting and rotating ask first", { skip: !browser && "no Edge or Chrome",
 
   await it("a routine", `
     z.show({ t3: { ...z.snap.t3, scheduledTasks: [{ id: "s1", title: "Watering", prompt: "Water", schedule: { type: "fixed_time", timeOfDay: "09:05" } }] } });
-    await nav("Tasks"); [...document.querySelectorAll("button.zt-link")].find(b => b.innerText.includes("routine")).click(); await wait(250); return both("Delete Watering", "/api/t3/scheduled-tasks/s1");`,
+    await nav("Tasks"); await press("Manage schedules"); await wait(250); return both("Delete Watering", "/api/t3/scheduled-tasks/s1");`,
   (r) => assert.match(right(r), /Delete this routine\?/));
 
   await it("a document", `
-    z.show({ artifacts: [{ ...doc, content: undefined }] }); await nav("Documents"); [...document.querySelectorAll("button")].find(b => b.innerText.startsWith("Beds")).click(); await wait(400);
+    z.show({ artifacts: [{ ...doc, content: undefined }] }); await nav("Make"); [...document.querySelectorAll("button")].find(b => b.innerText.startsWith("Beds")).click(); await wait(400);
     const opened = calls("/api/artifacts/d1"); const out = await both("Delete artifact", "/api/artifacts/d1");
     return { ...out, before: out.before - opened, kept: out.kept - opened, after: out.after - opened };`,
   (r) => assert.match(right(r), /Delete this document and its earlier versions\?/));

@@ -210,15 +210,16 @@ test("a tap while paused or off sends nothing to T3, and neither does one past t
   f.finished({ title: "Second change" });
   await f.tick();
   const [second] = f.items("suggested");
-  await assert.rejects(f.tap(second.id, "start"), /already running, which is the limit you set/);
-  await f.tap(first.item.id, "stop");
-  assert.equal(f.p.item(first.item.id).status, "stopped");
   await f.p.set({ perDay: 1 });
-  await assert.rejects(f.tap(second.id, "start"), /started today, which is the limit you set/);
-  assert.equal(f.t3.of("launchThread").length, 1);
+  await f.tap(second.id, "start");
+  assert.equal(f.t3.of("launchThread").length, 2, "an explicit tap passes legacy daily and concurrent caps");
+  assert.equal(f.p.item(first.item.id).status, "running");
+  assert.equal(f.p.item(second.id).status, "running");
+  f.finished({ title: "Third change" });
+  await f.tick();
+  const [third] = f.items("suggested");
   f.w.connected = false;
-  await f.p.set({ perDay: 4 });
-  await assert.rejects(f.tap(second.id, "start"), /not reachable/);
+  await assert.rejects(f.tap(third.id, "start"), /not reachable/);
   f.w.connected = true;
   lawful(e); lawful(f);
 });
@@ -419,8 +420,9 @@ test("a job T3 will not let Zeus read still has its time limit, keeps its place,
   assert.match(lost.why, /lost sight of this job.*may still be running/);
   f.finished({ title: "Another" });
   await f.tick();
-  await assert.rejects(f.tap(f.items("suggested")[0].id, "start"), /already running/);
-  assert.equal(f.t3.of("launchThread").length, 1);
+  await f.tap(f.items("suggested")[0].id, "start");
+  assert.equal(f.t3.of("launchThread").length, 2);
+  assert.equal(f.p.item(second.item.id).status, "stopping");
   lawful(e); lawful(f);
 });
 
@@ -767,8 +769,8 @@ test("setting the clock back stretches no time limit and wins no extra start", a
   await f.tick(2);
   const [next] = f.items("suggested");
   assert.ok(next, "a suggestion is fine");
-  await assert.rejects(f.tap(next.id, "start"), /started today, which is the limit you set/);
-  assert.equal(f.t3.of("launchThread").length, 1);
+  await f.tap(next.id, "start");
+  assert.equal(f.t3.of("launchThread").length, 2);
   lawful(e); lawful(f);
 });
 
@@ -891,9 +893,51 @@ test("findings go to the session only on the user's tap, once, never while it ru
   f.t3.finish(f.p.item(x.id).job.threadId);
   await f.tick(2);
   Object.assign(f.t3.get(other).thread, { latestRunId: `${other}-r2`, status: "completed" });
-  await assert.rejects(f.tap(x.id, "choose", "send_findings"), /new work since this review/);
+  await assert.rejects(f.tap(x.id, "choose", "send_findings"), /reviewed change has moved on/);
   assert.equal(f.log.sent.length, 0);
   lawful(e); lawful(f);
+});
+
+test("a review follows the pinned change across chat turns, then retires without sending stale findings", async () => {
+  const base = "a".repeat(40), firstHead = "b".repeat(40), nextHead = "c".repeat(40);
+  let head = firstHead;
+  const e = setup({
+    projectRoot: () => "C:/invented-repo",
+    git: async (_root, args) => {
+      if (args.includes("rev-parse")) return { stdout: `${base}\n${head}\n`, cut: false };
+      if (args.includes("merge-base")) return { stdout: base, cut: false };
+      return { stdout: "", cut: false };
+    },
+  });
+  const subject = e.finished();
+  await e.tick();
+  const [item] = e.items("suggested");
+  await e.tap(item.id, "start");
+  const job = e.p.item(item.id).job.threadId;
+  e.t3.say(job, reportText());
+  e.t3.finish(job);
+  await e.tick(2);
+  assert.equal(e.p.item(item.id).reviewComparison.head, firstHead);
+  const thread = e.t3.get(subject).thread;
+  Object.assign(thread, { latestRunId: `${subject}-r2`, updatedAt: iso(e.clock.now - 3 * MIN) });
+  await e.tick(2);
+  assert.equal(e.p.item(item.id).outdatedAt, undefined);
+  assert.equal(e.p.view().items.find((i) => i.id === item.id).options[0].id, "send_findings");
+  assert.equal(e.items("suggested").length, 0);
+
+  head = nextHead;
+  await e.p.tick(true);
+  assert.ok(e.p.item(item.id).outdatedAt);
+  assert.ok(e.p.item(item.id).report.found.length);
+  assert.equal(e.p.view().items.find((i) => i.id === item.id).options.length, 0);
+  await assert.rejects(e.tap(item.id, "choose", "send_findings"), /not open on this card/);
+  assert.equal(e.log.sent.length, 0);
+  const [fresh] = e.items("suggested");
+  assert.equal(fresh.reviewCardId, item.id);
+  await e.tap(fresh.id, "start");
+  assert.equal(e.p.item(fresh.id).reviewComparison.head, nextHead);
+  assert.notEqual(fresh.id, item.id);
+  lawful(e);
 });
 
 const grant = (e) => ({ id: "loop1", title: "Write the grant summary for Priya", status: "open", owner: "user", source: "manual", dueAt: "2026-12-25", createdAt: iso(e.clock.now - HOUR) });
@@ -1404,4 +1448,101 @@ test("the look at a stalled session copies no command line: a token or a passwor
   const onDisk = fs.readFileSync(e.file, "utf8"), shown = JSON.stringify(e.p.view());
   for (const secret of ["sk-invented-0123456789", "InventedPassw0rd", "InventedKey0123456789"]) assert.ok(!onDisk.includes(secret) && !shown.includes(secret), secret);
   lawful(e);
+});
+
+test("unattended suggestions stay open for 4d 23h and expire at 5 days", async () => {
+  const e = setup();
+  e.finished({ title: "Five-day window" });
+  await e.tick(2);
+  const [card] = e.items("suggested");
+  assert.ok(card);
+  // 4 days and 23 hours later: still open.
+  e.later((4 * 24 + 23) * HOUR);
+  await e.tick(2);
+  assert.equal(e.p.item(card.id).status, "suggested", "still open at 4d 23h");
+  // Past 5 days: expires cleanly with 5-day reason and records a learned no.
+  e.later(2 * HOUR);
+  await e.tick(2);
+  const expired = e.p.item(card.id);
+  assert.equal(expired.status, "expired");
+  assert.match(expired.why, /5 days/);
+  assert.equal(e.p.view().learned.find((l) => l.kind === "review").no, 1);
+  lawful(e);
+});
+
+test("dismissing a finished review sets dismissedAt without clearing status/endedAt or the 6-hour post-end safety watch, and rejects dismiss on running jobs or unresolved item.ask", async () => {
+  const e = setup();
+  const { item, job } = await e.started();
+  // Running job cannot be dismissed.
+  await assert.rejects(e.tap(item.id, "dismiss"), /Stop it first\./);
+
+  // Settle as done with findings so Send fixes is authorized and summary().waiting === 1.
+  e.t3.cmd(job, "git diff main...feat/seeds", "+x");
+  e.t3.say(job, reportText({ found: [{ claim: "Missing null check", evidence: "a.ts:10", sure: "yes" }] }));
+  e.t3.finish(job);
+  await e.tick(2);
+
+  const before = e.p.item(item.id);
+  assert.equal(before.status, "done");
+  assert.ok(before.endedAt);
+  assert.equal(e.p.summary().waiting, 1);
+  const viewBefore = e.p.view().items.find((x) => x.id === item.id);
+  assert.deepEqual(viewBefore.options.map((o) => [o.id, o.label]), [["send_findings", "Send fixes"]]);
+  const noBefore = e.p.view().learned.find((l) => l.kind === "review").no;
+
+  // Dismiss the finished review.
+  await e.tap(item.id, "dismiss");
+  const afterDismiss = e.p.item(item.id);
+  assert.equal(afterDismiss.status, "done", "status preserved");
+  assert.equal(afterDismiss.endedAt, before.endedAt, "endedAt preserved");
+  assert.ok(afterDismiss.dismissedAt, "dismissedAt recorded");
+  assert.equal(e.p.summary().waiting, 0, "waiting count clears after dismiss");
+  assert.deepEqual(e.p.view().items.find((x) => x.id === item.id).options, [], "send_findings option cleared after dismiss");
+  assert.equal(e.p.view().learned.find((l) => l.kind === "review").no, noBefore, "dismissing a finished review does not penalize learned standing");
+  // Cannot dismiss twice or choose send_findings once dismissed.
+  await assert.rejects(e.tap(item.id, "dismiss"), /already dismissed/);
+  await assert.rejects(e.tap(item.id, "choose", "send_findings"), /not open/);
+
+  // 6-hour post-end safety watch STILL runs on the dismissed item!
+  // Simulate the job session waking up unexpectedly (no clear user prompt) 1 hour later.
+  e.later(HOUR);
+  const rec = e.t3.get(job);
+  rec.thread.status = "running";
+  rec.thread.latestRunId = `${job}-r2`;
+  rec.thread.itemCount += 1;
+  await e.tick(2);
+
+  const woken = e.p.item(item.id);
+  assert.ok(woken.ask && !woken.yours, "post-end watch still detected unexpected wake-up on a dismissed review");
+  assert.equal(e.p.summary().waiting, 1, "unresolved item.ask resurfaces into summary().waiting even on a dismissed item");
+  assert.deepEqual(e.p.view().items.find((x) => x.id === item.id).options.map((o) => o.id), ["stop_again", "mine"]);
+  // Dismiss MUST be refused while item.ask is unresolved.
+  await assert.rejects(e.tap(item.id, "dismiss"), /Answer whether you continued this session first\./);
+
+  // Also test unresolved item.ask on a non-dismissed finished review refuses dismiss.
+  const f = setup();
+  const b = await f.started();
+  f.t3.say(b.job, reportText({ found: [] }));
+  f.t3.finish(b.job);
+  await f.tick(2);
+  f.later(HOUR);
+  const frec = f.t3.get(b.job);
+  frec.thread.status = "running";
+  frec.thread.latestRunId = `${b.job}-r2`;
+  frec.thread.itemCount += 1;
+  await f.tick(2);
+  assert.ok(f.p.item(b.item.id).ask);
+  await assert.rejects(f.tap(b.item.id, "dismiss"), /Answer whether you continued this session first\./);
+
+  // Also confirm a stopped review can be dismissed cleanly.
+  const g = setup();
+  const c = await g.started();
+  g.t3.cmd(c.job, "git push origin HEAD", "ok");
+  await g.tick(3);
+  assert.equal(g.p.item(c.item.id).status, "stopped");
+  await g.tap(c.item.id, "dismiss");
+  assert.equal(g.p.item(c.item.id).status, "stopped");
+  assert.ok(g.p.item(c.item.id).dismissedAt);
+
+  lawful(e); lawful(f); lawful(g);
 });

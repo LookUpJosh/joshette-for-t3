@@ -70,6 +70,10 @@ interface CoordinatorSessionState {
   lastComputersSig?: string;
   /** Last message ID already bridged into this thread per channel. */
   lastSeenMsgIdByChannel: Map<string, string>;
+  /** What a call thread has been told of the chat (or was too old to be), see toldKey. */
+  told: Set<string>;
+  /** The same before the last turn was built, for one that never reaches T3. */
+  toldBefore: Set<string>;
   /** Message IDs directly authored/handled by this coordinator thread so we never echo them back. */
   handledMessageIds: Set<string>;
 }
@@ -227,6 +231,58 @@ export function documentLines(artifacts: Array<{ id: string; title: string; type
     .map((a) => `- "${a.title.slice(0, 80)}" (id: ${a.id}, ${a.type}, updated ${a.updatedAt.slice(0, 16).replace("T", " ")} UTC${a.versions?.length ? `, ${a.versions.length} earlier versions` : ""})`);
 }
 
+/** How much of the chat one call turn can be handed, about 750 tokens. More would slow the reply. */
+const VOICE_RECAP_CHARS = 3000;
+/** The newest few are what "that" usually means, so they get the most room. */
+const RECAP_NEWEST = 4, RECAP_LONG = 700, RECAP_SHORT = 220;
+/** Cards Zeus posts by itself are many and alike. */
+const RECAP_PROACTIVE = 3;
+
+/** Start and end: a long reply often ends on the question or the decision. */
+function clip(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const head = Math.ceil(max * 0.65);
+  // A cut can land in the middle of an emoji.
+  return `${flat.slice(0, head)} … ${flat.slice(head - max)}`.replace(/\p{Surrogate}/gu, "");
+}
+
+/** Changes when a message does: a reply can finish, or arrive late, after the call first heard of it. A copy in
+ *  another channel is the same message. */
+const toldKey = (m: DuetMessage) => `${m.sameAs ?? m.id}:${m.streaming || m.late ? 1 : 0}:${m.content.length}:${m.detail?.length ?? 0}`;
+
+function recapLine(m: DuetMessage, cap: number): string {
+  const who = m.role === "user" ? "User" : "Zeus";
+  const marks = [
+    m.source === "voice" ? "" : m.source === "chat" ? "in the chat" : "posted in the chat",
+    m.streaming || m.late ? "not finished" : "",
+    m.deliveryStatus === "waiting" ? "not answered yet" : "",
+  ].filter(Boolean).join(", ");
+  const extra = [
+    m.detail ? `[written below it: ${clip(m.detail, Math.round(cap * 0.8))}]` : "",
+    m.cards?.length ? `[cards: ${clip(m.cards.map((c) => c.title).join("; "), 200)}]` : "",
+    m.attachments?.length ? `[files: ${clip(m.attachments.map((a) => a.name).join(", "), 120)}]` : "",
+  ].filter(Boolean).join(" ");
+  return `${who}${marks ? ` (${marks})` : ""}: ${quoteHint(m)}${clip(m.content, cap)}${extra ? ` ${extra}` : ""}`;
+}
+
+/** The newest messages that fit, oldest first. */
+export function voiceRecap(messages: DuetMessage[], budget = VOICE_RECAP_CHARS): string[] {
+  const lines: string[] = [];
+  let used = 0, proactive = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    const posted = m.source === "proactive";
+    if (posted && proactive >= RECAP_PROACTIVE) continue;
+    const line = recapLine(m, posted || lines.length >= RECAP_NEWEST ? RECAP_SHORT : RECAP_LONG);
+    if (used + line.length > budget && lines.length) break;
+    if (posted) proactive += 1;
+    used += line.length;
+    lines.unshift(line);
+  }
+  return lines;
+}
+
 const REACTION_NOTE = "The user reacted to these messages. Take it as feedback, the way a friend's reaction is: most need no reply, so mention one only if it changes what you should do.";
 
 function formatReactions(lines: string[] | undefined): string {
@@ -251,6 +307,8 @@ export class CoordinatorContextManager {
         lastLoopsSig: "",
         lastDocsSig: "",
         lastSeenMsgIdByChannel: new Map(),
+        told: new Set(),
+        toldBefore: new Set(),
         handledMessageIds: new Set(),
       };
       this.sessions.set(coordId, s);
@@ -264,6 +322,12 @@ export class CoordinatorContextManager {
 
   getTurnCount(coordId: string): number {
     return this.sessions.get(coordId)?.turnsInSession ?? 0;
+  }
+
+  /** The turn last built never got to T3, so what it carried is still news. */
+  notSent(coordId: string): void {
+    const s = this.sessions.get(coordId);
+    if (s) s.told = new Set(s.toldBefore);
   }
 
   /** A reply that came in outside a turn. The thread wrote it, so it is not told of it, but still hears of what came before. */
@@ -340,17 +404,17 @@ export class CoordinatorContextManager {
     const eligibleMsgs = input.channelMessages.filter(
       (m) =>
         (!input.excludeMessageIds || !input.excludeMessageIds.has(m.id)) &&
-        Boolean(m.content?.trim()),
+        // A call also hears of a photo or file sent without words.
+        Boolean(m.content?.trim() || (isVoice && m.attachments?.length)),
     );
 
     let message: string;
     let deltaItemsCount = 0;
 
     if (isBootstrap) {
-      const recentWindow = eligibleMsgs
-        .filter((m) => (!isVoice ? true : m.source !== "proactive"))
-        .slice(-6)
-        .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${quoteHint(m)}${m.content.slice(0, isVoice ? 220 : 280)}`);
+      const recentWindow = isVoice
+        ? voiceRecap(eligibleMsgs)
+        : eligibleMsgs.slice(-6).map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${quoteHint(m)}${m.content.slice(0, 280)}`);
 
       message = isVoice
         ? this.buildVoiceBootstrap(input, projectMap, threadMap, memoryLines, ruleLines, loopLines, recentWindow)
@@ -425,9 +489,13 @@ export class CoordinatorContextManager {
       }
 
       // 5. Cross-mode or proactive messages that arrived since this thread's last turn
+      // A call goes by what it was told, not by a place in the list: a chat reply can finish above newer messages,
+      // and another channel's history is all new to it.
       const lastSeenId = s.lastSeenMsgIdByChannel.get(input.channel.id);
       let unseen: DuetMessage[] = [];
-      if (lastSeenId) {
+      if (isVoice) {
+        unseen = eligibleMsgs.filter((m) => !s.told.has(toldKey(m)) && !s.handledMessageIds.has(m.id));
+      } else if (lastSeenId) {
         const idx = eligibleMsgs.findIndex((m) => m.id === lastSeenId);
         if (idx >= 0) {
           unseen = eligibleMsgs.slice(idx + 1).filter((m) => !s.handledMessageIds.has(m.id));
@@ -436,9 +504,9 @@ export class CoordinatorContextManager {
         }
       }
       if (unseen.length > 0) {
-        const lines = unseen
-          .slice(-4)
-          .map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${quoteHint(m)}${m.content.slice(0, isVoice ? 200 : 260)}`);
+        const lines = isVoice
+          ? voiceRecap(unseen)
+          : unseen.slice(-4).map((m) => `${m.role === "user" ? "User" : "Zeus"}: ${quoteHint(m)}${m.content.slice(0, 260)}`);
         deltaSections.push(`Recent messages since last turn:\n${lines.join("\n")}`);
         deltaItemsCount += lines.length;
       }
@@ -468,10 +536,15 @@ export class CoordinatorContextManager {
       s.turnsInSession = 1;
       s.handledMessageIds = new Set();
       s.lastSeenMsgIdByChannel = new Map();
+      s.told = new Set();
     } else {
       s.turnsInSession += 1;
     }
     s.bootstrapped = true;
+    if (isVoice) {
+      s.toldBefore = new Set(s.told);
+      for (const m of eligibleMsgs) s.told.add(toldKey(m));
+    }
     s.lastTurnAtMs = nowMs;
     s.lastChannelId = input.channel.id;
     s.lastProjects = projectMap;
@@ -602,6 +675,7 @@ export class CoordinatorContextManager {
       `While your turn runs the user can only wait or stop you. So when something needs more than about half a minute, such as changing code, long research or many steps, don't do it in the call: give it to a T3 session with t3_thread_launch, or t3_thread_send if a session already covers it, unless a rule says to ask first. Then say in one short sentence that it's under way, and stop. Say so only after that call has succeeded; if it failed, say that. Don't wait for the session or check on it: Zeus tells the user in the call when it ends.`,
       `You have T3 Code MCP tools (t3_thread_read, t3_thread_send, t3_thread_launch, create_threads, t3_thread_list, t3_project_list, t3_pending_request). Answer directly from this context when you already know the answer; call tools only when fresh repo/session info or actions are actually needed. Follow-up turns will include only changed context.`,
       WAITING_RULES,
+      `The user also types in the chat and often means something from it ("that", "the second one", "what you sent"). The chat lines here and in later context updates are that chat: go by them.`,
       input.lookup ? lookupNote(input.lookup) : "",
       input.pictureFolders?.length ? `${pictureNote(input.pictureFolders)} On a call, put pictures only in the duet-detail block.` : "",
       `If the user asks to remember a follow-up/task or closes one, you may append a silent \`\`\`duet-loop JSON block ({"action":"add|done|update","id":"for a listed task","title":"...","priority":"high|normal|low","owner":"user|zeus|t3_session","dueAt":"..."}) AFTER your spoken sentences (it is stripped before speech).`,

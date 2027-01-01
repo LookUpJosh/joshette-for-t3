@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { renderVoicePcm } from "../voicePcm.js";
-import { Router, type NextFunction, type Request, type Response } from "express";
+import { json, Router, urlencoded, type NextFunction, type Request, type Response } from "express";
 import QRCode from "qrcode";
 import { registerApprovalRoutes } from "../duet/approvalsRoute.js";
 import { registerCalendarSettingsRoutes } from "../duet/calendarRoute.js";
@@ -101,6 +101,7 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
     out.voicePauseMs = Math.min(4000, Math.max(800, Math.round(clean.voicePauseMs)));
   }
   if (typeof clean.voiceGrouping === "boolean") out.voiceGrouping = clean.voiceGrouping;
+  if (typeof clean.voiceShadow === "boolean") out.voiceShadow = clean.voiceShadow;
   if (typeof clean.voiceAutoListen === "boolean") out.voiceAutoListen = clean.voiceAutoListen;
   if (typeof clean.voiceCoordinatorProviderInstanceId === "string" || clean.voiceCoordinatorProviderInstanceId === null) {
     out.voiceCoordinatorProviderInstanceId = clean.voiceCoordinatorProviderInstanceId;
@@ -158,8 +159,11 @@ const plainReason = (err: unknown) =>
 export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   const router = Router();
   const loginFailLimiter = new SlidingWindowRateLimiter(8, 15 * 60 * 1000);
+  const barkPairFailLimiter = new SlidingWindowRateLimiter(12, 15 * 60 * 1000);
   const generalApiLimiter = new SlidingWindowRateLimiter(300, 60 * 1000);
   const uploadLimiter = new SlidingWindowRateLimiter(30, 60 * 1000);
+  const barkJsonParser = json({ limit: "16kb" });
+  const barkFormParser = urlencoded({ extended: false, limit: "16kb" });
   let activeSseClients = 0;
 
   const wrap =
@@ -235,6 +239,105 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     res.setHeader("Cache-Control", "no-store");
     auth.clearSessionCookie(req, res);
     res.json({ ok: true });
+  });
+
+  // ============================================================
+  // Scoped Bark Push Pairing Endpoints (constant-time pairToken)
+  // ============================================================
+
+  const barkNow = () => Math.floor(Date.now() / 1000);
+
+  const requireBarkPairToken = (req: Request, res: Response, next: NextFunction): void => {
+    res.setHeader("Cache-Control", "no-store");
+    const ip = getClientIp(req);
+    const token = typeof req.params.pairToken === "string" ? req.params.pairToken : "";
+    if (!duet.push.verifyBarkPairToken(token)) {
+      const limit = barkPairFailLimiter.check(ip);
+      if (!limit.allowed) {
+        res.setHeader("Retry-After", String(limit.retryAfterSec));
+        res.status(429).json({
+          code: 429,
+          message: `too many invalid pairing attempts; retry in ${limit.retryAfterSec}s`,
+          timestamp: barkNow(),
+        });
+        return;
+      }
+      res.status(401).json({ code: 401, message: "invalid pairing token", timestamp: barkNow() });
+      return;
+    }
+    barkPairFailLimiter.reset(ip);
+    next();
+  };
+
+  const pickBarkParam = (req: Request, ...keys: string[]): string => {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const query = (req.query && typeof req.query === "object" ? req.query : {}) as Record<string, unknown>;
+    for (const k of keys) {
+      const fromBody = body[k];
+      if (typeof fromBody === "string" && fromBody.trim()) return fromBody.trim();
+      const fromQuery = query[k];
+      if (typeof fromQuery === "string" && fromQuery.trim()) return fromQuery.trim();
+    }
+    return "";
+  };
+
+  const handleBarkRegister = (req: Request, res: Response): void => {
+    const deviceToken = pickBarkParam(req, "device_token", "devicetoken");
+    const deviceKey = pickBarkParam(req, "device_key", "key") || undefined;
+    const deviceType = pickBarkParam(req, "device_type") || undefined;
+    if (!deviceToken) {
+      res.status(400).json({ code: 400, message: "device token is empty", timestamp: barkNow() });
+      return;
+    }
+    try {
+      const registered = duet.push.registerBarkDevice({ deviceToken, deviceKey, deviceType });
+      res.json({
+        code: 200,
+        message: "success",
+        data: {
+          key: registered.deviceKey,
+          device_key: registered.deviceKey,
+          device_token: registered.deviceToken,
+          device_type: registered.deviceType,
+        },
+        timestamp: barkNow(),
+      });
+    } catch (err) {
+      res.status(400).json({ code: 400, message: sanitizeErrorMessage(err), timestamp: barkNow() });
+    }
+  };
+
+  const handleBarkBodyError = (err: unknown, _req: Request, res: Response, next: NextFunction): void => {
+    if (!err) return next();
+    const e = err as { status?: number; statusCode?: number; type?: string };
+    const status = e.type === "entity.too.large" ? 413 : (e.status ?? e.statusCode ?? 400);
+    const message = status === 413 ? "payload too large" : "invalid request body";
+    res.status(status).json({ code: status, message, timestamp: barkNow() });
+  };
+
+  router.get("/bark/:pairToken/ping", requireBarkPairToken, (_req, res) => {
+    res.json({ code: 200, message: "pong", timestamp: barkNow() });
+  });
+
+  router.get("/bark/:pairToken/register", requireBarkPairToken, handleBarkRegister);
+  router.post(
+    "/bark/:pairToken/register",
+    requireBarkPairToken,
+    barkJsonParser,
+    barkFormParser,
+    handleBarkBodyError,
+    // Keys may have rotated while the request body was arriving.
+    requireBarkPairToken,
+    handleBarkRegister,
+  );
+
+  router.get("/bark/:pairToken/register/:deviceKey", requireBarkPairToken, (req, res) => {
+    const key = typeof req.params.deviceKey === "string" ? req.params.deviceKey : "";
+    if (duet.push.verifyBarkDeviceKey(key)) {
+      res.json({ code: 200, message: "success", timestamp: barkNow() });
+      return;
+    }
+    res.status(400).json({ code: 400, message: "device not registered", timestamp: barkNow() });
   });
 
   // ============================================================
@@ -335,6 +438,57 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     if (!req.body?.endpoint || typeof req.body.endpoint !== "string") return res.sendStatus(400);
     duet.push.remove(req.body.endpoint);
     res.json({ ok: true });
+  });
+
+  const resolveBarkOrigin = (req: Request): string => {
+    const httpsUrl = duet.getSnapshot().httpsUrl;
+    if (httpsUrl) return assertSafeHttpOrigin(httpsUrl);
+    const proto = isHttpsRequest(req) ? "https" : "http";
+    const host = req.headers.host || "127.0.0.1:4310";
+    return assertSafeHttpOrigin(`${proto}://${host}`);
+  };
+
+  router.get(
+    "/push/bark/setup",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const origin = resolveBarkOrigin(req);
+      res.json(duet.push.barkStatus(origin, false));
+    }),
+  );
+
+  router.post(
+    "/push/bark/setup",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const origin = resolveBarkOrigin(req);
+      const rotate = (req.body as { rotate?: unknown } | undefined)?.rotate === true;
+      res.json(duet.push.getOrCreateBarkSetup(origin, rotate));
+    }),
+  );
+
+  router.post(
+    "/push/bark/enabled",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const { enabled } = (req.body ?? {}) as { enabled?: unknown };
+      if (typeof enabled !== "boolean") throw new Error("Say whether to turn Bark alerts on or off.");
+      res.json(duet.push.setBarkEnabled(enabled, resolveBarkOrigin(req)));
+    }),
+  );
+
+  router.post(
+    "/push/bark/test",
+    wrap(async (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.json(await duet.push.testBark());
+    }),
+  );
+
+  router.delete("/push/bark", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    duet.push.removeBark();
+    res.json({ ok: true, configured: false, paired: false, enabled: false });
   });
 
   // Live SSE stream for real-time updates
@@ -478,6 +632,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       duet.store.updateSettings(patch);
       // Each voice has its own warm Edge socket; open the new one before the first sentence needs it
       if (patch.voiceId) warmVoiceTts(patch.voiceId);
+      if (patch.voiceShadow === false) duet.shadowVoiceOff();
       res.json(duet.getSnapshot());
     }),
   );
@@ -804,21 +959,22 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         pinnedToSidebar?: boolean;
         generatePrompt?: string;
       };
-      if (typeof title !== "string" || !title.trim()) throw new Error("Artifact title is required");
+      const named = typeof title === "string" && title.trim() ? fits(title, 200, "A title") : undefined;
       const safeType: MakeArtifactType = type && VALID_ARTIFACT_TYPES.has(type) ? type : "doc";
       if (typeof generatePrompt === "string" && generatePrompt.trim()) {
         const artifact = await duet.once(req.body?.formId, () => duet.generateMakeArtifact({
-          title: fits(title, 200, "A title"),
+          title: named,
           type: safeType,
           prompt: fits(generatePrompt, 4000, "What to write"),
         }));
         res.json({ artifact: withoutVersions(artifact), snapshot: duet.getSnapshot() });
         return;
       }
+      if (!named) throw new Error("Artifact title is required");
       const artifact = await duet.once(req.body?.formId, async () => duet.store.createArtifact({
-        title: fits(title, 200, "A title"),
+        title: named,
         type: safeType,
-        content: typeof content === "string" ? (fits(content, 500_000, "A document"), content) : `# ${title.trim()}\n\n`,
+        content: typeof content === "string" ? (fits(content, 500_000, "A document"), content) : `# ${named}\n\n`,
         summary: typeof summary === "string" ? summary.slice(0, 1000) : "",
         pinnedToSidebar: Boolean(pinnedToSidebar),
       }));
@@ -853,6 +1009,16 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     }),
   );
 
+  // The picture on a web page's card. Its name changes with the page, so a phone keeps it.
+  router.get("/artifacts/:id/picture/:name", (req, res) => {
+    const file = duet.pagePictures?.file(String(req.params.id), String(req.params.name), req.query.dark !== undefined);
+    if (!file) { res.status(404).setHeader("Cache-Control", "no-store").end(); return; }
+    res.setHeader("Content-Type", "image/webp");
+    res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    res.sendFile(file, { dotfiles: "allow", cacheControl: false });
+  });
+
   router.get(
     "/artifacts/:id/versions",
     wrap(async (req, res) => {
@@ -874,6 +1040,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     "/artifacts/:id",
     wrap(async (req, res) => {
       duet.store.deleteArtifact(String(req.params.id));
+      duet.pagePictures?.tidy();
       res.json(duet.getSnapshot());
     }),
   );
@@ -1203,6 +1370,26 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
       const clean = (v: unknown, max: number) => String(v ?? "").replace(/[^\x20-\x7e]/g, " ").slice(0, max);
       duet.logVoiceEvent(clean(req.body?.event, 40), clean(req.body?.detail, 300));
       res.json({ ok: true });
+    }),
+  );
+
+  // Shadow test of a faster reply (docs/voice-shadow.md). It answers the phone only; nothing is spoken, shown or sent to T3.
+  router.post(
+    "/voice/shadow",
+    wrap(async (req, res) => {
+      const said = typeof req.body?.said === "string" ? req.body.said : "";
+      const dropped = new AbortController();
+      // The user went on talking, and the phone hung up on this question.
+      res.on("close", () => { if (!res.writableEnded) dropped.abort(); });
+      const result = await duet.shadowVoice({
+        said,
+        channelId: typeof req.body?.channelId === "string" ? req.body.channelId : undefined,
+        n: Number.isFinite(req.body?.n) ? Math.round(Number(req.body.n)) : undefined,
+        signal: dropped.signal,
+      });
+      if (dropped.signal.aborted) return;
+      if (!result) { res.status(404).json({ error: "The shadow test is off." }); return; }
+      res.json(result);
     }),
   );
 

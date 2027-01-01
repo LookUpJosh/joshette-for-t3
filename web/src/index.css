@@ -31,6 +31,12 @@
   --accent-fg: #ffffff;
   --accent-soft: #f0e4fc;
 
+  /* The "Create with Zeus" card in Make. */
+  --make-card: linear-gradient(125deg, var(--accent-soft), var(--bg-subtle) 70%);
+  --make-card-ink: var(--text-primary);
+  --make-card-icon: var(--accent);
+  --make-card-alert: transparent;
+
   --orb-bg: #1e1426;
   --orb-fg: #ffffff;
 
@@ -121,6 +127,13 @@
     --accent-fg: #f6f0fa;
     --accent-soft: rgba(168, 100, 240, 0.17);
 
+    /* The "Create with Zeus" card in Make: from a light shade of the purple to dark. The first step ends where the words
+       begin, whatever the card's size, so white stays readable on it. */
+    --make-card: linear-gradient(125deg, #c594f8, #9450dc 36px, #6b35ad 38%, #3d2264 72%, #241736) border-box;
+    --make-card-ink: #ffffff;
+    --make-card-icon: #ffffff;
+    --make-card-alert: var(--bg-canvas);
+
     --orb-bg: #f5efe6;
     --orb-fg: #120e17;
 
@@ -206,6 +219,13 @@
   --accent-solid: #7c3ac2;
   --accent-fg: #f6f0fa;
   --accent-soft: rgba(168, 100, 240, 0.17);
+
+  /* The "Create with Zeus" card in Make: from a light shade of the purple to dark. The first step ends where the words
+     begin, whatever the card's size, so white stays readable on it. */
+  --make-card: linear-gradient(125deg, #c594f8, #9450dc 36px, #6b35ad 38%, #3d2264 72%, #241736) border-box;
+  --make-card-ink: #ffffff;
+  --make-card-icon: #ffffff;
+  --make-card-alert: var(--bg-canvas);
 
   --orb-bg: #f5efe6;
   --orb-fg: #120e17;

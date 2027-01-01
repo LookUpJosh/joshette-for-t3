@@ -1,13 +1,33 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as webpush from "web-push";
 import type { PushSubscription } from "web-push";
+import { constantTimeEqual } from "../security.js";
 import type { DuetStore } from "../store/db.js";
+import {
+  buildBarkAddServerUrl,
+  buildBarkApnsEnvelope,
+  buildBarkPayload,
+  defaultBarkSender,
+  generateBarkAesKey,
+  generateBarkDeviceKey,
+  generateBarkPairToken,
+  isProviderTokenAuthError,
+  isValidBarkDeviceToken,
+  maskBarkSecret,
+  parseApnsReason,
+  type BarkApnsError,
+  type BarkSendFn,
+  type BarkSenderHandle,
+} from "./bark.js";
 
 // Apple rejects localhost contact identities with 403 BadJwtToken.
 // Use a stable HTTPS project contact without exposing the private tailnet host.
 const PUSH_CONTACT = process.env.ZEUS_PUSH_CONTACT?.trim() || "https://github.com/LookUpJosh/joshette-for-t3";
 
-type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "reply" | "notice" | "test";
+/** Synthetic queue endpoint representing the paired Bark iOS device. */
+export const BARK_ENDPOINT = "bark://device";
+
+export type AlertKind = "question" | "secret" | "approval" | "finished" | "failed" | "reply" | "notice" | "test";
 /** What became of one alert on one device. Never holds its text, or anything that identifies the device. */
 export interface AlertRecord {
   id: string;
@@ -47,11 +67,53 @@ const HISTORY = 20;
 const pretendSend = (async () => ({ statusCode: 201, body: "", headers: {} })) as unknown as typeof webpush.sendNotification;
 const defaultSend = () => process.env.ZEUS_PUSH_FAKE === "1" || process.env.NODE_TEST_CONTEXT ? pretendSend : webpush.sendNotification;
 const hashed = (endpoint: string) => createHash("sha256").update(endpoint).digest("base64url");
+export interface BarkDevice {
+  /** Random URL-safe token scoping `/api/bark/:pairToken/{ping,register}`. */
+  pairToken: string;
+  /** 32-char ASCII AES-256-CBC key shared with the Bark iOS app. */
+  aesKey: string;
+  /** APNs device token registered by Bark once paired. */
+  deviceToken?: string;
+  /** Bark device key returned to the Bark app on `/register`. */
+  deviceKey?: string;
+  /** Device platform reported by Bark (`ios` or `watchos`). */
+  deviceType?: "ios" | "watchos";
+  ref: string;
+  /** Off until paired via `/api/bark/:pairToken/register`. */
+  enabled: boolean;
+  createdAt: string;
+  pairedAt?: string;
+  updatedAt?: string;
+  history: AlertRecord[];
+}
+
+export interface BarkSetupInfo {
+  configured: boolean;
+  paired: boolean;
+  enabled: boolean;
+  /** Masked suffix hints (never full secrets) shown once keys are saved. */
+  aesKeyHint?: string;
+  deviceKeyHint?: string;
+  /** One-time setup secrets — only populated in the response that creates or replaces keys. */
+  pairToken?: string;
+  aesKey?: string;
+  serverUrl?: string;
+  addServerUrl?: string;
+  deviceType?: "ios" | "watchos";
+  isHttps: boolean;
+  webPushDeviceCount: number;
+  pairedAt?: string;
+  updatedAt?: string;
+  last?: AlertRecord;
+}
+
 export interface PushState {
   keys: ReturnType<typeof webpush.generateVAPIDKeys>;
   devices: Device[];
   /** Icons whose alerts moved to another icon on the same phone. `id` is a hash of the endpoint. */
   moved?: Array<{ id: string; phone: string }>;
+  /** Opt-in Bark iOS E2EE push registration (absent/off until paired). */
+  bark?: BarkDevice;
   /**
    * `held`: it has waited at least once for a device that showed the chat. `retryAt`: not before then, after a try
    * that did not get through. `queued`: when it was written.
@@ -59,16 +121,25 @@ export interface PushState {
   queue: Array<{ notice: Notice; endpoint: string; expires: number; attempts: number; held?: boolean; retryAt?: number; queued?: string }>;
 }
 
+const isStaleBarkTokenError = (code?: number, reason?: string): boolean =>
+  code === 410 ||
+  (code === 400 && (reason === "BadDeviceToken" || reason === "Unregistered" || reason === "DeviceTokenNotForTopic"));
+
 export class SessionPush {
-  private sending = false;
-  private wake: ReturnType<typeof setTimeout> | undefined;
+  private sendingWeb = false;
+  private sendingBark = false;
+  private wakeWeb: ReturnType<typeof setTimeout> | undefined;
+  private wakeBark: ReturnType<typeof setTimeout> | undefined;
   private born = Date.now();
+  private barkSender: BarkSenderHandle;
   /**
    * Until when a device has this chat on screen, or 0. A phone that is put away without saying so counts as showing
    * it for a while yet, so an alert about that chat waits: read in the meantime, it is dropped, and otherwise it
    * goes out when nobody shows the chat any more.
    */
   watchedUntil: (channelId: string) => number = () => 0;
+  /** Optional HTTPS icon URL included in encrypted Bark payloads (e.g. `<tailscale-origin>/icon-192.png`). */
+  iconUrl: () => string | undefined = () => undefined;
   /** After a restart nobody has said yet what they show. An alert that was waiting gives them this long to say so. */
   graceMs = 25_000;
   /** Until then nobody can be expected to have said what they show, because Zeus has only just started. */
@@ -80,7 +151,17 @@ export class SessionPush {
   private lastError = new WeakMap<object, string>();
   /** The queue as it was last written to disk, so a check that changes nothing writes nothing. */
   private written = "";
-  constructor(private store: DuetStore, private send = defaultSend()) {}
+  constructor(private store: DuetStore, private send = defaultSend(), barkSend?: BarkSendFn | BarkSenderHandle) {
+    this.barkSender = typeof barkSend === "function"
+      ? { send: barkSend, close: () => {} }
+      : barkSend ?? defaultBarkSender();
+  }
+
+  /** Replaceable Bark APNs transport (used by unit tests with mocked APNs). */
+  setBarkSend(fn: BarkSendFn) {
+    this.barkSender.close();
+    this.barkSender = { send: fn, close: () => {} };
+  }
 
   /**
    * Zeus has started. The pages that are open say again within `graceMs` which chat they show. Until then a reply's
@@ -88,7 +169,11 @@ export class SessionPush {
    */
   started() { this.settling = Date.now() + this.graceMs; }
 
-  stop() { clearTimeout(this.wake); }
+  stop() {
+    clearTimeout(this.wakeWeb);
+    clearTimeout(this.wakeBark);
+    this.barkSender.close();
+  }
 
   private get data(): PushState {
     const state = this.store.getState();
@@ -109,6 +194,10 @@ export class SessionPush {
         delete d.last;
       }
     }
+    if (push.bark) {
+      push.bark.ref ??= randomUUID().slice(0, 8);
+      push.bark.history ??= [];
+    }
     // A queue from the build that called it `next`.
     for (const job of (push.queue ?? []) as Array<PushState["queue"][number] & { next?: number }>) {
       if (job.next === undefined) continue;
@@ -122,9 +211,165 @@ export class SessionPush {
 
   remove(endpoint?: string) {
     const data = this.data;
-    data.devices = data.devices.filter(d => endpoint && d.endpoint !== endpoint);
-    data.queue = data.queue.filter(job => endpoint && job.endpoint !== endpoint);
+    if (!endpoint) {
+      // Full revocation (e.g. workspace token rotation): clear all Web Push devices and Bark pairing.
+      data.devices = [];
+      delete data.bark;
+      data.queue = [];
+      this.store.flush();
+      return;
+    }
+    if (endpoint === BARK_ENDPOINT) {
+      this.removeBark();
+      return;
+    }
+    data.devices = data.devices.filter(d => d.endpoint !== endpoint);
+    data.queue = data.queue.filter(job => job.endpoint !== endpoint);
     this.store.flush();
+  }
+
+  /** True when at least one Web Push device OR a paired, enabled Bark device is active. */
+  hasActiveDevices(): boolean {
+    const push = this.store.getState().push;
+    return Boolean(push?.devices.length || this.isBarkReady(push));
+  }
+
+  /**
+   * Current Bark status without mutating state when Bark has not been configured.
+   * Never exposes full `aesKey`, `pairToken`, `serverUrl`, `deviceKey`, or `deviceToken`
+   * unless `revealSecrets` is explicitly passed during one-time key creation/rotation.
+   */
+  barkStatus(origin?: string, revealSecrets = false): BarkSetupInfo {
+    const cleanOrigin = origin?.trim().replace(/\/+$/, "");
+    const isHttps = Boolean(cleanOrigin?.startsWith("https://"));
+    const push = this.store.getState().push;
+    const webPushDeviceCount = push?.devices.length ?? 0;
+    const bark = push?.bark;
+    if (!bark) return { configured: false, paired: false, enabled: false, isHttps, webPushDeviceCount };
+    const paired = Boolean(bark.deviceToken);
+    const serverUrl = revealSecrets && cleanOrigin ? `${cleanOrigin}/api/bark/${bark.pairToken}` : undefined;
+    return {
+      configured: true,
+      paired,
+      enabled: Boolean(bark.enabled && paired),
+      aesKeyHint: maskBarkSecret(bark.aesKey),
+      deviceKeyHint: maskBarkSecret(bark.deviceKey),
+      ...(revealSecrets
+        ? {
+            pairToken: bark.pairToken,
+            aesKey: bark.aesKey,
+            serverUrl,
+            addServerUrl: serverUrl ? buildBarkAddServerUrl(serverUrl) : undefined,
+          }
+        : {}),
+      deviceType: bark.deviceType,
+      isHttps,
+      webPushDeviceCount,
+      pairedAt: bark.pairedAt,
+      updatedAt: bark.updatedAt,
+      last: bark.history?.at(-1),
+    };
+  }
+
+  /**
+   * Creates (or rotates) a Bark pairing token + 32-char encryption key and returns them ONCE.
+   * If Bark is already saved and `rotate` is false, returns masked status without re-exposing keys.
+   */
+  getOrCreateBarkSetup(origin: string, rotate = false): BarkSetupInfo {
+    const data = this.data;
+    if (!data.bark || rotate) {
+      data.bark = {
+        pairToken: generateBarkPairToken(),
+        aesKey: generateBarkAesKey(),
+        ref: randomUUID().slice(0, 8),
+        enabled: false,
+        createdAt: new Date().toISOString(),
+        history: [],
+      };
+      data.queue = data.queue.filter(job => job.endpoint !== BARK_ENDPOINT);
+      this.store.flush();
+      return this.barkStatus(origin, true);
+    }
+    return this.barkStatus(origin, false);
+  }
+
+  /** Enables or pauses Bark alerts independently of Web Push / browser notifications. */
+  setBarkEnabled(enabled: boolean, origin?: string): BarkSetupInfo {
+    const push = this.store.getState().push;
+    const bark = push && this.upgrade(push).bark;
+    if (!bark || !bark.deviceToken) {
+      throw Error("Bark is not paired yet. Finish setup in the Bark app first.");
+    }
+    bark.enabled = enabled;
+    bark.updatedAt = new Date().toISOString();
+    if (!enabled && push) {
+      for (const job of push.queue) {
+        if (job.endpoint === BARK_ENDPOINT) this.skip(job, "turned off");
+      }
+      push.queue = push.queue.filter(job => job.endpoint !== BARK_ENDPOINT);
+    }
+    this.store.flush();
+    return this.barkStatus(origin, false);
+  }
+
+  /** Constant-time validation of the random URL token scoping `/api/bark/:pairToken/*`. */
+  verifyBarkPairToken(candidate: unknown): boolean {
+    if (typeof candidate !== "string" || candidate.length < 16 || candidate.length > 128) return false;
+    const expected = this.store.getState().push?.bark?.pairToken;
+    if (!expected) return false;
+    return constantTimeEqual(candidate, expected);
+  }
+
+  /** Constant-time check for `GET /api/bark/:pairToken/register/:deviceKey`. */
+  verifyBarkDeviceKey(candidate: unknown): boolean {
+    if (typeof candidate !== "string" || candidate.length < 4 || candidate.length > 128) return false;
+    const bark = this.store.getState().push?.bark;
+    if (!bark?.deviceToken || !bark.deviceKey) return false;
+    return constantTimeEqual(candidate, bark.deviceKey);
+  }
+
+  /** Saves the APNs device token reported by Bark on `/register` and activates Bark delivery. */
+  registerBarkDevice(input: { deviceToken: string; deviceKey?: string; deviceType?: string }): {
+    deviceKey: string;
+    deviceToken: string;
+    deviceType: "ios" | "watchos";
+  } {
+    const bark = this.store.getState().push?.bark;
+    if (!bark) throw Error("Bark pairing is not configured.");
+    const token = input.deviceToken.trim();
+    if (!isValidBarkDeviceToken(token)) throw Error("Invalid device token.");
+    const rawType = (input.deviceType ?? "").trim().toLowerCase();
+    if (rawType && rawType !== "ios" && rawType !== "watchos") throw Error("Invalid device type.");
+    const deviceType: "ios" | "watchos" = rawType === "watchos" ? "watchos" : "ios";
+    const incomingKey = typeof input.deviceKey === "string" ? input.deviceKey.trim() : "";
+    const deviceKey =
+      incomingKey && /^[A-Za-z0-9_-]{8,64}$/.test(incomingKey)
+        ? incomingKey
+        : bark.deviceKey || generateBarkDeviceKey();
+    const now = new Date().toISOString();
+    // Background token refresh must respect an explicit pause.
+    if (!bark.deviceToken) bark.enabled = true;
+    bark.deviceToken = token;
+    bark.deviceKey = deviceKey;
+    bark.deviceType = deviceType;
+    bark.pairedAt ??= now;
+    bark.updatedAt = now;
+    bark.history ??= [];
+    this.store.flush();
+    return { deviceKey, deviceToken: token, deviceType };
+  }
+
+  /** Unlinks Bark completely, revoking its `pairToken`, `aesKey`, `deviceToken`, and queued jobs. */
+  removeBark() {
+    const push = this.store.getState().push;
+    if (!push) return;
+    delete push.bark;
+    push.queue = push.queue.filter(job => job.endpoint !== BARK_ENDPOINT);
+    this.store.flush();
+  }
+
+  private isBarkReady(push?: PushState): push is PushState & { bark: BarkDevice & { deviceToken: string } } {
+    return Boolean(push?.bark?.enabled && push.bark.deviceToken && push.bark.aesKey);
   }
 
   /** `id`: the alert whose line is wanted, instead of the newest one. */
@@ -174,23 +419,27 @@ export class SessionPush {
    * The alert's line in a device's history. There is one only once the alert was sent, or given up for good for a
    * reason other than having been read: the history is short, and what never concerned the phone has no place in it.
    */
-  private record(device: Device, notice: Notice, test = false, queued = new Date().toISOString()): AlertRecord {
-    let record = device.history.find(a => a.id === notice.id);
+  private record(holder: { history: AlertRecord[] }, notice: Notice, test = false, queued = new Date().toISOString()): AlertRecord {
+    holder.history ??= [];
+    let record = holder.history.find(a => a.id === notice.id);
     if (!record) {
-      record = { id: notice.id, kind: test ? "test" : notice.kind ?? (notice.questionId ? "question" : notice.failed ? "failed" : "finished"),
-        test, queued };
-      device.history = [...device.history, record].slice(-HISTORY);
+      record = {
+        id: notice.id,
+        kind: test ? "test" : notice.kind ?? (notice.questionId ? "question" : notice.reply ? "reply" : notice.failed ? "failed" : notice.threadId ? "finished" : "notice"),
+        test,
+        queued,
+      };
+      holder.history = [...holder.history, record].slice(-HISTORY);
     }
     return record;
   }
 
   /** What went wrong with a try, in a few safe words. */
   private reason(e: unknown): string {
-    const failure = e as { statusCode?: number; body?: string };
-    if (failure.statusCode === 403) {
-      try {
-        if (JSON.parse(failure.body ?? "{}").reason === "BadJwtToken") return "403 BadJwtToken";
-      } catch { /* Never expose raw provider responses or subscription URLs. */ }
+    const failure = e as BarkApnsError;
+    const apnsReason = failure.reason || (failure.body ? parseApnsReason(failure.body) : undefined);
+    if (failure.statusCode && apnsReason && /^[A-Za-z0-9]{2,48}$/.test(apnsReason)) {
+      return `${failure.statusCode} ${apnsReason}`;
     }
     return String(failure.statusCode ?? "network");
   }
@@ -213,11 +462,97 @@ export class SessionPush {
     this.store.scheduleSave();
   }
 
+  /** One encrypted Bark APNs delivery attempt (retries once with a fresh JWT on 403 provider token errors). */
+  private async deliverBark(bark: BarkDevice, notice: Notice, ttl: number, test = false, queued?: string) {
+    if (!bark.deviceToken) throw Error("Bark device not paired.");
+    const inner = buildBarkPayload(notice, { test, iconUrl: this.iconUrl() });
+    const envelope = buildBarkApnsEnvelope(inner, bark.aesKey);
+    const req = {
+      deviceToken: bark.deviceToken,
+      deviceType: bark.deviceType ?? "ios",
+      envelope,
+      ttlSec: ttl,
+      collapseId: hashed(notice.id),
+    };
+    try {
+      await this.barkSender.send(req);
+    } catch (e) {
+      const err = e as BarkApnsError;
+      const reason = err.reason || (err.body ? parseApnsReason(err.body) : undefined);
+      if (isProviderTokenAuthError(err.statusCode, reason) && this.store.getState().push?.bark === bark &&
+          bark.enabled && bark.deviceToken === req.deviceToken &&
+          (test || this.store.getState().push?.queue.some(job => job.endpoint === BARK_ENDPOINT && job.notice === notice))) {
+        this.barkSender.invalidateToken?.();
+        await this.barkSender.send(req);
+      } else {
+        throw e;
+      }
+    }
+    const last = this.record(bark, notice, test, queued);
+    delete last.error;
+    delete last.skipped;
+    last.accepted = new Date().toISOString();
+    this.store.scheduleSave();
+  }
+
+  /** Marks a stale Bark APNs token unregistered while preserving setup keys so user can re-register cleanly. */
+  private invalidateBarkToken(bark: BarkDevice, notice: Notice, error: string, test = false, queued?: string) {
+    this.givenUp(bark, notice, { error }, test, queued);
+    delete bark.deviceToken;
+    bark.enabled = false;
+    bark.updatedAt = new Date().toISOString();
+    const push = this.store.getState().push;
+    if (push) push.queue = push.queue.filter(job => job.endpoint !== BARK_ENDPOINT);
+    this.store.flush();
+  }
+
   /** The alert is given up for good on this device, and why. */
-  private givenUp(device: Device, notice: Notice, patch: Partial<AlertRecord>, test = false, queued?: string) {
-    const last = this.record(device, notice, test, queued);
+  private givenUp(holder: { history: AlertRecord[] }, notice: Notice, patch: Partial<AlertRecord>, test = false, queued?: string) {
+    const last = this.record(holder, notice, test, queued);
     if (!last.accepted) Object.assign(last, patch);
     this.store.scheduleSave();
+  }
+
+  async testBark() {
+    const push = this.store.getState().push;
+    const bark = push && this.upgrade(push).bark;
+    if (!bark?.deviceToken || !bark.enabled) {
+      throw Error("Bark device is not paired. Add this server in the Bark app first.");
+    }
+    const notice: Notice = {
+      id: randomUUID(),
+      title: "Test alert",
+      body: "Zeus can reach your iPhone via Bark.",
+      threadId: "",
+      failed: false,
+      kind: "test",
+    };
+    const token = bark.deviceToken;
+    try {
+      await this.deliverBark(bark, notice, 120, true);
+    } catch (e) {
+      const err = e as BarkApnsError;
+      const code = err.statusCode;
+      const reason = err.reason || (err.body ? parseApnsReason(err.body) : undefined);
+      if (push?.bark !== bark || bark.deviceToken !== token || !bark.enabled) throw Error("Bark setup changed. Check status and try again.");
+      if ((err as { permanent?: boolean }).permanent) throw Error("Invalid encryption key. Replace the key and set up Bark again.");
+      const label = this.reason(e);
+      if (isStaleBarkTokenError(code, reason)) {
+        this.invalidateBarkToken(bark, notice, label, true);
+        throw Error("Bark device token expired or invalid (" + label + "). Open Bark and re-register this server.");
+      }
+      this.givenUp(bark, notice, { error: label }, true);
+      if (code === 403) {
+        throw Error("Apple APNs rejected Bark sender authentication (" + label + "). Check the server clock and retry.");
+      }
+      throw Error("Bark push failed (" + label + "). Check server connectivity and retry.");
+    }
+    return {
+      ok: true as const,
+      paired: true,
+      enabled: true,
+      last: bark.history.find(a => a.id === notice.id) ?? bark.history.at(-1),
+    };
   }
 
   async test(endpoint: string) {
@@ -304,9 +639,17 @@ export class SessionPush {
 
   enqueue(notice: Notice) {
     const { settings, push } = this.store.getState();
-    if (!settings.browserNotifications || !push) return;
-    for (const { endpoint } of this.data.devices) {
-      push.queue.push({ notice, endpoint, expires: Date.now() + 3600000, attempts: 0, queued: new Date().toISOString() });
+    if (!push) return;
+    const data = this.upgrade(push);
+    const now = Date.now();
+    const queued = new Date(now).toISOString();
+    if (settings.browserNotifications) {
+      for (const { endpoint } of data.devices) {
+        data.queue.push({ notice, endpoint, expires: now + 3600000, attempts: 0, queued });
+      }
+    }
+    if (this.isBarkReady(data)) {
+      data.queue.push({ notice, endpoint: BARK_ENDPOINT, expires: now + 3600000, attempts: 0, queued });
     }
   }
 
@@ -323,9 +666,11 @@ export class SessionPush {
   }
 
   private skip(job: PushState["queue"][number], why: AlertRecord["skipped"], error?: string) {
-    const device = this.data.devices.find(d => d.endpoint === job.endpoint);
+    const holder = job.endpoint === BARK_ENDPOINT
+      ? this.data.bark
+      : this.data.devices.find(d => d.endpoint === job.endpoint);
     // Read before it went out: the phone was never to hear of it, so its history says nothing.
-    if (device && why !== "seen") this.givenUp(device, job.notice, { skipped: why, ...(error ? { error } : {}) }, false, job.queued);
+    if (holder && why !== "seen") this.givenUp(holder, job.notice, { skipped: why, ...(error ? { error } : {}) }, false, job.queued);
   }
 
   /** Two alerts nobody could tell apart, which open the same chat. A question has its own card to open, so it never counts. */
@@ -338,12 +683,24 @@ export class SessionPush {
     return queue.map(j => `${j.notice.id}/${j.endpoint.length}${j.endpoint.slice(-12)}/${j.held ? 1 : 0}/${j.attempts}`).join("|");
   }
 
+  /** Drains Web Push and Bark in independent concurrent lanes so a slow or failing Bark send never delays Web Push. */
   async drain() {
+    await Promise.all([this.drainLane(false), this.drainLane(true)]);
+  }
+
+  private async drainLane(barkLane: boolean) {
     const state = this.store.getState();
     const data = state.push && this.upgrade(state.push);
-    if (!data?.queue.length || this.sending) return;
-    this.sending = true;
-    clearTimeout(this.wake);
+    const laneJobs = data?.queue.filter(job => (job.endpoint === BARK_ENDPOINT) === barkLane) ?? [];
+    if (!data || !laneJobs.length) return;
+    if (barkLane ? this.sendingBark : this.sendingWeb) return;
+    if (barkLane) {
+      this.sendingBark = true;
+      clearTimeout(this.wakeBark);
+    } else {
+      this.sendingWeb = true;
+      clearTimeout(this.wakeWeb);
+    }
     let next = Infinity, atEnd = () => {};
     try {
       // On disk before anything is sent, so a restart finds what was waiting, and after what a check changed
@@ -355,12 +712,17 @@ export class SessionPush {
         this.written = mark;
       };
       atEnd = save;
-      for (const job of [...data.queue]) {
+      for (const job of laneJobs) {
         // Confirmed by the phone while this went over the others.
         if (!data.queue.includes(job)) continue;
         const { endpoint, notice, expires } = job;
-        const device = data.devices.find(d => d.endpoint === endpoint);
+        const isBark = endpoint === BARK_ENDPOINT;
+        const bark = isBark && this.isBarkReady(data) ? data.bark : undefined;
+        const device = isBark ? undefined : data.devices.find(d => d.endpoint === endpoint);
+        const token = bark?.deviceToken;
+        const target = isBark ? bark : device;
         const settings = state.settings;
+        const transportAllowed = isBark ? Boolean(bark) : Boolean(settings.browserNotifications);
         // The answer to an earlier try can get lost after the alert went out. The phone says when it has it.
         if (device?.history.find(a => a.id === notice.id)?.received) {
           data.queue = data.queue.filter(q => q !== job);
@@ -369,7 +731,7 @@ export class SessionPush {
         }
         // Read in the meantime, on any device: nothing is left to tell.
         const seen = notice.reply && !this.store.isUnseen(notice.reply.channelId, notice.reply.messageId);
-        if (device && expires > Date.now() && settings.browserNotifications && !seen &&
+        if (target && expires > Date.now() && transportAllowed && !seen &&
             (notice.questionId
               ? settings.notifyOnNeedsInput && this.store.findCard(notice.questionId)?.card.status === "pending"
               : notice.kind === "notice" ? true
@@ -392,24 +754,55 @@ export class SessionPush {
             save();
             // After an outage several replies in one chat wait with the same words. The one that gets through says it for all.
             const same = data.queue.filter(other => other !== job && other.endpoint === endpoint && (job.attempts || other.attempts) && this.sameWords(notice, other.notice));
-            await this.deliver(device, notice, Math.max(1, Math.ceil((expires - Date.now()) / 1000)), false, job.queued);
-            console.info("[Zeus] Push provider accepted", notice.id);
+            const ttl = Math.max(1, Math.ceil((expires - Date.now()) / 1000));
+            if (bark) {
+              await this.deliverBark(bark, notice, ttl, false, job.queued);
+              console.info("[Zeus] Bark APNs accepted", notice.id);
+            } else {
+              await this.deliver(device!, notice, ttl, false, job.queued);
+              console.info("[Zeus] Push provider accepted", notice.id);
+            }
             data.queue = data.queue.filter(q => !same.includes(q));
           } catch (e) {
-            const code = (e as { statusCode?: number }).statusCode;
-            console.warn("[Zeus] Push rejected", notice.id, code ?? "network");
-            // The provider says this device is gone: nothing more goes to it, now or later.
-            if (code === 410 || code === 404) this.remove(endpoint);
-            else if (!code || code >= 500 || code === 429) {
-              // No internet, or the provider is out or busy. It is tried again, ever more slowly, until the alert is too old.
-              job.attempts++;
-              const asked = (Number((e as { headers?: Record<string, string> }).headers?.["retry-after"]) || 0) * 1000;
-              job.retryAt = Math.min(expires, Date.now() + Math.max(asked, Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(job.attempts - 1, 20))));
-              this.lastError.set(job, this.reason(e));
-              next = Math.min(next, job.retryAt);
-              this.store.scheduleSave();
-              continue;
-            } else this.givenUp(device, notice, { error: this.reason(e) }, false, job.queued);
+            const err = e as BarkApnsError & { permanent?: boolean };
+            const code = err.statusCode;
+            const apnsReason = err.reason || (err.body ? parseApnsReason(err.body) : undefined);
+            console.warn(bark ? "[Zeus] Bark APNs rejected" : "[Zeus] Push rejected", notice.id, code ?? (err.permanent ? "config" : "network"));
+            if (bark) {
+              if (!data.queue.includes(job)) continue;
+              if (data.bark !== bark || bark.deviceToken !== token) {
+                next = Date.now();
+                continue;
+              }
+              if (err.permanent) {
+                this.givenUp(bark, notice, { error: "invalid key" }, false, job.queued);
+              } else if (isStaleBarkTokenError(code, apnsReason)) {
+                this.invalidateBarkToken(bark, notice, this.reason(e), false, job.queued);
+              } else if (!code || code >= 500 || code === 429) {
+                job.attempts++;
+                const asked = (Number(err.headers?.["retry-after"]) || 0) * 1000;
+                job.retryAt = Math.min(expires, Date.now() + Math.max(asked, Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(job.attempts - 1, 20))));
+                this.lastError.set(job, this.reason(e));
+                next = Math.min(next, job.retryAt);
+                this.store.scheduleSave();
+                continue;
+              } else {
+                this.givenUp(bark, notice, { error: this.reason(e) }, false, job.queued);
+              }
+            } else {
+              // The provider says this device is gone: nothing more goes to it, now or later.
+              if (code === 410 || code === 404) this.remove(endpoint);
+              else if (!code || code >= 500 || code === 429) {
+                // No internet, or the provider is out or busy. It is tried again, ever more slowly, until the alert is too old.
+                job.attempts++;
+                const asked = (Number((e as { headers?: Record<string, string> }).headers?.["retry-after"]) || 0) * 1000;
+                job.retryAt = Math.min(expires, Date.now() + Math.max(asked, Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(job.attempts - 1, 20))));
+                this.lastError.set(job, this.reason(e));
+                next = Math.min(next, job.retryAt);
+                this.store.scheduleSave();
+                continue;
+              } else this.givenUp(device!, notice, { error: this.reason(e) }, false, job.queued);
+            }
           }
         } else {
           this.skip(job, expires <= Date.now() ? "expired" : seen ? "seen"
@@ -420,12 +813,17 @@ export class SessionPush {
         this.store.scheduleSave();
       }
     } finally {
-      this.sending = false;
+      if (barkLane) this.sendingBark = false;
+      else this.sendingWeb = false;
       // A save that fails here must neither end the drain in an error nor lose the next try.
       try { atEnd(); } catch (err) { console.warn("[Zeus] Could not save the alert queue:", err instanceof Error ? err.message : err); }
+      // A drain requested during a send may have added work after the snapshot.
+      if (data.queue.some(job => (job.endpoint === BARK_ENDPOINT) === barkLane && !laneJobs.includes(job))) next = Date.now();
       if (next < Infinity) {
-        this.wake = setTimeout(() => void this.drain().catch(() => {}), Math.max(20, next - Date.now() + 20));
-        this.wake.unref?.();
+        const timer = setTimeout(() => void this.drainLane(barkLane).catch(() => {}), Math.max(20, next - Date.now() + 20));
+        timer.unref?.();
+        if (barkLane) this.wakeBark = timer;
+        else this.wakeWeb = timer;
       }
     }
   }

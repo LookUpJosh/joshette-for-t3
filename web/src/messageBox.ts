@@ -13,6 +13,15 @@ export function sendsMessage(e: Key, onTouch = touch()): boolean {
   return e.metaKey || e.ctrlKey || !onTouch;
 }
 
+/** Makes a box as tall as its text. The CSS limit of the box stops it. */
+export function fitToText(box: HTMLTextAreaElement): void {
+  const at = box.scrollTop;
+  box.style.height = "auto";
+  if (box.value) box.style.height = `${box.scrollHeight}px`;
+  // Measuring resets the inner scroll. Stay with the cursor when typing at the end.
+  box.scrollTop = box.selectionEnd === box.value.length ? box.scrollHeight : at;
+}
+
 /**
  * Keeps the message box as tall as its text: one line when empty, then a line at a time up to the
  * CSS limit on `.duet-composer-input`, after which it scrolls inside. The chat moves up with it.
@@ -26,13 +35,7 @@ export function useGrowingBox(boxRef: RefObject<HTMLTextAreaElement | null>, val
   const { scrollRef, nearBottomRef, overlayRef } = chat;
 
   const fit = () => {
-    const box = boxRef.current;
-    if (!box) return;
-    const at = box.scrollTop;
-    box.style.height = "auto";
-    if (box.value) box.style.height = `${box.scrollHeight}px`;
-    // Measuring resets the inner scroll. Stay with the cursor when typing at the end.
-    box.scrollTop = box.selectionEnd === box.value.length ? box.scrollHeight : at;
+    if (boxRef.current) fitToText(boxRef.current);
   };
 
   useLayoutEffect(fit, [value]);

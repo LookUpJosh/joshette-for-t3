@@ -31,7 +31,6 @@ import { DuetEmblem, TreeBranch } from "./DuetEmblem";
 export type ActiveNav =
   | { kind: "channel"; channelId: string }
   | { kind: "tasks" }
-  | { kind: "foryou" }
   | { kind: "make"; artifactId?: string }
   | { kind: "session"; threadId: string };
 
@@ -201,7 +200,8 @@ export const Sidebar: React.FC<Props> = ({
 
   const pinnedArtifacts = snapshot.artifacts.filter((a) => a.pinnedToSidebar);
   const openLoopCount = (snapshot.loops ?? []).filter((l) => l.status !== "done").length;
-  const pendingCount = snapshot.pendingCards.filter(c => c.kind !== "t3_question" || c.wait).length + snapshot.t3.pendingRequests.length;
+  const proactiveWaiting = snapshot.proactive?.waiting ?? 0;
+  const pendingCount = snapshot.pendingCards.filter(c => c.kind !== "t3_question" || c.wait).length + snapshot.t3.pendingRequests.length + proactiveWaiting;
   const visibleRecentThreads = showAllRecent ? activeThreads : activeThreads.slice(0, 8);
 
   return (
@@ -691,7 +691,7 @@ export const Sidebar: React.FC<Props> = ({
         <div className="flex items-center gap-1.5">
           <button
             onClick={() => onSelectNav({ kind: "tasks" })}
-            className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition"
+            className="relative flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition"
             style={{
               background: activeNav.kind === "tasks" ? "var(--bg-drawer-active)" : "transparent",
               color: "var(--text-secondary)",
@@ -699,17 +699,7 @@ export const Sidebar: React.FC<Props> = ({
           >
             <CheckSquare className="h-3.5 w-3.5" />
             Tasks
-          </button>
-          <button
-            onClick={() => onSelectNav({ kind: "foryou" })}
-            className="relative flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition"
-            style={{
-              background: activeNav.kind === "foryou" ? "var(--bg-drawer-active)" : "transparent",
-              color: "var(--text-secondary)",
-            }}
-          >
-            For you
-            {(snapshot.proactive?.waiting ?? 0) > 0 && <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--alert)" }} />}
+            {proactiveWaiting > 0 && <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--alert)" }} />}
           </button>
           <button
             onClick={() => onSelectNav({ kind: "make" })}
@@ -720,7 +710,7 @@ export const Sidebar: React.FC<Props> = ({
             }}
           >
             <FileText className="h-3.5 w-3.5" />
-            Documents
+            Make
           </button>
           <button
             onClick={() => onOpenSettings("connection")}

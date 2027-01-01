@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FileText,
   Pin,
+  Plus,
   Laptop,
   ShieldCheck,
   Terminal,
@@ -21,6 +22,7 @@ interface Props {
   selectedArtifactId: string | null;
   onClose: () => void;
   onOpenSession: (threadId: string) => void;
+  onOpenNewSession: () => void;
   onOpenMake: (artifactId: string) => void;
   onPinArtifact: (artifactId: string) => void;
   onOpenRulesSettings: () => void;
@@ -31,6 +33,7 @@ export const RightPanel: React.FC<Props> = ({
   selectedArtifactId,
   onClose,
   onOpenSession,
+  onOpenNewSession,
   onOpenMake,
   onPinArtifact,
   onOpenRulesSettings,
@@ -109,6 +112,9 @@ export const RightPanel: React.FC<Props> = ({
       <div className="flex-1 overflow-y-auto p-4">
         {tab === "radar" && (
           <div className="space-y-4">
+            <button type="button" onClick={onOpenNewSession} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[var(--accent-soft)] px-3 text-sm font-semibold text-[var(--accent)]">
+              <Plus size={16} aria-hidden="true" /> New session
+            </button>
             <div className="grid grid-cols-2 gap-2">
               <div
                 className="rounded-xl border p-3"
@@ -233,7 +239,7 @@ export const RightPanel: React.FC<Props> = ({
                     onClick={() => onOpenMake(artifact.id)}
                     className="rounded-lg border p-1.5"
                     style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-                    title="Open in Documents"
+                    title="Open in Make"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                   </button>

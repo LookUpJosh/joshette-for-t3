@@ -6,7 +6,7 @@ If a user gives you this repository and asks you to set up **Zeus for T3** for t
 
 ## Security Rules (Non-Negotiable)
 
-1. **Never commit runtime secrets or state:** `.duet-data/` (which contains `auth.json`, `state.json`, and `uploads/`) is gitignored and must **never** be committed or copied into tracked files.
+1. **Never commit runtime secrets or state:** `.duet-data/` (which contains `auth.json`, `state.json`, and `uploads/`) is gitignored and must **never** be committed or copied into tracked files. If `npm run status` shows another **Data Folder**, the data was moved ([docs/data-folder.md](./docs/data-folder.md)): use that folder wherever this guide says `.duet-data`, and always start Zeus with `node scripts/keep-running.mjs`.
 2. **Keep the server loopback-only (`127.0.0.1`) by default:** Do **not** start with `--lan` unless the user explicitly asks for Wi-Fi LAN exposure without Tailscale. For mobile access, always prefer `tailscale serve --bg 4310` proxying `127.0.0.1:4310`.
 3. **Never disable authentication or security headers:** Zeus holds a T3 Code MCP OAuth token; keep `AuthManager` and the `Origin`/`Host` guards intact.
 4. **Never echo the user's `accessToken` into git commits, READMEs, or public logs.**
@@ -109,6 +109,7 @@ Give the user:
 | `npm run setup -- --tailscale` | Setup + configure `tailscale serve --bg 4310` |
 | `npm run status` | Verify daemon health, T3 attachment, and Tailscale HTTPS |
 | `npm run status -- --json` | Machine-readable JSON health report for agents |
+| `npm run move-data` | Move the private data out of a synced folder such as OneDrive (Zeus stopped; see `docs/data-folder.md`) |
 | `npm start` | Start daemon on `127.0.0.1:4310` (secure loopback default) |
 | `npm run start:lan` | Start daemon on `0.0.0.0:4310` (auth still enforced) |
 | `npm run typecheck` | Typecheck both `server/` and `web/` |

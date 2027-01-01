@@ -123,6 +123,16 @@ Point your phone camera at the single-use 5-minute QR code (or type the 8-charac
 
 ---
 
+## Voice Calls: Pause Before Sending
+
+During a call, tap the empty circle at the top to open voice settings. **Pause before sending** is how long Zeus waits after your last word before it takes your turn as finished. The choices are 1.2, 1.5 (the default), 1.8 and 2.2 seconds.
+
+The right value depends on how you talk. If Zeus answers before you're done, choose longer. 1.8 s suits someone who often stops to think. Longer isn't free: each step up also adds that much wait after a sentence you had already finished. Very short answers such as "yes" don't wait the extra time, and a sentence that sounds unfinished (ending on "and", say) is given longer than the setting.
+
+The pause only applies with **Hands-free auto-send** on. The same panel also has the voice, speaking speed, audio output (speakerphone or earpiece), **Interrupt while speaking** and the voice model.
+
+---
+
 ## Environment Variables (Optional)
 
 | Variable | Default | Description |
@@ -130,7 +140,7 @@ Point your phone camera at the single-use 5-minute QR code (or type the 8-charac
 | `ZEUS_AUTH_TOKEN` | Auto-generated in `.duet-data/auth.json` | Fixed workspace access token (min 16 characters; `JOSHETTE_AUTH_TOKEN` also supported) |
 | `ZEUS_PORT` / `PORT` | `4310` | HTTP port for the daemon & UI |
 | `ZEUS_HOST` | `127.0.0.1` (`0.0.0.0` with `--lan`) | Bind address |
-| `ZEUS_DATA_DIR` | `./.duet-data` | Directory where local state, auth, and uploads are stored |
+| `ZEUS_DATA_DIR` | `./.duet-data` | Directory where local state, auth, and uploads are stored. To move existing data, use `npm run move-data` instead ([docs/data-folder.md](./docs/data-folder.md)) |
 | `ZEUS_ALLOWED_HOSTS` | Loopback, LAN, `*.ts.net` | Comma-separated extra hostnames allowed by the DNS-rebinding guard |
 | `ZEUS_ALLOWED_ORIGINS` | Same-origin (+ Vite dev) | Comma-separated extra browser origins allowed for CORS |
 | `T3CODE_HOME` | `~/.t3` | Custom T3 Code data directory for auto-discovery |

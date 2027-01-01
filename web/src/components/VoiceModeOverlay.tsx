@@ -2,6 +2,7 @@ import { ListeningTest } from "./ListeningTest";
 import { SpeakerTest } from "./SpeakerTest";
 import { DEFAULT_PAUSE_MS, PAUSE_CHOICES, remainingAfterReopen, saidMore, silenceFor } from "../turnPause";
 import { phraseKind } from "../phrase";
+import { VoiceShadow } from "../voiceShadow";
 import { giveBack } from "../drafts";
 import { accessoryBypassed, currentOutput, hardwareRate, hintDuplex, isIOSDevice, loadOutputMode, loadVoiceToggle, saveOutputMode, saveVoiceToggle } from "../voiceOutput";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -102,7 +103,7 @@ interface Props {
   onSelectVoiceModel?: (providerInstanceId: string, model: string) => Promise<void>;
 }
 
-const VOICE_VERSION = "21.13";
+const VOICE_VERSION = "21.25.1";
 /** After the phone says the mic is closed, how long its sound needs to follow. */
 const MIC_RELEASE_MS = 250;
 /** Words come this long after the sound of them. */
@@ -186,6 +187,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const pauseMs = settings.voicePauseMs ?? DEFAULT_PAUSE_MS;
   const pauseMsRef = useRef(pauseMs);
   pauseMsRef.current = pauseMs;
+  /** The shadow test of a faster reply (docs/voice-shadow.md). It only watches: a fault in it must never reach the call. */
+  const shadowOnRef = useRef(false);
+  shadowOnRef.current = settings.voiceShadow === true;
+  const shadowRef = useRef<VoiceShadow | null>(null);
+  const shadowChannelRef = useRef(channel.id);
+  shadowChannelRef.current = channel.id;
+  const shadow = (act: (s: VoiceShadow) => void) => {
+    if (!shadowOnRef.current) return;
+    try { act(shadowRef.current ??= new VoiceShadow({ ask: api.voiceShadow, channelId: () => shadowChannelRef.current })); } catch { /* the call goes on */ }
+  };
 
   const selectedVoice = useMemo(
     () => voices.find((v) => v.id === selectedVoiceId) ?? voices[0],
@@ -343,9 +354,15 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const [micRelease] = useState(() => new MicRelease());
   /** The app is away. Kept here: the listener below is replaced whenever the screen is redrawn, also while away. */
   const awayRef = useRef(false);
+  /** The "not hearing you" tap was used and no word has come since, so only a reload is left to offer. */
+  const tappedDeafRef = useRef(false);
   /** How often the app was left and has come back. A settling begun before leaving is out of date. */
   const leftCountRef = useRef(0);
   const [returns, setReturns] = useState(0);
+  /** Set while a reply was left playing: how far the voice had got, and when. */
+  const leftReplyRef = useRef<{ clock: (() => number) | null; from: number; at: number } | null>(null);
+  /** A reply the app was left in is still being woken. */
+  const wakingRef = useRef(false);
   /** Closes the mic of the rehearsal before the first reply, if it is running. */
   const stopRehearsalRef = useRef<(() => void) | null>(null);
   /** Leaves a trace of each step of listening, so a silent call can be explained. Never what was said. */
@@ -371,7 +388,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   /** What to do when listening goes wrong. Filled in below, once those functions exist. */
   const recoverRef = useRef<{ retry: (afterMs: number, why: string) => void; giveUp: (message: string, why: string) => void } | null>(null);
   const [guard] = useState(() => new ListenGuard({
-    show: setMicState,
+    show: (state) => {
+      setMicState(state);
+      if (state === "deaf") micStep("not hearing, tap offered");
+    },
     retry: (afterMs, why) => recoverRef.current?.retry(afterMs, why),
     giveUp: (message, why) => recoverRef.current?.giveUp(message, why),
   }, isIOS));
@@ -399,6 +419,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     if (bargeInMonitorRef.current) {
       const summary = bargeInMonitorRef.current.summary();
       if (summary) api.voiceEvent("talk-over unused", summary);
+      sharedVoicePlayer.noteEcho(bargeInMonitorRef.current.echo());
       bargeInMonitorRef.current.stop();
       bargeInMonitorRef.current = null;
     }
@@ -491,7 +512,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const speechEndedAtRef = useRef(0);
   const waitForMicRoute = useCallback(() => {
     micRetriedRef.current = false;
-    if (!isIOS || !bargeInEnabledRef.current || micLiveRef.current) return undefined;
+    if (!isIOS || !bargeInEnabledRef.current || micLiveRef.current || awayRef.current) return undefined;
     micReadyRef.current?.();
     return new Promise<void>(resolve => {
       const finish = () => {
@@ -632,6 +653,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       setPhase("thinking");
       sharedVoicePlayer.playEarcon("send");
       submittedAtRef.current = performance.now();
+      shadow((s) => s.turnSent(cleaned));
 
       const lastVoiceAssistant = [...messagesRef.current]
         .reverse()
@@ -843,6 +865,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         transcriptRef.current = opts.initialTranscript.trim();
         setHeard(transcriptRef.current);
         lastSpeechAtRef.current = Date.now();
+        shadow((s) => s.words(transcriptRef.current));
         scheduleAutoSubmit(transcriptRef.current);
       }
 
@@ -887,6 +910,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         lastSoundAtRef.current = Date.now();
         callChime.stop();
         guard.heard();
+      tappedDeafRef.current = false;
         reopenRetriesRef.current = 0;
         if (!hadSpeech) micStep("first words");
         settleTalkOver("words");
@@ -894,7 +918,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
         const prefix = committedPrefixRef.current.trim();
         const combined = prefix ? `${prefix} ${sessionText}` : sessionText;
         hadSpeech = true;
-        if (!lastSpeechAtRef.current || saidMore(transcriptRef.current, combined)) lastSpeechAtRef.current = Date.now();
+        if (!lastSpeechAtRef.current || saidMore(transcriptRef.current, combined)) {
+          lastSpeechAtRef.current = Date.now();
+          shadow((s) => s.words(combined));
+        }
         transcriptRef.current = combined;
         setHeard(combined);
         if (holdUntilRef.current && callOrder(combined) !== "wait") hold(false);
@@ -1178,18 +1205,42 @@ export const VoiceModeOverlay: React.FC<Props> = ({
     const leave = () => {
       if (awayRef.current) return;
       awayRef.current = true;
+      tappedDeafRef.current = false;
       // iOS starts its audio afresh: the next talk-over mic can be on the earpiece like a call's first one.
       settledRef.current = false;
       leftCountRef.current++;
       stopRehearsalRef.current?.();
       micStep("app left");
+      sharedVoicePlayer.left();
       if (phaseRef.current === "listening") stopAllCapture();
+      // A talk-over mic closed behind the lock screen can leave the next mic deaf, so close it now. The reply plays on.
+      else {
+        stopBargeInWatch();
+        micReadyRef.current?.();
+        if (phaseRef.current !== "speaking" && phaseRef.current !== "thinking") return;
+        // With the mic closed, iOS stops page audio behind the lock screen. "playback" asks it to carry on.
+        const clock = sharedVoicePlayer.voiceClock();
+        sharedVoicePlayer.holdPlayback(true);
+        leftReplyRef.current = { clock, from: clock?.() ?? 0, at: performance.now() };
+        sharedVoicePlayer.ensureRunning();
+      }
     };
     const changed = () => {
       if (document.hidden) return leave();
       if (!awayRef.current) return;
       awayRef.current = false;
       micStep("app back");
+      const left = leftReplyRef.current;
+      leftReplyRef.current = null;
+      sharedVoicePlayer.holdPlayback(false);
+      sharedVoicePlayer.returned();
+      if (left) {
+        wakingRef.current = true;
+        // Tells the next phone test whether the voice carried on behind the lock.
+        if (left.clock) micStep(`audio ran ${Math.max(0, left.clock() - left.from).toFixed(1)}s of ${((performance.now() - left.at) / 1000).toFixed(1)}s away`);
+      }
+      // After "hold on" silence is expected, so the mic is not doubted for it.
+      if (!isHolding()) guard.returned();
       setReturns((n) => n + 1);
       sharedVoicePlayer.ensureRunning();
       sharedVoicePlayer.resumeSpeaker();
@@ -1217,7 +1268,23 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       window.removeEventListener("pageshow", changed);
       window.removeEventListener("focus", changed);
     };
-  }, [open, guard, micStep, stopAllCapture, endTurn]);
+  }, [open, guard, micStep, stopAllCapture, stopBargeInWatch, endTurn]);
+
+  // A reply iOS froze goes on only once its audio is woken, and iOS can refuse the first try after a return.
+  useEffect(() => {
+    // A reply that ended while away no longer needs the claim on the phone's sound.
+    if (phase !== "speaking" && phase !== "thinking") {
+      wakingRef.current = false;
+      sharedVoicePlayer.holdPlayback(false);
+    }
+    if (!open || !isIOS || !wakingRef.current || phase !== "speaking") return;
+    const wake = () => {
+      if (awayRef.current) return;
+      sharedVoicePlayer.wakeReply();
+    };
+    const timer = window.setInterval(wake, 500);
+    return () => window.clearInterval(timer);
+  }, [open, phase, returns]);
 
   // A call opened while T3 was still connecting starts by itself once it has.
   useEffect(() => {
@@ -1311,6 +1378,8 @@ export const VoiceModeOverlay: React.FC<Props> = ({
 
   // Start full-duplex echo-cancelled barge-in watcher while Joshette is speaking
   const startBargeInWatch = useCallback(() => {
+    // iOS: a mic opened while Zeus is out of sight can leave every later mic deaf until the app is restarted.
+    if (awayRef.current || (isIOS && document.hidden)) return;
     stopBargeInWatch();
     if (!openRef.current || (phaseRef.current !== "speaking" && phaseRef.current !== "thinking")) return;
     if (!bargeInEnabledRef.current) return;
@@ -1493,7 +1562,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
   const micWantedRef = useRef(micWanted);
   micWantedRef.current = micWanted;
   const openReplyMic = useCallback(() => {
-    const start = () => { if (micWantedRef.current && !bargeInMonitorRef.current) startWatchRef.current(); };
+    const start = () => { if (micWantedRef.current && !bargeInMonitorRef.current && !awayRef.current) startWatchRef.current(); };
     if (settlingRef.current) void settlingRef.current.then(start);
     else start();
   }, []);
@@ -1591,6 +1660,10 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       owedRef.current.clear();
       quietOffRef.current = 0;
       guard.newCall();
+      sharedVoicePlayer.inSight();
+      leftReplyRef.current = null;
+      wakingRef.current = false;
+      tappedDeafRef.current = false;
       audioCheckedRef.current = settledRef.current = awayRef.current = false;
       sharedVoicePlayer.forgetMove();
       micStep(`call opened, voice ${VOICE_VERSION}, ${(navigator as Navigator & { standalone?: boolean }).standalone ? "installed app" : "browser"}`);
@@ -1608,6 +1681,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
       bargeInTriggeredRef.current = false;
       postBargeInGraceRef.current = false;
       settleTalkOver("call closed");
+      try { shadowRef.current?.reset(); } catch { /* nothing to undo */ }
       if (phaseRef.current === "speaking") api.voiceEvent("call closed", "during a reply");
       stopAllCapture();
       sharedVoicePlayer.stop();
@@ -1709,6 +1783,7 @@ export const VoiceModeOverlay: React.FC<Props> = ({
             void sharedVoicePlayer.checkRoute();
             const spoken = speechEndedAtRef.current;
             api.voiceEvent("first-audio", (spoken ? `after you spoke ${((performance.now() - spoken) / 1000).toFixed(1)}s (pause ${((submittedAtRef.current - spoken) / 1000).toFixed(1)}s) / ` : "") + `text ${((textAt - submittedAtRef.current) / 1000).toFixed(1)}s / speech +${((performance.now() - textAt) / 1000).toFixed(1)}s / ${sharedVoicePlayer.firstWait()}`);
+            shadow((s) => { const line = s.spoke(spoken ? performance.now() - spoken : null, performance.now() - textAt); if (line) api.voiceEvent("shadow", line); });
           }
           currentChunkRef.current = chunk;
           if (chunk.trim()) {
@@ -2254,9 +2329,12 @@ export const VoiceModeOverlay: React.FC<Props> = ({
           <button type="button" className="underline" onClick={() => startWatchRef.current()}>Retry mic</button></span>
       : phase === "listening" && micState === "deaf"
         ? <button type="button" className="underline" onClick={() => {
+            if (tappedDeafRef.current) { micStep("tapped to reload"); window.location.reload(); return; }
+            tappedDeafRef.current = true;
+            micStep("tapped to restart");
             sharedVoicePlayer.unlock();
             startListening(true);
-          }}>I'm not hearing you. Tap to restart the mic.</button>
+          }}>{tappedDeafRef.current ? "Still not hearing you. Tap to reload Zeus, then call again." : "I'm not hearing you. Tap to restart the mic."}</button>
       : phase === "listening" && micState === "retrying" ? <span role="status">Checking the mic…</span>
       : phase === "listening" && micState === "permission" ? <span role="status">Allow the microphone if your iPhone asks.</span>
       : phase === "listening" && holding ? <span role="status">Take your time. I'm listening.</span>
@@ -2343,6 +2421,16 @@ export const VoiceModeOverlay: React.FC<Props> = ({
                 ))}
               </div>
               <p style={{ color: "var(--text-secondary)" }}>Choose longer if Zeus answers before you finish.</p>
+            </div>
+            <div className="space-y-1.5 border-b pb-3 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-[13px] font-semibold">Test a faster reply</div>
+                <button type="button" role="switch" aria-checked={settings.voiceShadow === true} aria-label="Test a faster reply"
+                  className="min-h-11 rounded-full border px-4 text-[13px] font-medium"
+                  style={{ background: settings.voiceShadow ? "var(--accent-soft)" : "transparent", borderColor: settings.voiceShadow ? "var(--accent)" : "var(--border-subtle)" }}
+                  onClick={() => void onUpdateSettings({ voiceShadow: settings.voiceShadow !== true })}>{settings.voiceShadow ? "On" : "Off"}</button>
+              </div>
+              <p style={{ color: "var(--text-secondary)" }}>Calls stay exactly as they are. While this is on, Zeus also times a faster way to answer and writes down what it would have said. Nothing extra is spoken.</p>
             </div>
             <div className="space-y-2 text-xs">
               <fieldset>

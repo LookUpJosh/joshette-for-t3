@@ -7,6 +7,20 @@ type BadgeNavigator = {
   locks?: { request: (name: string, options: { signal?: AbortSignal }, work: () => Promise<void>) => Promise<unknown> };
 };
 
+export type NativeBadgeHandler = {
+  postMessage: (message: { count: number; rev: number }) => void;
+};
+
+type WebKitWindow = Window & {
+  webkit?: { messageHandlers?: { zeusBadge?: NativeBadgeHandler } };
+};
+
+function defaultNativeBadgeHandler(): NativeBadgeHandler | undefined {
+  if (typeof window === "undefined") return undefined;
+  const handler = (window as WebKitWindow).webkit?.messageHandlers?.zeusBadge;
+  return typeof handler?.postMessage === "function" ? handler : undefined;
+}
+
 /** How long the lock may keep a change waiting before it is made without it. */
 export const LOCK_WAIT_MS = 4000;
 
@@ -19,18 +33,31 @@ let turn: Promise<void> = Promise.resolve();
  * cannot bring back a number from before this one. Looking that up, comparing, keeping the new one and setting the
  * icon are one step, under a lock shared with the worker. A lock that refuses, or that is never given, must not
  * leave the number stuck: after `waitMs` the step is done without it, and never twice.
- * A browser without icon numbers does nothing at all.
+ * Also forwards `{ count, rev }` to the native iOS WKWebView `zeusBadge` bridge when present.
+ * A browser without icon numbers or a native bridge does nothing at all.
  */
 export async function showBadge(badge: IconBadge | undefined, nav: BadgeNavigator = navigator,
-  store: CacheStorage | undefined = typeof caches === "undefined" ? undefined : caches, waitMs = LOCK_WAIT_MS): Promise<void> {
+  store: CacheStorage | undefined = typeof caches === "undefined" ? undefined : caches, waitMs = LOCK_WAIT_MS,
+  nativeHandler: NativeBadgeHandler | undefined = defaultNativeBadgeHandler()): Promise<void> {
   try {
-    if (!badge || !Number.isInteger(badge.count) || badge.count < 0 || !nav.setAppBadge || !nav.clearAppBadge) return;
+    const hasWebBadge = Boolean(nav.setAppBadge && nav.clearAppBadge);
+    const hasNativeBadge = typeof nativeHandler?.postMessage === "function";
+    if (!badge || !Number.isInteger(badge.count) || badge.count < 0 || (!hasWebBadge && !hasNativeBadge)) return;
     const step = async () => {
       const kept = await store?.open("zeus-badge").catch(() => null);
       const last = Number(await kept?.match("/badge-rev").then((r) => r?.text()).catch(() => 0)) || 0;
       if (badge.rev < last) return;
       await kept?.put("/badge-rev", new Response(String(badge.rev))).catch(() => {});
-      await (badge.count ? nav.setAppBadge!(badge.count) : nav.clearAppBadge!());
+      if (hasNativeBadge) {
+        try {
+          nativeHandler!.postMessage({ count: badge.count, rev: badge.rev });
+        } catch {
+          // Ignore native bridge errors so web badge behavior stays unaffected.
+        }
+      }
+      if (hasWebBadge) {
+        await (badge.count ? nav.setAppBadge!(badge.count) : nav.clearAppBadge!());
+      }
     };
     const inTurn = () => (turn = turn.then(step, step));
     if (!nav.locks?.request) return void await inTurn();

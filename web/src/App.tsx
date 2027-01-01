@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { AlertCircle, CheckCircle2, Info, Loader2, Terminal, WifiOff, X } from "lucide-react";
 import type { DuetMessage, DuetQuote, DuetWorkspaceSnapshot } from "../../server/src/types";
+import { nameFromRequest } from "../../server/src/duet/makeName";
 import { emitCallNotice, type CallNotice } from "./callNews";
 import { api, ApiAuthError, newId, type ToastNotice } from "./api";
 import { ApprovalsContext } from "./approvals";
@@ -19,7 +20,6 @@ import { CALL_UPLOAD_WAIT_MS, type CallAttachments, FeedView } from "./component
 import { useEscape } from "./useEscape";
 import { markStart, reportStart } from "./startup";
 import { ListedDocumentSheet } from "./components/DocumentSheet";
-import { ForYouView } from "./components/ForYouView";
 import { GlassNav } from "./components/GlassNav";
 import { MakeView } from "./components/MakeView";
 import {
@@ -58,6 +58,18 @@ const STREAM_FIRST_MS = 8000;
 export function cantReach(error: string | null | undefined): string {
   if (!error || /fetch failed|ECONN|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|timed? ?out|network|socket|aborted/i.test(error)) return "I can't reach your computer. Trying again\u2026";
   return `I can't reach your computer: ${error}`;
+}
+
+export type NativeOpenTarget = {
+  question?: unknown;
+  session?: unknown;
+  channel?: unknown;
+};
+
+declare global {
+  interface Window {
+    __zeusNativeOpen?: (target?: NativeOpenTarget | null) => boolean;
+  }
 }
 
 export const App: React.FC = () => {
@@ -151,6 +163,38 @@ export const App: React.FC = () => {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [jump, setJump] = useState<{ channelId: string; messageId: string } | null>(null);
+
+  // Native iOS shell warm-start deep link hook (zeus://open?question|session|channel).
+  useEffect(() => {
+    const clean = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const open = (target?: NativeOpenTarget | null): boolean => {
+      if (!target || typeof target !== "object") return false;
+      const question = clean(target.question);
+      const session = clean(target.session);
+      const channel = clean(target.channel);
+      if (session) {
+        setActiveNav({ kind: "session", threadId: session });
+      } else if (channel) {
+        setActiveNav({ kind: "channel", channelId: channel });
+      }
+      if (question) {
+        setQuestionId(question);
+      } else if (session || channel) {
+        setQuestionId(null);
+      }
+      if (question || session || channel) {
+        setMobileMenuOpen(false);
+        setSettingsTab(null);
+        setCommandPaletteOpen(false);
+        setSearchOpen(false);
+      }
+      return true;
+    };
+    window.__zeusNativeOpen = open;
+    return () => {
+      if (window.__zeusNativeOpen === open) delete window.__zeusNativeOpen;
+    };
+  }, []);
 
   // Toasts & native background notifications
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -679,13 +723,17 @@ export const App: React.FC = () => {
   const chatInCall = voiceModeOpen && activeNav.kind === "channel" && activeChannel?.id === callChannel?.id;
   const centeredTop = voiceModeOpen || (activeNav.kind !== "session" && !snapshot.coordinator.busy &&
     !(activeNav.kind === "channel" && activeNav.channelId !== "everything"));
-  const needsYou = snapshot.pendingCards.length > 0 || snapshot.t3.pendingRequests.length > 0;
+  const needsYou =
+    snapshot.pendingCards.length > 0 ||
+    snapshot.t3.pendingRequests.length > 0 ||
+    (snapshot.proactive?.waiting ?? 0) > 0;
 
   const defaultProjectIdForSession = activeNav.kind === "channel" ? activeChannel?.linkedProjectId ?? null : null;
 
   const hasUnreadOrPending =
     snapshot.pendingCards.length > 0 ||
     snapshot.t3.pendingRequests.length > 0 ||
+    (snapshot.proactive?.waiting ?? 0) > 0 ||
     snapshot.channels.some((c) => c.unreadCount > 0);
 
   const initials = (snapshot.settings.userInitials || "ME").trim().slice(0, 2).toUpperCase() || "ME";
@@ -1052,11 +1100,6 @@ export const App: React.FC = () => {
                 onResolveCard={handleResolveCard}
                 onOpenSession={(threadId) => setActiveNav({ kind: "session", threadId })}
                 onOpenArtifact={handleOpenArtifact}
-                onInterruptSession={(threadId) => orTell(async () => {
-                  await api.interruptThread(threadId);
-                  await api.syncNow().then(setSnapshot);
-                })}
-                onOpenNewSession={() => setNewSessionOpen(true)}
                 onRunMorningBrief={() => orTell(async () => {
                   await api.runMorningBrief();
                   setActiveNav({ kind: "channel", channelId: "everything" });
@@ -1103,19 +1146,6 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {activeNav.kind === "foryou" && (
-            <div
-              className="h-full"
-              style={{ paddingTop: "calc(var(--bar-top) + 4.25rem)" }}
-            >
-              <ForYouView
-                summary={snapshot.proactive}
-                onOpenSession={(threadId) => setActiveNav({ kind: "session", threadId })}
-                onOpenArtifact={handleOpenArtifact}
-              />
-            </div>
-          )}
-
           {activeNav.kind === "make" && (
             <div
               className="h-full"
@@ -1124,6 +1154,7 @@ export const App: React.FC = () => {
               <MakeView
                 artifacts={snapshot.artifacts}
                 selectedId={activeNav.artifactId}
+                onBack={() => setActiveNav({ kind: "make" })}
                 onSelect={(id) => {
                   setActiveNav({ kind: "make", artifactId: id });
                   setRightArtifactId(id);
@@ -1142,7 +1173,7 @@ export const App: React.FC = () => {
                     } else pushToast({ title: "Your document is ready", body: `“${res.artifact.title}” is in Make.`, tone: "success" });
                     return res.artifact;
                   } catch (err) {
-                    if (activeNavRef.current.kind !== "make") pushToast({ title: `“${payload.title}” was not made`, body: err instanceof Error ? err.message : String(err), tone: "error" });
+                    if (activeNavRef.current.kind !== "make") pushToast({ title: `“${payload.title ?? nameFromRequest(payload.generatePrompt ?? "")}” was not made`, body: err instanceof Error ? err.message : String(err), tone: "error" });
                     throw err;
                   }
                 }}
@@ -1187,12 +1218,11 @@ export const App: React.FC = () => {
 
         {activeNav.kind !== "session" && (
           <GlassNav
-            tab={activeNav.kind === "tasks" ? "tasks" : activeNav.kind === "foryou" ? "foryou" : activeNav.kind === "make" ? "cards" : "chat"}
+            tab={activeNav.kind === "tasks" ? "tasks" : activeNav.kind === "make" ? "cards" : "chat"}
             needsYou={needsYou}
-            forYou={(snapshot.proactive?.waiting ?? 0) > 0}
             computerOpen={rightPanelOpen}
             onSelect={(tab) =>
-              handleSelectNav(tab === "tasks" ? { kind: "tasks" } : tab === "foryou" ? { kind: "foryou" } : tab === "cards" ? { kind: "make" }
+              handleSelectNav(tab === "tasks" ? { kind: "tasks" } : tab === "cards" ? { kind: "make" }
                 : { kind: "channel", channelId: voiceModeOpen ? "everything" : lastChannelIdRef.current ?? "everything" })}
             onComputer={() => { setRightArtifactId(null); setRightPanelOpen((v) => !v); }}
           />
@@ -1205,6 +1235,11 @@ export const App: React.FC = () => {
           snapshot={snapshot}
           selectedArtifactId={rightArtifactId}
           onClose={() => setRightPanelOpen(false)}
+          onOpenNewSession={() => {
+            setRightPanelOpen(false);
+            setNewSessionProjectId(null);
+            setNewSessionOpen(true);
+          }}
           onOpenSession={(threadId) => {
             if (window.innerWidth < 1280) setRightPanelOpen(false);
             setActiveNav({ kind: "session", threadId });

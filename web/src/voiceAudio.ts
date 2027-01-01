@@ -100,6 +100,7 @@ export const nativePreferred = () => loadVoiceToggle("native");
 interface StreamSlot {
   text: string;
   decodedPromise: Promise<AudioBuffer | NativeClip> | null;
+  times?: { textAt: number; readyAt: number };
 }
 
 interface ActiveStreamSession {
@@ -209,6 +210,12 @@ export const WARM_LIMIT_MS = 700;
 /** Between the inaudible moment and the chime, so iOS sees one end and another begin. */
 export const WARM_GAP_MS = 100;
 
+/**
+ * An echo this weak means the reply came from the earpiece. In the voice log the loudspeaker read about -8 to +11 dB
+ * and the earpiece -27 to -38, also while iOS named the speaker.
+ */
+export const EARPIECE_ECHO_DB = -22;
+
 /** After the last sound, how long to let its fade and tail finish before the phone's audio is given up. */
 export const RELEASE_MS = 300;
 /** After a tap got audio ready, how long the call or reply it was for may take to begin. */
@@ -270,6 +277,7 @@ export class ZeusVoicePlayer {
     // A type left over from playback would keep the claim, and iOS never lets go while one is set.
     const session = typeof navigator === "undefined" ? undefined
       : (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    this.held = false;
     try { if (session && session.type !== "auto") session.type = "auto"; } catch { /* only a hint */ }
     return true;
   }
@@ -323,6 +331,10 @@ export class ZeusVoicePlayer {
   private inputHz: number | null = null;
   private decodedHz = 0;
   private maxGap = 0;
+  /** When the sentence being queued arrived as words and when its voice was ready. */
+  private incoming: { seq: number; textAt: number; readyAt: number } | null = null;
+  /** What the longest silence of a second or more was spent on, for the voice log. */
+  private longWait = "";
   private route = "Idle";
   /** Analyse outgoing speech so the software echo filter can recognise it in the mic. */
   trackEcho = false;
@@ -358,6 +370,9 @@ export class ZeusVoicePlayer {
 
   /** Back in the app: start the reply element again if iOS paused it. */
   resumeSpeaker(): void {
+    // With talk-over off, or in handset mode, the reply is on the plain media element.
+    const plain = this.nativeNow;
+    if (plain?.paused && !plain.ended) void plain.play().catch(() => {});
     const audio = this.speakerOut?.audio;
     if (!this.speakerOn || this.speakerPause || !audio?.paused) return;
     void audio.play().catch(() => this.useDirectOutput("paused"));
@@ -430,7 +445,7 @@ export class ZeusVoicePlayer {
       tone?.disconnect();
       level?.disconnect();
       if (!this.speaking || (beforeReply && !this.speakerOn)) audio?.pause();
-      try { if (session && before && session.type === "playback") session.type = before; } catch { /* only a hint */ }
+      try { if (!this.held && session && before && session.type === "playback") session.type = before; } catch { /* only a hint */ }
     }
     return `${result} in ${Math.round(performance.now() - began)} ms`;
   }
@@ -490,8 +505,36 @@ export class ZeusVoicePlayer {
     this.onEarpiece?.(!!id);
   }
 
+  /** The speaker to move to, from the last route check. Null with headphones or a car, or when iOS names none. */
+  private phoneSpeaker: string | null = null;
+  /** The echo said earpiece while iOS said otherwise. */
+  private soundsQuiet = false;
+
   /** The devices changed, so the refused choice may be wrong now. The next reply looks again. */
-  forgetMove() { this.offerMove(null); }
+  forgetMove() {
+    this.phoneSpeaker = null;
+    this.soundsQuiet = false;
+    this.offerMove(null);
+  }
+
+  /**
+   * What the talk-over mic measured of a reply. iOS can name the speaker while it plays on the earpiece, so the
+   * echo is the better witness. Only a tap can move the reply then.
+   */
+  noteEcho(db: number | null): void {
+    if (db === null || !this.streamToSpeaker || this.route === "Native") return;
+    if (db > EARPIECE_ECHO_DB) {
+      if (this.soundsQuiet) { this.soundsQuiet = false; this.offerMove(null); }
+      return;
+    }
+    const audio = this.speakerOut?.audio as (HTMLAudioElement & { sinkId?: string; setSinkId?: unknown }) | undefined;
+    const id = this.phoneSpeaker;
+    // Once the speaker was chosen there is nothing further to offer.
+    if (this.soundsQuiet || id === null || !audio?.setSinkId || audio.sinkId === id) return;
+    this.soundsQuiet = true;
+    this.offerMove(id);
+    this.onEvent?.("route", `echo ${db} dB sounds like the earpiece / tap offered`);
+  }
 
   /**
    * Make the move iOS refused. Call it straight from a tap, with nothing awaited before it.
@@ -505,6 +548,7 @@ export class ZeusVoicePlayer {
     const to = id ? "speaker" : "system";
     return audio.setSinkId(id).then(() => {
       this.onEvent?.("route", "tap / moved to " + to);
+      this.soundsQuiet = false;
       // A different speaker has a different echo.
       this.resetEcho();
       this.offerMove(null);
@@ -512,6 +556,7 @@ export class ZeusVoicePlayer {
     }, (e) => {
       this.onEvent?.("route", "tap / move refused " + (e instanceof Error ? e.name : ""));
       // Any other refusal would only come back after every tap.
+      if (!(e instanceof Error && e.name === "NotAllowedError")) this.soundsQuiet = false;
       this.offerMove(e instanceof Error && e.name === "NotAllowedError" ? id : null);
       return false;
     });
@@ -534,7 +579,10 @@ export class ZeusVoicePlayer {
             return " / move refused " + (e instanceof Error ? e.name : "");
           });
       }
-      this.offerMove(refused ? wanted : null);
+      this.phoneSpeaker = external ? null : speakerId;
+      if (external) this.soundsQuiet = false;
+      // iOS saying "speaker" does not take back what the echo showed.
+      if (refused || !this.soundsQuiet) this.offerMove(refused ? wanted : null);
       this.onEvent?.("route", `system ${kind}${external ? " / headphones" : ""} / session ${session?.type ?? "unsupported"} / context ${this.ctx?.sampleRate}${action}`);
     } catch { /* diagnostics only */ }
   }
@@ -606,11 +654,11 @@ export class ZeusVoicePlayer {
 
   diagnostics() {
     const rate = this.inputHz ? this.inputHz + " Hz" : "unknown";
-    if (this.route === "Native") return "Native MP3 " + rate + " / system output";
+    if (this.route === "Native") return "Native MP3 " + rate + " / system output / max gap " + this.maxGap + " ms" + this.longWait;
     const count = underruns(this.ctx);
     const glitches = count == null || this.underrunBaseline == null ? "unavailable" : count - this.underrunBaseline;
     return this.route + (this.speakerOn ? " loudspeaker" : "") + (this.pcm ? " PCM " : " MP3 ") + rate + " / decoded " + (this.decodedHz || "-") +
-      " / context " + (this.ctx?.sampleRate ?? "-") + " Hz / chunks " + this.chunkCount + " / max gap " + this.maxGap + " ms / underruns " + glitches;
+      " / context " + (this.ctx?.sampleRate ?? "-") + " Hz / chunks " + this.chunkCount + " / max gap " + this.maxGap + " ms / underruns " + glitches + this.longWait;
   }
 
   async selectOutput(mode: OutputMode, native: boolean) {
@@ -720,9 +768,19 @@ export class ZeusVoicePlayer {
           }
           onAudible();
         };
-        void audio.play().catch(reject);
+        this.nativeNow = audio;
+        const play = () => void audio.play().catch((e) => {
+          if (signal.aborted || !this.outOfSight()) return reject(e);
+          setTimeout(() => { if (!signal.aborted) play(); }, 400);
+        });
+        play();
       });
     } finally {
+      // A clip that was cut off or has ended must never be started again.
+      if (this.nativeNow === audio) {
+        this.nativePlayed += audio.currentTime || 0;
+        this.nativeNow = null;
+      }
       URL.revokeObjectURL(url);
     }
   }
@@ -731,6 +789,11 @@ export class ZeusVoicePlayer {
   private createNativeQueue(signal: AbortSignal, monitorMic?: boolean) {
     this.route = "Native";
     this.inputHz = null;
+    this.maxGap = 0;
+    this.incoming = null;
+    this.longWait = "";
+    /** When the clip before ran out, or 0 before the first one. */
+    let ranOut = 0;
     if (monitorMic) this.ensureRunning();
     else if (this.ctx?.state === "running") void this.ctx.suspend().catch(() => {});
     let last: Promise<void> = Promise.resolve();
@@ -739,7 +802,14 @@ export class ZeusVoicePlayer {
       ready: () => pending.length >= 2 ? pending.shift()! : Promise.resolve(),
       drained: () => last,
       add: (clip: NativeClip, onAudible: () => void) => {
-        last = last.then(() => this.playNativeClip(clip, signal, onAudible));
+        const next = this.incoming;
+        last = last.then(async () => {
+          await this.playNativeClip(clip, signal, () => {
+            if (ranOut) this.noteGap(Math.round(performance.now() - ranOut), ranOut, next);
+            onAudible();
+          });
+          ranOut = performance.now();
+        });
         last.catch(() => {});
         pending.push(last);
       },
@@ -817,6 +887,61 @@ export class ZeusVoicePlayer {
 
   private wakeAudio(ctx: AudioContext): Promise<unknown> {
     return Promise.race([ctx.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, WAKE_LIMIT_MS))]);
+  }
+
+  private returnedAt = -Infinity;
+  private gone = false;
+  /** The plain element while it has a clip that is still being waited on, and how much it has played before it. */
+  private nativeNow: HTMLAudioElement | null = null;
+  private nativePlayed = 0;
+  /** Holds the "playback" session type for a reply the app was left in. */
+  private held = false;
+
+  /** Back in the app: iOS may refuse to wake its audio for a moment. */
+  returned() { this.gone = false; this.returnedAt = performance.now(); }
+  left() { this.gone = true; }
+  /** A new call is opened in sight, whatever the last one was left in. */
+  inSight() { this.gone = false; }
+
+  /** In a call that was left, or only just come back to: iOS refusing audio now is not the user's to fix. */
+  private outOfSight() {
+    return this.inCall && (this.gone || (typeof document !== "undefined" && document.hidden) || performance.now() - this.returnedAt < 8000);
+  }
+
+  /** While a frozen reply is being woken. A reply on the plain element leaves the context resting. */
+  wakeReply() {
+    if (this.route !== "Native") this.ensureRunning();
+    this.resumeSpeaker();
+  }
+
+  /** Ask iOS to let a reply carry on out of sight, or give that claim up. Never over a type someone else chose. */
+  holdPlayback(on: boolean) {
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (!on && !this.held) return;
+    try {
+      if (on && (session?.type === "auto" || session?.type === "playback")) { session.type = "playback"; this.held = true; }
+      if (!on) { this.held = false; if (session?.type === "playback") session.type = "auto"; }
+    } catch { /* only a hint */ }
+  }
+
+  /**
+   * How far the voice has got, read from what is playing it: a stopped element does not advance. Null when no reply
+   * is sounding, so that nothing else is mistaken for one.
+   */
+  voiceClock(): (() => number) | null {
+    if (!this.speaking) return null;
+    if (this.route === "Native") return this.nativeNow ? () => this.nativePlayed + (this.nativeNow?.currentTime ?? 0) : null;
+    const el = this.speakerOn ? this.speakerOut?.audio : null;
+    return el ? () => el.currentTime : null;
+  }
+
+  /** Wake frozen audio. A lock is not a refusal: keep trying while away, and for a while after. */
+  private async awake(ctx: AudioContext, token: number) {
+    await this.wakeAudio(ctx);
+    while (this.runToken === token && (ctx.state as AudioContextState) !== "running" && this.outOfSight()) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await this.wakeAudio(ctx);
+    }
   }
 
   /** For the voice log. Looks without creating anything. */
@@ -1070,6 +1195,21 @@ export class ZeusVoicePlayer {
     this.levelRaf = requestAnimationFrame(pump);
   }
 
+  /** Keeps the longest silence of the reply. One of a second or more is split into what it was waiting for. */
+  private noteGap(gap: number, ranOut: number, next: ZeusVoicePlayer["incoming"]) {
+    if (gap <= this.maxGap) return;
+    this.maxGap = gap;
+    this.longWait = gap >= 1000 && next ? this.describeWait(gap, ranOut, next) : "";
+  }
+
+  /** Splits a silence that began at `ranOut` into waiting for the words, then for their voice, and the rest. */
+  private describeWait(gap: number, ranOut: number, next: NonNullable<ZeusVoicePlayer["incoming"]>): string {
+    const within = (ms: number, most: number) => Math.min(most, Math.max(0, ms)), s = (ms: number) => (ms / 1000).toFixed(1);
+    const words = within(next.textAt - ranOut, gap);
+    const voice = within(next.readyAt - Math.max(next.textAt, ranOut), gap - words);
+    return ` / longest wait before sentence ${next.seq + 1}: words ${s(words)} s, voice ${s(voice)} s, other ${s(gap - words - voice)} s`;
+  }
+
   /**
    * Queue a chunk directly after the previous one on the context timeline.
    * Resolves when the chunk finishes playing or is stopped.
@@ -1086,7 +1226,8 @@ export class ZeusVoicePlayer {
       const start = this.endFrame
         ? Math.max(earliest, this.endFrame - Math.min(this.lastFade, chunk.fade))
         : earliest + Math.round(rate * 0.065);
-      if (this.endFrame) this.maxGap = Math.max(this.maxGap, Math.round(1000 * (start - this.endFrame) / rate));
+      const gap = this.endFrame ? Math.round(1000 * (start - this.endFrame) / rate) : 0;
+      if (gap > 0) this.noteGap(gap, performance.now() - 1000 * (ctx.currentTime * rate - this.endFrame) / rate, this.incoming);
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
       source.connect(bus);
@@ -1117,6 +1258,8 @@ export class ZeusVoicePlayer {
   private createChunkQueue(ctx: AudioContext, token: number, onLevel?: (level: number) => void) {
     this.route = this.activeStream ? "Stream" : "Web Audio";
     this.maxGap = 0;
+    this.incoming = null;
+    this.longWait = "";
     this.allQueued = false;
     this.decodedHz = 0;
     const bus = this.openBus(ctx);
@@ -1170,7 +1313,7 @@ export class ZeusVoicePlayer {
     // Not only "suspended": iOS says "interrupted" after a phone call, Siri or a lock.
     if (ctx.state !== "running") {
       this.starting = true;
-      await this.wakeAudio(ctx);
+      await this.awake(ctx, this.runToken);
     }
     if (this.runToken !== token) return;
     this.starting = false;
@@ -1250,7 +1393,7 @@ export class ZeusVoicePlayer {
         if (this.runToken !== token) break;
 
         if ((ctx.state as AudioContextState) !== "running") {
-          await this.wakeAudio(ctx);
+          await this.awake(ctx, this.runToken);
           if (this.runToken !== token) return;
         }
         if ((ctx.state as AudioContextState) !== "running") {
@@ -1376,6 +1519,7 @@ export class ZeusVoicePlayer {
       session.orderedTexts.set(seq, clean);
       // A model can flush an entire reply at once. Bound concurrent downloads
       // and decodes instead of starving the audio thread on a long reply.
+      const times = { textAt: performance.now(), readyAt: 0 };
       const lane = Math.abs(seq) % session.lanes.length;
       const decodedPromise = session.lanes[lane].then(async () => {
         session.signal.throwIfAborted();
@@ -1386,10 +1530,13 @@ export class ZeusVoicePlayer {
         });
         session.signal.throwIfAborted();
         if (seq === 0) this.waits.speech = Math.round(performance.now() - this.startedAt);
-        return session.native ? this.prepareNativeClip(buf, session.opts.monitorMic) : this.decodeAudio(session.ctx, buf);
+        const audio = await (session.native ? this.prepareNativeClip(buf, session.opts.monitorMic) : this.decodeAudio(session.ctx, buf));
+        // Ready to play: "voice" is the whole way here from the words, waiting its turn and decoding included.
+        times.readyAt = performance.now();
+        return audio;
       });
       session.lanes[lane] = decodedPromise.then(() => {}, () => {});
-      session.slots.set(seq, { text: clean, decodedPromise });
+      session.slots.set(seq, { text: clean, decodedPromise, times });
     } else if (!session.slots.has(seq) && !session.orderedTexts.has(seq)) {
       session.slots.set(seq, { text: "", decodedPromise: null });
     }
@@ -1474,7 +1621,7 @@ export class ZeusVoicePlayer {
         if (this.runToken !== token || this.activeStream !== session) break;
 
         if (!session.native && (ctx.state as AudioContextState) !== "running") {
-          await this.wakeAudio(ctx);
+          await this.awake(ctx, this.runToken);
           if (this.runToken !== token) return;
         }
         if (!session.native && (ctx.state as AudioContextState) !== "running") {
@@ -1490,6 +1637,7 @@ export class ZeusVoicePlayer {
         // The queue and the decoded slot are both native or both Web Audio for the whole session.
         // Only a piece with words already waiting behind it gets the shorter pause that fits its own words.
         const more = [...session.slots].some(([seq, later]) => seq >= nextSeq && later.text);
+        this.incoming = slot.times ? { seq: nextSeq - 1, ...slot.times } : null;
         (queue.add as (audio: unknown, onAudible: () => void, tailSec?: number) => void)(decoded, () => opts.onChunk?.(slot.text), tailFor(slot.text, more));
 
         if (session.finalSeq !== null && nextSeq > session.finalSeq) {

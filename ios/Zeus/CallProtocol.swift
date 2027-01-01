@@ -296,6 +296,12 @@ final class CallTransport: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    /// Writes where iOS says the call is playing into the Zeus voice log. Losing a line does not matter.
+    func noteRoute(_ detail: String) {
+        guard let req = try? request("voice/event", ["event": "native-route", "detail": detail]) else { return }
+        session.dataTask(with: req).resume()
+    }
+
     func send(_ turn: CallTurn) async throws {
         let (data, response) = try await session.data(for: request("chat", turn.body))
         if (response as? HTTPURLResponse)?.statusCode == 400,

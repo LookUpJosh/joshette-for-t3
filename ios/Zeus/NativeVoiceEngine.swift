@@ -70,6 +70,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
     private var preferSpeaker = true
     /// The user picked the loudspeaker while a headset or car was connected. iOS forgets that on a rebuild.
     private var forceSpeaker = false
+    private var loggedRoute = ""
     private var usualPause = 1.5
     private var player: AVAudioPlayer?
     private var playbackDone = false
@@ -202,9 +203,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
 
     private func activate() throws {
         let session = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
-        if preferSpeaker { options.insert(.defaultToSpeaker) }
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+        try applyRoute()
         ownsAudio = true
         try session.setActive(true)
         if forceSpeaker { try? session.overrideOutputAudioPort(.speaker) }
@@ -227,6 +226,16 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         describeRoute()
     }
 
+    /// Not voiceChat: that mode is for phone-style calls, which belong on the earpiece, and nothing
+    /// here uses voice processing. defaultToSpeaker stays on with the loudspeaker chosen, because iOS
+    /// drops a port override at the next route change.
+    private func applyRoute() throws {
+        let session = AVAudioSession.sharedInstance()
+        var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+        if preferSpeaker { options.insert(.defaultToSpeaker) }
+        try session.setCategory(.playAndRecord, mode: .default, options: options)
+    }
+
     private func stopEngine() {
         stopListening()
         if let engine {
@@ -240,19 +249,31 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         let ports = AVAudioSession.sharedInstance().currentRoute.outputs
         speaker = ports.contains { $0.portType == .builtInSpeaker }
         output = ports.map(\.portName).joined(separator: ", ")
+        noteRoute(ports)
+    }
+
+    private func noteRoute(_ ports: [AVAudioSessionPortDescription], _ error: Error? = nil) {
+        // Port types only. Port names can be the name of someone's car or headphones.
+        var line = "want=\(preferSpeaker ? "speaker" : "receiver") forced=\(forceSpeaker) out=\(ports.map(\.portType.rawValue).joined(separator: "+"))"
+        if let error { line += " error=\((error as NSError).code)" }
+        guard line != loggedRoute else { return }
+        loggedRoute = line
+        transport?.noteRoute(line)
     }
 
     func toggleSpeaker() {
         guard running, ownsAudio, !paused else { return }
         preferSpeaker = !speaker
         forceSpeaker = preferSpeaker
+        var refused: Error?
         do {
             let session = AVAudioSession.sharedInstance()
-            // Clear defaultToSpeaker for a real receiver selection.
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
-            try session.overrideOutputAudioPort(preferSpeaker ? .speaker : .none)
-        } catch { /* The call goes on where it was. The label below says where that is. */ }
+            try applyRoute()
+            if !preferSpeaker { try session.overrideOutputAudioPort(.none) }
+            else if forceSpeaker { try session.overrideOutputAudioPort(.speaker) }
+        } catch { refused = error /* The call goes on where it was. The label says where that is. */ }
         describeRoute()
+        if let refused { noteRoute(AVAudioSession.sharedInstance().currentRoute.outputs, refused) }
     }
 
     func toggleMute() {

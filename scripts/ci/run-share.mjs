@@ -31,10 +31,20 @@ function run(file) {
       const count = (what) => Number(out.match(new RegExp(`^\\S+ ${what} (\\d+)\\s*$`, "m"))?.[1] ?? 0);
       const r = { file, tests: count("tests"), pass: count("pass"), fail: count("fail"), skipped: count("skipped"), todo: count("todo"), s: Math.round((Date.now() - began) / 1000) };
       r.result = hung ? "hung" : code !== 0 ? "FAILED" : r.tests === 0 ? "no tests" : "passed";
+      if (r.result !== "passed") r.why = why(out);
       done(r);
     });
   });
 }
+
+/** The end of the output names each failed test with its error. That is what an annotation can show without a sign-in. */
+function why(out) {
+  const at = out.lastIndexOf("failing tests:");
+  if (at < 0) return out.trim().split("\n").slice(-15).join("\n");
+  return out.slice(at).split("\n").slice(1).filter((l) => l.trim() && !/^\s+at |node:internal/.test(l)).map((l) => l.trimEnd().slice(0, 240)).join("\n");
+}
+// As GitHub wants a text of several lines.
+const escaped = (s) => s.slice(0, 3500).replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
 
 const all = [], began = Date.now();
 for (const file of files) {
@@ -42,7 +52,7 @@ for (const file of files) {
   const r = await run(file);
   console.log("::endgroup::");
   console.log(`${r.result}: ${file}, ${r.pass} of ${r.tests} in ${r.s} s${r.skipped ? `, ${r.skipped} skipped` : ""}${r.todo ? `, ${r.todo} todo` : ""}`);
-  if (r.result !== "passed") console.log(`::error title=${file}::${r.result}, ${r.fail} of ${r.tests} tests failed`);
+  if (r.result !== "passed") console.log(`::error title=${file}::${r.result}, ${r.fail} of ${r.tests} tests failed%0A${escaped(r.why)}`);
   all.push(r);
 }
 const sum = (k) => all.reduce((n, r) => n + r[k], 0), bad = all.filter((r) => r.result !== "passed");

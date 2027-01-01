@@ -54,7 +54,8 @@ jobs:
 
       - name: Run this share
         if: ${{ !cancelled() }}
-        shell: pwsh
+        # Not pwsh: its module folders would be handed down to the Windows PowerShell that some tests start.
+        shell: powershell
         run: |
           # The usual folder has a shortened name on these runners (RUNNER~1), which a PC does not have.
           $env:TEMP = $env:TMP = $env:RUNNER_TEMP

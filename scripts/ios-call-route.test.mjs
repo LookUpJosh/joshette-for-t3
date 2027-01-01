@@ -24,3 +24,12 @@ test("the route iOS reports is logged by port type, without device names", () =>
   assert.match(engine, /transport\?\.noteRoute/);
   assert.match(api, /"native-route"/);
 });
+
+test("the call screen and the route log say which build is running", () => {
+  const view = fs.readFileSync("ios/Zeus/NativeCallView.swift", "utf8");
+  const workflow = fs.readFileSync(".github/workflows/ios-unsigned-ipa.yml", "utf8");
+  assert.match(view, /CFBundleVersion/);
+  assert.match(view, /Text\("Build \\\(appBuild\)"\)/);
+  assert.match(engine, /build=\\\(appBuild\)/);
+  assert.match(workflow, /CURRENT_PROJECT_VERSION="\$GITHUB_RUN_NUMBER"/);
+});

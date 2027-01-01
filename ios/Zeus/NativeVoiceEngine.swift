@@ -266,7 +266,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         loggedRoute = line
         routeLines += 1
         // Each line is its own request, so two can arrive out of order. The number says which came first.
-        transport?.noteRoute("n=\(routeLines) \(line)")
+        transport?.noteRoute("build=\(appBuild) n=\(routeLines) \(line)")
     }
 
     func toggleSpeaker() {

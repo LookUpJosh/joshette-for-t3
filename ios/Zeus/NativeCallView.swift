@@ -57,6 +57,9 @@ private struct CallRoutePicker: UIViewRepresentable {
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
+/// The GitHub run that built this app, so two installs that look the same can be told apart.
+let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+
 struct NativeCallView: View {
     let origin: URL
     let close: () -> Void
@@ -65,6 +68,7 @@ struct NativeCallView: View {
     var body: some View {
         VStack(spacing: 20) {
             Label("Zeus", systemImage: "waveform").font(.headline)
+            Text("Build \(appBuild)").font(.caption).foregroundStyle(.secondary)
             Spacer(minLength: 0)
             Image(systemName: voice.paused ? "pause.circle" : voice.muted ? "mic.slash" : "waveform.circle.fill")
                 .font(.system(size: 80)).foregroundStyle(.mint)

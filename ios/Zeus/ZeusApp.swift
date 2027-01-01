@@ -3,11 +3,79 @@ import Security
 import SwiftUI
 import UIKit
 
+@MainActor
+final class QuickActionBridge: ObservableObject {
+    static let shared = QuickActionBridge()
+    static let micTestType = "com.zeusfort3.zeus.micTest"
+
+    @Published var pendingMicTest = false
+
+    @discardableResult
+    func handle(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
+        guard shortcutItem.type == Self.micTestType else { return false }
+        pendingMicTest = true
+        return true
+    }
+}
+
+@MainActor
+final class ZeusSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        if let shortcutItem = connectionOptions.shortcutItem {
+            QuickActionBridge.shared.handle(shortcutItem)
+        }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let handled = QuickActionBridge.shared.handle(shortcutItem)
+        completionHandler(handled)
+    }
+}
+
+@MainActor
+final class ZeusAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        if let shortcutItem = options.shortcutItem {
+            QuickActionBridge.shared.handle(shortcutItem)
+        }
+        let configuration = UISceneConfiguration(
+            name: nil,
+            sessionRole: connectingSceneSession.role
+        )
+        if connectingSceneSession.role == .windowApplication {
+            configuration.delegateClass = ZeusSceneDelegate.self
+        }
+        return configuration
+    }
+}
+
+private enum ActiveAppSheet: String, Identifiable {
+    case serverEditor
+    case micTest
+
+    var id: String { rawValue }
+}
+
 @main
 struct ZeusApp: App {
+    @UIApplicationDelegateAdaptor(ZeusAppDelegate.self) private var appDelegate
     @StateObject private var config = ServerConfigStore()
     @StateObject private var router = DeepLinkRouter()
-    @State private var showingServerEditor = false
+    @ObservedObject private var quickActions = QuickActionBridge.shared
+    @State private var activeSheet: ActiveAppSheet?
+    @State private var pendingSheetAfterDismiss: ActiveAppSheet?
 
     var body: some Scene {
         WindowGroup {
@@ -22,35 +90,76 @@ struct ZeusApp: App {
                             config.clearPendingInitialURL()
                         },
                         onChangeServerURL: {
-                            showingServerEditor = true
+                            presentSheet(.serverEditor)
                         }
                     )
-                    .sheet(isPresented: $showingServerEditor) {
-                        ServerOnboardingView(
-                            config: config,
-                            isEditingExisting: true,
-                            onDone: { showingServerEditor = false }
-                        )
-                    }
                 } else {
                     ServerOnboardingView(
                         config: config,
                         isEditingExisting: false,
+                        onOpenMicTest: { presentSheet(.micTest) },
                         onDone: {}
                     )
+                }
+            }
+            .sheet(item: $activeSheet, onDismiss: {
+                if let next = pendingSheetAfterDismiss {
+                    pendingSheetAfterDismiss = nil
+                    activeSheet = next
+                }
+            }) { sheet in
+                switch sheet {
+                case .serverEditor:
+                    ServerOnboardingView(
+                        config: config,
+                        isEditingExisting: true,
+                        onOpenMicTest: { presentSheet(.micTest) },
+                        onDone: { activeSheet = nil }
+                    )
+                case .micTest:
+                    BackgroundAudioSpikeView(onClose: { activeSheet = nil })
                 }
             }
             .onOpenURL { url in
                 router.handleIncomingURL(url)
             }
+            .onAppear {
+                consumePendingMicTestIfNeeded()
+            }
+            .onChange(of: quickActions.pendingMicTest) { _ in
+                consumePendingMicTestIfNeeded()
+            }
+            .onChange(of: router.shouldOpenMicTest) { shouldOpen in
+                if shouldOpen {
+                    router.shouldOpenMicTest = false
+                    presentSheet(.micTest)
+                }
+            }
             .onChange(of: router.shouldOpenServerSetup) { shouldOpen in
                 if shouldOpen {
                     router.shouldOpenServerSetup = false
                     if config.baseOrigin != nil {
-                        showingServerEditor = true
+                        presentSheet(.serverEditor)
                     }
                 }
             }
+        }
+    }
+
+    private func presentSheet(_ sheet: ActiveAppSheet) {
+        if activeSheet == nil || activeSheet == sheet {
+            pendingSheetAfterDismiss = nil
+            activeSheet = sheet
+        } else {
+            pendingSheetAfterDismiss = sheet
+            activeSheet = nil
+        }
+    }
+
+    private func consumePendingMicTestIfNeeded() {
+        if quickActions.pendingMicTest {
+            quickActions.pendingMicTest = false
+            presentSheet(.micTest)
         }
     }
 }
@@ -192,6 +301,7 @@ final class ServerConfigStore: ObservableObject {
 struct ServerOnboardingView: View {
     @ObservedObject var config: ServerConfigStore
     let isEditingExisting: Bool
+    let onOpenMicTest: () -> Void
     let onDone: () -> Void
 
     @State private var urlText = ""
@@ -263,6 +373,23 @@ struct ServerOnboardingView: View {
                             showingScanner = true
                         } label: {
                             Label("Scan Pairing QR Code", systemImage: "qrcode.viewfinder")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    Divider()
+                        .padding(.vertical, 4)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Test Tools (Not Connected to Live Calls)")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        Button(action: onOpenMicTest) {
+                            Label("Locked-Screen Mic Test (2 min)", systemImage: "waveform.and.mic")
                                 .font(.subheadline.weight(.medium))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)

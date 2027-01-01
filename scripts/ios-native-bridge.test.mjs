@@ -264,7 +264,7 @@ test("ios/project.yml is a valid single-target XcodeGen spec with zero restricte
   }
 });
 
-test("ios/Zeus/Info.plist is well-formed XML registering zeus:// without idle audio modes", () => {
+test("ios/Zeus/Info.plist is well-formed XML registering zeus://, audio background mode, and Mic Test quick action", () => {
   const plist = read("ios/Zeus/Info.plist");
   assert.match(plist, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
   assert.match(plist, /<plist version="1\.0">/);
@@ -280,11 +280,15 @@ test("ios/Zeus/Info.plist is well-formed XML registering zeus:// without idle au
   assert.match(plist, /<key>CFBundleURLTypes<\/key>/);
   assert.match(plist, /<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>zeus<\/string>\s*<\/array>/);
   assert.match(plist, /<key>NSCameraUsageDescription<\/key>/);
+  assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>/);
   assert.match(plist, /<key>UILaunchScreen<\/key>/);
   assert.match(plist, /<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/);
 
-  // No idle background audio mode and no blanket ATS weakening.
-  assert.ok(!plist.includes("UIBackgroundModes"), "Info.plist must not declare UIBackgroundModes in Milestone 2");
+  // Only "audio" is allowed under UIBackgroundModes (no voip/location/etc.), and no blanket ATS weakening.
+  assert.match(plist, /<key>UIBackgroundModes<\/key>\s*<array>\s*<string>audio<\/string>\s*<\/array>/);
+  assert.match(plist, /<key>UIApplicationShortcutItems<\/key>/);
+  assert.match(plist, /<string>com\.zeusfort3\.zeus\.micTest<\/string>/);
+  assert.match(plist, /<string>Mic Test \(2 min\)<\/string>/);
   assert.ok(!plist.includes("NSAllowsArbitraryLoads"), "Info.plist must not disable ATS globally");
 });
 
@@ -311,33 +315,44 @@ test("ios/Zeus/Assets.xcassets includes valid metadata and a crisp opaque 1024x1
   assert.equal(colorType, 2, "AppIcon must be opaque RGB (colorType 2, no alpha channel)");
 });
 
-test("Swift shell files satisfy Milestone 2 architecture and leave audio session untouched", () => {
-  const swiftFiles = [
+test("Swift shell files preserve idle audio isolation, 401/403 pairing retention, and standalone 2-min mic spike", () => {
+  const coreShellSwiftFiles = [
     "ios/Zeus/ZeusApp.swift",
     "ios/Zeus/WebShellView.swift",
     "ios/Zeus/DeepLinkRouter.swift",
     "ios/Zeus/BadgeBridge.swift",
   ];
-  for (const file of swiftFiles) {
+  const spikeFile = "ios/Zeus/BackgroundAudioSpike.swift";
+  for (const file of [...coreShellSwiftFiles, spikeFile]) {
     assert.ok(fs.existsSync(path.join(ROOT, file)), `${file} must exist`);
   }
-  assert.ok(!fs.existsSync(path.join(ROOT, "ios/Zeus/NativeVoiceEngine.swift")), "Milestone 3 NativeVoiceEngine.swift must not be created yet");
+  assert.ok(!fs.existsSync(path.join(ROOT, "ios/Zeus/NativeVoiceEngine.swift")), "Live-call NativeVoiceEngine.swift must not be created during Step 1 spike");
 
-  const allSwift = swiftFiles.map(read).join("\n");
-  assert.ok(!allSwift.includes("AVAudioSession"), "AVAudioSession must remain completely untouched in Milestone 2");
+  // Normal app shell files must never touch AVAudioSession so idle audio remains undisturbed.
+  const coreShellSwift = coreShellSwiftFiles.map(read).join("\n");
+  assert.ok(!coreShellSwift.includes("AVAudioSession"), "Core shell Swift files must leave AVAudioSession untouched");
 
   const zeusApp = read("ios/Zeus/ZeusApp.swift");
   assert.match(zeusApp, /@main\s+struct ZeusApp: App/);
+  assert.match(zeusApp, /@UIApplicationDelegateAdaptor\(ZeusAppDelegate\.self\)/);
+  assert.match(zeusApp, /class ZeusSceneDelegate: NSObject, UIWindowSceneDelegate/);
+  assert.match(zeusApp, /static let micTestType = "com\.zeusfort3\.zeus\.micTest"/);
+  assert.match(zeusApp, /BackgroundAudioSpikeView/);
+  assert.match(zeusApp, /Locked-Screen Mic Test \(2 min\)/);
+  assert.match(zeusApp, /pendingSheetAfterDismiss/);
   assert.match(zeusApp, /\.onOpenURL/);
   assert.match(zeusApp, /SecItemCopyMatching/);
   assert.match(zeusApp, /SecItemAdd/);
   assert.match(zeusApp, /AVCaptureMetadataOutput/);
   assert.match(zeusApp, /saveNonce\s*\+=\s*1/);
-  assert.match(zeusApp, /if config\.baseOrigin != nil \{\s*showingServerEditor = true/s);
+  assert.match(zeusApp, /if config\.baseOrigin != nil \{\s*presentSheet\(\.serverEditor\)/s);
   assert.match(zeusApp, /captureSession\.automaticallyConfiguresApplicationAudioSession\s*=\s*false/);
   assert.match(zeusApp, /availableMetadataObjectTypes\.contains\(\.qr\)/);
 
   const deepLink = read("ios/Zeus/DeepLinkRouter.swift");
+  assert.match(deepLink, /case micTest/);
+  assert.match(deepLink, /host == "mic-test"/);
+  assert.match(deepLink, /shouldOpenMicTest = true/);
   assert.match(deepLink, /JSONSerialization\.data/);
   assert.match(deepLink, /\\u\{2028\}/);
   assert.match(deepLink, /window\.__zeusNativeOpen/);
@@ -368,6 +383,9 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   assert.match(webShell, /decidePolicyFor navigationAction: WKNavigationAction\s*\)\s*async -> WKNavigationActionPolicy/s);
   assert.match(webShell, /decidePolicyFor navigationResponse: WKNavigationResponse\s*\)\s*async -> WKNavigationResponsePolicy/s);
   assert.match(webShell, /statusCode == 401 \|\| statusCode == 403/);
+  assert.match(webShell, /static func shouldCommitFirstLoad\(statusCode: Int\?\) -> Bool/);
+  assert.match(webShell, /\(200\.\.\.399\)\.contains\(statusCode\)/);
+  assert.match(webShell, /if Self\.shouldCommitFirstLoad\(statusCode: lastMainFrameStatusCode\),/);
   assert.match(webShell, /if let statusCode = lastMainFrameErrorStatus/);
   assert.match(webShell, /WKDownloadDelegate/);
   assert.match(webShell, /decideDestinationUsing response: URLResponse,\s*suggestedFilename: String\s*\)\s*async -> URL\?/s);
@@ -388,6 +406,35 @@ test("Swift shell files satisfy Milestone 2 architecture and leave audio session
   assert.match(webShell, /consumePendingTarget\(id:/);
   assert.match(webShell, /Change Server URL/);
   assert.match(webShell, /Retry/);
+
+  const spike = read(spikeFile);
+  assert.match(spike, /static let targetDurationSeconds: TimeInterval = 120\.0/);
+  assert.match(spike, /private enum AudioTapHelper/);
+  assert.match(spike, /private enum AudioPlaybackHelper/);
+  assert.match(spike, /\.playAndRecord/);
+  assert.match(spike, /mode:\s*\.voiceChat/);
+  assert.match(spike, /\.defaultToSpeaker/);
+  assert.match(spike, /\.allowBluetooth/);
+  assert.match(spike, /completionCallbackType:\s*\.dataPlayedBack/);
+  assert.match(spike, /setActive\(false, options:\s*\[\.notifyOthersOnDeactivation\]\)/);
+  assert.match(spike, /AVAudioSession\.interruptionNotification/);
+  assert.match(spike, /AVAudioSession\.routeChangeNotification/);
+  assert.match(spike, /AVAudioEngineConfigurationChange/);
+  assert.match(spike, /didEnterBackgroundNotification/);
+  assert.match(spike, /protectedDataWillBecomeUnavailableNotification/);
+  assert.match(spike, /TEST ONLY — NOT CONNECTED TO LIVE CALLS/);
+  assert.match(spike, /Stop Test/);
+  assert.match(spike, /Start 2-Minute Mic Test/);
+  assert.match(spike, /guard engine\.isRunning else/);
+  assert.match(spike, /if isInterrupted \{/);
+  assert.match(spike, /lockedNonZeroCoverage < 0\.90/);
+  assert.match(spike, /startTask\?\.cancel\(\)/);
+  assert.match(spike, /\.interactiveDismissDisabled\(controller\.isRunning \|\| controller\.isStarting\)/);
+
+  // Local-only guarantee: spike must never write audio files, upload over network, or touch WKWebView.
+  for (const forbidden of ["AVAudioFile", "AVAudioRecorder", "FileHandle", "URLSession", "WKWebView", "write(to:", "createFile"]) {
+    assert.ok(!spike.includes(forbidden), `BackgroundAudioSpike.swift must not use ${forbidden}`);
+  }
 });
 
 test(".github/workflows/ios-unsigned-ipa.yml defines the free macos-latest unsigned IPA pipeline", () => {
@@ -408,9 +455,11 @@ test(".github/workflows/ios-unsigned-ipa.yml defines the free macos-latest unsig
   assert.match(wf, /if-no-files-found:\s*error/);
 });
 
-test("ios/README.md documents Definition of Done, badge runtime limit, Sideloadly Wi-Fi Auto-Refresh, Bark cleanup, and SideStore fallback", () => {
+test("ios/README.md documents Definition of Done (Milestone 2 & Step 1 mic spike), badge runtime limit, Sideloadly Wi-Fi Auto-Refresh, Bark cleanup, and SideStore fallback", () => {
   const readme = read("ios/README.md");
   assert.match(readme, /Definition of Done/i);
+  assert.match(readme, /2-Minute Locked-Screen Mic Spike/i);
+  assert.match(readme, /zeus:\/\/mic-test/);
   assert.match(readme, /Known Limits/i);
   assert.match(readme, /only updates while.*running/i);
   assert.match(readme, /blob:/i);
@@ -431,6 +480,7 @@ test("public-repo safety: ios/ and workflow contain zero personal hostnames, IPs
     "ios/Zeus/WebShellView.swift",
     "ios/Zeus/DeepLinkRouter.swift",
     "ios/Zeus/BadgeBridge.swift",
+    "ios/Zeus/BackgroundAudioSpike.swift",
     ".github/workflows/ios-unsigned-ipa.yml",
   ];
 

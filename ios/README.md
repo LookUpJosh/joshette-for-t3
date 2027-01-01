@@ -9,23 +9,32 @@ This folder builds a lightweight, zero-secret native iOS wrapper for **Zeus for 
 - **Local Home Screen icon badge:** Unread counts update on the Zeus app icon using iOS's local `UNUserNotificationCenter.setBadgeCount`, which works on a **free Apple ID** (no $99/year Apple Developer account or APNs entitlement needed). **Note:** Because this uses a local JS bridge without APNs, the icon number only updates while the Zeus app's page is running (it does not update in the background while the app is closed or suspended).
 - **Native file downloads:** Non-image chat attachments and photo downloads use `WKDownload` and open the iOS Share / Save to Files sheet, with an error alert if a download fails.
 - **Zero private data baked into the `.ipa`:** Your Tailscale URL is never committed or hardcoded. You enter or scan it on first launch, and only the clean server origin is stored in your iPhone's Keychain.
-- **Zero idle audio interference:** This shell leaves the iOS audio session untouched so Spotify, Apple Music, AirPlay, and CarPlay work normally. *(Native locked-screen voice is planned for a separate follow-up milestone.)*
+- **Zero idle audio interference:** During normal use, this shell leaves the iOS audio session untouched so Spotify, Apple Music, AirPlay, and CarPlay work normally. `AVAudioSession` is only activated when you explicitly start the optional **Mic Test (2 min)** and is deactivated immediately when the test ends.
 
 ## Definition of Done (Milestone 2 Test Build)
 
 This test build is done when all of the following hold:
 
 1. **Clean cloud Mac build:** GitHub Actions (`Build Unsigned iOS IPA`) compiles and archives `Zeus-unsigned.ipa` with zero errors from a clean branch containing only the iOS shell work and zero private data.
-2. **Real error recovery without dropping pairing:** When the server returns an unreachable/error HTTP status (for example `502` when the PC is awake but Zeus is stopped) or fails to connect, the app shows **Can't Reach Zeus** with **Retry** and **Change Server URL** and preserves any unfinished pairing URL until a real load succeeds (while still allowing auth responses such as `401`/`403`).
+2. **Real error recovery without dropping pairing:** When the server returns an unreachable/error HTTP status (for example `502` when the PC is awake but Zeus is stopped) or fails to connect, the app shows **Can't Reach Zeus** with **Retry** and **Change Server URL** and preserves any unfinished pairing URL until a real `2xx`/`3xx` load succeeds (auth responses `401`/`403` still render without showing the offline screen and also keep the pairing link intact).
 3. **Working attachment downloads:** Tapping a non-image chat attachment or image download opens the iOS Share / Save to Files sheet instead of doing nothing, and shows a visible alert if the download fails.
 4. **Core shell flows verified on iPhone (manual test checklist):** First-time pairing, chat, opening a `zeus://` deep link, saving a chat attachment, and seeing the error screen when Zeus is unreachable.
+
+## Definition of Done (Milestone 3 — Step 1: 2-Minute Locked-Screen Mic Spike)
+
+Step 1 is done when all of the following hold on a real iPhone:
+
+1. **Clearly labelled test entry with zero impact on normal Zeus:** The test is opened only from an explicit test entry (long-press the **Zeus** icon → **Mic Test (2 min)**, open `zeus://mic-test`, or tap **Locked-Screen Mic Test (2 min)** inside **Server URL** settings). Installing this build over the existing app keeps the saved server URL, login session, and normal chat behavior intact, and leaves live Zeus and web call code untouched.
+2. **Sustained locked-screen capture + playback for ~2 minutes:** Starting the test while the app is open, then locking the iPhone for ~2 minutes, keeps capturing live non-zero microphone audio continuously (no unexplained capture gaps > 2 s) AND plays periodic test chimes to completion while locked.
+3. **Local-only, auto-stopping, clean audio teardown:** Audio stays strictly on the iPhone (nothing recorded to disk, nothing uploaded, no speech sent anywhere). The test stops automatically at 2 minutes, offers an obvious **Stop Test** button at any time, and deactivates `AVAudioSession` with `.notifyOthersOnDeactivation` on stop.
+4. **Plain-English in-app result screen:** After stopping (or unlocking after 2 minutes), the app shows a clear **Pass / Incomplete / Fail** summary with total time, time locked, mic seconds captured while locked, seconds of sound heard while locked, chimes played while locked, longest gap, and any interruptions or route changes so the user can read or screenshot it.
 
 ### Known Limits (Test Build)
 
 - **Icon badge updates only while running:** Unread badge counts update only while the app's page is open/running.
 - **No push notifications from this app yet:** Bark alerts are not live for this native app yet — keep your existing Home Screen Zeus web app until alerts are wired up.
 - **Make `blob:` document export:** Make's Export button creates a detached `blob:` anchor and calls `URL.revokeObjectURL()` synchronously right after `click()`. While `WKDownload` is wired for same-origin `blob:` download links (with a failure alert if WebKit rejects it), Make's blob export is not guaranteed to work in `WKWebView` without a future web-side/native export bridge and is treated as a known limit for this build.
-- **Locked-screen voice:** Deferred to Milestone 3.
+- **Live locked-screen voice calls:** Not wired yet — Step 1 is only the standalone 2-minute local mic + playback test spike.
 
 ---
 

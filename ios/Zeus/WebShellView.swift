@@ -311,6 +311,7 @@ struct WebShellView: UIViewRepresentable {
             coordinator.badgeBridge.allowedOriginKey = desiredOriginKey
             coordinator.lastSaveNonce = saveNonce
             coordinator.isPageLoaded = false
+            coordinator.lastMainFrameStatusCode = nil
             coordinator.lastMainFrameErrorStatus = nil
             coordinator.badgeBridge.resetMonotonicState()
 
@@ -336,6 +337,7 @@ struct WebShellView: UIViewRepresentable {
         if reloadNonce != coordinator.lastReloadNonce {
             coordinator.lastReloadNonce = reloadNonce
             coordinator.isPageLoaded = false
+            coordinator.lastMainFrameStatusCode = nil
             coordinator.lastMainFrameErrorStatus = nil
             if let pending = coordinator.pendingStartURL {
                 webView.load(URLRequest(url: pending))
@@ -387,6 +389,7 @@ struct WebShellView: UIViewRepresentable {
         var isPageLoaded = false
         var pendingStartURL: URL?
         var hasUncommittedFirstLoad = false
+        var lastMainFrameStatusCode: Int?
         var lastMainFrameErrorStatus: Int?
         var activeDownloads: [ObjectIdentifier: DownloadSession] = [:]
 
@@ -404,6 +407,14 @@ struct WebShellView: UIViewRepresentable {
                 return false
             }
             return statusCode >= 400
+        }
+
+        /// Only `2xx`/`3xx` main-frame HTTP responses count as a committed load that may
+        /// clear an unfinished pairing URL. Auth responses (`401`/`403`) render normally
+        /// without showing the offline screen, while keeping the pairing link intact.
+        static func shouldCommitFirstLoad(statusCode: Int?) -> Bool {
+            guard let statusCode else { return true }
+            return (200...399).contains(statusCode)
         }
 
         static func httpStatusErrorMessage(_ statusCode: Int) -> String {
@@ -575,23 +586,34 @@ struct WebShellView: UIViewRepresentable {
                 return .allow
             }
 
-            if let httpResponse = navigationResponse.response as? HTTPURLResponse,
-               Self.isUnreachableMainFrameStatus(httpResponse.statusCode) {
+            if let httpResponse = navigationResponse.response as? HTTPURLResponse {
                 let statusCode = httpResponse.statusCode
-                if let url = httpResponse.url, Self.isAttachmentDownloadURL(url), isPageLoaded {
-                    parent.onDownloadFailed("Couldn't download file (\(Self.httpStatusErrorMessage(statusCode))).")
+                if Self.isUnreachableMainFrameStatus(statusCode) {
+                    if let url = httpResponse.url, Self.isAttachmentDownloadURL(url), isPageLoaded {
+                        parent.onDownloadFailed("Couldn't download file (\(Self.httpStatusErrorMessage(statusCode))).")
+                        return .cancel
+                    }
+                    lastMainFrameStatusCode = statusCode
+                    lastMainFrameErrorStatus = statusCode
+                    isPageLoaded = false
+                    parent.loadState = .failed(Self.httpStatusErrorMessage(statusCode))
                     return .cancel
                 }
-                lastMainFrameErrorStatus = statusCode
-                isPageLoaded = false
-                parent.loadState = .failed(Self.httpStatusErrorMessage(statusCode))
-                return .cancel
+
+                if Self.shouldDownloadResponse(navigationResponse) {
+                    return .download
+                }
+
+                lastMainFrameStatusCode = statusCode
+                lastMainFrameErrorStatus = nil
+                return .allow
             }
 
             if Self.shouldDownloadResponse(navigationResponse) {
                 return .download
             }
 
+            lastMainFrameStatusCode = nil
             lastMainFrameErrorStatus = nil
             return .allow
         }
@@ -613,6 +635,7 @@ struct WebShellView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            lastMainFrameStatusCode = nil
             lastMainFrameErrorStatus = nil
             if !isPageLoaded {
                 parent.loadState = .loading
@@ -627,7 +650,9 @@ struct WebShellView: UIViewRepresentable {
             }
             isPageLoaded = true
             parent.loadState = .loaded
-            if let finishedURL = webView.url, isSameOrigin(finishedURL) {
+            if Self.shouldCommitFirstLoad(statusCode: lastMainFrameStatusCode),
+               let finishedURL = webView.url,
+               isSameOrigin(finishedURL) {
                 pendingStartURL = nil
                 if hasUncommittedFirstLoad {
                     hasUncommittedFirstLoad = false

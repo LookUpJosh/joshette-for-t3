@@ -16,6 +16,7 @@ struct DeepLinkTarget: Equatable {
 enum DeepLinkAction: Equatable {
     case open(DeepLinkTarget)
     case configureServer
+    case micTest
 }
 
 /// Routes `zeus://` deep links for both cold-start URL loading and warm-start JS invocation.
@@ -24,6 +25,7 @@ final class DeepLinkRouter: ObservableObject {
     @Published private(set) var pendingTarget: DeepLinkTarget?
     @Published private(set) var pendingTargetID = UUID()
     @Published var shouldOpenServerSetup = false
+    @Published var shouldOpenMicTest = false
 
     private static let maxParamLength = 256
 
@@ -51,6 +53,11 @@ final class DeepLinkRouter: ObservableObject {
             return .configureServer
         }
 
+        if host == "mic-test" || host == "audio-test"
+            || (host.isEmpty && (path == "mic-test" || path == "audio-test")) {
+            return .micTest
+        }
+
         guard host == "open" || (host.isEmpty && (path.isEmpty || path == "open")) else {
             return nil
         }
@@ -74,6 +81,8 @@ final class DeepLinkRouter: ObservableObject {
         switch action {
         case .configureServer:
             shouldOpenServerSetup = true
+        case .micTest:
+            shouldOpenMicTest = true
         case .open(let target):
             pendingTarget = target
             pendingTargetID = UUID()

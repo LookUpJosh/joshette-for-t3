@@ -71,6 +71,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
     /// The user picked the loudspeaker while a headset or car was connected. iOS forgets that on a rebuild.
     private var forceSpeaker = false
     private var loggedRoute = ""
+    private var routeLines = 0
     private var usualPause = 1.5
     private var player: AVAudioPlayer?
     private var playbackDone = false
@@ -206,9 +207,13 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         try applyRoute()
         ownsAudio = true
         try session.setActive(true)
-        if forceSpeaker { try? session.overrideOutputAudioPort(.speaker) }
-        // The same plain engine as the mic test that passed while locked. Voice processing would
-        // also turn down Brian, and the recognizer hears nothing while Brian speaks anyway.
+        var refused: Error?
+        if forceSpeaker {
+            do { try session.overrideOutputAudioPort(.speaker) } catch { refused = error }
+        }
+        // The same plain engine as the mic test that passed while locked, though that test ran in voiceChat
+        // mode and this does not. Voice processing would also turn down Brian, and the recognizer hears
+        // nothing while Brian speaks anyway.
         let graph = AVAudioEngine()
         let node = graph.inputNode
         let format = node.outputFormat(forBus: 0)
@@ -224,6 +229,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         }
         engine = graph
         describeRoute()
+        if let refused { noteRoute(session.currentRoute.outputs, refused) }
     }
 
     /// Not voiceChat: that mode is for phone-style calls, which belong on the earpiece, and nothing
@@ -258,7 +264,9 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         if let error { line += " error=\((error as NSError).code)" }
         guard line != loggedRoute else { return }
         loggedRoute = line
-        transport?.noteRoute(line)
+        routeLines += 1
+        // Each line is its own request, so two can arrive out of order. The number says which came first.
+        transport?.noteRoute("n=\(routeLines) \(line)")
     }
 
     func toggleSpeaker() {

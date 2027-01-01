@@ -326,7 +326,9 @@ test("Swift shell files preserve idle audio isolation, 401/403 pairing retention
   for (const file of [...coreShellSwiftFiles, spikeFile]) {
     assert.ok(fs.existsSync(path.join(ROOT, file)), `${file} must exist`);
   }
-  assert.ok(!fs.existsSync(path.join(ROOT, "ios/Zeus/NativeVoiceEngine.swift")), "Live-call NativeVoiceEngine.swift must not be created during Step 1 spike");
+  const voice = read("ios/Zeus/NativeVoiceEngine.swift");
+  assert.match(voice, /request\.requiresOnDeviceRecognition = true/);
+  assert.match(voice, /setActive\(false, options: \[\.notifyOthersOnDeactivation\]\)/);
 
   // Normal app shell files must never touch AVAudioSession so idle audio remains undisturbed.
   const coreShellSwift = coreShellSwiftFiles.map(read).join("\n");
@@ -513,6 +515,9 @@ test("public-repo safety: ios/ and workflow contain zero personal hostnames, IPs
     "ios/Zeus/DeepLinkRouter.swift",
     "ios/Zeus/BadgeBridge.swift",
     "ios/Zeus/BackgroundAudioSpike.swift",
+    "ios/Zeus/NativeVoiceEngine.swift",
+    "ios/Zeus/NativeCallView.swift",
+    "ios/Zeus/CallProtocol.swift",
     ".github/workflows/ios-unsigned-ipa.yml",
   ];
 

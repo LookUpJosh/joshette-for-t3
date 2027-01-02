@@ -197,3 +197,18 @@ let tone = [UInt8](stoppedTone())
 precondition(String(decoding: tone[0..<4], as: UTF8.self) == "RIFF" && tone.count > 20_000)
 precondition(Int(tone[4]) | Int(tone[5]) << 8 | Int(tone[6]) << 16 == tone.count - 8)
 print("Call transport checks passed")
+
+// The recognizer's guess at the start chime goes, what the user says over it stays.
+check(withoutChime("Ding", fresh: true), "")
+check(withoutChime("ding dong.", fresh: true), "")
+check(withoutChime("Ding what's the weather", fresh: true), "what's the weather")
+check(withoutChime("Ping the server", fresh: true), "Ping the server")
+check(withoutChime("Dinner is at six", fresh: true), "Dinner is at six")
+check(withoutChime("Ping", fresh: false), "Ping")
+check(withoutChime("Bing is down", fresh: false), "Bing is down")
+
+var guessed = SpokenWords()
+_ = guessed.hear("Dean", segmentEnded: false)
+precondition(guessed.withdraw() && guessed.text.isEmpty)
+_ = guessed.hear("Send it", segmentEnded: true)
+precondition(!guessed.withdraw() && guessed.text == "Send it")

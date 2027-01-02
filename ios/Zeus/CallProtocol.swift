@@ -125,6 +125,16 @@ enum CallOrder {
     }
 }
 
+/// What the recognizer made of the start chime, taken out. Real words that follow still count.
+/// `fresh` while the chime has only just sounded: later, a lone "ping" or "bell" is an answer.
+func withoutChime(_ heard: String, fresh: Bool) -> String {
+    let all = "^(?:[\\s.,!?]|\\b(?:a?ding|dong|bing|bong|ping|pong|boop|beep|bell|gong|chimes?)\\b)+$"
+    if fresh && heard.range(of: all, options: [.regularExpression, .caseInsensitive]) != nil { return "" }
+    // Ahead of other words, only what nobody starts a sentence with. "Ping the server" and "Bing is down" stay whole.
+    let lead = "^\\s*(?:(?:ding|dong|bong|boop)\\b[\\s.,!?]*)+"
+    return heard.replacingOccurrences(of: lead, with: "", options: [.regularExpression, .caseInsensitive])
+}
+
 /// Lines as the server ends them, at \n only. Apple's `lines` also splits at U+2028, which JSON may hold as it is.
 func eventLines<Bytes: AsyncSequence & Sendable>(_ bytes: Bytes) -> AsyncThrowingStream<String, Error> where Bytes.Element == UInt8 {
     AsyncThrowingStream { continuation in
@@ -168,6 +178,14 @@ struct SpokenWords {
         let now = earlier.isEmpty ? heard : earlier + " " + heard
         defer { text = now }
         return Self.words(now) != Self.words(text)
+    }
+
+    /// Takes back what the running segment has put in. True when there was something.
+    mutating func withdraw() -> Bool {
+        guard !closed, !current.isEmpty else { return false }
+        current = ""
+        text = earlier
+        return true
     }
 
     /// A new recognizer starts from nothing. What was said so far stays.
@@ -297,8 +315,10 @@ final class CallTransport: NSObject, URLSessionTaskDelegate {
     }
 
     /// Writes where iOS says the call is playing into the Zeus voice log. Losing a line does not matter.
-    func noteRoute(_ detail: String) {
-        guard let req = try? request("voice/event", ["event": "native-route", "detail": detail]) else { return }
+    func noteRoute(_ detail: String) { note("native-route", detail) }
+
+    func note(_ event: String, _ detail: String) {
+        guard let req = try? request("voice/event", ["event": event, "detail": detail]) else { return }
         session.dataTask(with: req).resume()
     }
 
@@ -322,6 +342,16 @@ final class CallTransport: NSObject, URLSessionTaskDelegate {
             bytes.task.cancel()
             throw error
         }
+    }
+
+    /// The user's own call-start sound. Empty when there is none, nil when Zeus could not be asked.
+    func startSound() async -> Data? {
+        guard var req = try? request("voice/start-sound") else { return nil }
+        req.timeoutInterval = 6
+        guard let (data, response) = try? await session.data(for: req),
+              let status = (response as? HTTPURLResponse)?.statusCode else { return nil }
+        if status == 204 { return Data() }
+        return status == 200 && response.mimeType == "audio/mpeg" ? data : nil
     }
 
     func speech(_ text: String) async throws -> Data {

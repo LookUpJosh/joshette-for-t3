@@ -66,17 +66,17 @@ final class CallHost: NSObject, ObservableObject, WKScriptMessageHandler {
 
     func start(origin: URL, screen: @escaping () -> Void) {
         if let voice, !voice.ended, voice.failure == nil { return }
+        let tapped = ProcessInfo.processInfo.systemUptime
         drop()
         self.screen = screen
         let engine = NativeVoiceEngine()
         voice = engine
-        // Ask the page before starting, so an older Zeus keeps the screen it had.
+        watch = engine.objectWillChange.sink { [weak self] _ in self?.changed() }
+        engine.start(origin: origin, tapped: tapped)
+        // Asked while the call starts, not before it. An older Zeus keeps the screen it had.
         ask("typeof window.__zeusNativeCall === 'function'") { [weak self] shown in
-            guard let self, self.voice === engine else { return }
-            self.watch = engine.objectWillChange.sink { [weak self] _ in self?.changed() }
-            if !shown { screen() }
-            engine.start(origin: origin)
-            if shown { self.guardPage(engine) }
+            guard let self, self.voice === engine, !engine.ended else { return }
+            if shown { self.guardPage(engine) } else { screen() }
             self.changed()
         }
     }

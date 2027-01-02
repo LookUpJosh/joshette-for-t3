@@ -9,6 +9,7 @@ private final class SpeechInput: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var lastBuffer = ProcessInfo.processInfo.systemUptime
+    private var delivered = false
 
     func use(_ new: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock()
@@ -21,8 +22,16 @@ private final class SpeechInput: @unchecked Sendable {
             guard let self, self.lock.try() else { return }
             defer { self.lock.unlock() }
             self.lastBuffer = ProcessInfo.processInfo.systemUptime
+            if self.request != nil { self.delivered = true }
             self.request?.append(buffer)
         }
+    }
+
+    /// The mic has given the recognizer sound.
+    var live: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return delivered
     }
 
     var stalled: Bool {
@@ -97,6 +106,22 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
     private var background = UIBackgroundTaskIdentifier.invalid
     private var final = false
     private var recognitionStopped = false
+    /// Times for the one line about how the call started, in seconds since the tap.
+    private var tapped: TimeInterval = 0
+    private var allowedAt: TimeInterval?
+    private var engineAt: TimeInterval?
+    private var listeningAt: TimeInterval?
+    private var startLogged = false
+    /// The chime is still to be played. It is given up by anything that makes it late.
+    private var chimePending = true
+    private var chimeSound: Data?
+    private var chimeLoad: Task<Void, Never>?
+    private var chimePlayer: AVAudioPlayer?
+    private var chimePlayedAt: TimeInterval?
+    /// The recognition request that can have heard the chime.
+    private var chimeHeardBy: Int?
+    /// Kept while the app runs, so that only the first call has to fetch it.
+    private static var chimes: [URL: Data] = [:]
     private var running: Bool { call != nil && !ended && failure == nil }
 
     // Multiple scenes must not acquire the same process-wide session.
@@ -110,7 +135,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         return now - timePaused - (pausedAt.map { now - $0 } ?? 0)
     }
 
-    func start(origin: URL) {
+    func start(origin: URL, tapped: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard call == nil, !ended, failure == nil else { return }
         guard Self.owner == nil, !BackgroundAudioSpikeController.active,
               UIApplication.shared.applicationState == .active else {
@@ -118,12 +143,14 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
             return
         }
         Self.owner = self
+        self.tapped = tapped
         call = Task {
             do {
                 let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
                 try Task.checkCancellation()
                 let api = try CallTransport(origin: origin, cookies: cookies)
                 transport = api
+                loadChime(api)
                 let mic = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                     AVAudioSession.sharedInstance().requestRecordPermission { @Sendable granted in continuation.resume(returning: granted) }
                 }
@@ -143,6 +170,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
                 guard UIApplication.shared.applicationState != .background else {
                     throw CallFailure.message("Start the call while Zeus is open.")
                 }
+                allowedAt = since()
                 try activate()
                 observe()
                 while true {
@@ -176,6 +204,62 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
 
     func end() { stop(nil) }
 
+    private func since() -> TimeInterval { ProcessInfo.processInfo.systemUptime - tapped }
+
+    /// Fetched beside the rest of the start, which never waits for it.
+    private func loadChime(_ api: CallTransport) {
+        chimeSound = Self.chimes[api.origin]
+        chimeLoad = Task { [weak self] in
+            guard let data = await api.startSound(), !Task.isCancelled else { return }
+            // No sound there, or none any more.
+            let sound = data.isEmpty ? nil : data
+            Self.chimes[api.origin] = sound
+            self?.chimeSound = sound
+        }
+    }
+
+    /// The chime says "you can talk now", so it waits for the mic to deliver, and is dropped when it would be late.
+    private func greet() {
+        if listeningAt == nil {
+            guard input.live else { return }
+            listeningAt = since()
+        }
+        guard !startLogged, let listening = listeningAt else { return }
+        if chimePending && words.text.isEmpty && since() - listening < 1.5 {
+            // Not here yet. The call is listening either way.
+            guard let sound = chimeSound else { return }
+            if let tone = try? AVAudioPlayer(data: sound) {
+                tone.volume = 0.4
+                if tone.play() {
+                    chimePlayer = tone
+                    chimePlayedAt = since()
+                    chimeHeardBy = generation
+                    Task {
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        tone.setVolume(0, fadeDuration: 0.3)
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        tone.stop()
+                    }
+                }
+            }
+        }
+        chimePending = false
+        logStart()
+    }
+
+    private func logStart() {
+        guard !startLogged else { return }
+        startLogged = true
+        func ms(_ time: TimeInterval?) -> String { time.map { String(Int($0 * 1000)) } ?? "none" }
+        // Times only, never words.
+        transport?.note("native-start", "build=\(appBuild) allowed=\(ms(allowedAt)) engine=\(ms(engineAt)) listening=\(ms(listeningAt)) chime=\(ms(chimePlayedAt))")
+    }
+
+    private func dropChime() {
+        chimePending = false
+        chimePlayer?.stop()
+    }
+
     /// False when the call can no longer send them.
     func say(_ words: TypedWords) -> Bool {
         guard running else { return false }
@@ -200,6 +284,8 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
         call = nil
         recovery?.cancel()
         recovery = nil
+        chimeLoad?.cancel()
+        dropChime()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         transport?.close()
@@ -270,6 +356,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
             throw error
         }
         engine = graph
+        if engineAt == nil { engineAt = since() }
         describeRoute()
         if let refused { noteRoute(session.currentRoute.outputs, refused) }
     }
@@ -329,6 +416,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
     func toggleMute() {
         muted.toggle()
         if muted {
+            dropChime()
             stopListening()
             words = SpokenWords()
         }
@@ -347,6 +435,7 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
                   let kind = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             if kind == .began {
                 self.interrupted = true
+                self.dropChime()
                 self.pause()
             } else {
                 self.resume()
@@ -475,6 +564,9 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
             changed = Date()
             let started = Date()
             let token = generation
+            // The request first: making the task can take a while, and the audio meanwhile belongs to it.
+            input.use(request)
+            if let played = chimePlayedAt, since() - played < 1 { chimeHeardBy = token }
             recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 let text = result?.bestTranscription.formattedString
                 let segmentEnded = result?.speechRecognitionMetadata != nil
@@ -482,7 +574,13 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
                 let stopped = error != nil
                 DispatchQueue.main.async {
                     guard let self, self.generation == token else { return }
-                    if let text {
+                    if var text {
+                        if self.chimeHeardBy == token, let played = self.chimePlayedAt {
+                            let fresh = self.since() - played < 3
+                            text = withoutChime(text, fresh: fresh)
+                            // A first guess at the chime may have been some other word. This takes it back.
+                            if fresh && text.isEmpty && self.words.withdraw() { self.transcript = self.words.text }
+                        }
                         if self.words.hear(text, segmentEnded: segmentEnded) { self.changed = Date() }
                         if !self.words.text.isEmpty { self.transcript = self.words.text }
                     }
@@ -490,10 +588,10 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
                     if stopped { self.recognitionStopped = true }
                 }
             }
-            input.use(request)
             while token == generation {
                 try await Task.sleep(nanoseconds: 100_000_000)
                 guard token == generation else { break }
+                greet()
                 // Words half spoken are not dropped for typed ones.
                 if !typed.isEmpty && words.text.isEmpty {
                     stopListening()
@@ -524,6 +622,9 @@ final class NativeVoiceEngine: NSObject, ObservableObject, AVAudioPlayerDelegate
 
     private func converse(_ text: String, _ id: String?, _ api: CallTransport) async throws {
         let incoming = IncomingReply(text, id: id)
+        // A turn is under way, typed perhaps before the mic was ever open. The start is over either way.
+        chimePending = false
+        logStart()
         reply = ""
         let reader = Task {
             defer { incoming.done = true }

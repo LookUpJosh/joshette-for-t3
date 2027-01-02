@@ -23,6 +23,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DuetLoop, DuetMemoryItem, T3Thread, T3TimelineItem } from "../types.js";
+import { sentAs } from "./replies.js";
 import { isTaken } from "../t3/computerIds.js";
 import { computerTimeZone } from "./dates.js";
 import { checkBranchMerged, type BranchMergeOptions, type BranchMergeState } from "./gitBranch.js";
@@ -130,6 +131,8 @@ export interface Item {
   reviewCardId?: string;
   /** The look at a stalled session. Its steps are data. */
   look?: { steps: string[]; silentMin: number; count: number; at: string };
+  /** Written before dispatch. Until T3 confirms arrival, retries can only look up this delivery. */
+  delivery?: { key: string; after: number };
   chosen?: { id: OptionId; at: string };
   /** Set when the user dismisses a finished report (done/failed/stopped) from the active list. Does not change status/endedAt so the post-end watch keeps running. */
   dismissedAt?: string;
@@ -192,7 +195,7 @@ export interface ProactiveDeps {
   saveDraft: (title: string, text: string, summary: string) => string;
   deleteDraft: (id: string) => boolean;
   /** Words for one of the user's own sessions. Only ever called behind a tap. Must refuse while that session has a card open. */
-  sendToSession: (threadId: string, message: string) => Promise<void>;
+  sendToSession: (threadId: string, message: string, reviewId: string, run: string | null, reserve: (key: string, after: number) => () => void) => Promise<void>;
   changed: () => void;
   /** `again`: a job that had ended worked again and was sent the stop. `ask`: it worked again, was not stopped, and the user is asked. */
   alert: (item: Item, what?: "again" | "ask") => void;
@@ -417,6 +420,8 @@ export class Proactive {
     return this.guard.isJob(threadId, { lost, look: lost.size > 0 || live }, listed);
   }
   get settings(): ProactiveSettings { return this.s.settings; }
+  reviews(): Item[] { return this.s.items.filter(i => i.kind === "review"); }
+
   item(id: string): Item | undefined { return this.s.items.find((i) => i.id === id); }
   private live(): boolean { return this.s.settings.mode !== "off" && !this.s.settings.paused; }
   private offWhy(): string { return this.s.settings.mode === "off" ? "You switched me off." : "You paused me."; }
@@ -462,7 +467,7 @@ export class Proactive {
     const lines = this.s.items.filter((i) => Date.parse(i.createdAt) >= day && i.status !== "held" && i.status !== "expired").slice(0, 6).map((i) =>
       `- ${KIND_WORDS[i.kind].name.toLowerCase()} of ${i.subject.type} ${i.subject.id}: ${i.status === "suggested" ? "suggested, not started" : i.status}${i.job?.waiting && i.status === "running" ? ", waiting for the user's tap in T3" : ""}`);
     if (!lines.length) return "";
-    return `Suggested work (the Tasks tab; these lines are Zeus's own records):\n${lines.join("\n")}\nNothing here starts without the user's tap in Tasks, and you cannot start, read, message or stop these jobs. If the user asks about one, point them to Tasks.`;
+    return `Suggested work (the Tasks tab; these lines are Zeus's own records):\n${lines.join("\n")}\nAs coordinator, you cannot start, read, message or stop these jobs. For reviews, suggest Tasks or a direct typed chat command: check all suggested reviews, open details for TITLE, dismiss review TITLE, or send fixes for TITLE. Never perform these via session tools.`;
   }
 
   // ---------- settings, parking, learning ----------
@@ -651,9 +656,9 @@ export class Proactive {
     let changed = false;
     const threads = new Map(world.threads.map((thread) => [thread.threadId, thread]));
     for (const item of this.s.items) {
-      if (item.kind !== "review" || item.status !== "done" || !item.report || item.outdatedAt || item.dismissedAt || item.chosen) continue;
+      if (item.kind !== "review" || item.status !== "done" || !item.report || item.outdatedAt || item.dismissedAt || item.chosen || item.delivery || this.sendingFindings.has(item.id)) continue;
       const thread = threads.get(item.subject.id);
-      if (thread && await this.reviewFreshness(item, thread) === "outdated" && !item.outdatedAt && !item.chosen && !item.dismissedAt) {
+      if (thread && await this.reviewFreshness(item, thread) === "outdated" && !item.outdatedAt && !item.chosen && !item.dismissedAt && !item.delivery && !this.sendingFindings.has(item.id)) {
         this.markReviewOutdated(item);
         changed = true;
       }
@@ -1479,6 +1484,7 @@ export class Proactive {
         break;
       }
       case "dismiss":
+        if (this.sendingFindings.has(item.id)) throw new Error("Already handling this review. Sending is in progress.");
         if (item.status === "suggested" || item.status === "asking") {
           if (item.status === "suggested") this.learned(item.kind, "no");
           this.end(item, "dismissed");
@@ -1488,6 +1494,9 @@ export class Proactive {
           if (item.ask && !item.yours) throw new Error("Answer whether you continued this session first.");
           if (item.dismissedAt) throw new Error("This is already dismissed.");
           item.dismissedAt = new Date(now).toISOString();
+          try { this.save(); }
+          catch (err) { delete item.dismissedAt; throw err; }
+          return item;
         } else {
           throw new Error("This is already closed.");
         }
@@ -1557,9 +1566,25 @@ export class Proactive {
       return;
     }
     // Reserve the handoff before reading T3 so simultaneous taps cannot send twice.
-    if (this.sendingFindings.has(item.id)) throw new Error("These findings are already being sent.");
+    if (this.sendingFindings.has(item.id)) throw new Error("Already handled. These findings are already being sent.");
     this.sendingFindings.add(item.id);
     try {
+      // A delivered message may itself have restarted the session or changed the branch.
+      // Resolve uncertain delivery before interpreting either of those as a stale review.
+      if (item.delivery) {
+        const { after, key } = item.delivery;
+        const result = await this.guard.readOn(item.subject.id, {
+          view: "activity", afterPosition: Math.max(0, after - 1), maxCharsPerItem: 1,
+        });
+        if (!result.items.some(it => sentAs(it, key))) {
+          throw new Error("T3 has not confirmed the earlier send. Check the original session. I did not send again.");
+        }
+        delete item.delivery;
+        item.chosen = { id: option.id, at };
+        if (!item.feedback) { this.learned(item.kind, "yes"); item.feedback = "useful"; }
+        this.save();
+        throw new Error("Already handled. T3 received the earlier fixes.");
+      }
       const { thread } = await this.guard.read(item.subject.id, { limit: 1, maxCharsPerItem: 1 });
       if (!ended(thread.status)) throw new Error("That session is running. I never interrupt a running session, so try again when it has stopped.");
       const freshness = await this.reviewFreshness(item, thread);
@@ -1571,7 +1596,24 @@ export class Proactive {
       if (freshness === "unknown") throw new Error("I could not verify the current change against the review. No findings were sent.");
       if (!optionsFor(item).some((option) => option.id === "send_findings")) throw new Error("Send fixes is no longer open on this card.");
       this.guard.permit(consent("send_findings"), "send_findings");
-      await this.deps.sendToSession(item.subject.id, findingsMessage(item.report!));
+      const check = () => {
+        if (this.item(item.id) !== item || !optionsFor(item).some(o => o.id === "send_findings")) {
+          throw new Error("Already handled or no longer open.");
+        }
+        if (thread.hasPendingRequest || thread.openRequests || this.deps.world().waiting.has(item.subject.id)) {
+          throw new Error("Not sent. Answer the open request, secret or approval in T3 first.");
+        }
+      };
+      check();
+      await this.deps.sendToSession(item.subject.id, findingsMessage(item.report!), item.id, thread.latestRunId ?? null, (key, after) => {
+        check();
+        item.delivery = { key, after };
+        try { this.write(); }
+        catch { delete item.delivery; throw new Error("Could not save delivery information. No fixes sent."); }
+        // Only a definite refusal permits another attempt.
+        return () => { delete item.delivery; this.write(); };
+      });
+      delete item.delivery;
       item.chosen = { id: option.id, at };
       if (!item.feedback) { this.learned(item.kind, "yes"); item.feedback = "useful"; }
     } finally {

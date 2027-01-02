@@ -10,7 +10,7 @@ import path from "node:path";
 import { build } from "esbuild";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
@@ -81,6 +81,7 @@ const page = `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { callChime } from "./callChime";
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const json = b => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
 const wav = seconds => {
@@ -205,7 +206,9 @@ const button2 = () => [...document.querySelectorAll("button")].find(b => /not he
 window.run = async name => {
   window.whisper = /^recording/.test(name);
   if (sessionStorage.before) return JSON.parse(sessionStorage.before);
-  createRoot(document.getElementById("root")).render(<App />); await wait(900);
+  createRoot(document.getElementById("root")).render(<App />);
+  await must(() => button("Talk to Zeus"), "call button");
+  await callChime.load();
   await open();
   const result = await cases[name]();
   return { result, log: window.log, sent: sent.map(s => s.text ?? s.message ?? s.content ?? JSON.stringify(s)) };
@@ -227,7 +230,7 @@ after(async () => { store?.flush(); if (dir) await clearAway(dir); });
 
 async function run(name) {
   const profile = path.join(dir, name);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + profile, "--no-first-run", "--autoplay-policy=no-user-gesture-required",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + profile, "--no-first-run", "--autoplay-policy=no-user-gesture-required",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;

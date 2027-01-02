@@ -393,11 +393,27 @@ const LABELLED = {
   // A real report, with bare questions of the same name after it.
   [REPORT + "\n\n" + HOSTS.map((q) => `Question: ${q}`).join("\n\n")]: /which host.*what budget.*when does/,
 };
+/** Built like a report, but the closing (or opening) words hand the questions to the user. Found in the 20.1 release check. */
+const FINDINGS = HOSTS.map((q, i) => `## Part ${i + 1}\n\n${PADDING}\n\n- **Question:** ${q}\n- **Finding:** it is not in the settings\n\n${PADDING}`).join("\n\n");
+const HANDED_BACK = ["The rest depends on the answers above.", "I stopped here. The rest depends on the answers above.", "Over to you.", "Please answer the three questions above.", "I stopped here.", "I need answers before going on.",
+  "Nothing is deployed yet; I need these three first.", "Let me know and I'll finish it.", "Reply with your picks and I'll go on.", "I have not started the migration because these are open.", "These three are for you.",
+  "Answers needed before Friday.", "The launch can't happen without a decision on each.", "Tell me the three answers.", "Can you answer these?", "What do you say?", "Could you decide on these?", "I need a yes or no on each.", "Your turn.", "What should I do?", "Nothing moves until these are settled.", "The ball is in your court."];
+/** Words close to those, in a report that asks nothing. */
+const NOT_HANDED_BACK = ["The result depends on the answers given by the forty growers.", "No answers needed.", "The study does answer the question of cost.", "These three are for the archive.", "Let me know if you want the raw counts.",
+  "The author stopped here and went on in spring.", "Both questions are open in the literature.", "The growers need answers too, but that is another study.", "Here is what the three answers have in common: rain."];
 const REPORTS = [REPORT, REPORT + "\n\nThe full text is in the notes folder.", REPORT.replaceAll("**Question:**", "**Open question:**"), REPORT.replaceAll("- **Question:** ", "Question: "), BOLD, BOLD.replaceAll("\n", "\r\n")];
 
 test("a report's own questions are not questions for the user; every other labelled one is", () => {
   for (const text of REPORTS) assert.equal(askedInReply(text), null, text.replaceAll(PADDING, "~"));
   for (const [text, want] of Object.entries(LABELLED)) assert.match(askedInReply(text)?.text ?? "", want, text.replaceAll(PADDING, "~"));
+});
+
+test("a long reply that hands its questions back shows them all, not only its last sentence", () => {
+  for (const words of HANDED_BACK) for (const text of [`${FINDINGS}\n\n${words}`, `${words}\n\n${FINDINGS}`]) {
+    const asked = askedInReply(text)?.text ?? "";
+    for (const q of HOSTS) assert.ok(asked.includes(q), `${words} | ${text.startsWith(words) ? "first" : "last"}: ${asked || "no card"}`);
+  }
+  for (const words of NOT_HANDED_BACK) assert.equal(askedInReply(`${REPORT}\n\n${words}`), null, words);
 });
 
 test("labelled questions reach the user as a card, and a report does not", async t => {

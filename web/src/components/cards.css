@@ -163,6 +163,30 @@
 .zq-dot { height: 8px; width: 8px; flex: none; border-radius: 50%; background: var(--warn); margin: 0 6px; }
 .zq-tick { display: grid; height: 22px; width: 22px; flex: none; place-items: center; border-radius: 50%; background: var(--ok-soft); color: var(--ok); }
 
+/* "Zeus, answer": one tap hands a session's question to Zeus. Outlined, so the session's own choices stay first. */
+.za { margin-top: 12px; }
+.za-btn {
+  display: flex; min-height: 48px; width: 100%; align-items: center; justify-content: center; gap: 8px;
+  border-radius: 14px; border: 1.5px solid var(--accent); background: var(--accent-soft); padding: 8px 16px;
+  font-size: 16px; font-weight: 600; color: var(--accent-hover); transition: transform 0.15s ease;
+}
+.za-btn:active { transform: scale(0.985); }
+.za-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.za-busy { display: flex; min-height: 48px; align-items: center; gap: 10px; font-size: 14.5px; line-height: 1.4; color: var(--text-secondary); }
+.za-note { margin-top: 6px; font-size: 14px; line-height: 1.45; color: var(--err); }
+.za-line { margin-top: 10px; display: flex; gap: 8px; font-size: 14.5px; line-height: 1.45; color: var(--text-secondary); }
+.za-line > svg { margin-top: 2px; color: var(--accent); }
+.za-line-warn { color: var(--text-primary); }
+.za-line-warn > svg { color: var(--warn); }
+.za-spin { animation: za-spin 1s linear infinite; }
+@keyframes za-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .za-spin { animation: none; } .za-btn { transition: none; } }
+.zq-calm { border-color: var(--border-strong); }
+.zq-eyebrow.zq-eyebrow-calm { color: var(--text-muted); }
+.zq-held { margin-top: 8px; font-size: 17px; font-weight: 600; line-height: 1.35; color: var(--text-primary); }
+.zs-zeus { padding: 0 14px 12px 46px; }
+.zs-zeus .za:first-child { margin-top: 4px; }
+
 /* A session that finished or stopped: a few lines closed, the whole reply when opened. */
 .zs {
   border-radius: 21px;

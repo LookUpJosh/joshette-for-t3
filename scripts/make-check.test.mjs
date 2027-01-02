@@ -35,8 +35,9 @@ test("around the Make bubble", { skip: !browser && "no Edge or Chrome", timeout:
   const nav = (name) => `([...document.querySelectorAll("button")].find((b) => (b.ariaLabel ?? b.innerText).trim().startsWith(${JSON.stringify(name)}) && b.getClientRects().length && b.getBoundingClientRect().top > innerHeight * 0.8))`;
   const show = async (hold = () => {}) => {
     await p.go(hold);
-    assert.ok(await until(`!!document.querySelector('nav[aria-label="Main"] button[aria-label^="Make"], [aria-label="Main"] button')`));
-    await js(`[...document.querySelectorAll("button")].find((b) => /^Make/.test(b.ariaLabel ?? b.innerText.trim()) && b.getClientRects().length).click()`);
+    const make = `[...document.querySelectorAll("button")].find((b) => /^Make/.test(b.ariaLabel ?? b.innerText.trim()) && b.getClientRects().length)`;
+    assert.ok(await until(`!!${make}`), "Make is visible");
+    await js(`${make}.click()`);
     assert.ok(await until(`!!document.querySelector(".make-composer")`), "Make is open");
     await js(`[...document.querySelectorAll("button")].filter((b) => b.innerText.trim() === "Connect").forEach((b) => { let e = b; while (e && !/reach your computer/.test(e.innerText)) e = e.parentElement; if (e) e.style.display = "none"; })`);
     await wait(300);
@@ -127,7 +128,8 @@ test("around the Make bubble", { skip: !browser && "no Edge or Chrome", timeout:
     await tap(".make-prompt"); await type(" and more"); assert.equal(sent.generatePrompt, "a bee page");
     await tap(".make-title"); assert.equal(await isOpen(), true);
     p.release(); assert.ok(await until(`!!document.querySelector('[aria-label="Title"]')`));
-    await js(`document.querySelector('[aria-label="Back to Make"]').click()`); await wait(300);
+    await js(`document.querySelector('[aria-label="Back to Make"]').click()`);
+    assert.ok(await until(`!!document.querySelector(".make-prompt")`), "back at the prompt");
     log("left in the box", await value()); assert.match(await value(), /and more/);
     await clear();
   });
@@ -137,7 +139,9 @@ test("around the Make bubble", { skip: !browser && "no Edge or Chrome", timeout:
     log("closed while working:", await js(`document.querySelector(".make-submit").innerText`));
     await tap(".make-prompt"); assert.equal(await isOpen(), true, "opens again to read"); assert.equal(await value(), LONG);
     await tap(".make-composer-head button"); p.release(); assert.ok(await until(`!!document.querySelector('[aria-label="Title"]')`));
-    await js(`document.querySelector('[aria-label="Back to Make"]').click()`); await wait(300); assert.deepEqual([await isOpen(), await value()], [false, ""]);
+    await js(`document.querySelector('[aria-label="Back to Make"]').click()`);
+    assert.ok(await until(`!!document.querySelector(".make-prompt")`), "back at the prompt");
+    assert.deepEqual([await isOpen(), await value()], [false, ""]);
   });
   await step("the reply comes, or fails, while the user is on another screen", async () => {
     await show(asked(() => true)); await tap(".make-prompt"); await type("a wasp page"); await tap(".make-submit"); await tap(nav("Tasks"));
@@ -201,7 +205,9 @@ test("around the Make bubble", { skip: !browser && "no Edge or Chrome", timeout:
     await key("Enter", 13, 0, "\r"); await wait(300); log("Make it by key, working:", await focus());
     const working = await focus();
     await key("Tab", 9); log("then Tab:", await focus());
-    p.release(); await wait(1500); log("made:", await focus(), await js(`document.querySelector('[aria-label="Title"]')?.value`));
+    p.release();
+    assert.ok(await until(`!!document.querySelector('[aria-label="Title"]')`));
+    log("made:", await focus(), await js(`document.querySelector('[aria-label="Title"]')?.value`));
     await show(asked(() => ({ status: 400, body: { error: "No luck." } }))); await js(`document.querySelector(".make-prompt").focus()`); await type("again"); await key("Tab", 9); await key("Tab", 9); await key("Enter", 13, 0, "\r"); await wait(500);
     const failed = await focus(); log("failed:", failed);
     await clear(); await js(`document.querySelector(".make-prompt").focus()`); await key("Tab", 9, 8); log("X?", await focus()); await key("Enter", 13, 0, "\r"); await wait(300); log("X by key:", await focus(), await isOpen());

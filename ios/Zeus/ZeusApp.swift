@@ -76,6 +76,7 @@ struct ZeusApp: App {
     @StateObject private var router = DeepLinkRouter()
     @ObservedObject private var quickActions = QuickActionBridge.shared
     @State private var activeSheet: ActiveAppSheet?
+    @StateObject private var calls = CallHost()
     @State private var pendingSheetAfterDismiss: ActiveAppSheet?
 
     var body: some Scene {
@@ -87,8 +88,10 @@ struct ZeusApp: App {
                         initialLoadURL: config.pendingInitialURL ?? baseOrigin,
                         saveNonce: config.saveNonce,
                         router: router,
+                        calls: calls,
+                        appSheetOpen: activeSheet != nil,
                         onCall: {
-                            if activeSheet == nil { presentSheet(.call) }
+                            if activeSheet == nil { calls.start(origin: baseOrigin) { presentSheet(.call) } }
                         },
                         onFirstLoadCommitted: {
                             config.clearPendingInitialURL()
@@ -123,10 +126,14 @@ struct ZeusApp: App {
                 case .micTest:
                     BackgroundAudioSpikeView(onClose: { activeSheet = nil })
                 case .call:
-                    if let origin = config.baseOrigin {
-                        NativeCallView(origin: origin) { activeSheet = nil }
+                    if let voice = calls.voice {
+                        NativeCallView(voice: voice) { activeSheet = nil }
                     }
                 }
+            }
+            .onChange(of: config.baseOrigin) { origin in
+                // A forgotten server takes its call with it.
+                if origin == nil { calls.drop() }
             }
             .onOpenURL { url in
                 router.handleIncomingURL(url)

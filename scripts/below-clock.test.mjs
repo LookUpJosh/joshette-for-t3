@@ -8,7 +8,7 @@ import { build } from "esbuild";
 import { build as buildStyles } from "vite";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
@@ -78,7 +78,7 @@ window.run = async (dark, search) => {
 
 const open = async (t, dir, file, { kind, dark, search = "" }) => {
   const height = kind === "new" ? 812 - CLOCK : 812, profile = path.join(dir, `profile-${kind}-${dark}-${search.length}`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + profile, "--no-first-run", "--disable-background-timer-throttling",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + profile, "--no-first-run", "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files", "about:blank"], { stdio: "ignore" });
   let ws;
   const close = async () => {

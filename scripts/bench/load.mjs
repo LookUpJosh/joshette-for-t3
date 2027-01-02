@@ -7,7 +7,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { clearAway, NO_SIGN_IN } from "../lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "../lib/browser.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const dir = path.resolve(process.argv[2] ?? "bench-load"), dist = path.resolve(process.argv[3] ?? path.join(root, "dist")), rounds = Number(process.argv[4] ?? 5);
@@ -60,7 +60,7 @@ console.log(`Snapshot: ${snapshot.length} bytes, ${zlib.gzipSync(snapshot).lengt
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p && fs.existsSync(p));
 const profile = path.join(dir, `browser-${Date.now()}`), portFile = path.join(profile, "DevToolsActivePort");
-const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "about:blank"], { stdio: "ignore" });
+const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "about:blank"], { stdio: "ignore" });
 for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(150);
 await sleep(500);
 const port = fs.readFileSync(portFile, "utf8").split("\n")[0];

@@ -1,3 +1,4 @@
+import { MadePage } from "./MadePage";
 import React, { useEffect, useRef, useState } from "react";
 import { CalendarDays, Check, Clock, FileText, Pencil, RotateCcw, X } from "lucide-react";
 import { useEscape } from "../useEscape";
@@ -18,6 +19,7 @@ interface Props {
   artifact: MakeArtifact | undefined;
   /** It exists, but its text is not here yet: what to say meanwhile. */
   waiting?: string;
+  listedVersion?: string;
   onClose: () => void;
   /** `base` is the version on screen. The server refuses when there is a newer one. */
   onSave: (id: string, patch: { title: string; content: string }, base: string, began?: string) => Promise<unknown>;
@@ -33,7 +35,8 @@ const glass = "duet-glass flex h-10 w-10 shrink-0 items-center justify-center ro
  * A document, over the chat. The chat stays where it was underneath, so closing returns to the same place.
  * Reading is the main thing; editing and earlier versions are one tap away, and nothing is saved by accident.
  */
-export const DocumentSheet: React.FC<Props> = ({ id, artifact, waiting, onClose, onSave, onRestore, onKeep }) => {
+export const DocumentSheet: React.FC<Props> = ({ id, artifact, waiting, listedVersion, onClose, onSave, onRestore, onKeep }) => {
+  const openedInSheet = React.useMemo(() => ({ current: false }), [id]);
   const [mode, setMode] = useState<"read" | "edit" | "history">("read");
   // Kept until it is saved or cancelled, also when the sheet is closed by accident.
   const [draft, setDraft] = useDocDraft(artifact?.id ?? id);
@@ -202,7 +205,8 @@ export const DocumentSheet: React.FC<Props> = ({ id, artifact, waiting, onClose,
               onRestore={restore}
             />
           ) : artifact.type === "html" ? (
-            <iframe
+            <MadePage key={artifact.id} openedInSheet={openedInSheet}
+              current={!listedVersion || artifact.updatedAt === listedVersion}
               title={artifact.title}
               srcDoc={artifact.content}
               sandbox="allow-scripts"
@@ -223,7 +227,8 @@ export const DocumentSheet: React.FC<Props> = ({ id, artifact, waiting, onClose,
 /** The sheet for a document the state lists. Its text comes when it is opened. */
 export const ListedDocumentSheet: React.FC<Omit<Props, "artifact" | "waiting"> & { listed: DocumentSummary | undefined }> = ({ listed, ...rest }) => {
   const { doc, problem } = useDocument(listed);
-  return <DocumentSheet {...rest} artifact={doc ?? undefined} waiting={listed && (problem ?? "Loading…")} />;
+  return <DocumentSheet {...rest} listedVersion={listed?.updatedAt}
+    artifact={doc ?? undefined} waiting={listed && (problem ?? "Loading…")} />;
 };
 
 /** The sheet itself: dimmed chat behind it, rounded top corners, a close button at the top left. */

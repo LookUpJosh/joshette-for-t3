@@ -61,11 +61,15 @@ export interface T3Thread {
   itemCount?: number;
   pullRequests?: T3PullRequestRef[];
   hasPendingRequest?: boolean;
+  /** Its reply has ended, and work it started goes on. Set only on what is shown, never kept. See docs/background-dot.md. */
+  background?: boolean;
   pendingRequestCount?: number;
   /** T3's own count of requests open on the thread, approvals included. Set only when T3 sends one. */
   openRequests?: number;
   /** What the user has to answer, in words. Set while the session waits on them. */
   waitingFor?: string;
+  /** What its last reply asks of Zeus and not of the user, such as a turn to run tests. Set until it runs again. */
+  asksZeus?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -256,6 +260,22 @@ export interface CardAnswer {
   note?: string;
 }
 
+/** A session's question that Zeus was asked to answer. Kept on the card, so every device shows the same. */
+export interface HandedQuestion {
+  /** The tap's id, made by the phone, and the id of the chat message it wrote. */
+  id: string;
+  at: string;
+  /** "sending": the answer is on its way. "unsure": it may have arrived. "back": Zeus came back without an answer. "failed": Zeus did not get to it. */
+  state: "with" | "sending" | "answered" | "unsure" | "back" | "failed";
+  note?: string;
+  /** When Zeus came back with it. Only what the user writes after this can be their yes. */
+  backAt?: string;
+  /** What Zeus held back an answer for, and told the user so. */
+  held?: string[];
+  /** The chat Zeus said so in, when that is not where the tap was. A yes right after it counts there. */
+  askedIn?: string;
+}
+
 export interface DuetCard {
   id: string;
   kind: DuetCardKind;
@@ -277,6 +297,8 @@ export interface DuetCard {
   wait?: T3Wait["kind"] | "reply";
   /** The answer on its way from this card, or the last one that went. */
   answer?: CardAnswer;
+  /** Zeus was asked to answer it. */
+  handed?: HandedQuestion;
   action?: DuetApprovalAction;
   rulePattern?: string;
   metadata?: Record<string, unknown>;
@@ -347,6 +369,8 @@ export interface DuetMessage {
   clientId?: string;
   /** What T3 is told instead of `content`, for a message a button wrote. */
   told?: string;
+  /** On a reply: the messages with a handed-over question it answers. */
+  answersTo?: string[];
   reactions?: DuetReaction[];
   /** A thumb on a yes-or-no question, on its way to whoever asked. */
   reactionAnswer?: ReactionAnswer;
@@ -426,6 +450,14 @@ export interface DuetMemoryItem {
   content: string;
   pinned?: boolean;
   createdAt: string;
+  /** A short key, like "voice-plan". Only one active note can have it where both would be seen. */
+  subject?: string;
+  /** The document, file or session it sums up, to be read before it is stated. */
+  sourceRef?: string;
+  /** When it stopped being true. It is kept and can be found, but Zeus no longer goes by it. */
+  endedAt?: string;
+  /** The note that took its place. */
+  replacedBy?: string;
 }
 
 export type DuetLoopStatus = "open" | "waiting" | "done";

@@ -56,6 +56,8 @@ struct WebShellContainerView: View {
     let initialLoadURL: URL
     let saveNonce: Int
     @ObservedObject var router: DeepLinkRouter
+    let calls: CallHost
+    let appSheetOpen: Bool
     let onCall: () -> Void
     let onFirstLoadCommitted: () -> Void
     let onChangeServerURL: () -> Void
@@ -63,6 +65,7 @@ struct WebShellContainerView: View {
     @State private var loadState: WebShellLoadState = .loading
     @State private var reloadNonce = 0
     @State private var activeSheet: ActiveWebSheet?
+    @State private var page: MadePage?
     @State private var pendingCleanupFileURL: URL?
     @State private var isDownloading = false
     @State private var downloadErrorMessage: String?
@@ -77,7 +80,12 @@ struct WebShellContainerView: View {
                 initialLoadURL: initialLoadURL,
                 saveNonce: saveNonce,
                 router: router,
+                calls: calls,
                 onCall: onCall,
+                onPage: { html in
+                    guard page == nil, activeSheet == nil, !appSheetOpen else { return }
+                    page = MadePage(html: html)
+                },
                 loadState: $loadState,
                 reloadNonce: reloadNonce,
                 onOpenExternalHTTP: { url in
@@ -123,6 +131,7 @@ struct WebShellContainerView: View {
             }
 
             if case .failed(let message) = loadState {
+                Color.clear.onAppear { calls.covered = true }.onDisappear { calls.covered = false }
                 OfflineRecoveryOverlay(
                     serverHost: baseOrigin.host ?? baseOrigin.absoluteString,
                     message: message,
@@ -135,11 +144,25 @@ struct WebShellContainerView: View {
                 .transition(.opacity)
             }
         }
+        .allowsHitTesting(page == nil)
+        .accessibilityHidden(page != nil)
+        // Stay below system sheets and the fallback call screen. Never
+        // displace the shell or depend on the renderer to dismiss the page.
+        .overlay {
+            if let item = page {
+                MadePageViewer(page: item, voice: calls.voice) { page = nil }
+                    .id(item.id)
+            }
+        }
+        .onChange(of: router.pendingTargetID) { _ in page = nil }
+        .onChange(of: appSheetOpen) { if $0 { page = nil } }
         .onChange(of: saveNonce) { _ in
+            page = nil
             loadState = .loading
             isDownloading = false
         }
         .onChange(of: baseOrigin) { _ in
+            page = nil
             loadState = .loading
             isDownloading = false
         }
@@ -257,7 +280,9 @@ struct WebShellView: UIViewRepresentable {
     let initialLoadURL: URL
     let saveNonce: Int
     @ObservedObject var router: DeepLinkRouter
+    let calls: CallHost
     let onCall: () -> Void
+    let onPage: (String) -> Void
     @Binding var loadState: WebShellLoadState
     let reloadNonce: Int
     let onOpenExternalHTTP: (URL) -> Void
@@ -280,6 +305,10 @@ struct WebShellView: UIViewRepresentable {
         // Register native JS bridges.
         context.coordinator.badgeBridge.register(on: config.userContentController)
         context.coordinator.registerCall(on: config.userContentController)
+        if #available(iOS 26.4, *) {
+            config.userContentController.add(WeakScriptMessageHandler(context.coordinator.pageBridge), name: "zeusPage")
+        }
+        config.userContentController.add(WeakScriptMessageHandler(calls), name: CallHost.handlerName)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -296,6 +325,7 @@ struct WebShellView: UIViewRepresentable {
         let initialOriginKey = OriginKey.make(for: baseOrigin)
         context.coordinator.webView = webView
         context.coordinator.currentOriginKey = initialOriginKey
+        calls.attach(webView, originKey: initialOriginKey)
         context.coordinator.badgeBridge.allowedOriginKey = initialOriginKey
         context.coordinator.lastSaveNonce = saveNonce
         context.coordinator.lastReloadNonce = reloadNonce
@@ -325,6 +355,7 @@ struct WebShellView: UIViewRepresentable {
         if coordinator.currentOriginKey != desiredOriginKey || coordinator.lastSaveNonce != saveNonce {
             coordinator.currentOriginKey = desiredOriginKey
             coordinator.badgeBridge.allowedOriginKey = desiredOriginKey
+            calls.attach(webView, originKey: desiredOriginKey)
             coordinator.lastSaveNonce = saveNonce
             coordinator.isPageLoaded = false
             coordinator.lastMainFrameStatusCode = nil
@@ -383,6 +414,8 @@ struct WebShellView: UIViewRepresentable {
         coordinator.cancelAllDownloads(notify: false)
         coordinator.badgeBridge.unregister(from: uiView.configuration.userContentController)
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "zeusVoice", contentWorld: .defaultClient)
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: CallHost.handlerName)
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "zeusPage")
         uiView.stopLoading()
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
@@ -398,6 +431,7 @@ struct WebShellView: UIViewRepresentable {
 
         var parent: WebShellView
         let badgeBridge = BadgeBridge()
+        lazy var pageBridge = PageBridge(shell: self)
         weak var webView: WKWebView?
         var currentOriginKey = ""
         var lastSaveNonce = 0

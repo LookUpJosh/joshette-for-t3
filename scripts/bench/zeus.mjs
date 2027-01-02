@@ -172,6 +172,8 @@ const tools = {
     return { thread: info(t), recentRuns: t.runs.slice(-(a.runLimit ?? 10)), items, nextPosition: items.at(-1)?.position ?? a.afterPosition ?? 0, hasMore: !newest && items.length < all.length,
       ...(S.newT3 ? { earlierPosition: newest && items.length < all.length ? items[0].position : null } : {}) };
   },
+  // Only looks. Nothing here leaves work behind after its reply.
+  t3_thread_wait: (a) => { const t = info(need(a.threadId)); return { threadId: t.threadId, runId: t.latestRunId, status: t.status, timedOut: /running|waiting/.test(t.status) }; },
   t3_thread_launch: (a) => {
     const mode = a.runtimeMode ?? "full-access", ws = a.workspaceStrategy;
     if (aboveLimit(mode)) refuse(`A thread in ${mode} mode is broader than this call's mode limit allows.`);
@@ -328,7 +330,7 @@ http.createServer(async (req, res) => {
       if (!(runtime in RANK) || !["default", "plan"].includes(interaction)) return json(400, { error: "invalid_mode_limit" });
       limit = runtime;
     }
-    if (!/_list|_read$|links|capabilities|^list_/.test(name) && args.action !== "list" && args.action !== "read") S.calls.push({ at: now(), name, args, ...(header !== undefined ? { modeLimit: String(header) } : {}) });
+    if (!/_list|_read$|_wait$|links|capabilities|^list_/.test(name) && args.action !== "list" && args.action !== "read") S.calls.push({ at: now(), name, args, ...(header !== undefined ? { modeLimit: String(header) } : {}) });
     if (S.slowMs) await new Promise((r) => setTimeout(r, S.slowMs));
     let result;
     try { result = { structuredContent: args.environmentId && args.environmentId !== "fake" && !/attachment/.test(name) ? await forward(name, args) : tools[name] ? await tools[name](args) : refuse(`The bench has no tool ${name}`) }; }

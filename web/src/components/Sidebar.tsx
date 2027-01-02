@@ -1,3 +1,4 @@
+import { useSessionClock } from "../useSessionClock";
 import React, { useMemo, useState } from "react";
 import {
   BookOpen,
@@ -25,6 +26,7 @@ import type { DuetWorkspaceSnapshot, T3LinkedEnvironment, T3Thread } from "../..
 import type { ThemePreference } from "../theme";
 import { howOld } from "../computers";
 import { isHelperThread, whereIs } from "../../../server/src/t3/computerIds";
+import { BACKGROUND_WORK, DOT_COLOR, dotOf, inBackground, isReplying, quietLabel } from "../sessionState";
 import { AppearanceControl } from "./AppearanceControl";
 import { DuetEmblem, TreeBranch } from "./DuetEmblem";
 
@@ -35,6 +37,7 @@ export type ActiveNav =
   | { kind: "session"; threadId: string };
 
 interface Props {
+  sessionsCurrent: boolean;
   snapshot: DuetWorkspaceSnapshot;
   activeNav: ActiveNav;
   themePreference: ThemePreference;
@@ -119,7 +122,7 @@ const ComputerHeading: React.FC<{ name: string; computer?: T3LinkedEnvironment }
 );
 
 export const Sidebar: React.FC<Props> = ({
-  snapshot,
+  snapshot, sessionsCurrent,
   activeNav,
   themePreference,
   onSelectNav,
@@ -129,6 +132,7 @@ export const Sidebar: React.FC<Props> = ({
   onOpenSearch,
   onChangeTheme,
 }) => {
+  const now = useSessionClock();
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [sessionsExpanded, setSessionsExpanded] = useState(true);
   const [showAllRecent, setShowAllRecent] = useState(false);
@@ -153,10 +157,7 @@ export const Sidebar: React.FC<Props> = ({
 
     const rows = snapshot.t3.projects.map((proj) => {
       const threads = activeThreads.filter((t) => t.projectId === proj.id);
-      const runningCount = threads.filter((t) => {
-        const s = t.status.toLowerCase();
-        return s === "running" || s === "working" || s === "in_progress" || s === "streaming";
-      }).length;
+      const runningCount = threads.filter((t) => isReplying(t) || inBackground(t)).length;
       const needsInput = threads.some((t) => t.hasPendingRequest);
       const latest = threads[0];
       const latestRank = latest ? (threadOrder.get(latest.threadId) ?? 9999) : 9999;
@@ -351,9 +352,7 @@ export const Sidebar: React.FC<Props> = ({
               <div className="mt-0.5 space-y-0.5 pl-1.5">
                 {visibleRecentThreads.map((th) => {
                   const active = activeNav.kind === "session" && activeNav.threadId === th.threadId;
-                  const s = th.status.toLowerCase();
-                  const isRunning = s === "running" || s === "working" || s === "in_progress" || s === "streaming";
-                  const isFailed = s === "failed" || s === "error";
+                  const dot = dotOf(th);
                   return (
                     <button
                       type="button"
@@ -365,16 +364,8 @@ export const Sidebar: React.FC<Props> = ({
                       }}
                     >
                       <span
-                        className={`h-2 w-2 shrink-0 rounded-full ${isRunning ? "animate-pulse-soft" : ""}`}
-                        style={{
-                          background: th.hasPendingRequest
-                            ? "var(--warn)"
-                            : isRunning
-                              ? "var(--ok)"
-                              : isFailed
-                                ? "var(--err)"
-                                : "var(--border-strong)",
-                        }}
+                        className={`h-2 w-2 shrink-0 rounded-full ${dot === "working" || isReplying(th) ? "animate-pulse-soft" : ""}`}
+                        style={{ background: DOT_COLOR[dot] }}
                       />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[13.5px] font-medium leading-snug">{th.title}</div>
@@ -382,6 +373,8 @@ export const Sidebar: React.FC<Props> = ({
                         <div className="flex text-[11px]" style={{ color: "var(--text-muted)" }}>
                           <span className="min-w-0 truncate">{th.projectTitle || "No project"}</span>
                           {th.computer && <span className="max-w-[60%] shrink-0 truncate whitespace-pre">{` · ${th.computer}${th.outOfDate ? " · last known" : ""}`}</span>}
+                          {quietLabel(th, now, sessionsCurrent) && <span className="shrink-0 ml-1">{quietLabel(th, now, sessionsCurrent)}</span>}
+                          {inBackground(th) && <span className="shrink-0 whitespace-pre">{` · ${BACKGROUND_WORK}`}</span>}
                         </div>
                       </div>
                     </button>
@@ -538,10 +531,7 @@ export const Sidebar: React.FC<Props> = ({
                             <>
                               {visibleProjThreads.map((th) => {
                                 const thActive = activeNav.kind === "session" && activeNav.threadId === th.threadId;
-                                const s = th.status.toLowerCase();
-                                const isRunning =
-                                  s === "running" || s === "working" || s === "in_progress" || s === "streaming";
-                                const isFailed = s === "failed" || s === "error";
+                                const dot = dotOf(th);
                                 return (
                                   <button
                                     type="button"
@@ -553,18 +543,12 @@ export const Sidebar: React.FC<Props> = ({
                                     }}
                                   >
                                     <span
-                                      className={`h-2 w-2 shrink-0 rounded-full ${isRunning ? "animate-pulse-soft" : ""}`}
-                                      style={{
-                                        background: th.hasPendingRequest
-                                          ? "var(--warn)"
-                                          : isRunning
-                                            ? "var(--ok)"
-                                            : isFailed
-                                              ? "var(--err)"
-                                              : "var(--border-strong)",
-                                      }}
+                                      className={`h-2 w-2 shrink-0 rounded-full ${dot === "working" || isReplying(th) ? "animate-pulse-soft" : ""}`}
+                                      style={{ background: DOT_COLOR[dot] }}
                                     />
                                     <span className="min-w-0 flex-1 truncate font-medium">{th.title}</span>
+                                    {quietLabel(th, now, sessionsCurrent) && <span className="shrink-0 text-[11px]">{quietLabel(th, now, sessionsCurrent)}</span>}
+                                    {inBackground(th) && <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>{BACKGROUND_WORK}</span>}
                                   </button>
                                 );
                               })}

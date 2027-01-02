@@ -166,6 +166,9 @@ const tap = <T>(path: string, body: object = {}) =>
 
 const SPEAK_WITHIN_MS = 12_000;
 
+/** The messages sent from this page, oldest first, by the id each keeps in the chat. */
+export const sentFromHere: string[] = [];
+
 export const api = {
   authStatus: () => req<{ authenticated: boolean; envManaged: boolean }>("/api/auth/status"),
   authLogin: (token: string) =>
@@ -271,9 +274,12 @@ export const api = {
     /** Gives up between two tries. A try that is on its way is still waited for: it may arrive. */
     signal?: AbortSignal,
     clientId = newId(),
+    /** Only for what the user wrote in the message box and sent from there. */
+    typed = false,
   ) => {
+    sentFromHere.push(clientId);
     // Zeus may be restarting. The server ignores a repeated clientId, so a retry cannot send twice.
-    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId });
+    const body = JSON.stringify({ channelId, content, source, attachments, quotes: quotes?.length ? quotes : undefined, clientId, ...(typed ? { typed } : {}) });
     // A call cannot wait long. In the chat the message is on screen meanwhile, so it may wait about a minute.
     return keepTrying(() => req<{ accepted: boolean }>("/api/chat", { method: "POST", body }), [400, 800, 1500, 2500, 4000, ...(source === "voice" ? [] : Array<number>(10).fill(5000))], signal);
   },
@@ -323,6 +329,12 @@ export const api = {
   /** What became of one tap, by its id: asked when the tap's own request got no reply. */
   cardAnswerState: (cardId: string, id: string) =>
     req<{ state: AnswerState; waitMs: number; note?: string }>(`/api/cards/${encodeURIComponent(cardId)}/answer/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout?.(8_000) }),
+  handToZeus: (cardId: string, id: string) =>
+    req<{ card: DuetCard }>(`/api/cards/${encodeURIComponent(cardId)}/zeus`, { method: "POST", body: JSON.stringify({ id }), signal: AbortSignal.timeout?.(15_000) }),
+  sealHand: (cardId: string, id: string) =>
+    req<{ undone: boolean }>(`/api/cards/${encodeURIComponent(cardId)}/zeus/undo`, { method: "POST", body: JSON.stringify({ id }), signal: AbortSignal.timeout?.(15_000) }),
+  handState: (cardId: string, id: string) =>
+    req<{ state: AnswerState; waitMs: number }>(`/api/cards/${encodeURIComponent(cardId)}/zeus/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout?.(15_000) }),
   cardReply: (cardId: string) => req<{ reply: string }>(`/api/cards/${encodeURIComponent(cardId)}/reply`),
   setCardLater: (cardId: string, later: boolean) =>
     req<{ card: DuetCard }>(`/api/cards/${encodeURIComponent(cardId)}/later`, { method: "POST", body: JSON.stringify({ later }) }),

@@ -19,6 +19,8 @@ export interface ReplyTurn {
   at: number;
   /** The reply is in the chat, or there will be none. */
   done?: boolean;
+  /** The call's thread wrote it by itself, outside a turn. */
+  call?: boolean;
   /** The morning brief, so that it is not written twice. */
   brief?: boolean;
   /** The end-of-day wrap-up, for its card. */
@@ -29,6 +31,10 @@ export interface ReplyTurn {
   make?: { title?: string; asked: string };
   /** Its actions have begun. After a crash they are offered again, never run again. */
   acting?: boolean;
+  /** Its note blocks have been carried out, and never are again: whether any was saved, and what was refused, in words for the user. */
+  notes?: { saved: boolean; refused: string[] };
+  /** It was stopped or broke off, so it answers no session any more. */
+  cut?: boolean;
   /** Commands this turn left running, whose end can start a run of its own. */
   background?: number;
 }

@@ -1,5 +1,6 @@
 import { whereIs } from "../../server/src/t3/computerIds";
 import type { DuetMessage, T3Thread } from "../../server/src/types";
+import { BACKGROUND_WORK, inBackground } from "./sessionState";
 
 const LONG = 280;
 
@@ -24,11 +25,12 @@ export function splitSpoken(msg: Pick<DuetMessage, "content" | "detail">): { lea
 
 const WORKING = new Set(["running", "working", "in_progress", "streaming", "starting", "queued"]);
 
-export function threadStatusLabel(t: Pick<T3Thread, "status" | "hasPendingRequest" | "outOfDate">): string {
+export function threadStatusLabel(t: Pick<T3Thread, "status" | "hasPendingRequest" | "outOfDate" | "background">): string {
   if (t.outOfDate) return "Can't be reached";
   const s = t.status.toLowerCase();
   if (t.hasPendingRequest || s === "waiting" || s === "needs_input") return "Needs input";
   if (WORKING.has(s)) return "Working";
+  if (inBackground(t)) return BACKGROUND_WORK;
   return ["failed", "error", "interrupted", "cancelled"].includes(s) ? "Stopped" : "Finished";
 }
 

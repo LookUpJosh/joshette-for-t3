@@ -118,7 +118,7 @@ export class Reminders {
     const candidates: Candidate[] = [
       ...(events ? calendarCandidates(events, today, tz) : []),
       ...loopCandidates(input.loops, today),
-      ...noteCandidates(input.memories.filter((m) => m.category !== "preference"), today),
+      ...noteCandidates(input.memories.filter((m) => m.category !== "preference" && !m.endedAt), today),
     ].map((c) => ({ ...c, title: cleanText(c.title, 100) || "(untitled)" }));
 
     this.markGone(candidates, today, events ? read!.copy : null);

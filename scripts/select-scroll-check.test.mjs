@@ -9,7 +9,7 @@ import { build as buildStyles } from "vite";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
 import { movedEnd, mouseSpeed } from "../web/src/selectScroll.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 /**
  * Highlighting past the edge of the screen, in the real app at the size of an iPhone. The mouse is real browser input.
@@ -79,7 +79,7 @@ test("independent checks: highlighting past the edge", { skip: !browser && "no E
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)).replaceAll("OLDER", () => JSON.stringify(older)).replaceAll("ITEMS", () => JSON.stringify(items)), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", loader: { ".svg": "dataurl", ".png": "dataurl" }, external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
     "--allow-file-access-from-files", "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;

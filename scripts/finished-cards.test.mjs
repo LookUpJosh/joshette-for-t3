@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { outcomeOf, sessionCardWords, sortReply } from "../server/src/duet/outcome.ts";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService, plainSummary } from "../server/src/duet/service.ts";
+import { askedInReply } from "../server/src/duet/waits.ts";
 import { DuetCardView } from "../web/src/components/DuetCardView.tsx";
 import * as outcomes from "../server/src/duet/outcome.ts";
 import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
@@ -329,4 +330,34 @@ test("on a phone: closed, a card shows its preview once; open, the whole reply o
       }
     }
   });
+});
+
+test("a result after a command of its own ended is posted at once as a new card that names the run before it", async (t) => {
+  const w = world(t);
+  const { wakeAfter } = await import("../server/src/duet/quiet.ts");
+  const steps = [{ runId: "r1", kind: "assistant_message" }, { kind: "notification", text: 'Command "test" finished' }, { runId: "r2", kind: "assistant_message" }];
+  assert.equal(wakeAfter(steps, "r2"), "r1");
+  assert.equal(wakeAfter([steps[0], { kind: "user_message" }, ...steps.slice(1)], "r2"), undefined);
+  assert.equal(wakeAfter([steps[0], { kind: "notification", text: "Scheduled" }, steps[2]], "r2"), undefined);
+  assert.equal(wakeAfter(steps.slice(1), "r2"), undefined);
+  // A scheduled check that came in later in the same run makes it work of its own.
+  assert.equal(wakeAfter([...steps, { kind: "notification", text: "Scheduled" }], "r2"), undefined);
+  assert.equal(wakeAfter([...steps, { kind: "notification", text: 'Command "lint" finished' }], "r2"), "r1");
+  const channel = w.store.createChannel({ name: "garden", linkedProjectId: "p1" });
+  w.service.postThreadOutcomeEvent(thread(), false, "Done. The tests pass.", null, "r1", "Done. The tests pass.");
+  const copies = () => w.store.getState().messagesByChannel[channel.id].filter(m => m.cards?.length).map(m => m.cards[0]);
+  const reply = "Done. All 212 tests pass.";
+  w.service.postThreadOutcomeEvent(thread({ latestRunId: "r2" }), false, reply, null, "r2", reply, "r1");
+  for (const cards of [w.cards(), copies()]) {
+    assert.deepEqual(cards.map(c => [c.metadata.resultRun, c.metadata.follows]), [["r1", undefined], ["r2", "r1"]]);
+    assert.equal(w.service.cardReply(cards[0].id), "Done. The tests pass.");
+    assert.equal(w.service.cardReply(cards[1].id), reply);
+  }
+  assert.equal(w.pushes.length, 2);
+  // One that failed or asks something never takes the place of another card.
+  w.service.postThreadOutcomeEvent(thread({ latestRunId: "r3", status: "failed" }), true, "Failed.", null, "r3", null, "r2");
+  const ask = "Done. Should I push it?";
+  w.service.postThreadOutcomeEvent(thread({ latestRunId: "r4" }), false, ask, askedInReply(ask), "r4", ask, "r3");
+  assert.deepEqual(copies().slice(2).map(c => c.metadata.follows), [undefined, undefined]);
+  assert.equal(w.pushes.length, 4);
 });

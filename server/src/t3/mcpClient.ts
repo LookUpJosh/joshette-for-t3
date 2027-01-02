@@ -652,7 +652,7 @@ export class T3McpClient {
   async sendMessage(
     threadId: string,
     message: string,
-    opts: { freshContext?: boolean; freshSession?: boolean; environmentId?: string; clientRequestId?: string } = {},
+    opts: { freshContext?: boolean; freshSession?: boolean; environmentId?: string; clientRequestId?: string; /** Never tries again by itself. */ once?: boolean } = {},
   ): Promise<Record<string, unknown>> {
     const args: Record<string, unknown> = {
       threadId,
@@ -661,7 +661,20 @@ export class T3McpClient {
     if (opts.freshContext || opts.freshSession) args.freshContext = true;
     if (opts.environmentId) args.environmentId = opts.environmentId;
     if (opts.clientRequestId) args.clientRequestId = opts.clientRequestId;
-    return this.callTool<Record<string, unknown>>("t3_thread_send", args, 30_000);
+    return this.callTool<Record<string, unknown>>("t3_thread_send", args, 30_000, !opts.once);
+  }
+
+  /**
+   * Whether T3 still has background work open for a session whose run has ended: commands it waits for, and sessions it
+   * handed work to. Throws when it does not say. T3 answers at once, since the wait it is given is over before it begins.
+   */
+  async hasOpenWork(threadId: string, runId: string): Promise<boolean> {
+    const res = await this.callTool<{ runId?: unknown; status?: unknown; timedOut?: unknown } | null>("t3_thread_wait",
+      { threadId, timeoutMs: 1, untilDelegatedWorkSettled: true }, 5_000, false);
+    if (res?.timedOut === false) return false;
+    if (res?.timedOut === true && res.runId === runId && ["completed", "cancelled", "interrupted"].includes(String(res.status))) return true;
+    // Another run has begun, or this one is not quite over: no answer about it.
+    throw new T3McpError("T3 did not say whether work is still open");
   }
 
   async interruptThread(threadId: string, reason?: string, environmentId?: string, opts: { modeLimit?: string } = {}): Promise<unknown> {
@@ -699,11 +712,21 @@ export class T3McpClient {
     });
   }
 
-  async listPendingRequests(threadId: string, environmentId?: string): Promise<T3PendingRequest[]> {
-    const route = { threadId, ...(environmentId ? { environmentId } : {}) };
+  private async pendingEntries(route: { threadId: string; environmentId?: string }) {
     const res = await this.callTool<Record<string, unknown>>("t3_pending_request", { action: "list", ...route });
     const list = res.requestIds ?? res.requests ?? res.pendingRequests ?? res.items;
     if (!Array.isArray(list)) throw Error("Unexpected T3 request list");
+    return list;
+  }
+
+  // Sending would cancel secrets and approvals too. The question list below intentionally filters them out.
+  async hasPendingRequest(threadId: string): Promise<boolean> {
+    return (await this.pendingEntries({ threadId })).length > 0;
+  }
+
+  async listPendingRequests(threadId: string, environmentId?: string): Promise<T3PendingRequest[]> {
+    const route = { threadId, ...(environmentId ? { environmentId } : {}) };
+    const list = await this.pendingEntries(route);
     const requests: T3PendingRequest[] = [];
     const seen = new Set<string>();
     for (const entry of list) {

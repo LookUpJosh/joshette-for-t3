@@ -245,7 +245,7 @@ export class Computers {
       out.projects.push(...c.projects.map((p) => ({ ...p, computer, ...(problem ? { outOfDate: true } : {}) })));
       // Nobody knows whether a session there is still running.
       out.threads.push(...c.threads.map((t) => ({ ...t, computer,
-        ...(problem ? { outOfDate: true, status: RUNNING.test(t.status) ? "unknown" : t.status, hasPendingRequest: false, pendingRequestCount: 0, waitingFor: undefined } : {}) })));
+        ...(problem ? { outOfDate: true, status: RUNNING.test(t.status) ? "unknown" : t.status, hasPendingRequest: false, pendingRequestCount: 0, waitingFor: undefined, asksZeus: undefined } : {}) })));
       if (!problem) out.pending.push(...c.pending);
     }
     return out;

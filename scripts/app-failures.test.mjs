@@ -7,7 +7,7 @@ import path from "node:path";
 import { build } from "esbuild";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
@@ -86,6 +86,12 @@ window.run = async () => {
   await type("Refused"); button("Send").click(); await wait(100); await type("Typed since"); refuse(); await wait(200);
   out.bothKept = box.value; delete answers["/api/chat"]; await type(""); show({}); await wait(200);
 
+  // Only Send in the message box marks words as the user's own: a suggested reply is Zeus's.
+  show({ messagesByChannel: { ...SNAPSHOT.messagesByChannel, everything: [...SNAPSHOT.messagesByChannel.everything,
+    { id: "s1", channelId: "everything", role: "assistant", source: "chat", content: "And now?", suggestions: ["Dismiss review Seed sorting"], createdAt: now }] } });
+  await wait(200); document.querySelector(".duet-suggest").click(); await wait(200);
+  out.typed = [sent[0].typed, sent.at(-1).content, "typed" in sent.at(-1)]; show({}); await wait(200);
+
   // The end of a double tap on Send lands on whatever took its place.
   await type("Once"); button("Send").click(); await wait(20); show({ coordinator: busyNow }); await wait(100);
   button("Talk to Zeus")?.click(); await wait(100); out.doubleTap = button("Talk to Zeus") ? "no call" : "a call started"; show({}); await wait(100);
@@ -136,7 +142,7 @@ test("nothing typed is lost and the app comes back when Zeus fails", { skip: !br
     bundle: true, write: false, format: "iife", loader: { ".svg": "dataurl", ".png": "dataurl" }, external: ["*.css"],
     define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--allow-file-access-from-files", "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -169,6 +175,7 @@ test("nothing typed is lost and the app comes back when Zeus fails", { skip: !br
     attached: 1, words: "Do not lose me", pictures: 1, reason: true,
     after: "", left: 0, sent: [["Do not lose me", 1], ["Do not lose me", 1]], reasonGone: true,
     whileBusy: ["First extra", "Second extra"], asAlways: true, waiting: true, bothKept: "Refused\nTyped since",
+    typed: [true, "Dismiss review Seed sorting", false],
     doubleTap: "no call", boxGone: true, keptOnTasks: "Half a thought", onDisk: true, heldWhileSending: true, toldElsewhere: true, keptAfterFailure: "Half a thought",
     otherChat: "", back: "Half a thought", cleared: ["", "{}"], formSays: [true, "Rent"],
     playing: true, listenBack: true, spoke: 1,

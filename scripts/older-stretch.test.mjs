@@ -78,7 +78,7 @@ test("on a phone, with 12,000 messages", { timeout: 300_000, skip: !browser }, a
       await p.js(`document.querySelector('[aria-label="Toggle navigation"]')?.click()`);
       assert.ok(await p.until(`!!${button("Search")}`));
       await press(button("Search"));
-      await p.until(`document.activeElement?.type === "search"`);
+      assert.ok(await p.until(`document.activeElement?.type === "search"`), "ready to type");
       await p.cdp("Input.insertText", { text: words });
       assert.ok(await p.until(`!!document.querySelector("[data-hit]")`, 20_000));
       p.forget();

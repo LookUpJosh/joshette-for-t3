@@ -7,7 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { findBlock } from "../web/src/docPlace.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 test("the same block is found again after the text changed", () => {
   const blocks = (...t) => t.map((text) => ({ text, tag: "P" }));
@@ -74,6 +74,8 @@ const page = `
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { DocumentSheet } from "./components/DocumentSheet";
+import { RightPanel } from "./components/RightPanel";
+import { rememberDocument } from "./documentText";
 const calls = [], restored = [], saved = [];
 let closed = 0, set;
 window.fetch = async (url) => {
@@ -86,9 +88,12 @@ const art = (content, updatedAt, more = {}) => ({ id: "art1", title: "Plan", typ
 function App() {
   const [s, setS] = useState({ open: true, art: art(body(0, 60), "2026-12-24T10:00:00Z") });
   set = setS;
+  if (s.panel) return <RightPanel selectedArtifactId={s.selected} snapshot={{
+    artifacts: [s.panel], pendingCards: [], settings: {}, t3: { pendingRequests: [], threads: [], projects: [] }
+  }} />;
   return <div>
     <div id="chat" style={{ height: 400, overflow: "auto" }}><div style={{ height: 3000 }}>chat</div></div>
-    {s.open && <DocumentSheet artifact={s.art} onClose={() => { closed++; setS((x) => ({ ...x, open: false })); }}
+    {s.open && <DocumentSheet artifact={s.art} listedVersion={s.listedVersion} onClose={() => { closed++; setS((x) => ({ ...x, open: false })); }}
       onSave={async (id, patch) => { saved.push([id, patch]); }} onRestore={async (id, v) => { restored.push([id, v]); }} />}
   </div>;
 }
@@ -147,6 +152,36 @@ window.run = async () => {
   // Closing: the chat is where it was.
   click(byLabel("Close document")); await wait(100);
   out.closed = closed; out.sheetGone = !q(".duet-doc-sheet"); out.chatTop = document.getElementById("chat").scrollTop;
+  const posted = [];
+  const version = "2026-12-25T10:00:00Z";
+  const showPage = async (html, at = version) => {
+    set({ open: true, listedVersion: version, art: art(html, at, { type: "html" }) });
+    await wait(200);
+  };
+  await showPage("<p>Garden</p>");
+  out.legacy = q("iframe")?.getAttribute("sandbox");
+  set({ open: false }); await wait(200);
+  window.webkit = { messageHandlers: { zeusPage: { postMessage: html => posted.push(html) } } };
+  await showPage("<p>Old</p>", "2026-12-24T10:00:00Z");
+  await showPage("<p>Current</p>");
+  out.noFrame = !q("iframe");
+  await showPage("<p>Revised</p>");
+  click(byLabel("Earlier versions")); await wait(200);
+  click(byLabel("Back to the document")); await wait(200);
+  click(byText("button", "Open live page"));
+  out.posted = posted.slice();
+  const panel = async (id, selected = null) => {
+    const doc = art("<p>" + id + "</p>", version, { type: "html", id });
+    rememberDocument(doc);
+    set({ panel: doc, selected }); await wait(200);
+  };
+  await panel("Basil");
+  click(byText("button", "Document")); await wait(200);
+  await panel("Mint");
+  out.panelBeforeTap = posted.length;
+  click(byText("button", "Open live page"));
+  await panel("Thyme", "Thyme");
+  out.panelPages = posted.slice(out.panelBeforeTap);
   return out;
 };`;
 
@@ -158,7 +193,7 @@ test("the sheet covers the chat, keeps the reader's line when the text changes, 
     /* The Tailwind utilities the sheet uses, with their usual meaning. */
     .fixed{position:fixed}.absolute{position:absolute}.inset-0{inset:0}.inset-x-0{left:0;right:0}.bottom-0{bottom:0}
     .flex{display:flex}.flex-col{flex-direction:column}.flex-1{flex:1 1 0%}.min-h-0{min-height:0}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}</style><body><div id="root"></div><script>window.onerror = (m, s, l, c, e) => { window.__err = String(e && e.stack || m); };</script><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--window-size=400,800",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--window-size=400,800",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -216,4 +251,9 @@ test("the sheet covers the chat, keeps the reader's line when the text changes, 
   assert.equal(r.closed, 1);
   assert.equal(r.sheetGone, true);
   assert.equal(r.chatTop, 700, "the chat is where it was");
+  assert.equal(r.legacy, "allow-scripts");
+  assert.equal(r.noFrame, true);
+  assert.deepEqual(r.posted, ["<p>Current</p>", "<p>Revised</p>"], "once on open, latest text on retry");
+  assert.equal(r.panelBeforeTap, 2, "a change of first document cannot open a viewer");
+  assert.deepEqual(r.panelPages, ["<p>Mint</p>", "<p>Thyme</p>"]);
 });

@@ -9,7 +9,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { NO_SIGN_IN, clearAway } from "./lib/browser.mjs";
+import { TEST_BROWSER_FLAGS, clearAway } from "./lib/browser.mjs";
 import { phone, wait, zeus } from "./lib/realZeus.mjs";
 import { findBrowser, PagePictures, takePicture } from "../server/src/duet/pagePictures.ts";
 
@@ -35,7 +35,7 @@ async function ordinary(html, heard, { ms = 8000, setup } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-check-plain-"));
   const site = http.createServer((q, s) => { s.setHeader("content-type", q.url === "/sw.js" ? "text/javascript" : "text/html"); s.end(q.url === "/sw.js" ? html.sw ?? "" : html.page ?? html); });
   await new Promise((r) => site.listen(0, "127.0.0.1", r));
-  const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--disable-popup-blocking", "--autoplay-policy=no-user-gesture-required", `--user-data-dir=${dir}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+  const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--disable-popup-blocking", "--autoplay-policy=no-user-gesture-required", `--user-data-dir=${dir}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
   const gone = new Promise((r) => proc.once("exit", r));
   let ws;
   try {
@@ -231,9 +231,7 @@ test("cards when pages change, go, or are many", { skip, timeout: 600_000 }, asy
 });
 
 test("without Chrome or Edge every card keeps its plain sign, and Zeus runs", { skip, timeout: 120_000 }, async (t) => {
-  const was = {}; for (const k of ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "CHROME_PATH"]) { was[k] = process.env[k]; process.env[k] = "C:\\zeus-none"; }
-  const back = () => { for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v; };
-  let z; try { z = await zeus(t, (store) => { for (let i = 0; i < 3; i++) store.createArtifact({ title: `Page ${i}`, type: "html", content: `<p>${i}`, summary: "", pinnedToSidebar: false }); }); } finally { back(); }
+  const z = await zeus(t, (store) => { for (let i = 0; i < 3; i++) store.createArtifact({ title: `Page ${i}`, type: "html", content: `<p>${i}`, summary: "", pinnedToSidebar: false }); }, { hideBrowsers: true });
   const p = await phone(z); await openMake(p); await wait(4000);
   assert.equal(await p.js(`document.querySelectorAll(".page-picture svg").length`), 6); assert.equal(await p.js(`document.querySelectorAll(".page-picture img").length`), 0);
   assert.ok((await fetch(`${z.site}/api/health`)).ok);

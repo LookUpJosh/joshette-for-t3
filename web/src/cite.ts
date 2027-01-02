@@ -15,8 +15,45 @@ const SKIP = "button, svg, style, script, .sr-only, [aria-hidden='true']";
 const SPACED = /^(P|H[1-6]|UL|OL|PRE|BLOCKQUOTE|TABLE|HR)$/;
 const BLOCK = /^(DIV|LI|TR|SECTION|DL|DT|DD)$/;
 
+/** The number the page shows in front of a list item. The browser draws it, so it is in no text. */
+function numberOf(li: HTMLLIElement): string {
+  const list = li.parentElement;
+  if (!(list instanceof HTMLOListElement)) return "";
+  return `${list.start + [...list.children].filter((e) => e.tagName === "LI").indexOf(li)}. `;
+}
+
+/** From the first highlighted word to the last. A triple click ends at the start of the next item and takes none of its words. */
+function wordsIn(part: Range): Range | null {
+  const root = part.commonAncestorContainer, words = document.createRange();
+  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let any = false;
+  for (let n = root.nodeType === 3 ? root : texts.nextNode(); n; n = texts.nextNode()) {
+    if (!part.intersectsNode(n) || n.parentElement?.closest(SKIP)) continue;
+    const from = n === part.startContainer ? part.startOffset : 0, to = n === part.endContainer ? part.endOffset : n.nodeValue!.length;
+    if (!n.nodeValue!.slice(from, to).trim()) continue;
+    if (!any) words.setStart(n, from);
+    words.setEnd(n, to);
+    any = true;
+  }
+  return any ? words : null;
+}
+
+/** Whether the highlight takes in the first word of this item. From the middle on, its number is not part of it. */
+function fromStart(li: Element, words: Range): boolean {
+  const before = document.createRange();
+  before.selectNodeContents(li);
+  before.setEnd(words.startContainer, words.startOffset);
+  return !before.toString().trim();
+}
+
+/** The numbers to show: of the items in the piece, and of those around it. Without `lone`, a single item has none. */
+function numbersFor(words: Range, lone: boolean): (li: HTMLLIElement) => string {
+  const at = words.commonAncestorContainer, only = lone ? null : (at instanceof Element ? at : at.parentElement)?.closest("li");
+  return (li) => (only && li.contains(only)) || !words.intersectsNode(li) || (li.contains(words.startContainer) && !fromStart(li, words)) ? "" : numberOf(li);
+}
+
 /** The words of a piece of a message as they read on screen: paragraphs apart, cells split by tabs, no buttons. */
-function wordsOf(root: Node, keepSpaces: boolean): string {
+function wordsOf(root: Node, keepSpaces: boolean, number = ""): string {
   let out = "", breaks = 0;
   const add = (text: string, exact: boolean) => {
     let t = exact ? text : text.replace(/[ \t\r\n\f]+/g, " ");
@@ -27,7 +64,8 @@ function wordsOf(root: Node, keepSpaces: boolean): string {
       out += "\n".repeat(Math.max(0, breaks - /\n*$/.exec(out)![0].length));
     }
     breaks = 0;
-    out += t;
+    out += number + t;
+    number = "";
   };
   const walk = (node: Node, exact: boolean) => {
     for (const child of node.childNodes) {
@@ -43,7 +81,10 @@ function wordsOf(root: Node, keepSpaces: boolean): string {
       }
       const gap = SPACED.test(tag) ? 2 : BLOCK.test(tag) ? 1 : 0;
       breaks = Math.max(breaks, gap);
+      // It waits for the item's first word, so an item without words leaves no bare number.
+      if (tag === "LI") number += (el as HTMLElement).dataset.number ?? "";
       walk(el, exact || tag === "PRE" || el.classList.contains("whitespace-pre-wrap"));
+      if (tag === "LI") number = "";
       breaks = Math.max(breaks, gap);
     }
   };
@@ -73,13 +114,24 @@ export function markedBox(list: Element | null, selection: Selection | null): { 
   return { top: Math.min(...boxes.map((b) => b.top)), bottom: Math.max(...boxes.map((b) => b.bottom)) };
 }
 
-/** What is highlighted in this list, message by message. The buttons and labels between messages are left out. */
-export function passagesIn(list: Element | null, selection: Selection | null): Passage[] {
+/**
+ * What is highlighted in this list, message by message. The buttons and labels between messages are left out.
+ * `lone`: a highlight inside a single numbered item gets its number too. A quote of step 3 should say so; a copied command should not.
+ */
+export function passagesIn(list: Element | null, selection: Selection | null, lone = true): Passage[] {
   const out: Passage[] = [];
   for (const { el, part } of partsIn(list, selection)) {
     const at = part.commonAncestorContainer, within = at instanceof Element ? at : at.parentElement;
     if (within?.closest(SKIP)) continue;
-    const text = wordsOf(part.cloneContents(), Boolean(within?.closest("pre, .whitespace-pre-wrap")));
+    const words = wordsIn(part);
+    if (!words) continue;
+    // A copied list no longer knows where it began, so each item's number is noted on the copy.
+    const piece = part.cloneContents(), number = numbersFor(words, lone);
+    const items = [...(within?.querySelectorAll("li") ?? [])].filter((li) => part.intersectsNode(li));
+    piece.querySelectorAll("li").forEach((li, i) => { if (items[i]) li.dataset.number = number(items[i]); });
+    let around = "";
+    for (let li = within?.closest("li"); li && el.contains(li); li = li.parentElement?.closest("li")) around = number(li) + around;
+    const text = wordsOf(piece, Boolean(within?.closest("pre, .whitespace-pre-wrap")), around);
     if (!text.trim()) continue;
     const messageId = el.dataset.cite!, last = out.at(-1);
     // A reply's text and its cards are one message.

@@ -736,7 +736,9 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
   router.post(
     "/chat",
     wrap(async (req, res) => {
-      const { channelId, content, source, attachments, quotes, clientId } = (req.body ?? {}) as {
+      const { channelId, content, source, attachments, quotes, clientId, typed } = (req.body ?? {}) as {
+        /** The user wrote it in the message box and pressed Send. Only such words can be a command on reviews. */
+        typed?: unknown;
         quotes?: unknown;
         clientId?: unknown;
         channelId?: string;
@@ -782,7 +784,7 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         attachments: verifiedAttachments.length > 0 ? verifiedAttachments : undefined,
         quotes: cited,
       };
-      await startTurn(source === "voice" ? duet.sendChatMessage({ ...message, source }) : duet.postChatMessage(message));
+      await startTurn(source === "voice" ? duet.sendChatMessage({ ...message, source }) : duet.postChatMessage({ ...message, typed: typed === true }));
       res.json({ accepted: true });
     }),
   );
@@ -848,6 +850,28 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
     wrap(async (req, res) => {
       const { id, again } = (req.body ?? {}) as { id?: unknown; again?: unknown };
       res.json(duet.undoCardAnswer(String(req.params.cardId), id, again === true));
+    }),
+  );
+
+  // "Zeus, answer": one tap hands the question to Zeus. The same three steps as an answer of the user's own.
+  router.post(
+    "/cards/:cardId/zeus",
+    wrap(async (req, res) => {
+      res.json({ card: await duet.handToZeus(String(req.params.cardId), (req.body as { id?: unknown } | undefined)?.id) });
+    }),
+  );
+
+  router.post(
+    "/cards/:cardId/zeus/undo",
+    wrap(async (req, res) => {
+      res.json(await duet.sealHand(String(req.params.cardId), (req.body as { id?: unknown } | undefined)?.id));
+    }),
+  );
+
+  router.get(
+    "/cards/:cardId/zeus/:tapId",
+    wrap(async (req, res) => {
+      res.json(await duet.handState(String(req.params.cardId), String(req.params.tapId)));
     }),
   );
 
@@ -1092,6 +1116,8 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
         pinned?: boolean;
       };
       if (typeof content !== "string" || !content.trim()) throw new Error("Memory content is required");
+      const only = ["subject", "sourceRef", "endedAt", "replacedBy", "replaces", "end"].find((k) => k in (req.body as object));
+      if (only) throw new Error(`A memory added here can't have "${only}". Ask Zeus in the chat to replace or end a note.`);
       const safeCategory = (
         typeof category === "string" && VALID_MEMORY_CATEGORIES.has(category) ? category : "fact"
       ) as "preference" | "project" | "workflow" | "fact";

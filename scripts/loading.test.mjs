@@ -158,7 +158,7 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
   });
 
   await t.test("in the browser", { skip: !browser && "no Edge or Chrome" }, async () => {
-    const { js, until, go, release, setHold, asked, forget } = await phone(z);
+    const { js, until, go, release, setHold, asked, forget, cdp } = await phone(z);
     const emblem = `(() => { const r = document.querySelector("#root svg").getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); })()`;
 
     // Neither the script nor the styles are in yet, and the fonts never will be.
@@ -202,5 +202,37 @@ test("what goes to the phone is packed, kept where that is safe, and shown befor
     assert.ok(await until(`Boolean(document.querySelector("[data-msg]"))`), "refused stream");
     await go((url) => url.startsWith("/api/events"));
     assert.ok(await until(`Boolean(document.querySelector("[data-msg]"))`), "stream that never opens");
+
+    // Exercise the real component in a fresh document. Deliver the observer's
+    // initial visible report after frame one, before advancing the clock.
+    await cdp("Page.navigate", { url: "about:blank" });
+    const component = await build({ stdin: { resolveDir: path.resolve("web/src"), loader: "tsx", contents: `
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import { flushSync } from "react-dom";
+      import { DuetEmblem } from "./components/DuetEmblem";
+      import { EmblemMoves } from "./emblemMotion";
+      const moves = new EmblemMoves(() => 0);
+      let next, report;
+      window.requestAnimationFrame = callback => { next = callback; return 1; };
+      window.cancelAnimationFrame = () => { next = null; };
+      window.IntersectionObserver = class {
+        constructor(callback) { report = callback; }
+        observe() {}
+        disconnect() {}
+      };
+      const root = createRoot(document.body.appendChild(document.createElement("div")));
+      flushSync(() => root.render(<DuetEmblem moves={moves} />));
+      next(100);
+      report([{isIntersecting:true}]);
+      for(let n=2;n<=19;n++) next(n*100);
+      const before = moves.name;
+      next(2000);
+      const first = moves.name;
+      report([{isIntersecting:false}]);
+      window.result = [before, first, moves.name, next === null];
+      root.unmount();
+    ` }, bundle: true, write: false, format: "iife", define: { "process.env.NODE_ENV": '"production"' } });
+    assert.deepEqual(await js(component.outputFiles[0].text + "\nwindow.result"), [null, "blink", null, true]);
   });
 });

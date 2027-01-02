@@ -40,16 +40,42 @@ export const isFinishedNotice = (m: DuetMessage, pending: readonly DuetCard[] = 
     card.title.startsWith("Finished: ") && !inDoubt(card) && !isUnclear(card) && !m.reactions?.length && !askingCard(card, pending);
 };
 
-/** `line`: the "New" line stands here, and the message it was on is shown above the history, in the summary. */
+const runKey = (c: DuetCard, run: unknown) => `${c.threadId}\n${String(run)}`;
+
+/**
+ * Finished notices whose session went on by itself after a command of its own ended, and finished clean again: the later
+ * card says it all. Both must be plain. While the later one is not judged clean, whatever the reason, both stay.
+ */
+export function overtaken(messages: readonly DuetMessage[], pending: readonly DuetCard[] = []): Set<string> {
+  const later = new Map<string, number>(), gone = new Set<string>();
+  messages.forEach((m, i) => {
+    const c = m.cards?.[0];
+    // A reaction on the later card does not bring the earlier one back.
+    if (c?.metadata?.follows && isFinishedNotice({ ...m, reactions: undefined }, pending)) later.set(runKey(c, c.metadata.follows), i);
+  });
+  if (later.size) messages.forEach((m, i) => {
+    const c = m.cards?.[0], meta = c?.metadata;
+    if (!c || !meta?.resultRun || !((later.get(runKey(c, meta.resultRun)) ?? -1) > i)) return;
+    // One that was handed to Zeus, asks something or names a next step stays.
+    const asks = c.handed || meta.next || "asks" in meta || (Array.isArray(meta.open) && meta.open.length > 0);
+    if (!asks && isFinishedNotice(m, pending)) gone.add(m.id);
+  });
+  return gone;
+}
+
+/** `line`: the "New" line stands here, and the message it was on is left out: the summary above or a later card shows it. */
 export type FeedItem = { msg: DuetMessage; index: number } | { run: DuetMessage[] } | { line: string };
 
 /**
  * The chat with long runs of finished notices put together. What was there at `before` is folded, and a notice that arrives
- * later joins a folded card it lands beside. Nothing the reader has in full shrinks. The "New" line parts a run.
+ * later joins a folded card it lands beside. Live grouping is opt-in. The "New" line parts a run.
  */
 export function foldRuns(messages: DuetMessage[], before: string, lineId: string | null, pending: readonly DuetCard[] = [],
   /** Messages the summary above the history already shows. They are left out here, so nothing is there twice. */
-  shownAbove: ReadonlySet<string> = new Set()): FeedItem[] {
+  shownAbove: ReadonlySet<string> = new Set(), live = false,
+  /** Messages the reader went to or opened. A later card does not take their place. */
+  keep: ReadonlySet<string> = new Set()): FeedItem[] {
+  const gone = overtaken(messages, pending);
   const items: FeedItem[] = [];
   let run: { msg: DuetMessage; index: number }[] = [];
   const close = () => {
@@ -58,13 +84,18 @@ export function foldRuns(messages: DuetMessage[], before: string, lineId: string
     run = [];
   };
   messages.forEach((msg, index) => {
-    if (shownAbove.has(msg.id)) {
+    if (shownAbove.has(msg.id) || (gone.has(msg.id) && !keep.has(msg.id))) {
       if (msg.id === lineId) { close(); items.push({ line: msg.id }); }
       return;
     }
-    // One that arrives beside a folded card joins it, on either side of the "New" line. Beside cards shown in full it
-    // shows in full too, so those don't fold up under the reader.
-    const fits = isFinishedNotice(msg, pending) && (msg.createdAt <= before || run.length >= FOLD_FROM);
+    // Existing groups still grow. Only Everything forms new groups during live updates.
+    const fits = isFinishedNotice(msg, pending) && (live || msg.createdAt <= before || run.length >= FOLD_FROM);
+    // Slide past isolated notices so the next three can still form a live group.
+    if (fits && live && msg.createdAt > before) {
+      while (run.length && run.length < FOLD_FROM && Date.parse(msg.createdAt) - Date.parse(run[0].msg.createdAt) > 120_000) {
+        items.push(run.shift()!);
+      }
+    }
     if (!fits || msg.id === lineId) close();
     if (fits) run.push({ msg, index });
     else items.push({ msg, index });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { beatSpots, blobPath, EMBLEM_MOVES, EmblemMoves, emblemTransform, EMBLEM_MOOD, heartPoints, markLines, mouthLines, MOVE_GAP, REST, zigzagPath, zigzagPoints } from "../web/src/emblemMotion.ts";
+import { beatSpots, blobPath, EMBLEM_MOVES, IDLE_MOVES, EmblemMoves, emblemTransform, EMBLEM_MOOD, heartPoints, markLines, mouthLines, MOVE_GAP, REST, zigzagPath, zigzagPoints } from "../web/src/emblemMotion.ts";
 
 const numbers = (s) => s.match(/-?\d+\.\d+/g).map(Number);
 const FRAME = 1 / 30;
@@ -47,7 +47,7 @@ test("thinking and active are livelier than idle", () => {
 
 test("every little move starts and ends at rest, stays small and never jumps", () => {
   // The most each part may change in one drawing.
-  const most = { up: 0.8, turn: 7, wide: 0.03, tall: 0.03, open: 0.35, pull: 0.5, trace: 0.02, mouth: 0.5 };
+  const most = { across: 0.8, up: 0.8, turn: 7, wide: 0.03, tall: 0.03, open: 0.35, pull: 0.5, trace: 0.02, mouth: 0.5 };
   for (const [name, { seconds, pose }] of Object.entries(EMBLEM_MOVES)) for (const side of [1, -1]) {
     let before = REST;
     for (let t = 0; t <= seconds + FRAME; t += FRAME) {
@@ -57,7 +57,7 @@ test("every little move starts and ends at rest, stays small and never jumps", (
       if (name !== "spin") assert.ok(Math.abs(now.turn) < 15, `${name} turns too far`);
       before = now;
     }
-    assert.ok(Math.abs(before.turn % 360) < 1e-6 && Math.abs(before.up) < 1e-6 && Math.abs(before.open - 1) < 1e-6 && Math.abs(before.wide - 1) < 1e-6 && Math.abs(before.tall - 1) < 1e-6 && Math.abs(before.pull) < 1e-6 && before.mouth === 0);
+    assert.ok(Math.abs(before.turn % 360) < 1e-6 && Math.abs(before.across) < 1e-6 && Math.abs(before.up) < 1e-6 && Math.abs(before.open - 1) < 1e-6 && Math.abs(before.wide - 1) < 1e-6 && Math.abs(before.tall - 1) < 1e-6 && Math.abs(before.pull) < 1e-6 && before.mouth === 0);
     assert.ok(before.trace === 0 || before.trace === 1, `${name} leaves the heart monitor on`);
   }
 });
@@ -73,7 +73,7 @@ test("no move leaves the 48 x 48 box, at any moment of the drift", () => {
       const spin = (x, y, deg) => { const a = deg * Math.PI / 180; return [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)]; };
       for (const { x, y, w } of spots) {
         const [ax, ay] = spin(x - 24, y - 24, drift), [bx, by] = spin(ax + dx, ay + dy, now.turn);
-        const far = Math.max(Math.abs(bx * now.wide), Math.abs(by * now.tall - now.up)) + w * Math.max(now.wide, now.tall);
+        const far = Math.max(Math.abs(bx * now.wide + now.across), Math.abs(by * now.tall - now.up)) + w * Math.max(now.wide, now.tall);
         assert.ok(far <= 24, `${name} reaches ${far} at ${t}s`);
       }
     }
@@ -151,8 +151,73 @@ test("moves are varied and spaced out, and only idle starts one", () => {
     quiet = moves.name ? 0 : quiet + FRAME;
     was = moves.name;
   }
-  assert.equal(new Set(seen).size, Object.keys(EMBLEM_MOVES).length, "all of them turn up");
+  assert.deepEqual(new Set(seen), new Set(IDLE_MOVES), "all of them turn up");
   assert.ok(busy / 3600 < 0.25, "mostly it just breathes");
   const working = new EmblemMoves(() => 0.5);
   for (let t = 0; t < 60; t += FRAME) assert.equal(working.step(FRAME, false), REST);
+});
+
+test("an interruption clears the pose immediately and rules out a repeat after the quiet gap", () => {
+  const moves = new EmblemMoves(() => 0);
+  moves.step(MOVE_GAP[0], true);
+  const first = moves.name;
+  assert.ok(first);
+  assert.notEqual(moves.step(0.2, true), REST);
+  assert.equal(moves.step(0, false), REST);
+  assert.equal(moves.name, null);
+  moves.step(120, false);
+  moves.step(MOVE_GAP[0] - 1, true);
+  assert.equal(moves.name, null);
+  moves.step(1, true);
+  assert.ok(moves.name && moves.name !== first);
+});
+
+test("new gestures move only the group, leaving both paths alone", () => {
+  for (const name of ["nod", "peek", "loop"]) {
+    const { seconds, pose } = EMBLEM_MOVES[name];
+    assert.ok(seconds <= 2.5);
+    let moved = false;
+    for (let t = 0; t < seconds; t += FRAME) {
+      const now = { ...REST, ...pose(t / seconds, 1) };
+      assert.equal(blobPath(t, 0.025, now.pull), blobPath(t, 0.025));
+      assert.equal(zigzagPath(t, 0.17, now), zigzagPath(t, 0.17));
+      moved ||= Math.abs(now.across) + Math.abs(now.up) > 1;
+    }
+    assert.ok(moved, name);
+  }
+});
+
+test("a status change during the quiet gap requires a full new gap", () => {
+  const moves = new EmblemMoves(() => 0);
+  moves.step(2, true);
+  assert.ok(moves.name);
+  moves.step(EMBLEM_MOVES[moves.name].seconds, true);
+  assert.equal(moves.name, null);
+  moves.step(MOVE_GAP[0] - 0.01, true);
+  assert.equal(moves.name, null);
+  moves.step(0, false);
+  moves.step(MOVE_GAP[0] - 1, true);
+  assert.equal(moves.name, null);
+  moves.step(1, true);
+  assert.ok(moves.name);
+});
+
+test("only the header gains moves, all marks keep the original initial wait", () => {
+  for (const location of ["header", "other"]) {
+    for (const fraction of [0, 0.5, 0.999]) {
+      const moves = new EmblemMoves(() => fraction, location);
+      moves.step(2 + fraction * 4 - 0.01, true);
+      assert.equal(moves.name, null);
+      moves.step(0.02, true);
+      assert.ok(moves.name);
+    }
+  }
+  const original = new Set(["blink", "doubleBlink", "wobble", "tilt", "bounce", "stretch", "spin", "pull", "heartbeat", "talk"]);
+  const seen = new Set();
+  for (let n = 0; n < 100; n++) {
+    const moves = new EmblemMoves(() => n / 100, "other");
+    moves.step(6, true);
+    seen.add(moves.name);
+  }
+  assert.deepEqual(seen, original);
 });

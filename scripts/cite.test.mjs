@@ -9,7 +9,7 @@ import { build as buildStyles } from "vite";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
 import { MAX_QUOTE_CHARS, withQuotes } from "../server/src/duet/quotes.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 /**
  * Highlighting, copying and citing in the real app, in a desktop browser at the size of an iPhone. The mouse and the
@@ -84,6 +84,8 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
   const add = (id, role, content, more) => store.addMessage({ id, channelId: "everything", role, source: "chat", content, createdAt: `2026-01-01T00:00:${String(n++).padStart(2, "0")}.000Z`, ...more });
   add("first", "assistant", "The very first answer is about apples.");
   for (let i = 0; i < 8; i++) add("fill" + i, i % 2 ? "assistant" : "user", "Filler words for a long chat. ".repeat(12));
+  add("steps", "assistant", "Do this:\n\n3. Buy **paint**\n4. Open the tin\n   - with a spoon\n\n     and care\n   - 1. twice\n     2. thrice\n5. Run `npm test`");
+  add("inner", "assistant", "1. - Pine cone\n2. 1. Quill pen");
   add("rich", "assistant", "Here is a **bold plan** with [a link](https://example.com/x).\n\n- first point\n- second point\n\n```\nconst a = 1;\n  const b = 2;\n```\n\n| Part | Name | Price in the shop | Another wide column |\n|---|---|---|---|\n| one | alpha beta gamma delta | 12 | something quite long here |");
   add("mine", "user", "My own words\n  kept as typed");
   add("long", "assistant", "Longtext " + "lorem ipsum dolor ".repeat(400) + "Endtext");
@@ -102,7 +104,7 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)).replaceAll("THREAD", () => JSON.stringify(thread)), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", loader: { ".svg": "dataurl", ".png": "dataurl" }, external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
     "--allow-file-access-from-files", "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
@@ -243,6 +245,33 @@ test("highlight, copy and cite in the real app", { skip: !browser && "no Edge or
     assert.equal((await run("copied()")).text, "Card body");
     await run(`${box}.focus(); ${box}.select()`);
     assert.equal((await run("copied()")).text, "", "the message box copies by itself");
+  });
+
+  await t.test("a numbered list keeps the numbers it shows, and a quote of one step says which", async () => {
+    const copied = async (...at) => { await run(`mark(${at.map(a => JSON.stringify(a)).join()})`); return (await run("copied()")).text; };
+    const had = await run("drafts().length");
+    const cited = async (...at) => {
+      await run(`mark(${at.map(a => JSON.stringify(a)).join()})`); await until("button()");
+      await tap(await run("spot(button())")); await until(`drafts().length === ${had + 1}`);
+      const text = await run("drafts().at(-1)");
+      await run("getSelection().removeAllRanges(); [...document.querySelectorAll('.duet-quote-draft')].at(-1).querySelector('button').click()"); await until(`drafts().length === ${had}`);
+      return text;
+    };
+    await show("steps");
+    const lines = (await copied("steps", "Do this", "steps", "npm test")).split(/\n+/);
+    assert.deepEqual(lines, ["Do this:", "3. Buy paint", "4. Open the tin", "with a spoon", "and care", "1. twice", "2. thrice", "5. Run npm test"]);
+    assert.deepEqual((await copied("steps", "the tin", "steps", "npm test")).split(/\n+/), ["the tin", "with a spoon", "and care", "1. twice", "2. thrice", "5. Run npm test"], "an item taken from the middle has no number");
+    assert.equal(await copied("steps", "Run", "steps", "npm test"), "Run npm test", "one item copies as its words alone");
+    // A triple click takes one step and ends at the very start of the next.
+    await run("(() => { const li = [...document.querySelectorAll('[data-cite=steps] li')].find(e => e.innerText.startsWith('Buy')); getSelection().setBaseAndExtent(li.firstChild, 0, li.nextElementSibling, 0); })()");
+    assert.equal((await run("copied()")).text, "Buy paint", "also when the highlight touches the next one");
+    assert.match(await cited("steps", "Run", "steps", "npm test"), /5\. Run npm test/);
+    assert.match(await cited("steps", "Buy", "steps", "paint"), /3\. Buy paint/);
+    await show("inner");
+    assert.match(await cited("inner", "Pine cone"), /1\. Pine cone/, "a step that begins with its own list");
+    assert.match(await cited("inner", "Quill pen"), /2\. 1\. Quill pen/);
+    await show("steps");
+    assert.doesNotMatch(await cited("steps", "npm test"), /5\./, "words from inside a step stay as they are");
   });
 
   const typing = async () => {

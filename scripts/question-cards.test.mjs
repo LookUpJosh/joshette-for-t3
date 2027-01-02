@@ -292,6 +292,10 @@ test("several questions show one at a time with a count; unsplit ones show the s
   assert.match(text(stepped), /1 of 3/);
   assert.ok(text(stepped).includes("Convert the old runs?") && !text(stepped).includes("Drop the 2023 format?"));
   assert.doesNotMatch(text(stepped), /joined/);
+  // Asked again: it says so, both ways the card is drawn.
+  for (const asked of [{ parts, words: "x" }, { parts: null, words: "Which printer are you using?" }])
+    assert.match(draw({ ...base, wait: "reply", questions: [{ id: "reply", question: "joined" }], metadata: { asked, before: "2026-12-31T12:00:00" } }), /You answered this before<\/span>, on [^<]*31/);
+  assert.doesNotMatch(stepped, /answered this before/);
   const whole = draw({ ...base, wait: "reply", questions: [{ id: "reply", question: "joined" }], metadata: { asked: { parts: null, words: "Do you want A? Or B?\nAlso, which folder?" } } });
   assert.ok(text(whole).includes("Do you want A? Or B?") && text(whole).includes("Also, which folder?"));
   assert.match(text(whole), /Reply to the session/);

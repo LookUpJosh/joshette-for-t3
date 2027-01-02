@@ -28,6 +28,23 @@ export function withoutMarker(text: string): string {
   return lines.filter((l) => !MARKER.test(l)).join("\n").trim();
 }
 
+/** Only join runs when the prior answer and the notification that followed it
+ * are both visible. A user message anywhere in between starts separate work. */
+export function wakeAfter(items: T3TimelineItem[], run: string): string | undefined {
+  const previous = items.findLastIndex(i => i.runId && i.runId !== run &&
+    (i.role === "assistant" || (i.kind || i.type) === "assistant_message"));
+  if (previous < 0) return;
+  const tail = items.slice(previous + 1);
+  if (tail.some(i => i.role === "user" || (i.kind || i.type) === "user_message")) return;
+  const notice = (i: T3TimelineItem) => (i.kind || i.type) === "notification";
+  const first = tail.find(i => i.runId === run || notice(i));
+  if (first && notice(first) && (!first.runId || first.runId === run)
+    // Any other notification in it, such as a scheduled check, makes it work of its own.
+    && tail.every(i => !notice(i) || /^Command "[^\n]+" finished[.]?$/i.test(i.text?.trim() ?? ""))
+    && tail.every(i => !i.runId || i.runId === run || i.runId === items[previous].runId)
+    && tail.some(i => i.runId === run)) return items[previous].runId;
+}
+
 const WAIT = /t3_background_wait"?$/;
 /**
  * Only a tool call can be the wait. A message, a command's output or a file may quote one word for word. An item without

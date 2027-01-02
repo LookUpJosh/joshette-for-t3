@@ -24,6 +24,8 @@ import type {
 } from "../types.js";
 import { computerTimeZone, datesIn, dayInZone } from "../duet/dates.js";
 import { settleDueDate } from "../duet/dueDate.js";
+import { clashOf } from "../duet/notes.js";
+import type { NoteRefusal } from "../duet/noteBlocks.js";
 
 export interface PersistedDuetState {
   /** The icon's number. Only messages after `since` count, so an update does not start with hundreds. */
@@ -36,9 +38,11 @@ export interface PersistedDuetState {
     computers?: Record<string, string>;
     /** When a computer went out of T3's list of links. */
     unlinked?: Record<string, string>;
-    threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number }>;
+    threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number; zeus?: string }>;
     /** Runs the user stopped from here, by session, until the stop is reported. */
     stopped?: Record<string, string | null>;
+    /** Questions from final replies that the user has answered, by session. Never the answers. */
+    answered?: Record<string, import("../duet/answered.js").AnsweredQuestion[]>;
   };
   push?: import("../duet/push.js").PushState;
   /** Which replies have reached the chat, by thread. */
@@ -49,6 +53,10 @@ export interface PersistedDuetState {
   fileSends?: Array<{ id: string; base: number }>;
   /** Forms carried out lately, and what each one made, so that one sent again after a restart does not make it twice. */
   formsSent?: Array<{ id: string; made: string }>;
+  /** Notes that were not saved and why, until the Zeus that wrote them, in the chat or in a call, has been told in that channel. */
+  notesRefused?: Array<NoteRefusal & { voice: boolean; channelId: string }>;
+  /** Requests that were carried out as a command on reviews, newest last. They outlive their messages. */
+  commandsUsed?: string[];
   version: 1;
   connection: T3ConnectionConfig | null;
   settings: DuetSettings;
@@ -100,6 +108,10 @@ function loadMessages(channels: Record<string, DuetMessage[]>, replies: Persiste
         if (card.answer?.state === "waiting") Object.assign(card.answer, { state: "failed", note: "Zeus restarted before this was sent, so nothing went out. Answer again." });
         else if (card.answer?.state === "sending") {
           Object.assign(card.answer, { state: "unsure", note: "Zeus restarted while sending this. Check the session before answering again." });
+          card.metadata = { ...card.metadata, unsure: true };
+        }
+        if (card.handed?.state === "sending") {
+          Object.assign(card.handed, { state: "unsure", note: "Zeus restarted while sending its answer." });
           card.metadata = { ...card.metadata, unsure: true };
         }
       }
@@ -575,7 +587,14 @@ export class DuetStore {
     this.state.channels = this.state.channels.filter((c) => c.id !== channelId);
     delete this.state.messagesByChannel[channelId];
     this.history.remove(channelId);
-    // Its tasks and notes stay, for everyone.
+    // Its tasks and notes stay, for everyone. A note whose subject is taken out there says which channel it was about.
+    for (const note of this.state.memories) {
+      if (note.channelId !== channelId || note.endedAt || !clashOf(this.state.memories, { subject: note.subject }, note.id)) continue;
+      const plain = `${note.subject} (#${ch.name})`;
+      note.subject = plain;
+      for (let n = 2; clashOf(this.state.memories, { subject: note.subject }, note.id); n++) note.subject = `${plain} ${n}`;
+    }
+    for (const r of this.state.notesRefused ?? []) if (r.channelId === channelId) r.channelId = "everything";
     for (const item of [...this.state.loops, ...this.state.memories]) if (item.channelId === channelId) delete item.channelId;
     this.scheduleSave();
     return true;
@@ -921,15 +940,51 @@ export class DuetStore {
   }
 
   // Unified Shared Memory
-  addMemory(input: Omit<DuetMemoryItem, "id" | "createdAt">): DuetMemoryItem {
+  /** Saves a note, in place of the one with the id `replaces` if given. Throws, with nothing changed, when its subject is taken. */
+  addMemory(input: Omit<DuetMemoryItem, "id" | "createdAt" | "endedAt" | "replacedBy">, replaces?: string): DuetMemoryItem {
+    const old = replaces ? this.state.memories.find((m) => m.id === replaces && !m.endedAt) : undefined;
+    if (replaces && !old) throw new Error("The note to replace is not there or has already ended.");
+    if (clashOf(this.state.memories, input, replaces)) throw new Error(`There is already an active note on “${input.subject}”.`);
     const item: DuetMemoryItem = {
       ...input,
       id: uid("mem"),
       createdAt: nowIso(),
     };
+    if (old) Object.assign(old, { endedAt: item.createdAt, replacedBy: item.id });
     this.state.memories.unshift(item);
     this.scheduleSave();
     return item;
+  }
+
+  /** The note is no longer true. It stays, for when the user asks what was so before. */
+  endMemory(id: string): void {
+    const note = this.state.memories.find((m) => m.id === id && !m.endedAt);
+    if (!note) return;
+    note.endedAt = nowIso();
+    this.scheduleSave();
+  }
+
+  useCommand(clientId?: string): void {
+    if (!clientId) return;
+    this.state.commandsUsed = [...(this.state.commandsUsed ?? []), clientId].slice(-2000);
+    this.scheduleSave();
+  }
+
+  freeCommand(clientId?: string): void {
+    this.state.commandsUsed = this.state.commandsUsed?.filter((id) => id !== clientId);
+  }
+
+  keepRefusals(refused: NoteRefusal[], voice: boolean, channelId: string): void {
+    if (!refused.length) return;
+    (this.state.notesRefused ??= []).push(...refused.map((r) => ({ ...r, voice, channelId })));
+    this.scheduleSave();
+  }
+
+  /** Zeus has been told of these. */
+  dropRefusals(told: NoteRefusal[]): void {
+    if (!told.length) return;
+    this.state.notesRefused = this.state.notesRefused?.filter((r) => !told.includes(r));
+    this.scheduleSave();
   }
 
   deleteMemory(id: string): boolean {

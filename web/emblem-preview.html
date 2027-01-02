@@ -1,0 +1,249 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zeus idle moves</title>
+<style>
+  body { margin: 6vh auto; padding: 0 20px; max-width: 520px; font: 16px system-ui; color: #291838; background: #faf7fd }
+  svg { display: block; margin: auto }
+  section { display: flex; flex-wrap: wrap; gap: 8px }
+  button { font: inherit; color: inherit; background: white; border: 1px solid #dccde9; padding: 9px 14px; border-radius: 24px }
+  button:hover, button[aria-pressed=true] { background: #69339c; color: white }
+  select { font: inherit; padding: 8px; border-radius: 10px }
+</style>
+<h1>Zeus idle moves</h1>
+<svg width="144" height="144" viewBox="0 0 48 48" aria-hidden="true">
+  <radialGradient id="plum" cx="40%" cy="35%" r="65%"><stop stop-color="#A665E2"/><stop offset="1" stop-color="#6B2CA6"/></radialGradient>
+  <radialGradient id="light" cx="62%" cy="68%" r="60%"><stop stop-color="#B67CEE"/><stop offset="1" stop-color="#B67CEE" stop-opacity="0"/></radialGradient>
+  <g><path fill="url(#plum)"/><path fill="url(#light)"/><path fill="#1E1426"/></g>
+</svg>
+<p hidden>Reduce Motion is on. The icon will stay still.</p>
+<section>
+  <select aria-label="Quiet time between moves">
+    <option value="5">Usual · 5–13 seconds</option>
+    <option value="15">Quieter · 15–35 seconds</option>
+  </select>
+  <button id="play">Play automatically</button>
+</section>
+<p id="status" aria-live="polite">Tap any move to play it once.</p>
+<h2>New</h2><section id="fresh"></section>
+<h2>Original</h2><section id="old"></section>
+<script>
+  // Standalone copy of the emblem drawing and poses. No module loader or network required.
+  const { sin, cos, PI, exp, min, max, hypot } = Math;
+  const sway = (t,s,o=0) => sin((t/s+o)*2*PI);
+  const hump = (p,a=0,b=1) => p<=a || p>=b ? 0 : sin((p-a)/(b-a)*PI)**2;
+  function glide(p) {
+    const x = max(0,min(1,p));
+    return x*x*x*(x*(6*x-15)+10);
+  }
+  const REST = { across:0, up:0, wide:1, tall:1, turn:0, open:1, pull:0, trace:0, mouth:0, round:0 };
+  const poseTransform = p => `translate(${24+p.across} ${24-p.up}) scale(${p.wide} ${p.tall}) rotate(${p.turn}) translate(-24 -24)`;
+  const emblemTransform = t => `translate(${.45*sway(t,7.9,.1)} ${.45*sway(t,6.4)}) rotate(${2.6*sway(t,8,.35)} 24 24)`;
+  const emblemShine = t => .35+.35*sway(t,7);
+  const outline = [[.025,6.1],[-.02,7.4],[.03,5.3],[-.03,6.7],[.015,7.9],[.035,5.7],[-.025,7.1]];
+  function blobPath(t,breath,pull) {
+    const points = outline.map(([rest,s],i) => {
+      const angle = .1*sway(t,7.7,.2)+i/7*2*PI, x = cos(angle);
+      const r = 11.6*(1+breath*sway(t,5.9))*(1+rest+.028*sway(t,s,i*.37));
+      return [24+x*r*(1+pull*(.1+.17*x*x)),24+sin(angle)*r*(1-.2*pull)];
+    });
+    const at = i => points[(i+7)%7];
+    const handle = (a,b,c) => b.map((v,i) => v+.194*(c[i]-a[i]));
+    return "M"+points[0]+points.map((b,i) => {
+      const c=at(i+1);
+      return "C"+handle(at(i-1),b,c)+" "+handle(at(i+2),c,b)+" "+c;
+    }).join("")+"Z";
+  }
+  const zig = [[5,.2,.85,0],[13.5,0,1.2,0],[16,6.3,1.35,5.1],[20,-6.7,1.15,6.3],
+    [24,6.8,1.4,4.7],[28,-6.4,1.15,5.8],[32,6.5,1.35,6.9],[34.5,0,1.25,0],[43,-.2,.9,0]];
+  const beat = [[-7.4,0],[-5.7,1.7],[-4,0],[-2.5,0],[-1.5,-1.9],[0,11],[1.7,-5.2],[3,0],[4.6,0],[6.3,2.2],[8,0]];
+  const spots = f => [81*f-3,81*f-30];
+  function stroke(points) {
+    let path = "";
+    for (let i=1;i<points.length;i++) {
+      const [x,y,w]=points[i-1], [u,v,r]=points[i], len=hypot(u-x,v-y);
+      const a=(v-y)/len, b=(x-u)/len;
+      path += "M"+[x+a*w,y+b*w]+"L"+[u+a*r,v+b*r]+"A"+[r,r,0,0,1,u-a*r,v-b*r]+
+        "L"+[x-a*w,y-b*w]+"A"+[w,w,0,0,1,x+a*w,y+b*w]+"Z";
+    }
+    return path;
+  }
+  function zigzagPath(t,peaks,{open,pull,trace,mouth,round}) {
+    const points=zig.map(([x,h,w,s],i) => [24+(x-24)*(1+pull*(i%8 ? .36 : .11)),
+      24-h*open*(1-.55*pull)*(s?1+peaks*sway(t,s,i*.19):1),
+      w*(1-.14*pull)*(1+.07*sway(t,7.3,i*.23))]);
+    function width(x) {
+      const i=max(1,points.findIndex(p=>p[0]>=x)), a=points[i-1], b=points[i];
+      return a[2]+(b[2]-a[2])*(x-a[0])/(b[0]-a[0]);
+    }
+    if (mouth>0) {
+      const half=10.5*(1-.34*round*mouth);
+      const lip=height=>Array.from({length:11},(_,i)=>{
+        const u=i/10, x=24-half+2*half*u;
+        return [x,24-mouth*height(u),width(x)];
+      });
+      return stroke([points[0],...lip(u=>5*sin(u*PI)**.8-1.7*hump(u,.3,.7)),points[8]])+
+        stroke(lip(u=>-7.6*sin(u*PI)**.8));
+    }
+    if (trace>0 && trace<1) {
+      const centers=spots(trace);
+      const line=points.filter(([x],i)=>!i || i===8 || !centers.some(c=>x>c-7.4 && x<c+8));
+      for (const c of centers) for (const [dx,h] of beat) {
+        const x=c+dx;
+        if (x>5.01 && x<42.99) line.push([x,24-h*glide(min(x-5,43-x)/7),width(x)]);
+      }
+      return stroke(line.sort((a,b)=>a[0]-b[0]));
+    }
+    return stroke(points);
+  }
+  const syllables=[[.42,.31,.8,0],[.64,.27,.5,.3],[.82,.4,1,.9],[1.34,.28,.6,0],
+    [1.53,.32,.95,.2],[1.77,.25,.5,0],[1.93,.4,.85,1],[2.5,.42,.75,.1]];
+  const move=(seconds,often,pose)=>({seconds,often,pose});
+  const EMBLEM_MOVES={
+    nod:move(1.6,1,p=>{
+      const dip=hump(p,0,.56)+.55*hump(p,.54,1);
+      return {up:-3*dip,tall:1-.09*dip};
+    }),
+    peek:move(2,1,(p,d)=>{
+      const lean=glide(p/.36)-glide((p-.62)/.38);
+      return {across:d*3.6*lean,wide:1-.09*lean,turn:d*10*lean};
+    }),
+    loop:move(2.4,1,(p,d)=>({across:d*2.6*sway(p,1)*hump(p),up:3.2*sway(p,1,.25)*hump(p),turn:-d*9*sway(p,1)*hump(p)})),
+    blink:move(.5,3,p=>({open:1-.94*hump(p),tall:1-.05*hump(p)})),
+    doubleBlink:move(1,1,p=>({open:1-.94*max(hump(p,0,.45),hump(p,.5,1))})),
+    wobble:move(1.8,2,(p,d)=>({turn:d*8*sin(p*PI*6)*hump(p)})),
+    tilt:move(2.6,2,(p,d)=>({turn:d*14*(glide(p/.3)-glide((p-.65)/.35))})),
+    bounce:move(1.3,2,p=>{
+      const squash=.9*hump(p,0,.24)+.8*hump(p,.5,.74)+.4*hump(p,.82,1);
+      return {up:3.4*hump(p,.12,.6)+1.3*hump(p,.62,.92),wide:1+.06*squash,tall:1-.08*squash};
+    }),
+    stretch:move(1.9,2,p=>{
+      const s=sin(p*PI*4)*hump(p);
+      return {wide:1+.09*s,tall:1-.09*s};
+    }),
+    spin:move(3.8,1,(p,d)=>({turn:d*360*glide(p)})),
+    pull:move(3,2,p=>{
+      const s=p*3,f=s-1.75;
+      return {pull:f<=0 ? glide(s/1.25)+.025*sin(s*50)*hump(s,1.1,1.75)
+        : exp(-2.6*f)*cos(f*PI*2*2.8)*(1-glide((f-.6)/.65))};
+    }),
+    heartbeat:move(3.8,2,p=>{
+      const trace=min(1,max(0,(p-.14)/.72));
+      const pulse=spots(trace).reduce((a,x)=>a+hump(x,19,31),0);
+      return {trace,open:1-glide(p/.14)+glide((p-.86)/.14),wide:1+.06*pulse,tall:1+.06*pulse};
+    }),
+    talk:move(3.4,2,p=>{
+      const s=p*3.4;
+      let total=0,o=0;
+      for (const [start,len,w,r] of syllables) {
+        const h=w*hump(s,start,start+len);
+        total+=h;
+        o+=h*r;
+      }
+      const mouth=min(1,total);
+      return {mouth,round:total?o/total:0,open:1-glide(s/.42)+glide((s-2.94)/.46),tall:1+.04*mouth,wide:1-.02*mouth};
+    }),
+  };
+  const group = document.querySelector("g");
+  const [blob, shine, line] = group.children;
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const pace = document.querySelector("select");
+  const play = document.getElementById("play");
+  const message = document.getElementById("status");
+  const buttons = new Map();
+  let automatic = false, previous = null;
+  let frame, time = 0;
+  function draw(pose) {
+    group.setAttribute("transform", poseTransform(pose) + " " + emblemTransform(time));
+    for (const path of [blob, shine]) path.setAttribute("d", blobPath(time, 0.025, pose.pull));
+    shine.setAttribute("opacity", emblemShine(time));
+    line.setAttribute("d", zigzagPath(time, 0.17, pose));
+  }
+  function reset() {
+    cancelAnimationFrame(frame);
+    document.querySelector("p").hidden = !reduce.matches;
+    for (const b of buttons.values()) {
+      b.disabled = reduce.matches;
+      b.setAttribute("aria-pressed", "false");
+    }
+    play.disabled = reduce.matches;
+    play.textContent = automatic ? "Stop" : "Play automatically";
+    draw(REST);
+  }
+  function stop() {
+    automatic = false;
+    reset();
+    message.textContent = reduce.matches ? "" : "Tap any move to play it once.";
+  }
+  function choose() {
+    const pool = Object.keys(EMBLEM_MOVES).filter(name => name !== previous);
+    let pick = Math.random() * pool.reduce((sum,name) => sum + EMBLEM_MOVES[name].often, 0);
+    return pool.find(name => (pick -= EMBLEM_MOVES[name].often) < 0) ?? pool[0];
+  }
+  function waitForMove() {
+    reset();
+    const gap = pace.value === "5" ? 5 + Math.random()*8 : 15 + Math.random()*20;
+    message.textContent = "Next move in about " + Math.round(gap) + " seconds.";
+    const start = performance.now(), base = time;
+    function breathe(now) {
+      const elapsed = Math.max(0,now-start)/1000;
+      if (elapsed >= gap) return run(choose());
+      if (base + elapsed - time >= 0.031) {
+        time = base + elapsed;
+        draw(REST);
+      }
+      frame = requestAnimationFrame(breathe);
+    }
+    frame = requestAnimationFrame(breathe);
+  }
+  const directions = new Map();
+  function run(name) {
+    if (document.hidden || reduce.matches) return stop();
+    reset();
+    previous = name;
+    const button = buttons.get(name);
+    button.setAttribute("aria-pressed", "true");
+    message.textContent = button.textContent;
+    const side = automatic ? (Math.random() < .5 ? -1 : 1) : -(directions.get(name) ?? -1);
+    directions.set(name, side);
+    const { seconds, pose } = EMBLEM_MOVES[name];
+    const start = performance.now(), base = time;
+    function tick(now) {
+      const elapsed = Math.max(0, now - start) / 1000;
+      if (elapsed >= seconds) return automatic ? waitForMove() : stop();
+      if (base + elapsed - time >= 0.031) {
+        time = base + elapsed;
+        draw({ ...REST, ...pose(elapsed / seconds, side) });
+      }
+      frame = requestAnimationFrame(tick);
+    }
+    frame = requestAnimationFrame(tick);
+  }
+  play.onclick = () => {
+    if (automatic) return stop();
+    automatic = true;
+    run(choose());
+  };
+  pace.onchange = () => {
+    // During a gesture the next gap will already use the newly selected pace.
+    if (automatic && !document.querySelector('section button[aria-pressed="true"]')) waitForMove();
+  };
+  function add(id, names) {
+    for (const [name, label] of Object.entries(names)) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      document.getElementById(id).append(button);
+      buttons.set(name, button);
+      button.onclick = () => {
+        automatic = false;
+        run(name);
+      };
+    }
+  }
+  add("fresh", { nod: "Double nod", peek: "Peek", loop: "Little loop" });
+  add("old", { blink: "Blink", doubleBlink: "Double blink", wobble: "Wobble", tilt: "Tilt",
+    bounce: "Bounce", stretch: "Stretch", spin: "Spin", pull: "Pull and spring", heartbeat: "EKG", talk: "Talk" });
+  document.addEventListener("visibilitychange", stop);
+  reduce.addEventListener("change", stop);
+  stop();
+</script>

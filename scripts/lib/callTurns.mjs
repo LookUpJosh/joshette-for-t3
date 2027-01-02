@@ -8,7 +8,7 @@ import { onACall } from "./callPage.mjs";
  *   until the reopened one is live (100 ms to end, 400 ms to open, as in `callPage.mjs`);
  * - a word said while no mic is open is lost;
  * - the voice returns each sentence with LEAD of silence before it and TAIL after it.
- * Times are read off the page's own clock: the level meter for sound (about 20 ms coarse), 5 ms steps for the rest.
+ * Times are read off the page's own clock: the level meter for sound (about 20 ms coarse), the recogniser callback for mic opening, 5 ms steps for words.
  */
 export const BREATH_MS = 1000, LEAD = 0.2, TAIL = 0.9;
 
@@ -58,6 +58,11 @@ const script = `
   };
 
   /** Zeus answers. Gives when sound came, the silences between sentences, and when the user can be heard again. */
+  const micOpenedAt = (previous) => {
+    // A delayed poll must not count as time the user could not be heard.
+    if (window.opened <= previous || !window.mic?.open) throw Error("mic never reopened");
+    return window.mic.openedAt;
+  };
   const answer = async (id, sentences) => {
     const began = now(), opened = window.opened, edges = [];
     sentences.forEach((text, seq) => stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: id, channelId: "everything", seq, text, final: seq === sentences.length - 1 }) })));
@@ -67,7 +72,7 @@ const script = `
       if (is !== loud) { loud = is; edges.push(now() - began); }
       await wait(4);
     }
-    const micAt = now() - began, gaps = [];
+    const micAt = micOpenedAt(opened) - began, gaps = [];
     for (let i = 1; i + 1 < edges.length; i += 2) gaps.push(Math.round(edges[i + 1] - edges[i]));
     return { firstSound: Math.round(edges[0]), gaps, micAfterLastSound: Math.round(micAt - edges.at(-1)) };
   };
@@ -89,7 +94,7 @@ const script = `
   stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: "late", channelId: "everything", seq: 0, text: "Shall I open it?", final: false }) }));
   setTimeout(() => stream.dispatchEvent(new MessageEvent("voice_sentence", { data: JSON.stringify({ messageId: "late", channelId: "everything", seq: 1, text: "", final: true }) })), 300);
   while (now() - began < 15000 && !(window.opened > opened && window.mic?.open)) { if (player.getOutputLevel() > 0.02) end = now(); await wait(4); }
-  const lateEnd = Math.round(now() - end);
+  const lateEnd = Math.round(micOpenedAt(opened) - end);
   // A tap on the mic button in the moment between the end of a reply and the mic.
   await wait(350); await talk([["And after that?", 0]]);
   const before = window.opened;

@@ -7,11 +7,29 @@ import { api } from "../web/src/api.ts";
 
 test("a call keeps what was said and says what is wrong", { skip: !browser && "no Edge or Chrome", timeout: 300_000 }, async t => {
   const run = await callPage(t);
-  const it = (name, code, check) => t.test(name, async () => check(await run(code)));
+  const it = (name, code, check, how) => t.test(name, async () => check(await run(code, how)));
   const start = `await z.call(); await z.ask("What is new today"); z.busy(true); z.put({ id: "u1", role: "user", content: "What is new today" }, { id: "a1", role: "assistant", content: "", streaming: true });`;
   const type = `const type = words => { const box = document.querySelector("textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, words); box.dispatchEvent(new Event("input", { bubbles: true })); return wait(80); };`;
   const nav = `const nav = async name => { document.querySelector('nav[aria-label="Main"] button[aria-label^="' + name + '"]').click(); await wait(250); };`;
   const refused = `() => new Response(JSON.stringify({ error: "Refused" }), { status: 400, headers: { "content-type": "application/json" } })`;
+
+  await it("a draft leaves Send and a call under +", `${type}
+    await type("Beans");
+    const hidden = !document.querySelector('[aria-label="Talk to Zeus"]');
+    const send = !!document.querySelector('[aria-label="Send"]:enabled');
+    await type(""); const restored = !!document.querySelector('[aria-label="Talk to Zeus"]');
+    await type("Beans ".repeat(80)); z.tap("Add attachment or action"); await wait(100);
+
+    await z.call();
+    return { hidden, send, restored, draft: document.querySelector("textarea").value };`,
+  r => assert.deepEqual(r, { hidden: true, send: true, restored: true, draft: "Beans ".repeat(80) }));
+
+  await it("settings show active models even with a stale label", `
+    z.show({ coordinator: { ...z.snap.coordinator, model: "garden-chat" }, voiceCoordinator: { ...z.snap.voiceCoordinator, model: "garden-call", modelLabel: "old" } });
+    await wait(200); z.tap("Open settings"); await wait(300);
+    [...document.querySelectorAll("button")].find(b => b.innerText.trim() === "Zeus's model").click();
+    await wait(200); return document.body.innerText;`,
+  text => { assert.match(text, /Chat model: garden-chat/); assert.match(text, /Voice model: garden-call/); });
 
   await it("a message from an ended call that fails does not stop the next call", `let fail; z.chat = () => new Promise(r => { fail = () => r((${refused})()); });
     await z.call(); await z.words("Plant the tulips"); await z.need("on its way", () => fail); z.tap("End call"); await wait(200); z.chat = null;
@@ -37,8 +55,21 @@ test("a call keeps what was said and says what is wrong", { skip: !browser && "n
     z.show({ messagesByChannel: { ...z.snap.messagesByChannel, ch_pr_watch: [{ id: "p1", channelId: "ch_pr_watch", role: "assistant", source: "chat", content: "Two reviews wait.", createdAt: new Date().toISOString() }] } });
     const go = async () => { [...document.querySelectorAll("aside button, nav button, button")].find(b => b.innerText.trim().startsWith("pr-watch")).click(); await wait(400); };
     await go(); const before = has(); [...document.querySelectorAll("button")].find(b => b.innerText.trim().startsWith("Everything")).click(); await wait(300);
-    await z.call(); await go(); return { before, during: has() };`,
-  (r) => assert.deepEqual(r, { before: [true, true], during: [false, false] }));
+    await z.call(); await go(); ${type} await type("Lettuce");
+    return { before, during: has(), call: !!document.querySelector('[aria-label="Return to call"]') };`,
+  (r) => assert.deepEqual(r, { before: [true, true], during: [false, false], call: true }));
+
+  await it("in the iPhone app the page goes back to the app's call and never starts one of its own", `
+    z.show({ messagesByChannel: { ...z.snap.messagesByChannel, ch_pr_watch: [{ id: "p1", channelId: "ch_pr_watch", role: "assistant", source: "chat", content: "Two reviews wait.", createdAt: new Date().toISOString() }] } });
+    await wait(200); z.tap("Add attachment or action"); await wait(100); const menu = () => !!document.querySelector("#composer-actions"), opened = menu();
+    const say = active => window.__zeusNativeCall({ active, stage: "listening", status: "Listening", heard: "", muted: false, speaker: true, output: "", error: "", build: "1", unsent: [] });
+    say(true); await wait(200); const closed = !menu();
+    [...document.querySelectorAll("button")].find(b => b.innerText.trim().startsWith("pr-watch")).click(); await wait(400);
+    z.tap("Return to call"); await wait(600);
+    const back = { controls: document.querySelectorAll('[aria-label="End call"]').length, web: !!window.mic, left: !document.querySelector('[aria-label="Return to call"]') };
+    say(false); await wait(300);
+    return { opened, closed, ...back, after: !!document.querySelector('[aria-label="Talk to Zeus"]') };`,
+  (r) => assert.deepEqual(r, { opened: true, closed: true, controls: 1, web: false, left: true, after: true }), { app: true });
 
   await it("going on after a pause: the sound of a voice holds the message until its words are there", `z.show({ settings: { ...z.snap.settings, voicePauseMs: 1500 } });
     await z.call(); const m0 = performance.now(); await z.words("Plant the tulips in the garden"); await wait(300); await z.need("open again", () => window.mic?.open);

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
 import { hiddenEdges } from "../web/src/components/MarkdownTable.tsx";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, frameHelper, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 test("a box that slides sideways has fades only at the edges with more behind them", () => {
   assert.deepEqual(hiddenEdges(0, 300, 300), { left: false, right: false }, "fits: nothing");
@@ -46,6 +46,7 @@ const WIDE = [
 const SMALL = "| Name | Count |\n|---|---|\n| apples | 3 |\n| pears | 12 |";
 
 const page = `
+${frameHelper}
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -72,7 +73,6 @@ function Chat() {
     <div style={{ height: 900 }}>later messages</div>
   </div></div>;
 }
-createRoot(document.getElementById("root")).render(<Chat />);
 
 // Older messages, with tables in them, arriving above while the reader holds a line.
 const at = (i) => new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString();
@@ -142,7 +142,12 @@ window.measure = () => {
   return out;
 };
 window.chatGap = () => { const c = q("#chat"); return Math.round(c.scrollHeight - c.scrollTop - c.clientHeight); };
-window.run = async () => { await wait(300); return true; };
+window.run = async () => {
+  await drawn(30);
+  createRoot(document.getElementById("root")).render(<Chat />);
+  await wait(300); await drawn();
+  return true;
+};
 window.scrollChat = (y) => { q("#chat").scrollTop = y; };
 window.scrollTable = (x) => { wide().scrollLeft = x; };
 window.focusTable = () => { wide().focus(); return document.activeElement === wide(); };
@@ -151,14 +156,14 @@ window.streamRows = async () => {
   const out = [], rows = WIDE.split("\\n");
   follow.follow();
   for (let n = 2; n <= rows.length; n++) {
-    window.setText(rows.slice(0, n).join("\\n")); await wait(150);
+    window.setText(rows.slice(0, n).join("\\n")); await wait(150); await drawn();
     const w = wide();
     out.push({ n, gap: window.chatGap(), right: w.parentElement.hasAttribute("data-more-right"), over: w.scrollWidth > w.clientWidth + 1 });
   }
   return out;
 };
 window.olderCheck = async () => {
-  window.mountOlder(); for (let i = 0; i < 60 && document.querySelectorAll("#older [data-msg]").length < 250; i++) await wait(50); await wait(200);
+  window.mountOlder(); for (let i = 0; i < 60 && document.querySelectorAll("#older [data-msg]").length < 250; i++) await wait(50); await wait(200); await drawn();
   const box = document.getElementById("older"), ids = () => [...box.querySelectorAll("[data-msg]")].map((e) => +e.dataset.msg.slice(1));
   const place = () => { const e = [...box.querySelectorAll("[data-msg]")].find((e) => e.getBoundingClientRect().bottom > 0); return e.dataset.msg + "@" + Math.round(e.getBoundingClientRect().top); };
   const out = { sideways: 0 };
@@ -177,7 +182,8 @@ async function drive(t, scheme, body) {
   const js = (await build({ stdin: { contents: page, resolveDir: path.resolve("web/src"), loader: "tsx" }, bundle: true, write: false, format: "iife", outdir: dir,
     loader: { ".css": "empty" }, define: { "process.env.NODE_ENV": '"production"' } })).outputFiles.find((f) => f.path.endsWith(".js")).text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${styles}</style><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+    "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -208,6 +214,8 @@ async function drive(t, scheme, body) {
     assert.ok(!exceptionDetails, JSON.stringify(exceptionDetails?.exception?.description ?? exceptionDetails));
     return result.value;
   };
+  await call("Emulation.setFocusEmulationEnabled", { enabled: true });
+  await call("Page.bringToFront");
   // An iPhone: 375 wide, touch, two pixels to a point.
   await call("Emulation.setDeviceMetricsOverride", { width: 375, height: 700, deviceScaleFactor: 2, mobile: true });
   await call("Emulation.setTouchEmulationEnabled", { enabled: true });

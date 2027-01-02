@@ -240,7 +240,7 @@ export function notice(w: World): Signal[] {
     if (isTaken(t.threadId) || (t.projectId && isTaken(t.projectId))) continue;
     if (w.own.has(t.threadId) || w.skip.has(t.threadId) || t.parentThreadId || isInternalThreadTitle(t.title) || t.title.startsWith(JOB_TITLE_PREFIX)) continue;
     const status = t.status.toLowerCase(), run = t.latestRunId ?? "", changed = Date.parse(t.updatedAt ?? "");
-    const waiting = w.waiting.has(t.threadId) || Boolean(t.hasPendingRequest);
+    const waiting = w.waiting.has(t.threadId) || Boolean(t.hasPendingRequest || t.asksZeus);
     // The title is kept on disk and shown on a card. Anything in it that looks like a login or a token is hidden first.
     const subject: Subject = {
       type: "session", id: t.threadId, threadId: t.threadId, title: redact(t.title), runId: run || undefined,
@@ -310,7 +310,7 @@ export const significant = (s: string): string[] => [...new Set((s.toLowerCase()
 
 /** Sentences in saved notes that set a topic aside. */
 export function parkedNotes(memories: DuetMemoryItem[]): string[] {
-  return memories.flatMap((m) => m.content.split(/(?<=[.!?])\s+|\n+/)).map((s) => s.trim()).filter((s) => PARK.test(s)).slice(0, 40);
+  return memories.filter((m) => !m.endedAt).flatMap((m) => m.content.split(/(?<=[.!?])\s+|\n+/)).map((s) => s.trim()).filter((s) => PARK.test(s)).slice(0, 40);
 }
 
 /** The reason this subject is parked, in words, or null. Erring on the quiet side is fine: it is listed, with the reason. */

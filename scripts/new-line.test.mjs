@@ -8,7 +8,7 @@ import { build } from "esbuild";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
 import { findNewLine, lastSeenId, lineCleared, lineScrollTop, openChat } from "../web/src/newLine.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, frameHelper, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const msg = (id, role = "assistant", more = {}) => ({ id, channelId: "everything", role, source: "chat", content: `text ${id}`, createdAt: id, ...more });
 const folder = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-newline-")); t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); return dir; };
@@ -102,6 +102,7 @@ const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge
 
 // The real hooks and the real line, in a real browser. Rows are 300 px; the chat is 600 px high.
 const page = `
+${frameHelper}
 import React, { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useFollowLatest } from "./followLatest";
@@ -121,23 +122,24 @@ function Chat() {
     <i id="away">{String(away)}</i>
   </div>;
 }
-createRoot(document.getElementById("root")).render(<Chat />);
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const make = (n, user = []) => Array.from({ length: n }, (_, i) => ({ id: "m" + i, role: user.includes(i) ? "user" : "assistant", content: "x", createdAt: "" + i }));
 window.run = async () => {
-  await wait(100);
+  await drawn(30);
+  createRoot(document.getElementById("root")).render(<Chat />);
+  await wait(100); await drawn();
   const list = document.getElementById("list"), out = {};
   const line = () => document.querySelector("[data-new-line]");
   const gap = () => Math.round(list.scrollHeight - list.scrollTop - list.clientHeight);
   const lineAt = () => line() && Math.round(line().getBoundingClientRect().top - list.getBoundingClientRect().top);
   // A lot to read: ten messages, the reader saw the second.
   posts.length = 0;
-  set({ channel: "a", live: make(10), marker: "m1" }); await wait(500);
+  set({ channel: "a", live: make(10), marker: "m1" }); await wait(500); await drawn();
   out.manyLineAt = lineAt(); out.manyAway = document.getElementById("away").textContent;
   out.manyWords = line().textContent;
   // More arrives while open: the line stays.
   const before = out.manyLineAt;
-  set({ channel: "a", live: make(12), marker: "m1" }); await wait(400);
+  set({ channel: "a", live: make(12), marker: "m1" }); await wait(400); await drawn();
   out.stays = lineAt() === before && line().nextElementSibling.dataset.msg;
   // The reader sends something: gone.
   set({ channel: "a", live: [...make(12), { id: "mine", role: "user", content: "hi", createdAt: "z" }], marker: "m1" }); await wait(300);
@@ -147,11 +149,18 @@ window.run = async () => {
   out.savedAtEnd = posts.at(-1) && posts.at(-1).messageId;
   out.postsForward = posts.map(p => p.messageId);
   // A little to read: three messages, the reader saw the second, so one is new. The chat opens at its end with the line in view.
-  set({ channel: "b", live: make(3), marker: "m1" }); await wait(500);
+  set({ channel: "b", live: make(3), marker: "m1" }); await wait(500); await drawn();
   out.fewGap = gap(); out.fewLineVisible = lineAt() !== null && lineAt() >= 0;
   // Nothing new: no line.
-  set({ channel: "c", live: make(6), marker: "m5" }); await wait(400);
+  set({ channel: "c", live: make(6), marker: "m5" }); await wait(400); await drawn();
   out.noneLine = line() === null; out.noneGap = gap();
+  // From one chat with a line to another with one: sending clears that one too.
+  set({ channel: "d", live: make(4), marker: "m1" }); await wait(300);
+  const others = make(4).map(m => ({ ...m, id: "o" + m.id, role: m.id === "m0" ? "user" : m.role }));
+  set({ channel: "e", live: others, marker: "om1" }); await wait(300);
+  out.otherLine = line() !== null;
+  set({ channel: "e", live: [...others, { id: "mine2", role: "user", content: "hi", createdAt: "z" }], marker: "om1" }); await wait(300);
+  out.otherCleared = line() === null;
   // Coming back to a chat opens it again: the saved position is now at its end.
   set({ channel: "a", live: make(10), marker: "m9" }); await wait(400);
   out.reopenedNoLine = line() === null;
@@ -163,7 +172,8 @@ test("the line opens near the top with a lot to read, at the end with a little, 
   const js = (await build({ stdin: { contents: page, resolveDir: "web/src", loader: "tsx" }, bundle: true, write: false, format: "iife",
     define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+    "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {
@@ -187,6 +197,8 @@ test("the line opens near the top with a lot to read, at the end with a little, 
     ws.addEventListener("message", (e) => { const m = JSON.parse(e.data); if (m.id === id) resolve(m.result); });
     ws.send(JSON.stringify({ id, method, params }));
   });
+  await call(3, "Emulation.setFocusEmulationEnabled", { enabled: true });
+  await call(4, "Page.bringToFront");
   // The page is big; wait for it to finish loading, more so when many browsers run at once.
   for (let i = 0; i < 150; i++) {
     const { result: loaded } = await call(100 + i, "Runtime.evaluate", { expression: "typeof run", returnByValue: true });
@@ -211,4 +223,6 @@ test("the line opens near the top with a lot to read, at the end with a little, 
   assert.equal(r.noneLine, true);
   assert.ok(r.noneGap <= 2);
   assert.equal(r.reopenedNoLine, true);
+  assert.equal(r.otherLine, true);
+  assert.equal(r.otherCleared, true, "sending clears the line also after coming from another chat with one");
 });

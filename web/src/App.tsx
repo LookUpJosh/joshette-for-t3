@@ -15,6 +15,7 @@ import { useToastPlace } from "./useToastPlace";
 import { forgetDrafts } from "./drafts";
 import { takeForCall } from "./cite";
 import { AuthGate } from "./components/AuthGate";
+import { EmblemMoves } from "./emblemMotion";
 import { DuetEmblem, DuetMenuIcon, DuetPluginsIcon } from "./components/DuetEmblem";
 import { CALL_UPLOAD_WAIT_MS, type CallAttachments, FeedView } from "./components/FeedView";
 import { useEscape } from "./useEscape";
@@ -36,8 +37,10 @@ import { SearchSheet } from "./components/SearchSheet";
 import { Sidebar, userSessions, type ActiveNav } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { VoiceModeOverlay } from "./components/VoiceModeOverlay";
+import { NativeCall, tellNative, useNativeCall } from "./components/NativeCall";
 import { rememberDocument } from "./documentText";
 import { changedElsewhere } from "./olderMessages";
+import { BACKGROUND_WORK, inBackground } from "./sessionState";
 import { useThemePreference, type ThemePreference } from "./theme";
 import { watchViewport, reportViewport } from "./viewport";
 import { useBadge, useViewing } from "./badge";
@@ -140,10 +143,15 @@ export const App: React.FC = () => {
   const [documentId, setDocumentId] = useState<string | null>(null);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  // The iPhone app runs its own call audio. This page only shows that call, and never opens the microphone for it.
+  const unsentRef = useRef<(words: Array<{ id: string; text: string }>) => void>(() => {});
+  const nativeCall = useNativeCall((words) => unsentRef.current(words));
+  const [headerMoves] = useState(() => new EmblemMoves());
+  const inCall = voiceModeOpen || nativeCall !== null;
   // In a call the person is there without touching anything.
-  useEffect(() => (voiceModeOpen ? holdPresent() : undefined), [voiceModeOpen]);
+  useEffect(() => (inCall ? holdPresent() : undefined), [inCall]);
   const voiceOpenRef = useRef(false);
-  voiceOpenRef.current = voiceModeOpen;
+  voiceOpenRef.current = inCall;
   const [callSettingsOpen, setCallSettingsOpen] = useState(false);
   // The call draws itself into the chat it started in, and keeps going while the user looks around.
   const [callIndicatorSlot, setCallIndicatorSlot] = useState<HTMLElement | null>(null);
@@ -233,6 +241,17 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Typed into an app call that ended before it could send them.
+  useEffect(() => {
+    unsentRef.current = (words) => {
+      for (const { id, text } of words) {
+        // The same id the call used, so words the server already has are not sent twice.
+        void api.sendChat("everything", text, "chat", undefined, undefined, undefined, id).catch(() =>
+          pushToast({ title: "Your typed message was not sent", body: text, tone: "error" }));
+      }
+    };
+  });
+
   const dropToasts = useCallback((ids: string[]) => setToasts((prev) => prev.filter((t) => !ids.includes(t.id))), []);
   const toastPlace = useToastPlace(toasts, dropToasts);
 
@@ -313,6 +332,9 @@ export const App: React.FC = () => {
 
   // Mobile browsers can resume with an apparently open but frozen SSE connection.
   const [streamGeneration, setStreamGeneration] = useState(0);
+  /** The last stream that has brought everything up to date. Set together with what it brought. */
+  const [liveSessions, setLiveSessions] = useState<number | null>(null);
+  const [answeredStream, setAnsweredStream] = useState(0);
   useEffect(() => {
     const resume = () => {
       if (!document.hidden) setStreamGeneration(n => n + 1);
@@ -352,6 +374,7 @@ export const App: React.FC = () => {
         .then((snap) => {
           if (!closed && !receivedSnapshot) {
             setSnapshot(snap);
+            setAnsweredStream(streamGeneration);
             setLoadError(null);
           }
         })
@@ -384,6 +407,7 @@ export const App: React.FC = () => {
     // The browser retries a dropped stream, but gives up for good on an error page, as while Zeus restarts.
     let reopen = 0;
     es.onerror = () => {
+      if (!closed) setLiveSessions(null);
       askForSnapshot();
       if (closed || es.readyState !== EventSource.CLOSED) return;
       window.clearTimeout(reopen);
@@ -394,11 +418,13 @@ export const App: React.FC = () => {
       try {
         const next = JSON.parse((ev as MessageEvent).data) as DuetWorkspaceSnapshot;
         if (!closed) {
+          setLiveSessions(streamGeneration);
           receivedSnapshot = true;
           markStart("snapshot");
           const id = (ev as MessageEvent).lastEventId;
           streamedRef.current = id ? { id, snap: next } : null;
           setSnapshot(next);
+          setAnsweredStream(streamGeneration);
           setLoadError(null);
         }
       } catch {
@@ -408,7 +434,9 @@ export const App: React.FC = () => {
 
     es.addEventListener("snapshot_same", () => {
       if (closed) return;
+      setLiveSessions(streamGeneration);
       receivedSnapshot = true;
+      setAnsweredStream(streamGeneration);
       setLoadError(null);
     });
 
@@ -720,8 +748,8 @@ export const App: React.FC = () => {
   if (activeNav.kind === "channel") lastChannelIdRef.current = activeChannel?.id ?? null;
   // Calls always live in the main channel, whichever one is open.
   const callChannel = snapshot.channels.find((c) => c.id === "everything") ?? activeChannel;
-  const chatInCall = voiceModeOpen && activeNav.kind === "channel" && activeChannel?.id === callChannel?.id;
-  const centeredTop = voiceModeOpen || (activeNav.kind !== "session" && !snapshot.coordinator.busy &&
+  const chatInCall = inCall && activeNav.kind === "channel" && activeChannel?.id === callChannel?.id;
+  const centeredTop = inCall || (activeNav.kind !== "session" && !snapshot.coordinator.busy &&
     !(activeNav.kind === "channel" && activeNav.channelId !== "everything"));
   const needsYou =
     snapshot.pendingCards.length > 0 ||
@@ -738,7 +766,9 @@ export const App: React.FC = () => {
 
   const initials = (snapshot.settings.userInitials || "ME").trim().slice(0, 2).toUpperCase() || "ME";
 
+  const sessionsCurrent = snapshot.connected && liveSessions === streamGeneration;
   const sidebarProps = {
+    sessionsCurrent,
     snapshot,
     activeNav,
     themePreference,
@@ -820,8 +850,8 @@ export const App: React.FC = () => {
         <header
           data-chat-bar
           data-controls
-          className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${voiceModeOpen && !chatInCall ? "max-[375px]:px-2 " : ""}${
-            centeredTop && !(voiceModeOpen && !chatInCall)
+          className={`pointer-events-none absolute inset-x-0 top-0 z-30 items-center gap-2 px-4 ${inCall && !chatInCall ? "max-[375px]:px-2 " : ""}${
+            centeredTop && !(inCall && !chatInCall)
               ? "grid grid-cols-[1fr_auto_1fr] *:first:justify-self-start *:last:justify-self-end"
               : "flex justify-between"
           }`}
@@ -864,12 +894,15 @@ export const App: React.FC = () => {
               sessionStatus === "in_progress" ||
               sessionStatus === "streaming";
             const sessionWaiting = Boolean(activeSession?.hasPendingRequest);
+            const sessionBackground = Boolean(activeSession && inBackground(activeSession));
+            const moves = sessionsCurrent && !loadError && !snapshot.voiceCoordinator?.busy
+              ? headerMoves : null;
             const showExpandedPill =
               activeNav.kind === "session" ||
               snapshot.coordinator.busy ||
               (activeNav.kind === "channel" && activeNav.channelId !== "everything");
 
-            if (voiceModeOpen && !chatInCall) {
+            if (inCall && !chatInCall) {
               return <div ref={setCallMiniSlot} className="duet-glass pointer-events-auto relative flex h-14 items-center gap-1 rounded-full pr-1.5 pl-1" role="group" aria-label="Call in progress" />;
             }
 
@@ -895,7 +928,7 @@ export const App: React.FC = () => {
                   title="Return to Everything"
                   aria-label="Zeus home"
                 >
-                  <DuetEmblem size={40} state={voiceModeOpen ? "active" : "idle"} />
+                  <DuetEmblem moves={moves} size={40} state={inCall ? "active" : "idle"} />
                 </button>
               );
             }
@@ -914,7 +947,9 @@ export const App: React.FC = () => {
                   ? "Needs your input"
                   : sessionThinking
                     ? "Thinking it through"
-                    : placeOf(activeSession, "T3 Session")
+                    : sessionBackground
+                      ? BACKGROUND_WORK
+                      : placeOf(activeSession, "T3 Session")
                 : snapshot.coordinator.busy
                   ? "Thinking it through"
                   : activeChannel?.description || "Channel";
@@ -935,18 +970,19 @@ export const App: React.FC = () => {
                     }}
                   >
                     <Terminal className="h-4 w-4" />
-                    {sessionThinking && (
+                    {(sessionThinking || sessionBackground) && (
                       <span
                         className="absolute right-0.5 bottom-0.5 h-2 w-2 rounded-full animate-pulse-soft"
-                        style={{ background: "var(--accent)" }}
+                        style={{ background: sessionBackground ? "var(--ok)" : "var(--accent)" }}
                       />
                     )}
                   </span>
                 ) : (
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center">
                     <DuetEmblem
+                      moves={moves}
                       size={32}
-                      state={snapshot.coordinator.busy ? "thinking" : voiceModeOpen ? "active" : "idle"}
+                      state={snapshot.coordinator.busy ? "thinking" : inCall ? "active" : "idle"}
                     />
                   </span>
                 )}
@@ -976,7 +1012,7 @@ export const App: React.FC = () => {
             <button
               onClick={() => setPluginsOpen(true)}
               // The smallest screens have no room for it beside the call.
-              className={`${voiceModeOpen && !chatInCall ? "max-[359px]:hidden " : ""}flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95`}
+              className={`${inCall && !chatInCall ? "max-[359px]:hidden " : ""}flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95`}
               style={{ color: "var(--text-primary)" }}
               title="Plugins, T3 Providers & Connectors"
               aria-label="Open plugins and connectors"
@@ -1046,13 +1082,14 @@ export const App: React.FC = () => {
               snapshot={snapshot}
               channel={activeChannel}
               messages={snapshot.messagesByChannel[activeChannel.id] ?? NO_MESSAGES}
+              stream={{ open: streamGeneration, answered: answeredStream }}
               onSnapshot={setSnapshot}
-              onSend={async (content, source = "chat", attachments, quotes, id = newId(), back) => {
+              onSend={async (content, source = "chat", attachments, quotes, id = newId(), back, typed) => {
                 const from = activeChannel;
                 // Most are taken at once, and those need no second bubble.
                 const slow = window.setTimeout(() => setNotTaken((list) => [...list, { id, channelId: from.id, content, files: attachments?.length ?? 0, quotes }]), 600);
                 try {
-                  await inTurn(from.id, async () => { await api.sendChat(from.id, content, source, attachments, quotes, undefined, id); }, back);
+                  await inTurn(from.id, async () => { await api.sendChat(from.id, content, source, attachments, quotes, undefined, id, typed); }, back);
                 } catch (err) {
                   // The message box says why, but only while that chat is open.
                   const nav = activeNavRef.current;
@@ -1078,17 +1115,33 @@ export const App: React.FC = () => {
               onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
               onOpenVoiceMode={() => {
                 setActiveNav({ kind: "channel", channelId: "everything" });
-                setVoiceModeOpen(true);
+                // The iPhone app holds its own call: there is only one to go back to.
+                if (!nativeCall) setVoiceModeOpen(true);
               }}
               jump={jump}
               onJumped={() => setJump(null)}
               inCall={chatInCall}
-              onCall={voiceModeOpen}
+              onCall={inCall}
               callIndicatorRef={setCallIndicatorSlot}
               callControlsRef={setCallControlsSlot}
               callAttachmentsRef={callAttachmentsRef}
               onSendInCall={async (text, id) => {
-                if (callSendRef.current) await callSendRef.current(text, id);
+                if (!nativeCall) {
+                  if (callSendRef.current) await callSendRef.current(text, id);
+                  return;
+                }
+                // With the mic on, the app's call takes typed words and answers out loud. Files and quotes, and
+                // anything typed with the mic off, go as an ordinary message.
+                const taken = id ? await callAttachmentsRef.current?.(id) : null;
+                if (taken?.missed.length) pushToast({ title: `${taken.missed.map((n) => `“${n}”`).join(" and ")} did not go along`, body: "It could not be uploaded in time. It is still in the message box.", tone: "warning" });
+                if (!taken && !nativeCall.muted && nativeCall.stage !== "failed") { tellNative("say", text); return; }
+                try {
+                  await api.sendChat("everything", text, "chat", taken?.attachments, taken?.quotes, undefined, id);
+                  taken?.settle(true);
+                } catch (err) {
+                  taken?.settle(false);
+                  throw err;
+                }
               }}
             />
           )}
@@ -1201,7 +1254,7 @@ export const App: React.FC = () => {
                 key={activeNav.threadId}
                 snapshot={snapshot}
                 threadId={activeNav.threadId}
-                onCall={voiceModeOpen}
+                onCall={inCall}
                 onAskDuet={(prompt) => {
                   setActiveNav({ kind: "channel", channelId: "everything" });
                   void orTell(() => inTurn("everything", async () => { await api.sendChat("everything", prompt, "chat"); }));
@@ -1223,7 +1276,7 @@ export const App: React.FC = () => {
             computerOpen={rightPanelOpen}
             onSelect={(tab) =>
               handleSelectNav(tab === "tasks" ? { kind: "tasks" } : tab === "cards" ? { kind: "make" }
-                : { kind: "channel", channelId: voiceModeOpen ? "everything" : lastChannelIdRef.current ?? "everything" })}
+                : { kind: "channel", channelId: inCall ? "everything" : lastChannelIdRef.current ?? "everything" })}
             onComputer={() => { setRightArtifactId(null); setRightPanelOpen((v) => !v); }}
           />
         )}
@@ -1232,6 +1285,7 @@ export const App: React.FC = () => {
       {/* Optional Desktop Right Context Panel */}
       {rightPanelOpen && (
         <RightPanel
+          sessionsCurrent={sessionsCurrent}
           snapshot={snapshot}
           selectedArtifactId={rightArtifactId}
           onClose={() => setRightPanelOpen(false)}
@@ -1469,6 +1523,8 @@ export const App: React.FC = () => {
           onToggleTheme={cycleThemePreference}
         />
       )}
+
+      {nativeCall && <NativeCall call={nativeCall} indicatorSlot={callIndicatorSlot} controlsSlot={callControlsSlot} miniSlot={callMiniSlot} />}
 
       {/* Live call. It draws into the chat and floats a small bar over other views. */}
       {callChannel && (

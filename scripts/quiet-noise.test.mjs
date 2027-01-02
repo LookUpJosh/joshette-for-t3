@@ -418,3 +418,20 @@ test("in Suggest, For you offers nothing for a pause, while the page stays quiet
   assert.deepEqual(offered(), [["suggested", "work"]]);
   assert.equal(z.cards().length, 1);
 });
+
+test("only a result that came from a command of its own names the run before it", async t => {
+  const z = await zeus(t);
+  const finish = async (text, notice) => {
+    z.end("garden", z.start("garden"), [...(notice ? [{ type: "notification", text: notice }] : []), says(text)]);
+    await z.sync();
+  };
+  const wake = 'Command "npm test" finished';
+  await finish("Done. The tests pass.");
+  await finish("Done. All 212 tests pass.", wake);
+  await finish("Done. The tests pass.", "Scheduled");
+  (z.store.getState().askedRuns ??= {}).garden = Date.now();
+  await finish("Done. The tests pass.", wake);
+  const cards = z.cards();
+  assert.equal(cards.length, 4, "each has a card of its own");
+  assert.deepEqual(cards.map(c => c.metadata.follows), [undefined, cards[0].metadata.resultRun, undefined, undefined]);
+});

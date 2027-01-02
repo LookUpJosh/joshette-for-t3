@@ -31,8 +31,9 @@ test("the Make bubble on a phone", { skip: !browser && "no Edge or Chrome", time
   const clear = () => js(`(() => { const b = document.querySelector(".make-prompt"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(b, ""); b.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   const show = async (hold = () => {}) => {
     await p.go(hold);
-    assert.ok(await until(`!!document.querySelector('nav[aria-label="Main"] button[aria-label^="Make"], [aria-label="Main"] button')`));
-    await js(`[...document.querySelectorAll("button")].find((b) => /^Make/.test(b.ariaLabel ?? b.innerText.trim()) && b.getClientRects().length).click()`);
+    const make = `[...document.querySelectorAll("button")].find((b) => /^Make/.test(b.ariaLabel ?? b.innerText.trim()) && b.getClientRects().length)`;
+    assert.ok(await until(`!!${make}`), "Make is visible");
+    await js(`${make}.click()`);
     assert.ok(await until(`!!document.querySelector(".make-composer")`), "Make is open");
     // No T3 here. The notice that says so takes room the user's own screen has.
     await js(`[...document.querySelectorAll("button")].filter((b) => b.innerText.trim() === "Connect").forEach((b) => { let e = b; while (e && !/reach your computer/.test(e.innerText)) e = e.parentElement; if (e) e.style.display = "none"; })`);
@@ -137,7 +138,8 @@ test("the Make bubble on a phone", { skip: !browser && "no Edge or Chrome", time
     await show(); await tap(".make-prompt"); await tap(".make-submit");
     assert.ok(await until(`!!document.querySelector('[aria-label="Title"]')`), "the new one opens");
     assert.equal(await js(`document.querySelector('[aria-label="Title"]').value`), "A page about bees, with odd spaces");
-    await js(`document.querySelector('[aria-label="Back to Make"]').click()`); await wait(300);
+    await js(`document.querySelector('[aria-label="Back to Make"]').click()`);
+    assert.ok(await until(`!!document.querySelector(".make-prompt")`), "back at the prompt");
     assert.deepEqual([await isOpen(), await value()], [false, ""]);
   });
 

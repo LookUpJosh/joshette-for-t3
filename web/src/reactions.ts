@@ -1,7 +1,7 @@
 import type { DuetMessage, DuetReaction } from "../../server/src/types";
 import { withReaction } from "../../server/src/duet/reactions";
 
-export const QUICK = ["❤️", "👍", "👎", "😂", "‼️", "🙏"];
+export const QUICK = ["💜", "👍", "👎", "😂", "‼️", "🙏"];
 export const MORE = [
   "🔥", "🎉", "👏", "🙌", "💯", "✅", "🚀",
   "💪", "😀", "😁", "😅", "🤣", "😊", "😍",
@@ -9,7 +9,7 @@ export const MORE = [
   "🤨", "😐", "🙄", "😮", "😱", "🤯", "😬",
   "😢", "😭", "😞", "😴", "😡", "🤦", "🤷",
   "🫡", "👀", "🤝", "👌", "✌️", "👋", "🤞",
-  "💜", "💔", "⭐", "☕", "🧠", "🌱", "❓",
+  "❤️", "💔", "⭐", "☕", "🧠", "🌱", "❓",
 ];
 
 const NAMES: Record<string, string> = {

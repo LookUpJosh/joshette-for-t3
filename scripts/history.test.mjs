@@ -10,7 +10,7 @@ import { LIVE_MESSAGES, MessageHistory, PAGE, searchMessages } from "../server/s
 import { DuetService } from "../server/src/duet/service.ts";
 import { channelItems } from "../server/src/duet/contextBuilder.ts";
 import { KeptRows, mergeMessages, slidOff } from "../web/src/olderMessages.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, frameHelper, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const root = process.cwd();
 const at = (i) => new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString();
@@ -162,6 +162,7 @@ const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge
 
 // A chat box with the two real hooks. Like Safari, this page does not hold the reader's place by itself.
 const page = `
+${frameHelper}
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -182,20 +183,26 @@ window.fetch = async url => {
   return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
 };
 let top;
-const Chat = () => {
+// Read the first commit before the next batch can replace it.
+const mount = async () => {
+  await drawn(30);
+  return new Promise(resolve => createRoot(document.getElementById("root")).render(<Chat mounted={resolve} />));
+};
+const Chat = ({ mounted }) => {
+  React.useLayoutEffect(() => { mounted(document.querySelectorAll("[data-msg]").length); }, []);
   const box = React.useRef(null), [live, set] = React.useState(() => range(1000, 1250)); setLive = set;
   const f = useFollowLatest(box, "everything"), h = useOlderMessages(box, "everything", live, f.followingRef); top = h.top; window.find = h.find; window.following = f.followingRef;
   return <div ref={box} id="box" onScroll={() => { f.onScroll(); h.onScroll(); }}><div>{h.messages.map(m => <div key={m.id} data-msg={m.id} style={{ height: 40 + (+m.id.slice(1) * 37) % 160 }}>{m.content}</div>)}</div></div>;
 };
 window.old = async () => {
-  const card = { ...msg(955), apart: true }; createRoot(document.getElementById("root")).render(<Chat />); await wait(100); flushSync(() => setLive(l => [card, ...l])); await wait(1200);
+  const card = { ...msg(955), apart: true }; await mount(); await wait(100); flushSync(() => setLive(l => [card, ...l])); await wait(1200);
   const box = document.getElementById("box"), ids = () => [...box.querySelectorAll("[data-msg]")].map(e => +e.dataset.msg.slice(1)), out = { first: ids()[0] };
   for (let i = 0; i < 30 && ids()[0] > 900; i++) { box.scrollTop = 60; await wait(200); }
   return { ...out, reached: ids()[0] <= 900, once: ids().filter(i => i === 955).length, inOrder: ids().every((x, i, l) => !i || x === l[i - 1] + 1) };
 };
 // A card from long ago that still waits, found by the search: the chat opens around it, and scrolling goes on from there.
 window.waits = async () => {
-  const card = { ...msg(405), apart: true, content: "waits" }; createRoot(document.getElementById("root")).render(<Chat />); await wait(100); flushSync(() => setLive(l => [card, ...l])); await wait(1200);
+  const card = { ...msg(405), apart: true, content: "waits" }; await mount(); await wait(100); flushSync(() => setLive(l => [card, ...l])); await wait(1200);
   const box = document.getElementById("box"), ids = () => [...box.querySelectorAll("[data-msg]")].map(e => +e.dataset.msg.slice(1)), steady = l => l.every((x, i) => !i || x === l[i - 1] + 1);
   window.following.current = false; const found = await window.find("m405"), around = [ids()[0], ids().at(-1)], once = ids().filter(i => i === 405).length, live = box.querySelector('[data-msg="m405"]').textContent;
   for (let i = 0; i < 30 && ids()[0] > 300; i++) { box.scrollTop = 60; await wait(200); }
@@ -203,8 +210,8 @@ window.waits = async () => {
   return { found, around, once, live, both: ids()[0] <= 300 && ids().at(-1) >= 500 && steady(ids()) };
 };
 window.run = async () => {
-  const out = {}; createRoot(document.getElementById("root")).render(<Chat />); await wait(20); out.newestFirst = document.querySelectorAll("[data-msg]").length;
-  for (let i = 0; i < 60 && document.querySelectorAll("[data-msg]").length < 250; i++) await wait(50); await wait(200);
+  const out = {}; out.newestFirst = await mount();
+  for (let i = 0; i < 60 && document.querySelectorAll("[data-msg]").length < 250; i++) await wait(50); await wait(200); await drawn();
   const box = document.getElementById("box"), ids = () => [...box.querySelectorAll("[data-msg]")].map(e => +e.dataset.msg.slice(1));
   const place = () => { const e = [...box.querySelectorAll("[data-msg]")].find(e => e.getBoundingClientRect().bottom > 0); return e.dataset.msg + "@" + Math.round(e.getBoundingClientRect().top); };
   const until = async f => { for (let i = 0; i < 100 && !f(); i++) await wait(50); await wait(60); };
@@ -240,7 +247,7 @@ async function inPage(t, what) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-history-"));
   const js = (await build({ stdin: { contents: page.replace("top = h.top;", "top = h.top; window.retry = h.retry;"), resolveDir: "web/src", loader: "tsx" }, bundle: true, write: false, format: "iife", define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><style>*{overflow-anchor:none}body{margin:0}#box{height:700px;overflow-y:auto}</style><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
   t.after(async () => {

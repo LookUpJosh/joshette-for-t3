@@ -5,14 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { build as buildPage } from "vite";
 import { DuetStore } from "../../server/src/store/db.ts";
-import { clearAway, NO_SIGN_IN } from "./browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./browser.mjs";
 
 const root = process.cwd();
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 /** The real server and the real page files, with nothing of T3 to find. */
-export async function zeus(t, seed) {
+export async function zeus(t, seed, { hideBrowsers = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-load-")), data = path.join(dir, "data"), web = path.join(dir, "dist", "web");
   await buildPage({ configFile: path.join(root, "web/vite.config.ts"), logLevel: "silent", build: { outDir: web, emptyOutDir: true } });
   const store = new DuetStore(data);
@@ -21,7 +21,11 @@ export async function zeus(t, seed) {
   store.flush();
   const port = await freePort(), site = `http://127.0.0.1:${port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ZEUS|DUET|JOSHETTE|T3|NODE_TEST)/i.test(k)));
-  const proc = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), path.join(root, "server/src/index.ts")],
+  // Set these inside the child. Windows may restore ProgramFiles at spawn.
+  const preload = hideBrowsers ? ["--import", "data:text/javascript," + encodeURIComponent(
+    'for (const key of ["ProgramFiles","ProgramW6432","ProgramFiles(x86)","LOCALAPPDATA","CHROME_PATH"]) delete process.env[key];'
+  )] : [];
+  const proc = spawn(process.execPath, [...preload, "--import", import.meta.resolve("tsx"), path.join(root, "server/src/index.ts")],
     { cwd: dir, stdio: "ignore", env: { ...env, ZEUS_PORT: String(port), ZEUS_DATA_DIR: data, T3CODE_HOME: path.join(dir, "no-t3"), ZEUS_PUSH_FAKE: "1" } });
   // The browser goes first: deleting a folder it still uses blocks this process for as long as it retries.
   const closing = [];
@@ -45,7 +49,7 @@ export const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microso
  */
 export async function phone(z) {
   const profile = path.join(z.dir, "browser");
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "about:blank"], { stdio: "ignore" });
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "about:blank"], { stdio: "ignore" });
   let port;
   for (let i = 0; i < 100 && !port; i++) { await wait(150); try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { /* starting */ } }
   let page;

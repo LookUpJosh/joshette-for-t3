@@ -1,3 +1,4 @@
+import { MadePage } from "./MadePage";
 import React, { useEffect, useRef, useState } from "react";
 import { draftKeys, unless, useField } from "../drafts";
 import { BriefPreview } from "./BriefPreview";
@@ -492,7 +493,7 @@ export const MakeView: React.FC<Props> = ({
               />
             </div>
           ) : active.type === "html" ? (
-            <iframe
+            <MadePage key={active.id} current={!!draft || active.updatedAt === picked?.updatedAt}
               title={active.title}
               srcDoc={draftContent}
               sandbox="allow-scripts"

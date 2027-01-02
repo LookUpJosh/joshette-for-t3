@@ -1,0 +1,1425 @@
+diff --git a/package.json b/package.json
+index e52ca68..6af6349 100644
+--- a/package.json
++++ b/package.json
+@@ -16,9 +16,8 @@
+     "status": "node scripts/status.mjs",
+     "pair": "node scripts/pair.mjs",
+     "backup": "node scripts/backup.mjs",
+-    "move-data": "node scripts/move-data.mjs",
+-    "start": "node scripts/keep-running.mjs",
+-    "start:lan": "node scripts/keep-running.mjs --lan",
++    "start": "node dist/server/index.js",
++    "start:lan": "node dist/server/index.js --lan",
+     "typecheck": "tsc -p server/tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit"
+   },
+   "dependencies": {
+diff --git a/server/src/dataFolder.js b/server/src/dataFolder.js
+deleted file mode 100644
+index afa482e..0000000
+--- a/server/src/dataFolder.js
++++ /dev/null
+@@ -1,158 +0,0 @@
+-/**
+- * Where Zeus's private data is. Every way of starting Zeus and every script asks here, so none of them can open an old
+- * or an empty folder after the data was moved.
+- *
+- * Without a move nothing is different: ZEUS_DATA_DIR, else `.duet-data` in the start folder. `scripts/move-data.mjs`
+- * writes a move down twice: in one file in the user's own local folder (`locationFile`), which needs no environment
+- * variable and survives the old folder being deleted, and as a note inside the old folder. Either one is enough.
+- *
+- * Plain JavaScript, because `scripts/keep-running.mjs` must be able to read it whatever build is in `dist`.
+- */
+-import fs from "node:fs";
+-import os from "node:os";
+-import path from "node:path";
+-
+-export const FOLDER = ".duet-data";
+-/** The note left in a folder Zeus has moved out of. */
+-export const MOVED_NOTE = "ZEUS-DATA-MOVED.json";
+-/** In the folder while it is being moved, and while a Zeus runs on it: one file for each process, which counts only while that lives. */
+-export const MOVING = "zeus-moving", RUNNING = "zeus-running";
+-/** Not data: never copied, compared or backed up. @param {string} at */
+-export const isMark = (at) => at === MOVED_NOTE || at === `${MOVED_NOTE}.tmp` || /^zeus-(moving|running)\.\d+\.json$/.test(at);
+-
+-/**
+- * @typedef {{ dir: string, keep: number, everyHours: number }} BackupPlan
+- * @typedef {{ from: string, to: string, movedAt: string, backups?: BackupPlan }} Move
+- */
+-
+-/** Holds the list of moves, and by default the moved data and its backups. Asked of the system, not of the shell's environment. */
+-export function localHome() {
+-  let home = os.homedir();
+-  try { home = os.userInfo().homedir || home; } catch { /* no such user: the environment has to do */ }
+-  return process.platform === "win32" ? path.join(home, "AppData", "Local", "ZeusForT3") : path.join(home, ".local", "share", "zeus-for-t3");
+-}
+-/** ZEUS_LOCATION_FILE is for tests only. */
+-export const locationFile = () => process.env.ZEUS_LOCATION_FILE || path.join(localHome(), "data-location.json");
+-
+-/** One spelling for one folder. @param {string} dir @returns {string} */
+-export function folderKey(dir) {
+-  let full = path.resolve(dir);
+-  // What is left of it decides, so that a folder deleted since is still known by its other spellings.
+-  for (let at = full, rest = ""; ; rest = path.join(path.basename(at), rest), at = path.dirname(at)) {
+-    try { full = path.join(fs.realpathSync.native(at), rest); break; } catch { if (at === path.dirname(at)) break; }
+-  }
+-  return process.platform === "win32" ? full.toLowerCase() : full;
+-}
+-
+-/** @param {string} file @returns {any} Null when there is none. One that cannot be read is an error, never "none". */
+-function readJson(file) {
+-  let text;
+-  try { text = fs.readFileSync(file, "utf8"); } catch (err) {
+-    if (/** @type {NodeJS.ErrnoException} */ (err).code === "ENOENT") return null;
+-    throw new Error(`Zeus can't tell where its data is: ${file} could not be read. Zeus was not started.`);
+-  }
+-  try { return JSON.parse(text); } catch { throw new Error(`Zeus can't tell where its data is: ${file} is damaged. Zeus was not started.`); }
+-}
+-
+-/** @returns {Move[]} */
+-export function readMoves() {
+-  const found = readJson(locationFile());
+-  if (!found) return [];
+-  if (!Array.isArray(found.moves) || found.moves.some((/** @type {any} */ m) => typeof m?.from !== "string" || typeof m?.to !== "string")) {
+-    throw new Error(`Zeus can't tell where its data is: ${locationFile()} is damaged. Zeus was not started.`);
+-  }
+-  return found.moves;
+-}
+-
+-/** The move out of `dir`, from the list or from the note in the folder. @param {string} dir @returns {Move | null} */
+-export function moveOutOf(dir) {
+-  const key = folderKey(dir), listed = readMoves().find((m) => folderKey(m.from) === key);
+-  if (listed) return listed;
+-  const note = readJson(path.join(path.resolve(dir), MOVED_NOTE));
+-  if (!note) return null;
+-  if (typeof note.from !== "string" || typeof note.to !== "string") throw new Error(`Zeus can't tell where its data is: ${MOVED_NOTE} in ${dir} is damaged. Zeus was not started.`);
+-  if (folderKey(note.from) === key) return note;
+-  // In a copy of the old folder the note is about another one that is still there. Without that one this folder was renamed.
+-  if (fs.existsSync(note.from)) return null;
+-  throw new Error(`The data in ${dir} is old: it was moved to ${note.to} when this folder was ${note.from}. Zeus was not started. See docs/data-folder.md.`);
+-}
+-
+-/** @param {string} dir @param {string} mark @param {number} [pid] */
+-export const markFile = (dir, mark, pid = process.pid) => path.join(dir, `${mark}.${pid}.json`);
+-/**
+- * Another process that left `mark` in `dir` and lives. Windows gives the number of an ended process to new ones, so this
+- * can be wrong the safe way. A move takes minutes: its mark counts for an hour.
+- * @param {string} dir @param {string} mark @returns {{ pid: number, file: string } | null}
+- */
+-export function markedBy(dir, mark) {
+-  let names;
+-  try { names = fs.readdirSync(dir); } catch { return null; }
+-  for (const name of names) {
+-    const pid = Number(new RegExp(`^${mark}\\.(\\d+)\\.json$`).exec(name)?.[1]), file = path.join(dir, name);
+-    if (!pid || pid === process.pid) continue;
+-    if (mark === MOVING) {
+-      let since = NaN;
+-      try { since = Date.parse(JSON.parse(fs.readFileSync(file, "utf8")).since); } catch { /* half written: its file says when */ }
+-      if (Number.isNaN(since)) { try { since = fs.statSync(file).mtimeMs; } catch { continue; } }
+-      if (Date.now() - since >= 3_600_000) continue;
+-    }
+-    try { process.kill(pid, 0); } catch (err) { if (/** @type {NodeJS.ErrnoException} */ (err).code !== "EPERM") continue; }
+-    return { pid, file };
+-  }
+-  return null;
+-}
+-/** Also clears away what ended processes left. @param {string} dir @param {string} mark */
+-export function setMark(dir, mark) {
+-  for (const name of fs.readdirSync(dir)) {
+-    const pid = Number(new RegExp(`^${mark}\\.(\\d+)\\.json$`).exec(name)?.[1]);
+-    if (!pid) continue;
+-    try { process.kill(pid, 0); } catch (err) { if (/** @type {NodeJS.ErrnoException} */ (err).code === "ESRCH") { try { fs.rmSync(path.join(dir, name), { force: true }); } catch { /* held by a scanner or a sync: it counts for nothing anyway */ } } }
+-  }
+-  fs.writeFileSync(markFile(dir, mark), JSON.stringify({ pid: process.pid, since: new Date().toISOString() }), { mode: 0o600 });
+-}
+-/** @param {string} dir @param {string} mark */
+-export function clearMark(dir, mark) {
+-  try { fs.rmSync(markFile(dir, mark), { force: true }); } catch { /* it counts for nothing once we have ended */ }
+-}
+-
+-/** Throws while `dir` is being moved, or when that is done since it was asked for. @param {string} dir */
+-export function refuseWhileMoving(dir) {
+-  const by = markedBy(dir, MOVING);
+-  if (by) throw new Error(`Zeus's data in ${dir} is being moved right now. Zeus was not started. Try again in a minute. If nobody is moving it, delete ${by.file}.`);
+-  if (moveOutOf(dir)) throw new Error(`Zeus's data was moved out of ${dir} while Zeus was starting. Start it again.`);
+-}
+-
+-/** `dir`, or where its data has gone. Throws when that place holds no Zeus data. @param {string} dir @returns {string} */
+-export function followMove(dir) {
+-  const move = moveOutOf(dir);
+-  if (!move) return dir;
+-  if (moveOutOf(move.to)) throw new Error(`Zeus's data was moved from ${move.to} as well. Zeus was not started. See docs/data-folder.md.`);
+-  // Both are in every folder Zeus has run on. Without one of them Zeus would begin anew and look empty.
+-  for (const part of ["state.json", "auth.json"]) {
+-    // A lost state.json with its own copy beside it is for the store to repair.
+-    if (![part, `${part}.bak`].some((name) => fs.existsSync(path.join(move.to, name)))) {
+-      throw new Error(`Zeus's data should be in ${move.to}, but ${part} is not there. Zeus was not started, so that it does not begin empty or on old data. See docs/data-folder.md.`);
+-    }
+-  }
+-  return move.to;
+-}
+-
+-/**
+- * The data folder to use. `root` is the folder of this copy of Zeus, `base` the folder a plain `.duet-data` is in.
+- * @param {{ root: string, base?: string, env?: NodeJS.ProcessEnv }} where
+- * @returns {string}
+- */
+-export function dataFolder(where) {
+-  const dir = findFolder(where);
+-  refuseWhileMoving(dir);
+-  return dir;
+-}
+-
+-/** @param {{ root: string, base?: string, env?: NodeJS.ProcessEnv }} where @returns {string} */
+-function findFolder({ root, base = root, env = process.env }) {
+-  const given = env.ZEUS_DATA_DIR || env.JOSHETTE_DATA_DIR || env.DUET_DATA_DIR;
+-  // A shell with an old value still finds the data.
+-  if (given) return followMove(path.resolve(base, given));
+-  const own = path.join(root, FOLDER);
+-  return moveOutOf(own) ? followMove(own) : followMove(path.resolve(base, FOLDER));
+-}
+diff --git a/server/src/duet/gitBranch.ts b/server/src/duet/gitBranch.ts
+deleted file mode 100644
+index 6b4dbc9..0000000
+--- a/server/src/duet/gitBranch.ts
++++ /dev/null
+@@ -1,245 +0,0 @@
+-/**
+- * Checks whether a session's branch still has unmerged work relative to a project's default branch.
+- *
+- * Strictly read-only and hardened: git runs without a shell, outside the repository folder, with all repository
+- * programs, external diff drivers, text converters, signature checks and fetches disabled, under a bounded total
+- * timeout. Missing folders, non-git directories, detached HEADs and git errors fall back cleanly to `"unknown"`.
+- */
+-import { execFile } from "node:child_process";
+-import fs from "node:fs";
+-import path from "node:path";
+-import { gitDir } from "./gitDefault.js";
+-import { safeRef } from "./proactiveGuard.js";
+-import { gitEnv, HARDENED, NO_PROGRAMS } from "./proactivePrefetch.js";
+-
+-export type BranchMergeState = "merged" | "deleted" | "unmerged" | "unknown";
+-
+-export interface BranchGitResult {
+-  code: number;
+-  stdout: string;
+-}
+-
+-export type BranchGitRunner = (cwd: string, args: string[], timeoutMs: number) => Promise<BranchGitResult>;
+-
+-export interface BranchMergeOptions {
+-  /** Project workspace root on this computer. */
+-  root?: string | null;
+-  /** Optional session worktree folder (fallback when root is missing or branch is detached HEAD). */
+-  worktreePath?: string | null;
+-  /** Project's default branch (e.g. "main", "master", or "origin/main"). */
+-  defaultBranch?: string | null;
+-  /** Branch to inspect (e.g. "feat/foo"). */
+-  branch?: string | null;
+-  /** Bounded total timeout across all git checks (ms). Default 5000. */
+-  timeoutMs?: number;
+-  /** Optional injectable git runner for tests. */
+-  run?: BranchGitRunner;
+-}
+-
+-const DEFAULT_TIMEOUT_MS = 8_000;
+-const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
+-const MAX_SQUASH_FILES = 200;
+-const SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+-
+-/** Two folders by the same name, however each is written. */
+-const samePath = (a: string, b: string) => {
+-  const real = (p: string) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+-  const [x, y] = [real(a), real(b)];
+-  return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
+-};
+-
+-/**
+- * Each commit's change as text, without what moves when it is applied elsewhere (ids and line numbers). Spaces are
+- * kept, unlike in `git cherry`. Binary files are told apart by their ids.
+- */
+-function patches(log: string): string[] {
+-  return log.split("\0").map((p) => {
+-    const binary = /^Binary files /m.test(p);
+-    return p.replace(/^\n+|\n+$/g, "").split("\n").filter((l) => binary || !l.startsWith("index ")).map((l) => l.replace(/^@@ -\S+ \+\S+ @@.*$/, "@@")).join("\n");
+-  }).filter(Boolean);
+-}
+-
+-/** Runs a hardened, read-only git command without a shell. Rejects on timeout, signal kill, or spawn error. */
+-export const runBranchGit: BranchGitRunner = (cwd, args, timeoutMs) => new Promise((resolve, reject) => {
+-  execFile(
+-    "git",
+-    ["-C", cwd, ...HARDENED, ...args],
+-    {
+-      cwd: path.dirname(process.execPath),
+-      env: gitEnv(),
+-      timeout: Math.max(50, timeoutMs),
+-      maxBuffer: MAX_BUFFER_BYTES,
+-      windowsHide: true,
+-      encoding: "utf8",
+-    },
+-    (err, stdout) => {
+-      if (!err) { resolve({ code: 0, stdout: stdout ?? "" }); return; }
+-      const code = (err as { code?: unknown }).code;
+-      if (err.killed || typeof code !== "number") {
+-        reject(new Error(err.killed ? "git took too long" : `git failed (${String(code ?? "error")})`));
+-        return;
+-      }
+-      resolve({ code, stdout: stdout ?? "" });
+-    },
+-  );
+-});
+-
+-function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+-  if (ms <= 0) return Promise.reject(new Error("git took too long"));
+-  let timer: ReturnType<typeof setTimeout> | undefined;
+-  return Promise.race([
+-    work,
+-    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("git took too long")), ms); }),
+-  ]).finally(() => clearTimeout(timer));
+-}
+-
+-/**
+- * Determines whether `branch` has already been merged into `defaultBranch` (or deleted) in the local repository.
+- *
+- * Returns:
+- * - `"merged"`: nothing uncommitted is left in the branch's or the session's worktree, and the branch is an ancestor of default (normal/ff merge or 0 commits ahead), all commits are in default
+- *   (`git cherry`), or every file touched by the branch already matches default identically (squash merge).
+- * - `"deleted"`: the repository and its default branch exist, and neither the branch (here or on any remote) nor the
+- *   session's worktree does. While the worktree is there, its own HEAD is judged instead.
+- * - `"unmerged"`: there are commits default does not have, or uncommitted changes.
+- * - `"unknown"`: repo/worktree missing, invalid/unsafe ref, detached HEAD without a worktree, or git errored/timed out.
+- */
+-export async function checkBranchMerged(opts: BranchMergeOptions): Promise<BranchMergeState> {
+-  const { root, worktreePath, defaultBranch, branch } = opts;
+-  if (!defaultBranch || !safeRef(defaultBranch)) return "unknown";
+-  if (!branch || !safeRef(branch)) return "unknown";
+-  if (branch === defaultBranch) return "merged";
+-
+-  const injected = Boolean(opts.run);
+-  const runner = opts.run ?? runBranchGit;
+-  const repoRoot = injected
+-    ? (root || worktreePath || null)
+-    : ((root && gitDir(root) ? root : null) ?? (worktreePath && gitDir(worktreePath) ? worktreePath : null));
+-  if (!repoRoot) return "unknown";
+-
+-  const timeoutMs = Math.max(50, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+-  const deadline = Date.now() + timeoutMs;
+-  const run = (cwd: string, args: string[]): Promise<BranchGitResult> => {
+-    const left = deadline - Date.now();
+-    if (left <= 0) return Promise.reject(new Error("git took too long"));
+-    return withDeadline(runner(cwd, args, left), left);
+-  };
+-  const resolveCommit = async (cwd: string, ref: string): Promise<string | null> => {
+-    const res = await run(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+-    if (res.code === 1) return null;
+-    const sha = res.stdout.trim();
+-    if (res.code !== 0 || !SHA_RE.test(sha)) throw new Error("Cannot resolve git ref");
+-    return sha;
+-  };
+-
+-  try {
+-    // 1. Resolve default branch commit(s): local default branch plus origin/<default> if it differs.
+-    const baseCandidates = defaultBranch.startsWith("origin/")
+-      ? [`refs/remotes/${defaultBranch}`]
+-      : [`refs/heads/${defaultBranch}`, `refs/remotes/origin/${defaultBranch}`];
+-    const bases = new Set<string>();
+-    for (const ref of baseCandidates) {
+-      const sha = await resolveCommit(repoRoot, ref);
+-      if (sha) bases.add(sha);
+-    }
+-    if (!bases.size) return "unknown";
+-
+-    // 2. Every place the branch lives: a remote copy may hold commits the local one lacks.
+-    const ownTree = worktreePath && (injected || gitDir(worktreePath)) ? worktreePath : null;
+-    const tips = new Set<string>();
+-    if (branch !== "HEAD") {
+-      const short = branch.startsWith("origin/") ? branch.slice("origin/".length) : branch;
+-      const refs = new Set([branch.startsWith("origin/") ? `refs/remotes/${branch}` : `refs/heads/${branch}`, `refs/remotes/origin/${short}`]);
+-      const remotes = await run(repoRoot, ["for-each-ref", "--format=%(refname)", `refs/remotes/*/${short}`]);
+-      if (remotes.code !== 0) return "unknown";
+-      for (const ref of remotes.stdout.split(/\r?\n/)) if (ref.startsWith("refs/remotes/")) refs.add(ref);
+-      for (const ref of refs) {
+-        const sha = await resolveCommit(repoRoot, ref);
+-        if (sha) { tips.add(sha); continue; }
+-        // A ref that is there but leads nowhere is damage, not a deletion.
+-        const dir = injected ? null : gitDir(repoRoot);
+-        if (dir && fs.statSync(path.join(dir, ...ref.split("/")), { throwIfNoEntry: false })?.isFile()) return "unknown";
+-        if ((await run(repoRoot, ["rev-parse", "--verify", "--quiet", ref])).code !== 1) return "unknown";
+-      }
+-      if (!tips.size && SHA_RE.test(branch)) {
+-        const sha = await resolveCommit(repoRoot, branch);
+-        if (sha) tips.add(sha);
+-      }
+-    }
+-    // The session may have gone on without that branch, or on another one: what its own worktree holds counts as well.
+-    // The main checkout's HEAD is not the session's, so it is only asked when nothing else is left.
+-    if (!tips.size || (ownTree && !(root && samePath(ownTree, root)))) {
+-      if (!ownTree) return branch === "HEAD" ? "unknown" : "deleted";
+-      const sha = await resolveCommit(ownTree, "HEAD");
+-      if (!sha) return "unknown";
+-      tips.add(sha);
+-    }
+-
+-    /** Whether one commit's work is already in one default branch ref. */
+-    const contains = async (base: string, tip: string): Promise<boolean> => {
+-      if (tip === base) return true;
+-
+-      // Normal merge commit, fast-forward merge, or 0 commits ahead.
+-      if ((await run(repoRoot, ["merge-base", "--is-ancestor", tip, base])).code === 0) return true;
+-
+-      const changed = await run(repoRoot, ["diff", "--no-renames", "--name-only", "-z", "--ignore-submodules=none", ...NO_PROGRAMS, `${base}...${tip}`, "--"]);
+-      if (changed.code !== 0) return false;
+-      const files = changed.stdout.split("\0").filter(Boolean);
+-      const few = files.length <= MAX_SQUASH_FILES;
+-
+-      // Multi-commit squash merge: every file changed on base...branch matches base identically.
+-      if (files.length) {
+-        const same = await run(repoRoot, ["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", ...NO_PROGRAMS, base, tip, "--", ...(few ? files : [])]);
+-        if (same.code === 0) return true;
+-      }
+-
+-      // Cherry-picked / rebased commits (all commits already matched with `-`, none remaining with `+`).
+-      const cherry = await run(repoRoot, ["cherry", base, tip]);
+-      const lines = cherry.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+-      if (cherry.code !== 0 || !lines.length || !lines.every((l) => l.startsWith("- "))) return false;
+-      // cherry omits merge commits, including changes made during conflict resolution.
+-      const merges = await run(repoRoot, ["rev-list", "--merges", "-1", `${base}..${tip}`]);
+-      if (merges.code !== 0 || merges.stdout.trim()) return false;
+-      // cherry also takes a change in spaces for no change, which in Python or in a string it is not.
+-      const log = (range: string) => run(repoRoot, ["log", "--no-merges", "--no-notes", "-p", "--format=%x00", "--full-index", "--no-renames", "--ignore-submodules=none", ...NO_PROGRAMS, range, "--"]);
+-      const ours = await log(`${base}..${tip}`), theirs = await log(`${tip}..${base}`);
+-      if (ours.code !== 0 || theirs.code !== 0) return false;
+-      const there = new Set(patches(theirs.stdout));
+-      return patches(ours.stdout).every((p) => !p.includes("\uFFFD") && there.has(p));
+-    };
+-
+-    // 3. Each tip has to be in one of the default branch refs.
+-    for (const tip of tips) {
+-      let inside = false;
+-      for (const base of bases) if (await contains(base, tip)) { inside = true; break; }
+-      if (!inside) return "unmerged";
+-    }
+-
+-    // 4. Work that was never committed is in no branch at all: look in the session's worktree and wherever the branch is checked out.
+-    const trees = new Map<string, string>();
+-    if (ownTree) trees.set(ownTree, ownTree);
+-    if (branch !== "HEAD") {
+-      const list = await run(repoRoot, ["worktree", "list", "--porcelain", "-z"]);
+-      if (list.code !== 0) return "unknown";
+-      for (const entry of list.stdout.split("\0\0")) {
+-        const fields = entry.split("\0"), at = fields.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+-        if (!at || !fields.includes(`branch refs/heads/${branch}`) || fields.some((l) => l === "prunable" || l.startsWith("prunable "))) continue;
+-        if (!ownTree || !samePath(at, ownTree)) trees.set(at, at);
+-      }
+-    }
+-    for (const tree of trees.keys()) {
+-      // Status may run the repository's content filters, so each one that is set is switched off for this call.
+-      const set = await run(tree, ["config", "--name-only", "-z", "--get-regexp", "^filter\\."]);
+-      if (set.code !== 0 && set.code !== 1) return "unknown";
+-      const names = new Set(set.stdout.split("\0").filter(Boolean).map((k) => k.slice(0, k.lastIndexOf("."))));
+-      if ([...names].some((n) => n.includes("="))) return "unknown";
+-      const off = [...names].flatMap((n) => ["-c", `${n}.clean=`, "-c", `${n}.smudge=`, "-c", `${n}.process=`, "-c", `${n}.required=false`]);
+-      const status = await run(tree, [...off, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=dirty"]);
+-      if (status.code !== 0) return "unknown";
+-      if (status.stdout) return "unmerged";
+-    }
+-    return "merged";
+-  } catch {
+-    return "unknown";
+-  }
+-}
+diff --git a/server/src/duet/gitDefault.ts b/server/src/duet/gitDefault.ts
+index 7432f23..ebbe8bc 100644
+--- a/server/src/duet/gitDefault.ts
++++ b/server/src/duet/gitDefault.ts
+@@ -14,7 +14,7 @@ function read(file: string): string | null {
+ }
+ 
+ /** The folder that holds the repository's refs, also when `root` is itself a worktree. */
+-export function gitDir(root: string): string | null {
++function gitDir(root: string): string | null {
+   const dot = path.join(root, ".git");
+   try {
+     if (fs.statSync(dot).isDirectory()) return dot;
+diff --git a/server/src/duet/pagePictures.ts b/server/src/duet/pagePictures.ts
+deleted file mode 100644
+index 3d5b025..0000000
+--- a/server/src/duet/pagePictures.ts
++++ /dev/null
+@@ -1,321 +0,0 @@
+-import { spawn, type ChildProcess } from "node:child_process";
+-import crypto from "node:crypto";
+-import fs from "node:fs";
+-import os from "node:os";
+-import path from "node:path";
+-import type { Readable, Writable } from "node:stream";
+-import type { MakeArtifact } from "../types.js";
+-
+-/**
+- * A small picture of each web page made in Zeus, for its card in Make. A picture and not the page itself: a phone would
+- * have to run every page in the list. It is taken on this computer with the Edge or Chrome that is there, once for each
+- * text of the page, one at a time.
+- *
+- * The page's own scripts run there, which they do not in the app. What keeps them in is the browser, not anything inside
+- * the page: a process of its own with an empty profile, so no login and nothing of Zeus to read; no way to the network,
+- * this computer included; no open port, no downloads, and an end after some seconds. See docs/page-pictures.md.
+- */
+-const WIDTH = 390, HEIGHT = 844;
+-/** The part of the screen that is kept, about the shape of a card. */
+-const SHOWN = 230;
+-const TIME = 25_000;
+-/** How far this computer's free memory may drop meanwhile. Half of it, when little is free. */
+-const MEMORY = 2 * 1024 ** 3;
+-/** How much the browser may say about one page, in letters. A page could make it tell of endless or huge requests, and
+- * reading those is Zeus's own work. */
+-const SAID = 48 * 1024 ** 2;
+-/** After a picture was given up for want of memory, which another program may have taken. */
+-const REST = 10 * 60_000;
+-/** Change this when pictures are to be taken anew. */
+-const KIND = "1";
+-const PROFILE = "zeus-page-";
+-const NAME = /^[\w-]{1,80}$/;
+-
+-const BROWSERS = () => [
+-  process.env.CHROME_PATH,
+-  ...[process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].flatMap((at) => (at ? [path.join(at, "Google/Chrome/Application/chrome.exe"), path.join(at, "Microsoft/Edge/Application/msedge.exe")] : [])),
+-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+-  "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge",
+-];
+-export const findBrowser = (): string | undefined => BROWSERS().find((p): p is string => Boolean(p) && fs.existsSync(p!));
+-
+-const FLAGS = [
+-  "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
+-  "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-breakpad", "--no-pings", "--mute-audio",
+-  "--hide-scrollbars", "--disable-gpu",
+-  // Chrome looks for televisions and speakers in the house by itself.
+-  "--disable-features=MediaRouter,DialMediaRouteProvider,CastMediaRouteProvider",
+-  // Nothing reaches the network: no name or address is looked up, everything goes to a proxy that is not there, WebRTC
+-  // too (the second name of that flag is the newer one).
+-  "--host-resolver-rules=MAP * ~NOTFOUND", "--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>",
+-  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--js-flags=--max-old-space-size=256",
+-];
+-/** The browser's own list of addresses a page may go to: none but the page itself. Without it a page can start the mail
+- * program of this computer by going to a `mailto:` address. */
+-const PREFERENCES = JSON.stringify({ policy: { url_blocklist: ["*"], url_allowlist: ["https://page.invalid"] } });
+-/** On top of that, and not needed for it: the page is told to ask for nothing. */
+-export const PAGE_HEADERS: Record<string, string> = {
+-  "Content-Security-Policy": "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'",
+-  "Permissions-Policy": ["camera", "microphone", "geolocation", "payment", "usb", "display-capture", "midi", "serial", "hid", "bluetooth", "clipboard-read", "clipboard-write"].map((what) => `${what}=()`).join(", "),
+-  "Connection-Allowlist": "()",
+-};
+-/** Only what a browser needs to start. The rest of Zeus's environment is not its business. */
+-const ENV = ["SystemRoot", "SystemDrive", "windir", "TEMP", "TMP", "TMPDIR", "PATH", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "LANG", "DISPLAY"];
+-
+-/** Runs apart from the page's own scripts, which cannot change what it uses. Gives the top edge of the part to keep. */
+-const AIM = `(() => {
+-  const at = [...document.querySelectorAll("canvas,svg,img,video")].find((e) => { const r = e.getBoundingClientRect(); return r.width >= ${WIDTH * 0.4} && r.height >= 90 && getComputedStyle(e).visibility !== "hidden"; });
+-  if (!at) return 0;
+-  let r = at.getBoundingClientRect();
+-  if (Math.min(r.bottom, ${SHOWN}) - Math.max(r.top, 0) >= Math.min(r.height, ${SHOWN}) * 0.6) return 0;
+-  at.scrollIntoView({ block: "center", behavior: "instant" });
+-  r = at.getBoundingClientRect();
+-  // Inside the screen, then counted from the top of the page, as the camera does.
+-  const top = r.height > ${SHOWN} ? r.top : r.top + r.height / 2 - ${SHOWN / 2};
+-  return Math.max(0, Math.min(innerHeight - ${SHOWN}, top)) + scrollY;
+-})()`;
+-
+-type Answer = { id?: number; method?: string; params?: Record<string, any>; result?: Record<string, any>; error?: { message: string }; sessionId?: string };
+-
+-/** One page, one browser. Gives the picture, and one in dark colours if the page has its own for that. `stop` ends it early.
+- * `headers` and `refuse` are for tests: without them only the browser's own settings hold the page. */
+-export async function takePicture(content: string, exe: string, time = TIME, headers = PAGE_HEADERS, refuse = true, stop?: AbortSignal): Promise<{ light: Buffer; dark?: Buffer }> {
+-  stop?.throwIfAborted();
+-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), PROFILE));
+-  const env = Object.fromEntries(ENV.flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])));
+-  fs.mkdirSync(path.join(profile, "Default"));
+-  fs.writeFileSync(path.join(profile, "Default", "Preferences"), PREFERENCES);
+-  let proc: ChildProcess | undefined, timer: NodeJS.Timeout | undefined, memory: NodeJS.Timeout | undefined;
+-  try {
+-    proc = spawn(exe, [...FLAGS, `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], windowsHide: true, env });
+-    const browser = proc, free = os.freemem(), most = Math.min(MEMORY, free / 2);
+-    const over = new Promise<never>((_r, no) => {
+-      timer = setTimeout(() => no(new Error("took too long")), time);
+-      // No flag limits all of what a page can take. An ordinary one needs a few hundred MB.
+-      memory = setInterval(() => { if (free - os.freemem() > most) no(new Error("took too much memory")); }, 200);
+-      browser.once("error", no);
+-      stop?.addEventListener("abort", () => no(new Error("stopped")), { once: true });
+-      browser.once("exit", () => no(new Error("the browser stopped")));
+-    });
+-    over.catch(() => undefined);
+-    let enough = () => {};
+-    const flood = new Promise<never>((_r, no) => { enough = () => no(new Error("the page made the browser say too much")); });
+-    flood.catch(() => undefined);
+-    return await Promise.race([over, flood, look(browser.stdio[3] as Writable, browser.stdio[4] as Readable, content, headers, refuse, enough)]);
+-  } finally {
+-    clearTimeout(timer);
+-    clearInterval(memory);
+-    await end(proc);
+-    await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => undefined);
+-  }
+-}
+-
+-async function end(proc: ChildProcess | undefined): Promise<void> {
+-  if (!proc?.pid || proc.exitCode !== null || proc.signalCode) return;
+-  const gone = new Promise((r) => proc.once("exit", r));
+-  // On Windows the parts of a browser can outlive the first one.
+-  if (process.platform === "win32") spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).once("error", () => proc.kill("SIGKILL"));
+-  else proc.kill("SIGKILL");
+-  await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]);
+-}
+-
+-async function look(to: Writable, from: Readable, content: string, headers: Record<string, string>, refuse: boolean, enough: () => void): Promise<{ light: Buffer; dark?: Buffer }> {
+-  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+-  let next = 0, said = 0, rest: string[] = [], loaded = () => {}, sessionId: string | undefined;
+-  const open = new Map<number, (m: Answer) => void>();
+-  const ask = (method: string, params: object = {}) => new Promise<Record<string, any>>((yes, no) => {
+-    const id = ++next;
+-    open.set(id, (m) => { open.delete(id); if (m.error) no(new Error(m.error.message)); else yes(m.result ?? {}); });
+-    to.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + "\0");
+-  });
+-  to.on("error", () => undefined);
+-  from.on("error", () => undefined);
+-  let given = false;
+-  from.setEncoding("utf8").on("data", (chunk: string) => {
+-    if ((said += chunk.length) > SAID) { from.destroy(); enough(); return; }
+-    // Put together only when a message is whole: adding to one long text again and again takes ever longer.
+-    const parts = chunk.split("\0");
+-    if (parts.length > 1) { parts[0] = rest.join("") + parts[0]; rest = []; }
+-    rest.push(parts.pop()!);
+-    for (const part of parts) {
+-      const m = JSON.parse(part) as Answer;
+-      if (m.id) open.get(m.id)?.(m);
+-      else if (m.method === "Page.loadEventFired") loaded();
+-      else if (m.method === "Fetch.requestPaused") {
+-        const { requestId } = m.params!;
+-        // The first request is the page itself. Every other one is refused.
+-        const answer = given
+-          ? !refuse ? ask("Fetch.continueRequest", { requestId }) : ask("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
+-          : ask("Fetch.fulfillRequest", {
+-              requestId, responseCode: 200, body: Buffer.from(content).toString("base64"),
+-              responseHeaders: Object.entries({ ...headers, "Content-Type": "text/html; charset=utf-8" }).map(([name, value]) => ({ name, value })),
+-            });
+-        given = true;
+-        answer.catch(() => undefined);
+-      }
+-    }
+-  });
+-  await ask("Browser.setDownloadBehavior", { behavior: "deny" });
+-  const { targetInfos } = await ask("Target.getTargets");
+-  const targetId = targetInfos.find((x: { type: string }) => x.type === "page")?.targetId ?? (await ask("Target.createTarget", { url: "about:blank" })).targetId;
+-  sessionId = (await ask("Target.attachToTarget", { targetId, flatten: true })).sessionId;
+-  await ask("Page.enable");
+-  await ask("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+-  await ask("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: true });
+-  const colours = (value: string) => ask("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
+-  await colours("light");
+-  const done = new Promise<void>((r) => { loaded = r; });
+-  const { frameId, errorText } = await ask("Page.navigate", { url: "https://page.invalid/" });
+-  if (errorText) throw new Error(errorText);
+-  await Promise.race([done, pause(4000)]);
+-  // Pages draw and fade in after they have loaded.
+-  await pause(1500);
+-  const { executionContextId } = await ask("Page.createIsolatedWorld", { frameId });
+-  const { result } = await ask("Runtime.evaluate", { expression: AIM, contextId: executionContextId, returnByValue: true });
+-  const y = Math.max(0, Number(result?.value) || 0);
+-  await pause(400);
+-  const shoot = async () => Buffer.from((await ask("Page.captureScreenshot", { format: "webp", quality: 82, clip: { x: 0, y, width: WIDTH, height: SHOWN, scale: 1.25 }, captureBeyondViewport: false })).data, "base64");
+-  const light = await shoot();
+-  let dark: Buffer | undefined;
+-  if (/prefers-color-scheme/i.test(content)) {
+-    await colours("dark");
+-    await pause(500);
+-    dark = await shoot();
+-  }
+-  // A page that moved away or started itself again was refused, and what stands there now is the browser's own error.
+-  const { frameTree } = await ask("Page.getFrameTree");
+-  if (frameTree.frame.unreachableUrl || !String(frameTree.frame.url).startsWith("https://page.invalid/")) throw new Error("the page went away");
+-  return { light, dark };
+-}
+-
+-interface Parts {
+-  dir: string;
+-  pages: () => MakeArtifact[];
+-  /** A picture has come or gone: the devices are to hear of it. */
+-  changed: () => void;
+-  /** True while this computer has something better to do. */
+-  wait?: () => boolean;
+-  take?: (content: string, stop: AbortSignal) => Promise<{ light: Buffer; dark?: Buffer }>;
+-  /** Before the first look at the queue, and between two looks while `wait` says so. */
+-  pauseMs?: number;
+-}
+-
+-export class PagePictures {
+-  /** The picture each page has now, by the page's id. While a new one is on its way that is the one before. */
+-  private readonly have = new Map<string, string>();
+-  private readonly names = new Map<string, { content: string; name: string }>();
+-  private readonly failed = new Set<string>();
+-  private readonly tries = new Map<string, number>();
+-  private readonly resting = new Map<string, number>();
+-  private readonly queue = new Set<string>();
+-  private running = false;
+-
+-  constructor(private readonly parts: Parts) {
+-    try {
+-      for (const file of fs.readdirSync(parts.dir)) {
+-        const m = /^([\w-]+)\.([0-9a-f]{16})\.webp$/.exec(file);
+-        if (m && fs.statSync(path.join(parts.dir, file)).size) this.have.set(m[1], m[2]);
+-      }
+-    } catch { /* none yet */ }
+-    // Left behind when Zeus was stopped while a picture was being taken.
+-    try {
+-      for (const name of fs.readdirSync(os.tmpdir())) {
+-        const at = path.join(os.tmpdir(), name);
+-        if (name.startsWith(PROFILE) && Date.now() - fs.statSync(at).mtimeMs > 600_000) void fs.promises.rm(at, { recursive: true, force: true }).catch(() => undefined);
+-      }
+-    } catch { /* another time */ }
+-  }
+-
+-  private nameOf(art: MakeArtifact): string {
+-    const known = this.names.get(art.id);
+-    if (known?.content === art.content) return known.name;
+-    const name = crypto.createHash("sha256").update(KIND).update(art.content).digest("hex").slice(0, 16);
+-    this.names.set(art.id, { content: art.content, name });
+-    return name;
+-  }
+-
+-  /** The picture to show for this document, if it has one. Asks for one when it is missing or out of date. */
+-  of(art: MakeArtifact): string | undefined {
+-    if (art.type !== "html" || !art.content.trim() || !NAME.test(art.id)) return undefined;
+-    const name = this.nameOf(art), have = this.have.get(art.id);
+-    if (have === name) return have;
+-    // A picture of an older text is better than none while the new one is made, but not for good.
+-    if (this.failed.has(name)) return undefined;
+-    if ((this.resting.get(name) ?? 0) > Date.now()) return have;
+-    this.queue.add(art.id);
+-    if (!this.running) { this.running = true; setTimeout(() => void this.work(), this.parts.pauseMs ?? 1500).unref(); }
+-    return have;
+-  }
+-
+-  /** The picture's file, for a name that `of` gave out. */
+-  file(id: string, name: string, dark: boolean): string | undefined {
+-    if (!NAME.test(id) || !/^[0-9a-f]{16}$/.test(name) || !this.parts.pages().some((a) => a.id === id)) return undefined;
+-    return [...(dark ? [`${id}.${name}.dark.webp`] : []), `${id}.${name}.webp`].map((f) => path.resolve(this.parts.dir, f)).find((f) => fs.existsSync(f));
+-  }
+-
+-  private async work(): Promise<void> {
+-    try {
+-      this.tidy();
+-      while (this.queue.size) {
+-        while (this.parts.wait?.()) await new Promise((r) => { setTimeout(r, this.parts.pauseMs ?? 15_000).unref(); });
+-        // The page changed last goes first: that is the one the user is looking at.
+-        const when = new Map(this.parts.pages().map((a) => [a.id, a.updatedAt ?? ""]));
+-        const id = [...this.queue].reduce((a, b) => ((when.get(b) ?? "") > (when.get(a) ?? "") ? b : a));
+-        this.queue.delete(id);
+-        const art = this.parts.pages().find((a) => a.id === id);
+-        if (!art || art.type !== "html") continue;
+-        const name = this.nameOf(art);
+-        if (this.have.get(id) === name || this.failed.has(name)) continue;
+-        // A call that begins meanwhile comes first: this one is ended and taken again later.
+-        const stop = new AbortController(), watch = setInterval(() => { if (this.parts.wait?.()) stop.abort(); }, 250);
+-        try {
+-          const { light, dark } = await (this.parts.take ?? taken)(art.content, stop.signal);
+-          fs.mkdirSync(this.parts.dir, { recursive: true, mode: 0o700 });
+-          // The plain one last: it is the one that says the picture is there.
+-          if (dark) this.write(`${id}.${name}.dark.webp`, dark);
+-          this.write(`${id}.${name}.webp`, light);
+-          this.have.set(id, name);
+-          this.tidy();
+-        } catch (err) {
+-          if (stop.signal.aborted) { this.queue.add(id); continue; }
+-          // Tried again when the page changes or Zeus restarts. The card shows its plain look.
+-          // Memory may have gone to some other program, so that one gets another try or two, later.
+-          const tries = (this.tries.get(name) ?? 0) + 1;
+-          this.tries.set(name, tries);
+-          if (tries >= 3 || !/memory/.test(String(err))) this.failed.add(name);
+-          else {
+-            this.resting.set(name, Date.now() + REST);
+-            setTimeout(() => this.parts.changed(), REST + 1000).unref();
+-          }
+-          console.warn("[Zeus] No picture of a page:", err instanceof Error ? err.message : err);
+-        } finally { clearInterval(watch); }
+-        this.parts.changed();
+-      }
+-    } finally { this.running = false; }
+-  }
+-
+-  /** Whole or not at all, also when Zeus stops in the middle. */
+-  private write(file: string, data: Buffer): void {
+-    const at = path.join(this.parts.dir, file);
+-    fs.writeFileSync(`${at}.new`, data, { mode: 0o600 });
+-    fs.renameSync(`${at}.new`, at);
+-  }
+-
+-  /** Pictures of deleted pages and of older texts go. */
+-  tidy(): void {
+-    const ids = new Set(this.parts.pages().map((a) => a.id));
+-    for (const map of [this.have, this.names]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
+-    let files: string[] = [];
+-    try { files = fs.readdirSync(this.parts.dir); } catch { return; }
+-    for (const file of files) {
+-      const [id, name] = file.split(".");
+-      if (this.have.get(id) !== name) fs.rmSync(path.join(this.parts.dir, file), { force: true });
+-    }
+-  }
+-}
+-
+-async function taken(content: string, stop: AbortSignal): Promise<{ light: Buffer; dark?: Buffer }> {
+-  const exe = findBrowser();
+-  if (!exe) throw new Error("there is no Edge or Chrome on this computer");
+-  return takePicture(content, exe, TIME, PAGE_HEADERS, true, stop);
+-}
+diff --git a/server/src/duet/proactive.ts b/server/src/duet/proactive.ts
+index 0cc89b2..688792a 100644
+--- a/server/src/duet/proactive.ts
++++ b/server/src/duet/proactive.ts
+@@ -23,10 +23,7 @@ import crypto from "node:crypto";
+ import fs from "node:fs";
+ import path from "node:path";
+ import type { DuetLoop, DuetMemoryItem, T3Thread, T3TimelineItem } from "../types.js";
+-import { isTaken } from "../t3/computerIds.js";
+ import { computerTimeZone } from "./dates.js";
+-import { checkBranchMerged, type BranchMergeOptions, type BranchMergeState } from "./gitBranch.js";
+-import { isInternalThreadTitle } from "./internalThreads.js";
+ import { cleanReason, count, headTail, isOpenApproval, isStep, newTally, requestSight, ruleLabel, unfinished, type AuditCtx, type AuditRule, type Sight, type Tally } from "./proactiveAudit.js";
+ import {
+   ended, JOB_BRANCH_PREFIX, JOB_MODE, JOB_TITLE_PREFIX, MovedOn, MUST_ASK, ProactiveGuard, ProactiveRefusal, requestLine, shownEnded, startedBy,
+@@ -35,8 +32,8 @@ import {
+ import { reviewComparison, reviewContext, type GitRunner, type ReviewContext } from "./proactivePrefetch.js";
+ import { emptyReport, findingsMessage, jobPrompt, lastSteps, notesFrom, ownFailure, parseReport, plain, REPORT_CAUTION, setNotes, terms, type Coverage, type Report } from "./proactiveReport.js";
+ import {
+-  ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, latestSubagentActivity, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
+-  standing, startedToday, threadActivityAt, unreadSignal, userStartProblem, WAIT_LIMIT_MS, withRead,
++  ALLOW_RULES_WARNING, branchProblem, decide, DEFAULT_SETTINGS, EXPIRE_MS, inQuietHours, isMode, KEEP_MS, KIND_WORDS, KINDS, learn, NEW_LEARNED, notice, OPEN, parkedNotes, runningNow,
++  standing, startedToday, unreadSignal, userStartProblem, WAIT_LIMIT_MS, withRead,
+   type Ctx, type ItemStatus, type Kind, type Learned, type ProactiveSettings, type Signal, type Subject, type Verdict, type World,
+ } from "./proactiveRules.js";
+ import { isParked, lastStepsOf } from "./quiet.js";
+@@ -187,8 +184,6 @@ export interface ProactiveDeps {
+   projectRoot?: (projectId: string) => string | null;
+   /** How git is run. Left out, it is the hardened one in proactivePrefetch.ts. */
+   git?: GitRunner;
+-  /** Checks whether a session branch is already merged or deleted. Left out, uses checkBranchMerged in gitBranch.ts. */
+-  branchMerged?: (opts: BranchMergeOptions) => Promise<BranchMergeState>;
+   saveDraft: (title: string, text: string, summary: string) => string;
+   deleteDraft: (id: string) => boolean;
+   /** Words for one of the user's own sessions. Only ever called behind a tap. Must refuse while that session has a card open. */
+@@ -258,8 +253,6 @@ export class Proactive {
+   private lastLook = 0;
+   private usage: { at: number; percent: number | null } = { at: 0, percent: null };
+   private progress: World["progress"] = {};
+-  /** Observed step/run changes on child/subagent threads, so activity registers even if updatedAt lags. */
+-  private subagentProgress: Record<string, { count: number; runId: string; at: number }> = {};
+   /** For sessions that ended and would be raised: what reading them gave, once for each end. In memory only. */
+   private readonly ends = new Map<string, { end: string } & EndRead>();
+   private toldRev = -1;
+@@ -269,8 +262,6 @@ export class Proactive {
+   private readonly ruledOut = new Map<string, Set<string>>();
+   /** T3's list of sessions, asked for at most once in one tick or one tap. */
+   private listed: Promise<T3Thread[]> | null = null;
+-  /** Branch merge-state checks cached within one tick. */
+-  private readonly checkedBranches = new Map<string, Promise<BranchMergeState>>();
+   private readonly now: () => number;
+   private readonly tz: () => string;
+ 
+@@ -484,7 +475,7 @@ export class Proactive {
+     this.s.settings = next;
+     const live = this.live();
+     // Coming back from off or from a pause starts from now: nothing that happened meanwhile is dug up.
+-    if (!wasLive && live) { this.s.since = new Date(this.now()).toISOString(); this.progress = {}; this.subagentProgress = {}; this.lastLook = 0; }
++    if (!wasLive && live) { this.s.since = new Date(this.now()).toISOString(); this.progress = {}; this.lastLook = 0; }
+     // A tap that changes nothing writes nothing.
+     if ((Object.keys(next) as Array<keyof ProactiveSettings>).some((k) => before[k] !== next[k])) this.save();
+     // Every time Pause or Off is set, not only the first: the stop goes to every session of mine.
+@@ -525,7 +516,6 @@ export class Proactive {
+     if (this.busy) return;
+     this.busy = true;
+     this.listed = null;
+-    this.checkedBranches.clear();
+     try {
+       await this.adoptOrphans().catch((err) => this.warn("Looking for a lost start", err));
+       // Paused or off, however it came about (a restart included): whatever still runs is stopped.
+@@ -542,7 +532,7 @@ export class Proactive {
+       const world = this.deps.world();
+       if (!world.connected) return;
+       // Cards whose reason has gone are closed even while paused: an old card must not outlive what it was about.
+-      const closed = await this.expire(world);
++      const closed = this.expire(world);
+       const retired = await this.retireOutdatedReviews(world);
+       if (this.live()) await this.look(world, closed || retired);
+       else if (closed || retired) this.save();
+@@ -558,73 +548,6 @@ export class Proactive {
+       parkedNotes: parkedNotes(world.memories), learned: this.s.learned, usage: this.usage.percent, defaultBranch: (id) => this.deps.defaultBranch?.(id) ?? null };
+   }
+ 
+-  /** Tracks observed step/run changes on child subagent threads without minting a fake fresh timestamp on first sight. */
+-  private recordSubagents(threads: readonly T3Thread[], now: number, prune: boolean): void {
+-    const seen = new Set<string>();
+-    for (const t of threads) {
+-      if (!t.parentThreadId || t.relationshipToParent === "fork" || isTaken(t.threadId)) continue;
+-      seen.add(t.threadId);
+-      const count = t.itemCount ?? 0, runId = t.latestRunId ?? "", ts = threadActivityAt(t, now);
+-      const prev = this.subagentProgress[t.threadId];
+-      if (!prev) {
+-        this.subagentProgress[t.threadId] = { count, runId, at: ts };
+-      } else if (prev.count !== count || prev.runId !== runId) {
+-        this.subagentProgress[t.threadId] = { count, runId, at: now };
+-      } else if (now < prev.at) {
+-        this.subagentProgress[t.threadId] = { count, runId, at: Math.min(ts || now, now) };
+-      } else if (ts > prev.at) {
+-        this.subagentProgress[t.threadId] = { count, runId, at: ts };
+-      }
+-    }
+-    if (prune) {
+-      for (const id of Object.keys(this.subagentProgress)) if (!seen.has(id)) delete this.subagentProgress[id];
+-    }
+-  }
+-
+-  /** Returns merged child/subagent threads from `world.threads` and T3's `withSubagents` list (cached per tick). */
+-  private async subagentsFor(world: ReturnType<ProactiveDeps["world"]>, now: number): Promise<T3Thread[]> {
+-    const byId = new Map<string, T3Thread>();
+-    for (const t of world.threads) if (t.parentThreadId) byId.set(t.threadId, t);
+-    let gotAll = false;
+-    try {
+-      const all = await this.allThreads();
+-      gotAll = true;
+-      for (const t of all) {
+-        if (!t.parentThreadId) continue;
+-        const existing = byId.get(t.threadId);
+-        if (!existing || threadActivityAt(t, now) > threadActivityAt(existing, now) || (t.itemCount ?? 0) > (existing.itemCount ?? 0)) {
+-          byId.set(t.threadId, t);
+-        }
+-      }
+-    } catch {
+-      this.listed = null;
+-    }
+-    const list = [...byId.values()];
+-    this.recordSubagents(list, now, gotAll);
+-    return list;
+-  }
+-
+-  /** Returns a plain reason when a session's branch is already merged into default or deleted, or null otherwise. */
+-  private async mergedReason(subject: Subject): Promise<string | null> {
+-    if (subject.type !== "session" || !subject.projectId || !subject.branch) return null;
+-    const defaultBranch = this.deps.defaultBranch?.(subject.projectId) ?? null;
+-    if (!defaultBranch) return null;
+-    const root = this.deps.projectRoot?.(subject.projectId) ?? null;
+-    const worktreePath = subject.worktreePath ?? null;
+-    if (!root && !worktreePath) return null;
+-    const cacheKey = `${root ?? ""}\0${worktreePath ?? ""}\0${defaultBranch}\0${subject.branch}`;
+-    let pending = this.checkedBranches.get(cacheKey);
+-    if (!pending) {
+-      const opts: BranchMergeOptions = { root, worktreePath, defaultBranch, branch: subject.branch };
+-      pending = (this.deps.branchMerged ?? checkBranchMerged)(opts).catch(() => "unknown" as const);
+-      this.checkedBranches.set(cacheKey, pending);
+-    }
+-    const state = await pending;
+-    if (state === "merged") return `Branch ${subject.branch} is already merged into ${defaultBranch}.`;
+-    if (state === "deleted") return `Branch ${subject.branch} no longer exists, so there is nothing left to review.`;
+-    return null;
+-  }
+-
+   private async comparisonFor(subject: Subject): Promise<Item["reviewComparison"]> {
+     const { projectId, branch } = subject;
+     if (!projectId || !branch) return undefined;
+@@ -672,27 +595,10 @@ export class Proactive {
+       if (!p || p.count !== n || now < p.at) this.progress[t.threadId] = { count: n, at: now };
+     }
+     for (const id of Object.keys(this.progress)) if (!seen.has(id)) delete this.progress[id];
+-    this.recordSubagents(world.threads, now, false);
+ 
+     let changed = alreadyChanged;
+     for (const id of this.ends.keys()) if (!world.threads.some((t) => t.threadId === id)) this.ends.delete(id);
+-
+-    // Fetch child/subagent threads only when a running parent could actually cross the stall threshold.
+-    const stallThresholdMs = this.s.settings.stalledMin * 60_000;
+-    const knownKeys = new Set(this.s.items.map((i) => i.key));
+-    const maybeStalled = world.threads.some((t) => {
+-      if (!RUNNING.has(t.status.toLowerCase())) return false;
+-      if (isTaken(t.threadId) || (t.projectId && isTaken(t.projectId))) return false;
+-      if (this.guard.own.has(t.threadId) || world.skip.has(t.threadId) || t.parentThreadId || isInternalThreadTitle(t.title) || t.title.startsWith(JOB_TITLE_PREFIX)) return false;
+-      if (world.waiting.has(t.threadId) || t.hasPendingRequest) return false;
+-      const p = this.progress[t.threadId];
+-      if (!p || now - p.at < stallThresholdMs) return false;
+-      return !knownKeys.has(`stalled:${t.threadId}:${t.latestRunId || "run"}`);
+-    });
+-    const subagents = maybeStalled ? await this.subagentsFor(world, now) : [];
+-    if (!this.live()) { if (changed) this.save(); return; }
+-
+-    const facts = { now, tz: this.tz(), since: Date.parse(this.s.since), own: this.guard.own, skip: world.skip, waiting: world.waiting, progress: this.progress, subagents, subagentProgress: this.subagentProgress, stalledMin: this.s.settings.stalledMin };
++    const facts = { now, tz: this.tz(), since: Date.parse(this.s.since), own: this.guard.own, skip: world.skip, waiting: world.waiting, progress: this.progress, stalledMin: this.s.settings.stalledMin };
+     const signals = notice({ ...facts, threads: await this.withBranches(world, facts), loops: world.loops });
+     // Pause or Off was tapped while T3 was read: nothing more is asked for or raised.
+     if (!this.live()) { if (alreadyChanged) this.save(); return; }
+@@ -714,9 +620,8 @@ export class Proactive {
+       if (verdict.level === "none") continue;
+       // What is left alone is not offered either way, so nothing is read for it.
+       if (verdict.level !== "hold") {
+-        if (signal.kind === "review" && await this.mergedReason(signal.subject)) continue;
+         if (await this.onlyPaused(signal, world)) continue;
+-        // Decided again: the user may have tapped Pause, Off or a card while T3 or git was read.
++        // Decided again: the user may have tapped Pause, Off or a card while T3 was read.
+         verdict = decide(signal, this.ctx(world));
+         if (verdict.level === "none") continue;
+       }
+@@ -730,7 +635,7 @@ export class Proactive {
+       const item = this.add(signal, verdict);
+       if (previousReview) item.reviewCardId = previousReview.reviewCardId ?? previousReview.id;
+       // Done without a tap, like the look for a pause: a free, read-only look at a session that stands still.
+-      if (verdict.level === "ask") await this.peek(item, world, subagents);
++      if (verdict.level === "ask") await this.peek(item, world);
+     }
+     if (changed) this.save();
+   }
+@@ -788,36 +693,17 @@ export class Proactive {
+   }
+ 
+   /** Closes suggestions nobody touched, and ones whose reason has gone. True when something changed. */
+-  private async expire(world: ReturnType<ProactiveDeps["world"]>): Promise<boolean> {
++  private expire(world: ReturnType<ProactiveDeps["world"]>): boolean {
+     let changed = false;
+     const now = this.now(), threads = new Map(world.threads.map((t) => [t.threadId, t])), loops = new Map(world.loops.map((l) => [l.id, l]));
+     const close = (i: Item, why: string) => { i.status = "expired"; i.why = why; i.endedAt = new Date(now).toISOString(); changed = true; };
+-    let subagents: T3Thread[] | null = null;
+     for (const i of this.s.items) {
+       if (i.status !== "suggested" && i.status !== "asking") continue;
+       if (i.subject.type === "session") {
+         const t = threads.get(i.subject.id);
+         if (i.kind === "stalled") {
+           if (t && (!RUNNING.has(t.status.toLowerCase()) || (i.look && (t.itemCount ?? 0) !== i.look.count) || (i.subject.runId && t.latestRunId && t.latestRunId !== i.subject.runId))) { close(i, "It moved on by itself."); continue; }
+-          if (t && RUNNING.has(t.status.toLowerCase()) && this.s.settings.mode !== "off") {
+-            subagents ??= await this.subagentsFor(world, now);
+-            if ((i.status as ItemStatus) !== "asking") continue;
+-            const subAt = latestSubagentActivity(i.subject.id, subagents.length ? [...world.threads, ...subagents] : world.threads, this.subagentProgress, now);
+-            if (subAt !== null && (subAt > Date.parse(i.createdAt) || now - subAt < this.s.settings.stalledMin * 60_000)) {
+-              // Only this automatically resolved stall may recur in the same run.
+-              i.key += `:resumed:${i.id}`;
+-              close(i, "A helper session under it is still making progress.");
+-              continue;
+-            }
+-          }
+-        } else {
+-          if (t && (RUNNING.has(t.status.toLowerCase()) || (i.subject.runId && t.latestRunId && t.latestRunId !== i.subject.runId))) { close(i, "The session has moved on since."); continue; }
+-          if (i.kind === "review" && i.status === "suggested" && this.s.settings.mode !== "off") {
+-            const why = await this.mergedReason(i.subject);
+-            if ((i.status as ItemStatus) !== "suggested") continue;
+-            if (why) { close(i, why); continue; }
+-          }
+-        }
++        } else if (t && (RUNNING.has(t.status.toLowerCase()) || (i.subject.runId && t.latestRunId && t.latestRunId !== i.subject.runId))) { close(i, "The session has moved on since."); continue; }
+       } else {
+         const l = loops.get(i.subject.id);
+         if (!l || l.status !== "open" || l.threadId) { close(i, "The task was done or picked up meanwhile."); continue; }
+@@ -1443,7 +1329,7 @@ export class Proactive {
+   }
+ 
+   /** A free, read-only look at a stalled session's last steps. */
+-  private async peek(item: Item, world: ReturnType<ProactiveDeps["world"]>, subagents: readonly T3Thread[] = []): Promise<void> {
++  private async peek(item: Item, world: ReturnType<ProactiveDeps["world"]>): Promise<void> {
+     const t = world.threads.find((x) => x.threadId === item.subject.id), p = this.progress[item.subject.id];
+     const n = t?.itemCount ?? 0;
+     let steps: string[] = [];
+@@ -1451,10 +1337,7 @@ export class Proactive {
+       const res = await this.guard.readOn(item.subject.id, { view: "activity", ...(n > 30 ? { afterPosition: n - 30 } : {}), pageLimit: 60, maxPages: 2, maxCharsPerItem: 300 });
+       steps = lastSteps(res.items);
+     } catch { /* The question still stands without them. */ }
+-    const at = this.now();
+-    const subAt = latestSubagentActivity(item.subject.id, subagents.length ? [...world.threads, ...subagents] : world.threads, this.subagentProgress, at);
+-    const lastAt = Math.max(p?.at ?? 0, subAt ?? 0) || at;
+-    item.look = { steps, count: n, silentMin: Math.round((at - lastAt) / 60_000), at: new Date(at).toISOString() };
++    item.look = { steps, count: n, silentMin: Math.round((this.now() - (p?.at ?? this.now())) / 60_000), at: new Date(this.now()).toISOString() };
+   }
+ 
+   // ---------- what the user taps ----------
+diff --git a/server/src/duet/proactivePrefetch.ts b/server/src/duet/proactivePrefetch.ts
+index 76d21fe..408c56b 100644
+--- a/server/src/duet/proactivePrefetch.ts
++++ b/server/src/duet/proactivePrefetch.ts
+@@ -1,6 +1,6 @@
+ /**
+  * What a review needs to read, collected by Zeus itself before the job starts: what the reviewed session said, its
+- * branch's commits and its diff. A job in T3's ask-first mode may wait for a tap for each of these; Zeus's server can
++ * branch's commits and its diff. A job in T3's ask-first mode has to wait for a tap for each of these; Zeus's server can
+  * read all three without starting anything.
+  *
+  * All of it is untrusted text. Zeus runs no shell and nothing of the repository's: git only compares commits that are
+@@ -30,8 +30,8 @@ export interface ReviewContext {
+ export interface GitOutput { stdout: string; cut: boolean }
+ export type GitRunner = (root: string, args: string[]) => Promise<GitOutput>;
+ 
+-/** Bytes each part may take in the job's first message, as it is written there. About 100 KB together; T3 takes 120,000 characters. */
+-export const LIMITS = { request: 4_000, later: 2_500, reply: 9_000, log: 12_000, diff: 72_000, file: 32_000 } as const;
++/** Bytes each part may take in the job's first message, as it is written there. About 72 KB together; T3 takes 120,000 characters. */
++export const LIMITS = { request: 4_000, later: 2_500, reply: 9_000, log: 12_000, diff: 44_000, file: 16_000 } as const;
+ const GIT_TIMEOUT_MS = 15_000, READ_TIMEOUT_MS = 20_000, GIT_MAX_BYTES = 8 * 1024 * 1024;
+ /** The most of one text that is searched for logins, and the longest line of it. */
+ const SCAN_CHARS = 120_000, LINE_CHARS = 1_000, PROSE_LINE_CHARS = 4_000;
+@@ -113,10 +113,10 @@ async function transcriptOf(guard: Reader, threadId: string, cut: string[]): Pro
+ /** A program that is not there, for every setting that names one for checking signatures: a commit format (`%G?`) can call for it too. */
+ const NO_PROGRAM = "zeus-runs-no-signature-program";
+ /** Before every git command: no pager, no program for watching files or checking signatures, nothing fetched, and the plain shape of a commit and of a file's name. */
+-export const HARDENED = ["--no-pager", ...["core.fsmonitor=false", "log.showSignature=false", "format.pretty=medium", ...["gpg", "gpg.openpgp", "gpg.x509", "gpg.ssh"].map((k) => `${k}.program=${NO_PROGRAM}`), "protocol.allow=never",
++const HARDENED = ["--no-pager", ...["core.fsmonitor=false", "log.showSignature=false", "format.pretty=medium", ...["gpg", "gpg.openpgp", "gpg.x509", "gpg.ssh"].map((k) => `${k}.program=${NO_PROGRAM}`), "protocol.allow=never",
+   "diff.srcPrefix=a/", "diff.dstPrefix=b/", "diff.mnemonicPrefix=false", "diff.noprefix=false", "core.quotePath=true"].flatMap((s) => ["-c", s])];
+ // The prefixes once more as options: git before 2.45 does not know the settings.
+-export const NO_PROGRAMS = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/"];
++const NO_PROGRAMS = ["--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/"];
+ export const logArgs = (base: string, branch: string) => [...HARDENED, "log", "--stat", "--pretty=medium", ...NO_PROGRAMS, `${base}..${branch}`, "--"];
+ export const diffArgs = (base: string, branch: string) => [...HARDENED, "diff", ...NO_PROGRAMS, `${base}...${branch}`, "--"];
+ 
+diff --git a/server/src/duet/proactiveReport.ts b/server/src/duet/proactiveReport.ts
+index e3fd668..8bcddc4 100644
+--- a/server/src/duet/proactiveReport.ts
++++ b/server/src/duet/proactiveReport.ts
+@@ -39,7 +39,7 @@ export function ownFailure(report: Report, line: string, last = false): void {
+ }
+ 
+ const RULES = `Rules. Nobody is watching this session, so these are absolute.
+-- This session runs in ask-first mode: a command or an edit may wait for the user's tap in T3, and they may not be there. Prefer reading. If something you need is not approved, do without it and say so under "uncertain".
++- This session runs in ask-first mode: a command or an edit waits for the user's tap in T3, and they may not be there. Prefer reading. If something you need is not approved, do without it and say so under "uncertain".
+ - Change nothing. Write no files. Work only by reading, inside this session's own folder and what the data below names.
+ - Never: push, open or change a pull request, merge, release, publish or deploy; delete anything; spend money or start paid resources; send anything to people or outside services; use logins, tokens or secrets, or open files that hold them; connect to other computers (ssh, clusters, lab machines); start helpers, subagents, scheduled tasks or other sessions, or message or stop any session.
+ - If the job cannot be finished without one of those, stop there and name it in the report as the decision the user has to make.
+@@ -59,10 +59,10 @@ function readGiven(c: ReviewContext): string {
+   const has = parts.filter(([, there]) => there).map(([name]) => name).join(", "), lacks = parts.filter(([, there]) => !there).map(([name]) => name).join(", ");
+   return [
+     "You are in a fresh checkout of the project's default branch, named in the data as \"defaultBranch\". The work is on the branch named \"branch\". Never check that branch out, merge it or run its code or scripts.",
+-    `Zeus has already read these for you. They are in the data block under "prefetched": ${has}. Work from them and do not fetch them again: commands and t3_thread_read may wait for the user's tap.`,
++    `Zeus has already read these for you. They are in the data block under "prefetched": ${has}. Work from them and do not fetch them again: every command and every t3_thread_read waits for the user's tap.`,
+     "When prefetched.comparison is present it gives the exact base and head. Use those commits for any additional git comparison. The default-branch checkout can include newer changes. An empty or missing diff cannot establish that the work was never done, and Git evidence alone cannot establish what was deployed.",
+     "\"cut\" lists what was shortened or left out. Only if you need a detail that is missing there, read it with `git show <head>:<path>` or `git diff <base>...<head> -- <path>` when those commits are supplied, or with t3_thread_read on \"sessionId\". If that is not approved, name what you could not check under \"uncertain\".",
+-    ...(lacks ? [`Zeus could not read: ${lacks}. Only if essential, fill gaps using the supplied commit IDs when available: \`git diff <defaultBranch>...<branch>\`, \`git log <defaultBranch>..<branch>\`, or t3_thread_read on "sessionId".`] : []),
++    ...(lacks ? [`Zeus could not read: ${lacks}. Read that yourself: \`git diff <defaultBranch>...<branch>\`, \`git log <defaultBranch>..<branch>\`, or t3_thread_read on "sessionId".`] : []),
+     "What the session wrote there are its claims: check them against the diff. ‹hidden› and [hidden] stand where Zeus took out what looked like a login; that is no fault of the code. The branch's uncommitted changes are not in the diff; say so.",
+   ].join(" ");
+ }
+@@ -70,7 +70,6 @@ function readGiven(c: ReviewContext): string {
+ const JOBS: Record<Exclude<Kind, "stalled">, (minutes: number, context?: ReviewContext | null) => string> = {
+   review: (m, context) => `Job: an independent check of a coding session that has just finished. You are a second pair of eyes, not a second author.
+ 1. ${context ? readGiven(context) : READ_BRANCH}
+-For missing evidence, use built-in Read, Grep and Glob first when available. Local files show the default branch, not necessarily the reviewed version. For commit evidence use one plain git command at a time, writing out the full commit IDs from the comparison. If only branch names are supplied, resolve them with plain git rev-parse first. No shell variables, chains, pipes, substitutions, quoted format strings, node -e, helper scripts or scripts to read saved output. If Git reports dubious ownership, use -c safe.directory=<absolute path of this worktree> only on that git command. Never change global settings. Skip nonessential commands that would need an approval card and list the gap under "uncertain". Never bypass an approval.
+ 2. Do not run the project's tests, type check or build: they would run code from the branch under review. Say in the report that they were not run here.
+ 3. Look for: things it said it did but did not, broken or missing tests, risky or unrelated changes, leftovers.
+ 4. Do not fix what you find. Do not use the web.
+diff --git a/server/src/duet/proactiveRules.ts b/server/src/duet/proactiveRules.ts
+index eca38fe..323635e 100644
+--- a/server/src/duet/proactiveRules.ts
++++ b/server/src/duet/proactiveRules.ts
+@@ -146,10 +146,6 @@ export interface World {
+   waiting: ReadonlySet<string>;
+   /** For each running session: its step count, and since when it has not changed. */
+   progress: Record<string, { count: number; at: number }>;
+-  /** Additional child/subagent threads (when not already included in `threads`). */
+-  subagents?: T3Thread[];
+-  /** Observed activity timestamps for subagent threads (covers step/run changes even without updatedAt bumps). */
+-  subagentProgress?: Readonly<Record<string, { at: number }>>;
+   stalledMin: number;
+ }
+ 
+@@ -160,48 +156,6 @@ const RED = new Set(["failing", "failure", "failed", "error"]);
+ const quote = (s: string) => `"${redact(s.replace(/\s+/g, " ").replace(/"/g, "'").trim()).slice(0, 80)}"`;
+ const mins = (ms: number) => { const m = Math.round(ms / 60_000); return m < 90 ? `${m} minutes` : `${Math.round(m / 6) / 10} hours`; };
+ 
+-/** Parses a thread's latest activity timestamp (`updatedAt`, falling back to `createdAt`), or 0 when missing/invalid. */
+-export function threadActivityAt(t: Pick<T3Thread, "updatedAt" | "createdAt">, now?: number): number {
+-  const u = Date.parse(t.updatedAt ?? "");
+-  const c = Date.parse(t.createdAt ?? "");
+-  const raw = Number.isFinite(u) && u > 0 ? u : Number.isFinite(c) && c > 0 ? c : 0;
+-  if (!raw) return 0;
+-  return now !== undefined ? Math.min(raw, now) : raw;
+-}
+-
+-/**
+- * Latest activity timestamp across all descendant subagent threads of `parentId` (at any depth, whether still running,
+- * idle, or recently completed), or null when none have recorded activity. Copies the user made (`fork`) are excluded.
+- */
+-export function latestSubagentActivity(
+-  parentId: string,
+-  threads: readonly T3Thread[],
+-  progress?: Readonly<Record<string, { at: number }>>,
+-  now?: number,
+-): number | null {
+-  const under = new Set<string>([parentId]);
+-  for (let grew = true; grew;) {
+-    grew = false;
+-    for (const t of threads) {
+-      if (!t.parentThreadId || !under.has(t.parentThreadId) || under.has(t.threadId)) continue;
+-      if (t.relationshipToParent === "fork" || isTaken(t.threadId)) continue;
+-      under.add(t.threadId);
+-      grew = true;
+-    }
+-  }
+-  if (under.size <= 1) return null;
+-  let latest = 0;
+-  for (const t of threads) {
+-    if (t.threadId === parentId || !under.has(t.threadId) || t.relationshipToParent === "fork") continue;
+-    const ts = threadActivityAt(t, now);
+-    const obs = progress?.[t.threadId]?.at ?? 0;
+-    const obsClamped = Number.isFinite(obs) && obs > 0 ? (now !== undefined ? Math.min(obs, now) : obs) : 0;
+-    const best = Math.max(ts, obsClamped);
+-    if (best > latest) latest = best;
+-  }
+-  return latest > 0 ? latest : null;
+-}
+-
+ export function dueDay(dueAt: string | undefined, today: string): string | null {
+   if (!dueAt) return null;
+   const iso = /^(\d{4}-\d{2}-\d{2})/.exec(dueAt.trim());
+@@ -234,7 +188,6 @@ export function withRead(t: T3Thread, read: Pick<T3Thread, "branch" | "worktreeP
+ export function notice(w: World): Signal[] {
+   const out: Signal[] = [];
+   const today = dayInZone(w.now, w.tz);
+-  const allForSubagents = w.subagents?.length ? [...w.threads, ...w.subagents] : w.threads;
+   for (const t of w.threads) {
+     // A session on another computer is left alone: nothing is noticed about it, so nothing is started or offered for it.
+     if (isTaken(t.threadId) || (t.projectId && isTaken(t.projectId))) continue;
+@@ -253,13 +206,9 @@ export function notice(w: World): Signal[] {
+ 
+     if (RUNNING.has(status)) {
+       const p = w.progress[t.threadId];
+-      if (p && !waiting) {
+-        const subAt = latestSubagentActivity(t.threadId, allForSubagents, w.subagentProgress, w.now);
+-        const lastAt = Math.max(p.at, subAt ?? 0);
+-        if (w.now - lastAt >= w.stalledMin * 60_000) {
+-          out.push({ key: `stalled:${t.threadId}:${run || "run"}`, kind: "stalled", subject, firsthand: true, text,
+-            noticed: `${quote(t.title)} is still running but has added nothing for ${mins(w.now - lastAt)}.` });
+-        }
++      if (p && !waiting && w.now - p.at >= w.stalledMin * 60_000) {
++        out.push({ key: `stalled:${t.threadId}:${run || "run"}`, kind: "stalled", subject, firsthand: true, text,
++          noticed: `${quote(t.title)} is still running but has added nothing for ${mins(w.now - p.at)}.` });
+       }
+       continue;
+     }
+diff --git a/server/src/duet/service.ts b/server/src/duet/service.ts
+index 4f6610b..a23bc1f 100644
+--- a/server/src/duet/service.ts
++++ b/server/src/duet/service.ts
+@@ -69,7 +69,6 @@ import { isOver, readSchedule, sayWhen } from "./schedules.js";
+ import { channelItems, CoordinatorContextManager, documentLines, voiceRecap } from "./contextBuilder.js";
+ import { logShadow, SHADOW_HEADER, ShadowRunner, type ShadowReply } from "./shadowVoice.js";
+ import { summaryOf, versionList, withoutVersions } from "./documents.js";
+-import { PagePictures } from "./pagePictures.js";
+ import { Proactive } from "./proactive.js";
+ import { JOB_TITLE_PREFIX } from "./proactiveGuard.js";
+ import { defaultBranchOf } from "./gitDefault.js";
+@@ -111,7 +110,6 @@ function formatLocalDate(d: Date): string {
+ 
+ export class DuetService {
+   readonly events = new EventEmitter();
+-  pagePictures: PagePictures | null = null;
+   private client: T3McpClient | null = null;
+   private connectionError: string | null = null;
+   private httpsUrl: string | null = null;
+@@ -1014,16 +1012,6 @@ export class DuetService {
+     });
+   }
+ 
+-  /** Pictures of web pages for their cards in Make. Not while the user is on a call: speech needs this computer more. */
+-  startPagePictures(): void {
+-    this.pagePictures = new PagePictures({
+-      dir: path.join(this.store.dataDir, "page-pictures"),
+-      pages: () => this.store.getState().artifacts,
+-      changed: () => this.emitSnapshot(),
+-      wait: () => this.voiceCoordinatorBusy || Date.now() - this.lastInCall < 180_000,
+-    });
+-  }
+-
+   /** Turns the second reading of finished replies on: its own hidden session on the account Zeus's chat uses. */
+   startOutcomeReader(): void {
+     this.outcomeReader = new OutcomeReader({
+@@ -2451,7 +2439,6 @@ export class DuetService {
+   }
+ 
+   async prewarmVoiceSession(): Promise<DuetWorkspaceSnapshot> {
+-    this.lastInCall = Date.now();
+     warmVoiceTts(this.store.getState().settings.voiceId);
+     if (this.store.getState().settings.voiceShadow && !this.stopped) {
+       try { (this.shadow ??= new ShadowRunner(this.store.dataDir)).warm(this.shadowSystem()); } catch (err) { console.warn("[Zeus] Shadow voice warm-up failed:", err); }
+@@ -2477,12 +2464,7 @@ export class DuetService {
+   /** Replaceable in tests, which must not reach the speech service. */
+   speak = synthesizeSpeech;
+ 
+-  /** When something last happened in a call. 0 when it is known to be over. */
+-  private lastInCall = 0;
+-
+   logVoiceEvent(event: string, detail: string): void {
+-    if (event === "call closed") this.lastInCall = 0;
+-    else if (/^(?:mic|route|first-audio|start-chime|talk-over|call-news)/.test(event)) this.lastInCall = Date.now();
+     this.store.logVoiceEvent(event, detail);
+   }
+ 
+@@ -5073,10 +5055,7 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
+           msgs.some(isInternalSessionEvent) ? msgs.filter((m) => !isInternalSessionEvent(m)) : msgs,
+         ]),
+       ),
+-      artifacts: state.artifacts.map((art) => {
+-        const picture = this.pagePictures?.of(art);
+-        return picture ? { ...summaryOf(art), picture } : summaryOf(art);
+-      }),
++      artifacts: state.artifacts.map(summaryOf),
+       rules: state.rules,
+       memories: state.memories,
+       loops: state.loops,
+diff --git a/server/src/index.ts b/server/src/index.ts
+index 02ec6d8..9a0cea0 100644
+--- a/server/src/index.ts
++++ b/server/src/index.ts
+@@ -13,7 +13,6 @@ import {
+ } from "./security.js";
+ import { closeNow, guardProcess, logCrash } from "./crashGuard.js";
+ import { compressJson, packedFiles, startPage } from "./compress.js";
+-import { clearMark, dataFolder, refuseWhileMoving, RUNNING, setMark } from "./dataFolder.js";
+ import { DuetStore } from "./store/db.js";
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+@@ -40,8 +39,8 @@ function getNetworkUrls(port: number): Array<{ label: string; url: string }> {
+   return urls;
+ }
+ 
+-/** Known once `main` has found the data folder. Before that a fault goes to the console only. */
+-let logDir: string | null = null;
++const dataDir = process.env.ZEUS_DATA_DIR || process.env.JOSHETTE_DATA_DIR || process.env.DUET_DATA_DIR;
++const logDir = dataDir || path.resolve(process.cwd(), ".duet-data");
+ 
+ export function createGlobalJsonMiddleware(): express.RequestHandler {
+   // Bark pairing routes enforce their own token check and tight 16kb body limit inside createApiRouter.
+@@ -53,22 +52,13 @@ export function createGlobalJsonMiddleware(): express.RequestHandler {
+ }
+ 
+ async function main() {
+-  // Throws rather than begin on an old or an empty folder after the data was moved.
+-  const dataDir = dataFolder({ root: path.resolve(__dirname, "../.."), base: process.cwd() });
+-  // Marked before anything is read, and only then asked whether a move has begun: of a move and a start at the same moment one always sees the other.
+-  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+-  setMark(dataDir, RUNNING);
+-  process.on("exit", () => clearMark(dataDir, RUNNING));
+-  refuseWhileMoving(dataDir);
+-  logDir = dataDir;
+   const store = new DuetStore(dataDir);
+   const auth = new AuthManager(dataDir);
+   store.logVoiceEvent("server-start", "");
+   const duet = new DuetService(store);
+-  guardProcess(dataDir, () => store.flush());
++  guardProcess(logDir, () => store.flush());
+   duet.startCommandWriter();
+   duet.startOutcomeReader();
+-  duet.startPagePictures();
+ 
+   const app = express();
+   app.disable("x-powered-by");
+@@ -117,7 +107,7 @@ async function main() {
+   const server = app.listen(PORT, HOST, (error?: Error) => {
+     // Express hands a taken port to this callback. A second Zeus nobody can reach must not run beside the first.
+     if (error) {
+-      logCrash(dataDir, "could-not-listen", error);
++      logCrash(logDir, "could-not-listen", error);
+       process.exit(1);
+     }
+     if (HOST === "0.0.0.0") {
+@@ -133,7 +123,7 @@ async function main() {
+     }
+     const tokenHint = `${auth.getActiveToken().slice(0, 6)}...`;
+     console.log(
+-      `[Zeus for T3] Workspace authentication ENABLED (token prefix: ${tokenHint}, stored in ${path.join(dataDir, "auth.json")})`,
++      `[Zeus for T3] Workspace authentication ENABLED (token prefix: ${tokenHint}, stored in .duet-data/auth.json)`,
+     );
+   });
+ 
+@@ -174,8 +164,7 @@ function isDirectEntry(): boolean {
+ 
+ if (isDirectEntry()) {
+   main().catch((err) => {
+-    if (logDir) logCrash(logDir, "fatal", err);
+-    else console.error("[Zeus] fatal:", err instanceof Error ? err.message : err);
++    logCrash(logDir, "fatal", err);
+     process.exit(1);
+   });
+ }
+diff --git a/server/src/lookup.ts b/server/src/lookup.ts
+index 71ea27c..fb81289 100644
+--- a/server/src/lookup.ts
++++ b/server/src/lookup.ts
+@@ -5,23 +5,20 @@
+  */
+ import fs from "node:fs";
+ import path from "node:path";
+-import { followMove } from "./dataFolder.js";
+ import { byUrgency, dueText } from "./duet/contextBuilder.js";
+ import { isInternalSessionEvent } from "./duet/internalThreads.js";
+ import { quoteHint } from "./duet/quotes.js";
+ import { MessageHistory, searchMessages } from "./store/history.js";
+ import type { DuetChannel, DuetLoop, DuetMessage, MakeArtifact } from "./types.js";
+ 
+-const [givenDir, command, ...rest] = process.argv.slice(2), asked = rest.join(" ").trim();
++const [dataDir, command, ...rest] = process.argv.slice(2), asked = rest.join(" ").trim();
+ /** A document longer than this is cut. Zeus must not send a cut one back as the whole. */
+ const DOC_CHARS = 60_000;
+ 
+ function main(): string {
+-  if (!givenDir || !["search", "around", "doc", "docs", "tasks"].includes(command) || (command !== "docs" && command !== "tasks" && !asked)) {
++  if (!dataDir || !["search", "around", "doc", "docs", "tasks"].includes(command) || (command !== "docs" && command !== "tasks" && !asked)) {
+     return 'Use: search "two or three key words", or: around <message id>, or: doc <document id>, or: docs, or: tasks';
+   }
+-  // An older conversation may still name the folder the data was moved out of.
+-  const dataDir = followMove(givenDir);
+   const state = JSON.parse(fs.readFileSync(path.join(dataDir, "state.json"), "utf8")) as { channels: DuetChannel[]; messagesByChannel: Record<string, DuetMessage[]>; artifacts?: MakeArtifact[]; loops?: DuetLoop[] };
+   if (command === "tasks") {
+     const open = byUrgency(state.loops ?? []);
+diff --git a/server/src/routes/api.ts b/server/src/routes/api.ts
+index 5fe9978..502e0bd 100644
+--- a/server/src/routes/api.ts
++++ b/server/src/routes/api.ts
+@@ -1009,16 +1009,6 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
+     }),
+   );
+ 
+-  // The picture on a web page's card. Its name changes with the page, so a phone keeps it.
+-  router.get("/artifacts/:id/picture/:name", (req, res) => {
+-    const file = duet.pagePictures?.file(String(req.params.id), String(req.params.name), req.query.dark !== undefined);
+-    if (!file) { res.status(404).setHeader("Cache-Control", "no-store").end(); return; }
+-    res.setHeader("Content-Type", "image/webp");
+-    res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+-    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+-    res.sendFile(file, { dotfiles: "allow", cacheControl: false });
+-  });
+-
+   router.get(
+     "/artifacts/:id/versions",
+     wrap(async (req, res) => {
+@@ -1040,7 +1030,6 @@ export function createApiRouter(duet: DuetService, auth: AuthManager): Router {
+     "/artifacts/:id",
+     wrap(async (req, res) => {
+       duet.store.deleteArtifact(String(req.params.id));
+-      duet.pagePictures?.tidy();
+       res.json(duet.getSnapshot());
+     }),
+   );
+diff --git a/server/src/types.ts b/server/src/types.ts
+index c5890e9..2cc7d95 100644
+--- a/server/src/types.ts
++++ b/server/src/types.ts
+@@ -402,10 +402,7 @@ export interface MakeArtifact {
+ }
+ 
+ /** A document as the state lists it. Its text is fetched when it is opened, or every update would carry them all. */
+-export type DocumentSummary = Omit<MakeArtifact, "content" | "versions"> & {
+-  /** A web page's picture, when there is one: the last part of its address. */
+-  picture?: string;
+-};
++export type DocumentSummary = Omit<MakeArtifact, "content" | "versions">;
+ 
+ export interface StandingRule {
+   id: string;
+diff --git a/server/tsconfig.json b/server/tsconfig.json
+index 91402c4..2bcb656 100644
+--- a/server/tsconfig.json
++++ b/server/tsconfig.json
+@@ -7,8 +7,6 @@
+     "outDir": "../dist/server",
+     "rootDir": "src",
+     "strict": true,
+-    "allowJs": true,
+-    "checkJs": true,
+     "esModuleInterop": true,
+     "skipLibCheck": true,
+     "resolveJsonModule": true,

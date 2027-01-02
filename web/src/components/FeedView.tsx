@@ -1,7 +1,7 @@
 import { idForModel } from "../../../server/src/t3/computerIds";
 import { otherComputer } from "../computers";
 import { NewLine } from "./NewLine";
-import { onReturn, useNewLine } from "../newLine";
+import { onReturn, useNewLine, type StreamState } from "../newLine";
 import { JumpToLatest } from "./JumpToLatest";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -65,6 +65,7 @@ interface Props {
   snapshot: DuetWorkspaceSnapshot;
   channel: DuetChannel;
   messages: DuetMessage[];
+  stream: StreamState;
   onSnapshot: (snapshot: DuetWorkspaceSnapshot) => void;
   onSend: (
     content: string,
@@ -74,6 +75,8 @@ interface Props {
     id?: string,
     /** Puts it back in the box when it was not sent. Of several, the last one first. */
     back?: (err: Error) => void,
+    /** The user's own words from the message box, not a suggested reply or a button. */
+    typed?: boolean,
   ) => Promise<void>;
   onReact: (messageId: string, emoji: string, on: boolean) => Promise<{ note?: string; message?: DuetMessage }>;
   onRunMorningBrief: () => Promise<void>;
@@ -129,6 +132,7 @@ export const FeedView: React.FC<Props> = ({
   snapshot,
   channel,
   messages: live,
+  stream,
   onSnapshot,
   onSend,
   onReact,
@@ -204,14 +208,14 @@ export const FeedView: React.FC<Props> = ({
   useEffect(() => dropArrived(), [dropArrived, messages, live]);
   // News about a session does not make the last reply an old one: its suggestions stay.
   const newestOwn = history.elsewhere ? -1 : messages.findLastIndex((m) => m.source !== "proactive");
-  const follow = () => { history.toNewest(); followEnd(); };
+  const follow = () => { lineToEnd(); history.toNewest(); followEnd(); };
   /** Where the newest message is, or would be. */
   const end = history.elsewhere ? Infinity : messages.length;
   const [keptRows] = useState(() => new KeptRows<React.ReactElement>());
   const jumpHere = jump?.channelId === channel.id ? jump : null;
   const jumpingRef = useRef(false);
   jumpingRef.current = Boolean(jumpHere);
-  const { lineId } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId, jumpingRef);
+  const { lineId, toEnd: lineToEnd } = useNewLine(scrollRef, followingRef, channel.id, live, channel.lastReadMessageId, jumpingRef, stream);
   // What was here when the chat was opened, or came back into view after a while, is folded.
   const upToNow = () => {
     // The phone's clock may be behind the computer's.
@@ -229,9 +233,9 @@ export const FeedView: React.FC<Props> = ({
   // On return after a while, what needs the reader stands first under the line. It is worked out from what was there then.
   // Counted again when a card that waits is answered, so a session that asked something moves on with it.
   const pendingCards = snapshot.pendingCards, pendingKey = pendingCards.map((c) => c.id).join(" ");
-  const summary = useMemo(() => returnSummary(messages, lineId, foldBefore.at, Date.now(), pendingCards), [lineId, foldBefore.at, messages.length, pendingKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const summary = useMemo(() => returnSummary(messages, lineId, foldBefore.at, Date.parse(foldBefore.at), pendingCards), [lineId, foldBefore.at, messages, pendingKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // What the summary shows is not shown again below it. Without a summary the history has everything, in its place.
-  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId, pendingCards, summary?.shown), [messages, foldBefore.at, lineId, pendingKey, summary]); // eslint-disable-line react-hooks/exhaustive-deps
+  const feed = useMemo(() => foldRuns(messages, foldBefore.at, lineId, pendingCards, summary?.shown, channel.id === "everything", openRuns), [messages, foldBefore.at, lineId, pendingKey, summary, channel.id, openRuns]); // eslint-disable-line react-hooks/exhaustive-deps
   const askAbout = (card: DuetCard) => (tid: string, title: string) => sendOrSay(onSend(
     card.status === "failed"
       ? `Diagnose why "${title}" (id: ${idForModel(tid)}) failed${card.prNumber ? ` on PR #${card.prNumber}` : ""}, propose the root cause, and tell me the fastest fix.`
@@ -242,9 +246,17 @@ export const FeedView: React.FC<Props> = ({
   const showSummary = () => scrollRef.current?.querySelector("[data-return-summary]")?.scrollIntoView({ block: "start", behavior: "smooth" });
   const times = useMemo(() => {
     const lines = new Map<string, string>();
-    messages.forEach((m, i) => { const label = timeLine(messages[i - 1]?.createdAt, m.createdAt); if (label) lines.set(m.id, label); });
+    // A card left out for a later one takes no heading with it: the next message then gets the day.
+    const drawn = new Set(feed.flatMap((x) => ("run" in x ? x.run.map((m) => m.id) : "msg" in x ? [x.msg.id] : [])));
+    let before: string | undefined;
+    for (const m of messages) {
+      if (!drawn.has(m.id) && !summary?.shown.has(m.id)) continue;
+      const label = timeLine(before, m.createdAt);
+      if (label) lines.set(m.id, label);
+      before = m.createdAt;
+    }
     return lines;
-  }, [messages]);
+  }, [messages, feed, summary]);
   // The time goes under the line and the summary: it belongs to the history that starts there.
   const timeOf = (id: string) => {
     const label = times.get(id) ?? (id === lineId && summary ? timeLine(undefined, messages.find((m) => m.id === id)?.createdAt ?? "") : null);
@@ -257,7 +269,7 @@ export const FeedView: React.FC<Props> = ({
       <ReturnSummary key="return-summary" summary={summary} onOpenSession={onOpenSession} computerOf={(id) => otherComputer(snapshot, id)?.label}
         // A question from a session that ended in a project's channel is in the main chat: its live state comes from what waits.
         renderCard={(c) => { const card = liveCard(c.id) ?? pendingCards.find((p) => p.id === c.id) ?? c; return <DuetCardView card={card} onResolveCard={onResolveCard} onOpenSession={onOpenSession} onOpenArtifact={onOpenArtifact}
-          onAskAboutSession={askAbout(card)} asking={Boolean(askingCard(card, pendingCards))} />; }} />,
+          onAskAboutSession={askAbout(card)} asking={Boolean(askingCard(card, pendingCards))} question={askingCard(card, pendingCards)} />; }} />,
     ] : []),
     // The time belongs to the message, so it goes when the message is shown in the summary instead.
     ...(id === lineId && row ? timeOf(id) : []),
@@ -532,7 +544,7 @@ export const FeedView: React.FC<Props> = ({
       if (openRef.current === here) dropArrived();
     };
     try {
-      const going = onSend(text, source, sent.files.length ? sent.files : undefined, cited, id, back);
+      const going = onSend(text, source, sent.files.length ? sent.files : undefined, cited, id, back, source === "chat");
       prepared();
       await going;
     } catch (err) {
@@ -621,7 +633,26 @@ export const FeedView: React.FC<Props> = ({
   const pickerMsg = picker && messages.find((m) => m.id === picker.id);
   const pickerUsed = pickerMsg ? saver.view(pickerMsg).filter((r) => r.by === "user").map((r) => r.emoji) : [];
 
+  const openVoice = () => {
+    setMenuOpen(false);
+    if (justSent()) return;
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+    }
+    setSpeakingMsgId(null);
+    // Going back to a call that runs must not touch its sound.
+    if (!onCall) sharedVoicePlayer.unlock();
+    onOpenVoiceMode();
+  };
+  // The iPhone app takes the tap on "Talk to Zeus" for itself, so the menu also closes when the call begins.
+  useEffect(() => { if (onCall) setMenuOpen(false); }, [onCall]);
   const typing = Boolean(input.trim());
+  const hideVoice = typing && !onCall;
   const composerPlaceholder = snapshot.connected
     ? channel.id === "everything"
       ? inCall ? "Message" : "Message Zeus"
@@ -839,6 +870,7 @@ export const FeedView: React.FC<Props> = ({
                       artifact={card.kind === "artifact_created" ? snapshot.artifacts.find((item) => item.id === card.artifactId) : undefined}
                       onShowQuestion={summaryCards.has(card.id) ? showSummary : undefined}
                       asking={Boolean(askingCard(card, pendingCards))}
+                      question={askingCard(card, pendingCards)}
                       onAskAboutSession={askAbout(card)}
                     />
                     </div>
@@ -857,6 +889,7 @@ export const FeedView: React.FC<Props> = ({
           }, olderIds.has(msg.id) && !msg.cards?.some((c) => c.status === "pending" || c.kind === "artifact_created") && [
             channel.id, inCall, onCall, snapshot.settings.voiceId, snapshot.settings.voiceRate, tappedId === msg.id,
             speakingMsgId === msg.id, copiedMsgId === msg.id, remark?.id === msg.id && remark.text, JSON.stringify(saver.view(msg)),
+            msg.cards?.map((c) => c.handed?.state).join(),
           ]);
     return inRun ? [row] : withLine(msg.id, row);
   };
@@ -1147,20 +1180,52 @@ export const FeedView: React.FC<Props> = ({
             onSubmit={(e) => void handleSubmit(e, "chat")}
             className="duet-composer-pill relative flex min-h-[54px] min-w-0 flex-1 items-end gap-1 rounded-[27px] px-2 py-[8px] pl-2.5"
           >
+            {/* Left "+" Button */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((v) => !v);
+              }}
+              className="relative before:absolute before:-inset-[4px] flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
+              style={{ color: "var(--text-primary)" }}
+              title="Attach photos, files, or quick actions"
+              aria-label="Add attachment or action"
+              aria-expanded={menuOpen}
+              aria-controls={menuOpen ? "composer-actions" : undefined}
+            >
+              <Plus className={`h-5 w-5 transition-transform ${menuOpen ? "rotate-45" : ""}`} strokeWidth={1.9} />
+            </button>
+
             {/* Floating "+" Attachment & Quick-Action Popover */}
             {menuOpen && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="duet-glass absolute bottom-full left-0 z-30 mb-2.5 w-60 overflow-hidden rounded-2xl p-1.5 shadow-xl"
-                style={{ background: "var(--bg-surface)" }}
+                className="duet-glass absolute bottom-full left-0 z-30 mb-2.5 w-60 overflow-y-auto rounded-2xl p-1.5 shadow-xl"
+                id="composer-actions"
+                style={{
+                  background: "var(--bg-surface)",
+                  maxHeight: "max(64px, calc(var(--app-height, 100dvh) - var(--composer-height, 160px) - 84px))",
+                }}
               >
+                {hideVoice && (
+                  <button
+                    type="button"
+                    onClick={openVoice}
+                    aria-label="Talk to Zeus"
+                    className="duet-hover-subtle flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left text-[14px] font-medium"
+                  >
+                    <WaveformIcon className="h-7 w-7" />
+                    Talk to Zeus
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     photoInputRef.current?.click();
                   }}
-                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition"
+                  className="duet-hover-subtle flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition"
                   style={{ color: "var(--text-primary)" }}
                 >
                   <span
@@ -1178,7 +1243,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     fileInputRef.current?.click();
                   }}
-                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition"
+                  className="duet-hover-subtle flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition"
                   style={{ color: "var(--text-primary)" }}
                 >
                   <span
@@ -1198,7 +1263,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     onOpenNewSession();
                   }}
-                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
+                  className="duet-hover-subtle flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Terminal className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -1211,7 +1276,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     void onRunMorningBrief();
                   }}
-                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
+                  className="duet-hover-subtle flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Sun className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -1224,7 +1289,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     void onRunEndOfDayWrapUp();
                   }}
-                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
+                  className="duet-hover-subtle flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Moon className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -1237,7 +1302,7 @@ export const FeedView: React.FC<Props> = ({
                     setMenuOpen(false);
                     onOpenMake();
                   }}
-                  className="duet-hover-subtle flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
+                  className="duet-hover-subtle flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px] font-medium transition"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -1245,21 +1310,6 @@ export const FeedView: React.FC<Props> = ({
                 </button>
               </div>
             )}
-
-            {/* Left "+" Button */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen((v) => !v);
-              }}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95"
-              style={{ color: "var(--text-primary)" }}
-              title="Attach photos, files, or quick actions"
-              aria-label="Add attachment or action"
-            >
-              <Plus className={`h-5 w-5 transition-transform ${menuOpen ? "rotate-45" : ""}`} strokeWidth={1.9} />
-            </button>
 
             {/* Center Text Input (no focus outline/box inside pill) */}
             <textarea
@@ -1288,7 +1338,7 @@ export const FeedView: React.FC<Props> = ({
               type="button"
               onClick={toggleVoice}
               disabled={!SpeechRecognitionCtor}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-35"
+              className="relative before:absolute before:-inset-[4px] flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-35"
               style={{
                 color: listening ? "var(--accent)" : "var(--text-primary)",
                 background: listening ? "var(--accent-soft)" : "transparent",
@@ -1309,7 +1359,7 @@ export const FeedView: React.FC<Props> = ({
               <button
                 type="submit"
                 disabled={!canSend}
-                className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
+                className="relative before:absolute before:-inset-[3px] flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40"
                 style={{ background: "var(--accent-solid)", color: "var(--accent-fg)" }}
                 title="Send message"
                 aria-label="Send"
@@ -1324,27 +1374,14 @@ export const FeedView: React.FC<Props> = ({
           </form>
           {inCall ? (
             <div ref={callControlsRef} className="flex shrink-0 gap-2" />
-          ) : typing ? null : (
+          ) : hideVoice ? null : (
             <button
               type="button"
-              onClick={() => {
-                if (justSent()) return;
-                if (listening) {
-                  try {
-                    recognitionRef.current?.stop();
-                  } catch {
-                    // ignore
-                  }
-                  setListening(false);
-                }
-                setSpeakingMsgId(null);
-                sharedVoicePlayer.unlock();
-                onOpenVoiceMode();
-              }}
+              onClick={openVoice}
               className="duet-glass flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-full transition active:scale-95"
               style={{ color: "var(--text-primary)" }}
-              title="Talk to Zeus (live voice mode)"
-              aria-label="Talk to Zeus"
+              title={onCall ? "Return to call" : "Talk to Zeus (live voice mode)"}
+              aria-label={onCall ? "Return to call" : "Talk to Zeus"}
             >
               <WaveformIcon className="h-[23px] w-[23px]" />
             </button>

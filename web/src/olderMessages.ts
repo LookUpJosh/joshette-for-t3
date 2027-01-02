@@ -91,6 +91,8 @@ export function useOlderMessages(listRef: RefObject<HTMLElement | null>, channel
     const gone = followingRef.current ? [] : slidOff(seen.live, live);
     setSeen({ channelId, live });
     if (gone.length) setOlder((o) => [...o, ...gone]);
+    // What a phone missed while it slept can be more than was drawn so far. The place the reader left off has to be there.
+    if (rows < live.length) setRows(rows >= seen.live.length ? Infinity : Math.max(rows, firstRows()));
   }
   const filling = rows < live.length;
   const apart = useMemo(() => new Set(whole.filter((m) => m.apart).map((m) => m.id)), [whole]);

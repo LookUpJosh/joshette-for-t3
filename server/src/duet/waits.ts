@@ -115,6 +115,74 @@ const INSTRUCTION = new RegExp([
 const TRADE = /^(?:please |just )*(?:send|show) me\b.*,? and (?:i'll|i will|i can|we can)\b/i;
 /** "Nothing is waiting for you", "You no longer need to ..." */
 const NOTHING = /^(?:(?:there(?:'s| is| are)|and|so|but) )?(?:no|nothing|none|neither)\b|\b(?:don't|do not|doesn't|does not|didn't|no longer|never) (?:need|have to|require|depend|waiting|blocked)\b|\bnothing (?:else |more )?(?:is |that )?(?:needed|need|for you|left|open)/i;
+// A gap or an extra belongs in the finished message, and nothing waits for the user. Each rule
+// names the few shapes that are safe to leave out. Anything else is a question: a missed one is worse than one too many.
+/** More ways to say that something stands still, for the remarks only. */
+const STANDS = /\b(?:(?:can't|cannot|can not|couldn't|won't|will not|nothing|no|not|never|nobody|impossible|hard|stops?|ends?|stands?)\b[^.;]*\bwithout|without\b[^.;]*\b(?:can't|cannot|can not|couldn't|won't|will not|nothing|no|not|never|impossible|hard|stops?|ends?|stands?)|without (?:you|your|this|that|it|them|these|those|one|(?:an? |the |any |more )?(?:\w+ )?(?:answers?|yes|ok|okay|word|go-ahead|decision|choice|approval|reply|confirmation|input|sample|details?|information|facts?))\b|unless|until (?!(?:it|this|that|the fix|the change)(?:'s| is) (?:released|live|out|shipped|merged)\b)|your answers?|hear (?:back )?from you|over to you|nothing moves)\b/i;
+/**
+ * How a sentence starts that only reports. "Have a go with the new build", "Pair the headset once more" and "You can try it"
+ * start otherwise, so next to one of those a remark still shows. So does any other start not named here.
+ */
+const REPORTS = /^\W*(?:(?:and|but|so|then|now|also|here|still|from|at|you(?= (?:\w+ed|made|had|did|said|were|saw|got|sent|gave|wrote|ran)\b)|until|if|when|since|because|for|in|on|with|after|as|both|all|each|every|everything|nothing|neither|none|no|not|only|one|two|three|four|five|\d+|the|an?|it|its|it's|this|that|that's|these|those|there|there's|they|he|she|i|i'm|i've|i'd|i'll|we|we've|my|our|good|great|sounds good|thanks|thank you|ok|okay|done|whether)\b|[\w-]+ed\b|(?:shipped|built|found|made|written|sent|kept)\b|[\w-]+(?: [\w-]+){0,3}:)/i;
+/** Asks for something now, anywhere in the reply. */
+const DO = "(?:restart|reload|refresh|reinstall|install|update|try|test|open|close|click|tap|press|run|check|look|watch|unplug|plug|pair|turn|switch|start|stop|call|make|give|paste|sign|log (?:in|out|on)|enter|scan|download|wait|place|send|use|put|remove|delete|hold|keep|play|go|have|take|bring|leave|charge)\\b";
+const TRY_NOW = new RegExp(`^(?:\\d+[.)] )?(?:(?:please|now|then|so|first|next|also|just|go|can you|could you),? )*(?:(?:once|when|after|as soon as) [^,]+, (?:please )?)?${DO}`, "i");
+/** ... or after a few words that lead into it: "In Settings, turn off Battery Saver." */
+const LED_IN = new RegExp(`^\\W*[^,]+, (?:(?:please|so|then|just|and|now) )*(?:${DO}|set\\b|cut\\b)`, "i");
+/** Wants something from the user. "From your log: you made a call at noon" only tells what was. */
+const TO_YOU = /\b(?:please|yours|you'll|you'd|(?:from|for|to|by|on|with|unless|until|if|once|when|whether|only) you|(?<!-)you (?!\w+ed\b|made\b|had\b|did\b|said\b|were\b|saw\b|got\b|sent\b|gave\b|wrote\b|ran\b)\w+|(?:needs?|on|for|by|without|wants?|requires?|awaits?) your)\b/i;
+const DEVICE = "(?:phones?|iphones?|ipads?|ios|android|safari|chrome|firefox|browsers?|tablets?|boards?|screens?|pi|lock(?: screen)?)";
+/** "Whether the guard loads on the board at all is unconfirmed": the whole sentence, about a part of the work and a device. */
+const WHETHER_GAP = new RegExp(`^(?:(?:and|also) )?whether (?:it|this|that|(?:the )?(?:[\\w-]+ ){0,3}(?:hooks?|guard|script|page|app|widget|fix|sound|alarm|timer|button|fade|link|build|picture|image|animation|test|extension|plugin))(?: still)? (?:loads?|renders?|syncs?|fires?|reconnects?|keeps playing|works?|holds?(?: up)?|runs?) (?:on|in|inside|under|from|behind) (?:(?:an?|the|real|old|new|small) )*${DEVICE}(?: at all)? (?:is|was|has) (?:still )?(?:untested|unproven|unconfirmed|unverified|not (?:yet |been )*(?:tested|tried|checked|confirmed|verified))(?: yet)?$`, "i");
+/** "Not tested on Android or on a tablet" lists where. "The old one or the new one (not tested)" is a choice. */
+/** "Whether the small boards load the guard at all is unconfirmed." */
+const LOADS_GAP = /^whether (?!.*\b(?:should|may|must|can|contractors?|customers?|users?|people|clients?|guests?|teams?|members?|staff|crews?|tenants?)\b)(?:[\w.-]+ ){1,5}(?<!\bstill )(?<!\b(?:anybody|anyone|everybody|everyone|somebody|someone) )loads? the (?:hooks?|guard)(?: at all)? is (?:still )?(?:untested|unproven|unconfirmed|unverified|not (?:yet )?(?:tested|confirmed))(?: yet)?$/i;
+const OR_GAP = new RegExp(`^(?:(?:the (?:new )?\\w+|it) (?:was|is|has been) )?not (?:yet )?(?:tested|tried|checked) (?:on|in|with|behind) (?:(?:an?|the) )?${DEVICE}(?:,? or (?:(?:on|in|with|behind) )?(?:(?:an?|the) )?${DEVICE})+$|^an? (?:script|command|call|process|request) (?!.*\\bwhether\\b)[^,;:()]*\\bstill gets? (?:past|through) it$`, "i");
+/** "Pi:", "Gaps in the guard:": a part or a device. Any other label, like "Blocking", can say what hangs on it. */
+const PLAIN_LABEL = /^(?:(?:known )?gaps?(?: in the (?:guard|hooks?|script|tests?|app|page))?|(?:the )?(?:codex|claude(?: code)?|t3|zeus|cursor|grok|windows|mac(?:os)?|linux|pi|iphones?|ipads?|ios|android|safari|chrome|firefox|edge|phones?|tablets?|browsers?|mobile|desktop|boards?|guard|hooks?|page|app|widget|sound|real tests?|tests?|testing)): /i;
+/** Titles that only name a part of a report. */
+const PLAIN_TITLE = /^(?:(?:still )?open(?: points?| items?)?|(?:known )?gaps?|what (?:changed|i (?:did|checked|found))|changes?|checks?|checked|tests?|testing|results?|findings?|summary|done|fixed|notes?|details?|sources?|limits?|known limits?)(?: \(.*\))?:?$/i;
+/** The gap is the whole item. What else stands there can be what hangs on it: "untested, so I have not merged". */
+const onlyGaps = (s: string) => !/\byours?\b|\byou\b/i.test(s) && s.replace(PLAIN_LABEL, "").split(/[.!](?:\s+|$)/).filter(Boolean).every((p, _, all) => WHETHER_GAP.test(p.trim()) || LOADS_GAP.test(p.trim()) || (all.length === 1 && OR_GAP.test(p.trim())));
+const GAPS_ABOVE = /^(?:still )?open(?: points?| items?)?:?$/i;
+/** "Say the word if you want me to write a short version": an extra on top of finished work. */
+const OFFER = /^(?:(?:just|simply|please) )*(?:say (?:the word|so)|tell me) if you(?:'d| would)? (?:want|like|prefer) me to (.+)$/i;
+const SMALL_OFFER = /^(?:(?:also|just) )?(?:(?:write|draft|sketch|add) (?:(?:an?|some|another|more) )(?:(?:short|shorter|longer|quick|small) )?(?:summary|version|overview|guide|tests?|docs|comparison|checklist|examples?)|(?:summari[sz]e|explain|describe) (?:it|this|that|them|how \w+ works?))(?: (?:too|as well))?[.!]*$/i;
+/** "... do either": only when the reply itself says that nothing more is needed. */
+const DO_THAT = /^do (?:that|this|it|either|both|any of (?:these|those|them))(?: too| as well)?[.!]*$/i, NOTHING_NEEDED = /(?:^|[.!?]\s+|\n)nothing (?:more|else) is needed(?: from (?:me|you))?(?: for (?:that|this|it))?[.!]/i;
+/** Steps that need a yes, anywhere in a reply that offers to "do that". */
+const HEAVY = /\b(?:delet|remov|push|merg|deploy|publish|releas|cancel|revok|rotat|book|buy|bought|pay|paid|send|sent|e-?mail|post|production|live site|migrat|overwrit|wip|format|reset|customers?|clients?|guests?|landlord)\w*\b/i;
+/** ... and why it was left: "I haven't put anything in place, since this was research only." Without that it can be any step. */
+const ONLY_RESEARCH = /^(?:i|we) (?:haven't|have not|didn't|did not) (?:put|set) anything (?:in place|up)\b.*,? (?:since|because|as) (?:this|that|it)(?: \w+)? (?:was|is) (?:only |just )?(?:an? )?research(?: only)?[.!]*$/i;
+/** All the rest of the reply: finished work, named in a few words. Anything more can be what the extra is needed for. */
+const FINISHED = /^(?:(?:it(?:'s| is)|everything(?: is)?|(?:all|all the|the) (?:\w+ )?tests|(?:the|both|all) (?!(?:half|rest|first|most|draft|start|next)\b)[a-z]+(?: (?:is|are))?) )?(?:now )?(?:done|finished|fixed|merged|shipped|written|complete|ready|live|in place|pass(?:es)?)(?: and (?:tested|merged|live))?[.!]*$/i;
+/** Steps with a consequence. With one of these near it, an offer asks for a yes. */
+const WEIGHTY = /\b(?:push|merg|send|sent|deploy|publish|releas|submit|delet|remov|drop|cancel|restart|overwrit|replac|install|uninstall|migrat|pay|paid|buy|book|order|post|approv|permission|sign|go ahead|proceed|reset|revok|wip|eras|e-?mail|mail|upgrad|rotat|transfer|charg|spend|refund|mov|stop|start|begin|continu|switch|ship|go live|live|revert|roll|appl|commit|turn|enabl|disabl|clos|archiv|chang|fix|account|guests?|customers?|clients?|landlord)\w*\b/i;
+
+// Facts that only sound like a wait, and what is asked of Zeus. Each rule names whole sentences that are safe
+// to leave out, as above: whatever else such a sentence says keeps the card. See docs/false-question-cards.md.
+const SAID = "(?:said|told|decided|picked|confirmed|approved|answered|replied|agreed|gave|responded|granted)";
+/** "When you chose blue, the earlier choice still applied." Any other outcome can be news: "the bank declined it". */
+const YOU_SAID = new RegExp(`^(?:if|when|after|once) you ${SAID}\\b[^;:?]*, (?:the|it|a|an|that|this)\\b[^,;:?]*$`, "i");
+const STILL_COUNTED = /\b(?:yes|no|answer|word|tap|choice|approval) still (?:counted|applied|stood)[.!]*$/i;
+/** What may stand right before such a sentence. A card shows that sentence too, so anything else there keeps it. */
+const SAFE_BEFORE = /^(?:[^,;:?]*\b(?:fault|bug|gap)\b, (?:it is |it's )?now (?:closed|fixed)|(?:the (?:code|change|work|fix)|everything) is (?:ready|done|written|committed)|the full suite takes about \d+ minutes)[.!]*$/i;
+/** A turn to run tests is given by Zeus alone. */
+const TEST_RUN = "(?:(?:a|an|the|one|another|my|that|those|these|this) )?(?:(?:full|whole|second|two|three|test|new|browser|server|unit|focused) ){0,2}(?:suite|run|files?|(?<=(?:browser|server|unit|focused) )tests)(?: (?:(?:on|of|for) (?:atlas|(?=[a-f]*\\d)[\\da-f]{6,40})|to compare with [\\w.-]+|along with my own)){0,2}";
+const A_TURN = "(?:a|the|my|another|one) (?:turn|slot)(?: on atlas)?";
+const FOR_ZEUS = new RegExp(`^(?:${[
+  `(?:i need from you: |i (?:still |just |only )?need |i'm blocked until i get )${A_TURN} for ${TEST_RUN}`,
+  `(?:when|once|as soon as) you give me ${A_TURN}[,:] i'll (?:run|rerun) ${TEST_RUN}`,
+  "(?:zeus[:,] )?please put me in the queue for a turn(?: on atlas)?", `i(?:'ll| will)? need it for ${TEST_RUN}`,
+].join("|")})[.!]*$`, "i");
+/** How else a sentence of a report starts, when the whole reply is looked at. */
+const TELLS = /^\W*(?:yes|zeus(?:'s)?|where zeus)\b/i;
+/** In a reply that speaks to Zeus by name: any sentence that has a verb of its own and does not start like an order, "Renew the ...". */
+const TO_ZEUS = /^zeus[:,] /i, AN_ORDER = /^\W*\w+ (?:the|a|an|this|that|these|those|it|them|in|to|on|out|up|off|both|all|any|for|with)\b/i, PAY_ANNA = /^\W*[A-Z][a-z]+ [A-Z][a-z]+\b/, A_VERB = /\b(?:is|are|was|were|has|had|passes|\w+(?:s|ed) (?:it|them|that))\b/i;
+/** Something may be wanted, or went wrong, though it is not said to whom. */
+const LOOSE = /\b(?:missing|expire[sd]?|expiring|open|pending|overdue|(?:is|are|still) unsigned|due|(?<!that )needs?|has to|have to|must|waits?|waiting|options?|recommend\w*|decisions?|choices?|decide\w*|declined|refused|rejected|token|password|sign(?:ed|ature)?|un(?:decided|sure|clear)|(?<!\bi )left(?! out\b)|remains?|should|questions?|the user|required|asking|asks|wants?|approval|awaits?|unknown|ready (?:to|for)|don't know|can't|cannot|could not|couldn't|no access|not tested|untested|two ways|runs out|leaked|if it is)\b/i;
+const THEN_STEP = /\bi(?:'ll| will)?(?: \w+)? (?:push|merge|release|deploy|publish|delete|send|restart|install|switch)\b/i;
+
 /** Says only that an answer is waited for. Worth showing when no question is there to show. */
 const ONLY_WAITS = /\b(?:wait(?:ing)?|hold(?:ing)?|until|once)\b/i;
 
@@ -129,6 +197,15 @@ const PICK = /option|recommend|default|suggest|choice|choose|pick|prefer|answer|
 const OPEN = /^(?:which|what|how|why|when|where|who|do|does|did|can|could|is|are|was|were|has|have|will|would)\b/i;
 /** The reply says that work stands still. */
 const HELD_UP = /\b(?:blocked|stuck|on hold|paused|waiting) (?:until|on you|for you|on (?:these|this|those)|for (?:these|this|those|(?:an |the )?answers?))|\b(?:i|we|work|this|it|everything)(?:'m|'re|'s| am| are| is) (?:\w+ )?(?:blocked|stuck|on hold|paused|waiting)\b|\b(?:until|once|before|when|after|without) (?:these|those|they|this|the questions?)\b.{0,20}\banswer|\bwithout (?:an |the |these |those )?answers?\b/i;
+/** One sentence of the reply hands its questions to the user: "The rest depends on the answers above", "Over to you". */
+const HANDED_BACK = new RegExp([
+  "\\bover to you\\b", "^what do you say\\b", "\\bball is in your court\\b", "\\bwhen i hear back\\b", "^(?:pick|choose) one for each\\b", "\\b(?:until|once) (?:these|those|they)(?: \\w+)? are (?:settled|decided|clear)\\b", "^i(?:'ve| have)? stopped here\\b",
+  "\\b(?:depends?|hangs?|waits?) on (?:the|these|those|your) (?:\\w+ )?(?:answers?|questions?|decisions?)(?: (?:above|below|from you))?(?=$|[.!,;])",
+  "^(?:please |can you |could you |once you )?answer (?:the|these|those|them)\\b", "^answers? (?:is |are )?(?:needed|required|wanted)\\b", "\\b(?:i|we)(?:'ll| will)?(?: still)? need (?:the |these |those |your )?(?:\\w+ )?answers?\\b",
+  "\\b(?:i|we)(?: still)? need (?:these|those)(?: \\w+){0,2} (?:first|before|answered|settled|from you)\\b", "\\b(?:because|since|while) (?:these|those) (?:\\w+ )?are (?:still )?open\\b", "^(?:these|those)(?: \\w+){0,2} are (?:for you\\b|yours\\b)",
+  "\\b(?:without|until|needs?) a decision on (?:each|these|those|them|all)\\b", "^(?:please )?(?:tell|give|send) me (?:the|your) (?:\\w+ )?(?:answers?|picks?|choices?|decisions?)\\b",
+  "^(?:please )?(?:let me know|reply|answer|respond)\\b(?! if\\b).*\\band i(?:'ll| will| can)\\b",
+].join("|"), "i");
 /** A label that asks although no question mark follows: "Need from you: the bucket's name". Not "Needs: Node 20" and not "Decision: we keep it". */
 const ASKING_LABEL = /^(?:(?:(?:still|also|what|one thing) )?(?:i )?need(?:ed)?(?: (?:from|by) you)?|needs? (?:from you|your .*|an? (?:answer|decision|yes))|(?:decisions?|actions?|input|approval|answers?|help) (?:is |are )?(?:needed|required|wanted|open|for you|from you)(?: .*)?|(?:open|my|one|last|remaining) (?:questions?|decisions?|points?)|questions? ?\d*(?: for you)?|(?:waiting|blocked) (?:on|by|for) you|your (?:call|decision|input|choice|turn)|to decide|undecided|(?:(?:one|two|three|the|last) )+(?:\w+ )?(?:decisions?|questions?|choices?|(?:things?|points?|items?) (?:(?:is|are) )?(?:left|open|remains?|remaining|to decide|for you))(?: (?:left|open|remains?|remaining|to decide|for you))?)$/i;
 /** "Pending: your sign-off", "Open: who signs the lease". Not "Open: 14 tickets". */
@@ -169,8 +246,8 @@ function reportQuestions(all: string[], length: number): Set<number> {
   const own: { line: number; outcome: boolean }[] = [];
   const clean = all.map(l => l.replace(/^\s*(?:[-*+\u2022]\s+)?/, "").replace(/\*\*|__|`/g, "").replaceAll("\u2019", "'").trim());
   if (length < LONG_REPLY) return new Set();
-  // Work that stands still makes every question one for the user.
-  if (clean.some(l => !LABEL.test(labelOf(l)?.[1] ?? "") && (BLOCKED.test(l) || HELD_UP.test(l)))) return new Set();
+  // Work that stands still, or questions handed back, make every question one for the user.
+  if (clean.some(l => !LABEL.test(labelOf(l)?.[1] ?? "") && (BLOCKED.test(l) || HELD_UP.test(l) || l.split(/(?<=[.!?;])\s+/).some(part => HANDED_BACK.test(part))))) return new Set();
   let block: { line: number; label: string; text: string }[] = [];
   const close = () => {
     const [first, ...rest] = block;
@@ -234,9 +311,20 @@ function passedOn(rows: Row[], sections: string[], all: string[]): Set<number> {
 
 /**
  * What the session needs answered, taken from its final reply, or null. Only reports a question
- * put to the user: not one the reply answers itself, not an optional offer.
+ * put to the user: not one the reply answers itself, not an optional offer, not a remark for some later time.
  */
 export function askedInReply(reply: string): { text: string; secret: boolean; found: string[] } | null {
+  const asked = readReply(reply);
+  return asked?.zeus ? null : asked;
+}
+
+/** What the reply asks that only Zeus can give, when it asks the user nothing. Else null. */
+export function askedOfZeus(reply: string): string | null {
+  const asked = readReply(reply);
+  return asked?.zeus ? asked.text : null;
+}
+
+function readReply(reply: string): { text: string; secret: boolean; found: string[]; zeus: boolean } | null {
   const all = reply.replaceAll("\u2019", "'").replace(/(^|\n)\s*(```|~~~)[\s\S]*?(?:\n\s*\2|$)/g, "\n\n").split("\n");
   const reports = reportQuestions(all, reply.length);
   const kept = all.flatMap((line, i) => /^\s*(?:>|#|\|)/.test(line) ? [] : [i]);
@@ -261,8 +349,27 @@ export function askedInReply(reply: string): { text: string; secret: boolean; fo
   });
   const elsewhere = passedOn(rows, sections, all);
   const last = lines.findLastIndex(Boolean), closing = (rows[last]?.block ?? 0) - 1, opening = rows[lines.findIndex(Boolean)]?.block;
+  const spoken = lines.flatMap(l => l.split(/(?<=[.!?:])\s+/)).filter(Boolean);
+  /** Nothing in the reply stands still or is to be tried now. Else what looks like a remark for later can be what it waits for. */
+  const held = spoken.some(l => HELD_UP.test(l) || STILL.test(l) || CANNOT.test(l) || BLOCKED.test(l)),
+    // In a report the remark can be all that tells of the questions in it.
+    atRest = !held && !reports.size && !spoken.some(l => TRY_NOW.test(l) || (LED_IN.test(l) && !/^if\b/i.test(l)) || STANDS.test(l) || /\b(?:for|from) you\b|\byou(?:'ll)? (?:need|have) to\b|\bdon't forget\b/i.test(l));
+  /** A remark is left out only where its own paragraph does nothing else but report. */
+  /** "Who gets the alarm at night" or "Your signature on the form" in the same list, or "Reply STOP if it has to wait". */
+  const asksBeside = lines.some(l => /^(?:who|whose|which|what|when|where|how|reply|your)\b|\bonly you\b/i.test(l) || new RegExp(`\\b${SECRET}\\b`, "i").test(l));
+  /** A table, a quote, an open box of a to-do list or a heading that says more than a plain title is not read here, and can hold what the work waits for. */
+  const unread = all.some(l => /^\s*(?:[>|]|[-*+] \[ \])/.test(l) || (/^\s*#/.test(l) && !PLAIN_TITLE.test(l.replace(/[#*_`]+/g, "").trim())));
+  const quietBlocks = new Map<number, boolean>();
+  const quietIn = (block: number) => { if (!quietBlocks.has(block)) quietBlocks.set(block, onlyReports(block)); return quietBlocks.get(block)!; };
+  const onlyReports = (block: number) => atRest && !unread && rows.filter(r => r.block === block).flatMap(r => r.line.split(/(?<=[.!?:])\s+/)).filter(Boolean)
+    .every(l => OFFER.test(l) || (REPORTS.test(l) && !TO_YOU.test(l) && !LED_IN.test(l)));
   /** `sure` is worth a card by itself; the other questions are shown along with it. */
-  const found: { text: string; sure: boolean; waits: boolean; secret: boolean }[] = [];
+  const noted: { text: string; sure: boolean; waits: boolean; secret: boolean; own?: boolean; labelled?: boolean; zeus?: boolean }[] = [];
+  /** Every other sentence of the reply only reports, so a fact in it, or what is asked of Zeus, can be left out. */
+  const restReports = (raw: string, more?: RegExp, named = false) => !unread && !/^\s*(?:```|~~~)/m.test(reply) && !all.some(l => /^\s*#/.test(l) && LOOSE.test(l)) && spoken.every(l => {
+    const rest = (raw.includes(l) ? "" : l.replace(raw, "")).replaceAll("\u0001", "");
+    return !/[\p{L}\p{N}]/u.test(rest) || FOR_ZEUS.test(rest) || (!rest.includes("?") && !more?.test(rest) && (REPORTS.test(rest) || TELLS.test(rest) || (named && !AN_ORDER.test(rest) && !PAY_ANNA.test(rest) && A_VERB.test(rest))) && ![TO_YOU, TRY_NOW, LED_IN, STANDS, LOOSE].some(rule => rule.test(rest)));
+  });
   const upTo = (text: string, i: number) => text.endsWith(":") ? text + " " + lines.slice(i + 1).filter(Boolean).slice(0, 6).join("; ") : text;
 
   rows.forEach(({ line, bullet, heading, block: at }, i) => {
@@ -276,11 +383,12 @@ export function askedInReply(reply: string): { text: string; secret: boolean; fo
       const lead = labelOf(raw);
       const s = (lead ? lead[2] : raw).replace(/^[("'\u201c*_\s]+/, "");
       const label = lead?.[1] ?? "", labelled = lead !== null && LABEL.test(label), pointed = raw !== part && !heading;
-      if (lead !== null && reports.has(kept[i]) && !FOR_USER.test(s) && !BLOCKED.test(s)) return;
+      if (lead !== null && reports.has(kept[i]) && !FOR_USER.test(s) && !BLOCKED.test(s)) return void noted.push({ text: s, sure: false, waits: false, secret: false, own: true });
       const before = (parts[j - 1] ?? "").replaceAll("\u0001", ""), next = parts[j + 1]?.replaceAll("\u0001", "");
       const blocked = labelled || BLOCKED.test(before + " " + raw);
       if (elsewhere.has(i) && !labelled && !BLOCKED.test(raw)) return;
-      const add = (text: string, sure = true, waits = false) => found.push({ text: text.replaceAll("\u0001", ""), sure, waits,
+      const forZeus = FOR_ZEUS.test(raw) && (!before || SAFE_BEFORE.test(before) || FOR_ZEUS.test(before)) && restReports(raw, THEN_STEP, TO_ZEUS.test(raw) || TO_ZEUS.test(before));
+      const add = (text: string, sure = true, waits = false) => noted.push({ text: text.replaceAll("\u0001", ""), sure, waits, labelled, zeus: forZeus,
         secret: SECRET_ASK.test(text) || SECRET_BEFORE.test(before + " " + raw) || (ASKING_LABEL.test(label) && new RegExp(`^(?:the |your )?(?:\\S+ ){0,3}${SECRET}\\b`, "i").test(s)) });
       // "Your call." says nothing without the sentence before it.
       const withBefore = (text: string) => before && !lead && text.length < 70 && !before.endsWith("?") ? before + " " + text : text;
@@ -311,15 +419,20 @@ export function askedInReply(reply: string): { text: string; secret: boolean; fo
       }
       const says = (rule: RegExp) => rule.test(raw) || rule.test(s);
       if (says(NOTHING) || (lead && NONE.test(s))) return;
-      if (lead && (ASKING_LABEL.test(label) || (LEFT_LABEL.test(label) && HANGS.test(s)) || (BLOCKED_LABEL.test(label) && !reports.size && !bullet))) return add(label + ": " + upTo(s, i));
+      // What follows a gap in its own item can be what hangs on it: "The deploy goes out at 18:00 regardless."
+      const quiet = quietIn(at), gap = !held && !unread && !asksBeside && (next === undefined || /\bgets? past\b/i.test(raw));
+      const offer = quiet ? raw.match(OFFER)?.[1] : undefined;
+      if (offer && ((SMALL_OFFER.test(offer) && spoken.every(l => OFFER.test(l) || l.split(/,? and (?=the |all |it )/).every(p => FINISHED.test(p))) && !WEIGHTY.test(before + " " + raw)) || (DO_THAT.test(offer) && NOTHING_NEEDED.test(reply) && ONLY_RESEARCH.test(before) && !HEAVY.test(lines.join(" "))))) return;
+      if (lead && (ASKING_LABEL.test(label) || (LEFT_LABEL.test(label) && HANGS.test(s) && !(gap && GAPS_ABOVE.test(label) && onlyGaps(s))) || (BLOCKED_LABEL.test(label) && !reports.size && !bullet))) return add(label + ": " + upTo(s, i));
       if (/^[^:]{1,40}:$/.test(raw) && ASKING_LABEL.test(raw.slice(0, -1)) && lines.slice(i + 1).find(Boolean) && !NONE.test(lines.slice(i + 1).find(Boolean)!)) {
         // Questions under it speak for themselves.
         if (!rows.slice(i + 1).some(r => r.line.endsWith("?"))) add(upTo(raw, i));
         return;
       }
       // Under "Open question": two things to pick from.
-      if (!NONE.test(s) && ((open && /\b(?:or|whether)\b/i.test(s)) || (YOURS_ABOVE.test(sections[i]) && bullet))) return add(bullet ? sections[i].replace(/:?$/, ": ") + s : withBefore(s));
-      if (says(STILL) || says(CANNOT) || says(YOURS) || says(NEEDS) || says(ON_YOU) || (YOUR_PART.test(s) && THEN_ME.test(next ?? ""))) {
+      if (!NONE.test(s) && ((open && /\b(?:or|whether)\b/i.test(s) && !(gap && GAPS_ABOVE.test(sections[i]) && onlyGaps(raw))) || (YOURS_ABOVE.test(sections[i]) && bullet))) return add(bullet ? sections[i].replace(/:?$/, ": ") + s : withBefore(s));
+      const over = YOU_SAID.test(raw.replace(/"[^"]*"/g, "that")) && STILL_COUNTED.test(raw) && (!before || SAFE_BEFORE.test(before)) && restReports(raw);
+      if (says(STILL) || says(CANNOT) || says(YOURS) || says(NEEDS) || (says(ON_YOU) && !over) || (YOUR_PART.test(s) && THEN_ME.test(next ?? ""))) {
         const waits = ONLY_WAITS.test(s) && !/\b(?:which|whether|what|who|how|unless|object)\b/i.test(raw) && !says(STILL);
         return add(withBefore(upTo(raw, i)), true, waits);
       }
@@ -327,6 +440,10 @@ export function askedInReply(reply: string): { text: string; secret: boolean; fo
       if (says(INSTRUCTION) && (!TRADE.test(s) || /\b(?:which|whether|once|when)\b/i.test(s))) add(withBefore(upTo(raw, i)));
     });
   });
+  // "Could you decide on these?" after what looks like a report speaks of its questions, so they are shown with it. A
+  // labelled question says what it asks by itself. More than a card holds would push out the request.
+  const whole = noted.length <= MOST && noted.some(f => f.sure && !f.labelled);
+  const found = noted.filter(f => whole || !f.own);
   if (!found.some(f => f.sure)) return null;
   const said = found.filter(f => !f.waits);
   const texts = [...new Set((said.some(f => f.sure) ? said : found).map(f => f.text.trim()))];
@@ -337,5 +454,7 @@ export function askedInReply(reply: string): { text: string; secret: boolean; fo
   // says that something is asked: beside a real question it is not one of the questions.
   const each = [...new Set((said.length ? said : found).map(f => f.text.trim()))];
   const asks = each.some(t => /\?[^\p{L}\p{N}]*$/u.test(t)) ? each.filter(t => !/\.[^\p{L}\p{N}?:]*$/u.test(t)) : each;
-  return { text: redactSecrets(text), secret: found.some(f => f.secret), found: asks };
+  const secret = found.some(f => f.secret);
+  // With anything else beside it, also an unsure question, it stays with the user.
+  return { text: redactSecrets(text), secret, found: asks, zeus: !secret && noted.every(f => f.zeus || f.own) };
 }

@@ -7,7 +7,7 @@ import path from "node:path";
 import { build } from "esbuild";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
@@ -50,6 +50,7 @@ const page = `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { callChime } from "./callChime";
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const json = b => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
 const wav = seconds => {
@@ -93,8 +94,11 @@ const redraw = async () => { stream.dispatchEvent(new MessageEvent("snapshot", {
 const leave = async () => { log.push("left"); window.away = true; document.dispatchEvent(new Event("visibilitychange")); await redraw(); };
 const back = async () => { window.away = false; log.push("back"); document.dispatchEvent(new Event("visibilitychange")); await wait(100); };
 window.run = async () => {
-  createRoot(document.getElementById("root")).render(<App />); await wait(900);
-  [...document.querySelectorAll("button")].find(b => (b.ariaLabel || b.title) === "Talk to Zeus").click();
+  createRoot(document.getElementById("root")).render(<App />);
+  const talk = () => [...document.querySelectorAll("button")].find(b => (b.ariaLabel || b.title) === "Talk to Zeus");
+  if (!await until(talk)) throw Error("Talk to Zeus did not appear");
+  await callChime.load();
+  talk().click();
   await turn("m1", 1);
   // Left while Zeus listens.
   await leave(); await wait(400); await back();
@@ -134,7 +138,7 @@ test("after leaving the app, the user is heard and the loudspeaker is settled ag
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${phone.replace("METER", () => JSON.stringify(fs.readFileSync("web/public/voice-meter.js", "utf8")))}</script><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--autoplay-policy=no-user-gesture-required",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--autoplay-policy=no-user-gesture-required",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;

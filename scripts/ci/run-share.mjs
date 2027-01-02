@@ -29,6 +29,9 @@ const SECONDS = {
   "search-chats": 25, "audio-release": 24, "proactive-prefetch": 23, "call-start": 22,
   "loading": 22, "top-fade-smooth": 22, "voice-shadow-call": 22, "reliability": 21,
   "watcher-fixes": 21,
+  // Provisional costs for new browser files. Replace with the next job summaries.
+  "background-dot": 90, "cite-list-check": 55, "new-line-check": 60,
+  "new-line-return": 35, "zeus-answer": 35,
 };
 const seconds = (f) => SECONDS[f.replace(".test.mjs", "")] ?? 5;
 
@@ -39,16 +42,6 @@ for (const f of fs.readdirSync(path.join(root, "scripts")).filter((f) => f.endsW
   least.files.push(f); least.s += seconds(f);
 }
 const files = shares[share - 1].files;
-
-/** For now, until page-pictures-check is sorted out: it hides the browsers by changing these settings for the server it
- * starts. Says for each whether a started program sees the change, and nothing else of the environment. */
-function hiding() {
-  const names = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"], none = "C:\\zeus-none";
-  const env = { ...process.env, ...Object.fromEntries(names.map((n) => [n, none])) };
-  const look = `console.log(${JSON.stringify(names)}.map((n) => n + (process.env[n] === ${JSON.stringify(none)} ? " hidden" : " NOT hidden")).join(", "))`;
-  const said = spawnSync(process.execPath, ["-e", look], { env, encoding: "utf8" }).stdout.trim();
-  console.log(`::notice title=Browser hiding::${said}; Chrome in Program Files: ${fs.existsSync("C:/Program Files/Google/Chrome/Application/chrome.exe") ? "yes" : "no"}`);
-}
 
 function run(file) {
   return new Promise((done) => {
@@ -84,7 +77,6 @@ const escaped = (s) => s.slice(0, 3500).replace(/%/g, "%25").replace(/\r/g, "").
 
 const all = [], began = Date.now();
 for (const file of files) {
-  if (file === "page-pictures-check.test.mjs") hiding();
   console.log(`::group::${file}`);
   const r = await run(file);
   console.log("::endgroup::");

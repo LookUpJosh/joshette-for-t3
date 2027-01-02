@@ -11,7 +11,7 @@ import path from "node:path";
 import { build } from "esbuild";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
@@ -44,8 +44,12 @@ AudioContext.prototype.resume = function () {
   contexts.add(this); wakes++;
   if (barred()) return no();
   if (!away && refusals > 0) { refusals--; log.push("wake refused"); return no(); }
-  return resume.call(this);
+  return window.slowWake ? inTurn(this, () => wait(slowWake).then(() => resume.call(this))) : resume.call(this);
 };
+// A browser carries these out in the order they were asked for, and waking can take a while on a busy phone.
+window.slowWake = 0;
+const wait = ms => new Promise(r => setTimeout(r, ms)), inTurn = (ctx, what) => ctx.turn = (ctx.turn ?? Promise.resolve()).then(what);
+AudioContext.prototype.suspend = function () { return window.slowWake ? inTurn(this, () => suspend.call(this)) : suspend.call(this); };
 AudioNode.prototype.connect = function (...a) { if (this.context instanceof AudioContext && !this.context.tone) contexts.add(this.context); return connect.apply(this, a); };
 window.freeze = async () => {
   if (elementStops) { log.push("element stopped"); for (const e of elements) if (!e.paused) pause.call(e); }
@@ -87,6 +91,7 @@ const page = `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { callChime } from "./callChime";
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const json = b => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
 const wav = seconds => {
@@ -146,7 +151,9 @@ const cases = {
     await begin(6); await tapOrb(); await ask("Three."); await leave(); await wait(300); await back();
     slow = 2500; secs = 1; const n = log.length; reply(); await wait(2000); const early = log.slice(n).filter(l => /^clip/.test(l)), sounding = nativeOn(); return { early, sounding };
   },
-  async nativeRest() { await begin(1); await listening(); await ask("Three."); const before = running(); await leave(); await wait(300); await back(); secs = 5; reply(); await must(nativeOn, "the voice"); await wait(1200); return { later: running(), asks: await asks(2000) }; },
+  async nativeRest(slow = 0) { await begin(1); await listening(); await ask("Three."); await leave(); slowWake = slow; await wait(300); await back(); secs = 5; reply(); await must(nativeOn, "the voice"); await wait(1200); return { later: running(), asks: await asks(2000) }; },
+  // The reply starts while the context is still waking.
+  async nativeSlowRest() { return cases.nativeRest(700); },
   // iOS never gives the audio back: a tap must be offered, and work.
   async never() { await begin(1); await listening(); await ask("Three."); await leave(); reply(); await wait(800); refusals = 1e6; await back(); const t = performance.now(); const offered = await until(() => on("tap"), 20000); const after = performance.now() - t; const quiet = await asks(2000); refusals = 0; await tapOrb(); return { offered, after, quiet, plays: await until(() => on("speaking") && running(), 3000), ended: await over(), ok: await heard("Four.") }; },
   // What the log says of a voice that did play on, over two sentences, and of one that had not begun.
@@ -159,7 +166,9 @@ window.run = async name => {
   // Read once, when Zeus starts.
   if (name === "handset") localStorage.setItem("zeus.voice.output", "handset");
   if (/^native/.test(name)) localStorage.setItem(KEY, "false");
-  createRoot(document.getElementById("root")).render(<App />); await wait(900);
+  createRoot(document.getElementById("root")).render(<App />);
+  await must(() => button("Talk to Zeus"), "call button");
+  await callChime.load();
   await press("Talk to Zeus");
   const result = await cases[name]();
   return { result, log: window.log };
@@ -182,7 +191,7 @@ after(async () => { store?.flush(); if (dir) await clearAway(dir); });
 
 async function run(name) {
   const profile = path.join(dir, name);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + profile, "--no-first-run", "--autoplay-policy=no-user-gesture-required",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + profile, "--no-first-run", "--autoplay-policy=no-user-gesture-required",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;
@@ -230,6 +239,7 @@ check("talk-over off: the next sentence comes during a frozen one", "nativeMore"
 check("talk-over off: the next sentence comes while locked, after the one before ended", "nativeNext", r => assert.notEqual(r.end, "tap", r.story));
 check("talk-over off: a reply cut off earlier does not start again", "nativeCut", r => { is(r, "early", []); is(r, "sounding", false); });
 check("talk-over off: left while Zeus thinks, the resting context stays at rest in the reply", "nativeRest", r => is(r, "later", 0));
+check("talk-over off: the same when the audio is slow to wake", "nativeSlowRest", r => is(r, "later", 0));
 check("the audio never comes back: a tap is offered and works", "never", r => { is(r, "offered", true); assert.ok(r.after < 13000, r.story); assert.ok(r.quiet < 2, r.story); is(r, "plays", true); });
 check("the call is closed while a reply waits for the audio", "closedWaiting", r => { is(r, "quiet", 0); is(r, "back", "auto"); is(r, "running", 0); });
 check("a waiting reply is stopped by a tap", "stoppedWaiting", r => is(r, "late", []));

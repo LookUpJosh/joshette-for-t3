@@ -8,18 +8,17 @@ import { build } from "esbuild";
 import { build as buildStyles } from "vite";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, frameHelper, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const browser = [process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => p && fs.existsSync(p));
 
 // The real app at the size of an iPhone. Only the server and the keyboard are fake.
 const page = `
+${frameHelper}
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-// Sizes settle when the page is drawn, which a hidden browser may do late.
-const drawn = () => new Promise(r => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 2500); });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const say = body => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 let stream, thread = null;
@@ -59,12 +58,15 @@ const reply = async more => {
 };
 const card = { id: "c", kind: "approval", title: "Ship it", status: "pending", createdAt: "2099-01-01T00:00:01Z", action: { type: "custom", summary: "Ship", payload: {} } };
 window.run = async () => {
+  await drawn(30);
   const gaps = {};
   let app = createRoot(document.getElementById("root")); app.render(<App />); await wait(1500);
   await drawn(); gaps.opened = gap();
   await reply({}); await drawn(); gaps.reply = gap();
   keyboard(true); await wait(900); await drawn(); gaps.keyboardOpen = gap();
+  const emptyWidth = document.querySelector("textarea").offsetWidth;
   await type("Hello there"); await wait(700); await drawn(); gaps.typed = gap();
+  if (document.querySelector("textarea").offsetWidth <= emptyWidth) throw Error("Draft did not gain room");
   document.querySelector('button[aria-label="Send"]').click(); await wait(700); await drawn(); gaps.sent = gap();
   keyboard(false); await wait(1200); await drawn(); gaps.keyboardClosed = gap();
   await reply({}); await drawn(); gaps.replyAfterTyping = gap();
@@ -72,6 +74,11 @@ window.run = async () => {
   await reply({ cards: [card] }); await drawn(); gaps.card = gap();
   document.dispatchEvent(new Event("visibilitychange")); await wait(500); await drawn(); gaps.returned = gap();
   keyboard(true); await type("One\\nTwo\\nThree"); await wait(700); await drawn(); gaps.threeLines = gap();
+  const plus = document.querySelector('[aria-label="Add attachment or action"]');
+  plus.click(); await drawn();
+  const call = document.querySelector('#composer-actions [aria-label="Talk to Zeus"]'), rect = call.getBoundingClientRect();
+  if (rect.height < 44 || !call.contains(document.elementFromPoint(rect.left + 24, rect.top + 22))) throw Error("Call action covered");
+  plus.click(); await drawn();
   keyboard(false); await wait(1200); await drawn(); gaps.threeLinesClosed = gap();
   await type("");
 
@@ -111,7 +118,7 @@ test("the newest message ends above the message box, whatever the keyboard did",
     bundle: true, write: false, format: "iife", loader: { ".svg": "dataurl", ".png": "dataurl" }, external: ["*.css"],
     define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
     "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
     "--allow-file-access-from-files", "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });

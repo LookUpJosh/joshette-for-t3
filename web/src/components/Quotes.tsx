@@ -70,7 +70,7 @@ export const CiteButton: React.FC<{ listRef: React.RefObject<HTMLElement | null>
     };
     const copy = (e: ClipboardEvent) => {
       if ((e.target as Element | null)?.closest?.("input, textarea")) return;
-      const text = passagesIn(listRef.current, window.getSelection()).map((p) => p.text).join("\n\n");
+      const text = passagesIn(listRef.current, window.getSelection(), false).map((p) => p.text).join("\n\n");
       if (!text || !e.clipboardData) return;
       e.clipboardData.setData("text/plain", text);
       e.preventDefault();

@@ -6,16 +6,18 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { NO_SIGN_IN, clearAway } from "./lib/browser.mjs";
+import { TEST_BROWSER_FLAGS, clearAway } from "./lib/browser.mjs";
 import { browser, wait } from "./lib/realZeus.mjs";
 
-test("every browser the tests start is started without the sign-in helper", () => {
+test("every test browser starts muted and without the sign-in helper", () => {
+  assert.ok(TEST_BROWSER_FLAGS.includes("--disable-sync"));
+  assert.ok(TEST_BROWSER_FLAGS.includes("--mute-audio"));
   const files = ["scripts", "scripts/lib", "scripts/bench"].flatMap((d) => fs.readdirSync(d).filter((f) => f.endsWith(".mjs")).map((f) => `${d}/${f}`));
   let starts = 0;
   for (const file of files) for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-    if (!/spawn\(browser, \[/.test(line)) continue;
+    if (!/spawn\((?:browser|exe), \[/.test(line)) continue;
     starts++;
-    assert.match(line, /NO_SIGN_IN/, file);
+    assert.match(line, /\.\.\.TEST_BROWSER_FLAGS\b/, file);
   }
   assert.ok(starts > 10, `${starts} starts found`);
 });
@@ -34,7 +36,7 @@ test("a folder that gets a new file while it is removed still goes", async () =>
 
 test("closed in its first seconds, the browser leaves no folder and no process", { skip: !browser && "no Edge or Chrome", timeout: 60_000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeus-folder-")), profile = path.join(dir, "profile");
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, `--user-data-dir=${profile}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, `--user-data-dir=${profile}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
   const gone = new Promise((r) => proc.once("exit", r));
   try {
     let page;

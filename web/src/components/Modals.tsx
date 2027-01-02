@@ -1,5 +1,6 @@
 import { capabilitiesFor, isHere, otherComputer } from "../computers";
 import { isHelperThread } from "../../../server/src/t3/computerIds";
+import { BACKGROUND_WORK, inBackground } from "../sessionState";
 import { api, configurePush, preparePush, pushStatus, type BarkPushSetup, type PushSetup } from "../api";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AskFirst } from "./AskFirst";
@@ -1820,25 +1821,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     Thread: {snapshot.coordinator.title || "Auto-created on first message"}
                   </span>
-                  {snapshot.coordinator.model && (
+                  {[
+                    ["Chat model", snapshot.coordinator.model],
+                    ["Voice model", snapshot.voiceCoordinator?.model],
+                  ].map(([label, model]) => (
                     <span
-                      className="rounded-lg px-2.5 py-1 font-medium"
+                      key={label}
+                      className="min-w-0 break-all rounded-lg px-2.5 py-1 font-medium"
                       style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                     >
-                      {snapshot.coordinator.model}
+                      {label}: {model || "Not yet selected"}
                     </span>
-                  )}
+                  ))}
                 </div>
               </div>
 
               {/* Switch Model */}
               <div className="space-y-3 rounded-xl border p-4" style={{ borderColor: "var(--border-subtle)" }}>
-                <div className="text-xs font-semibold">Chief of Staff Provider & Model</div>
+                <div className="text-xs font-semibold">Chat provider & model</div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
+                    aria-label="Chat provider"
                     value={brainProvider}
                     onChange={(e) => setBrainProvider(e.target.value)}
-                    className="rounded-xl border px-3 py-2 text-xs outline-none"
+                    className="min-h-[44px] min-w-0 rounded-xl border px-3 py-2 text-xs outline-none"
                     style={{
                       background: "var(--bg-elevated)",
                       borderColor: "var(--border-subtle)",
@@ -1852,9 +1858,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ))}
                   </select>
                   <select
+                    aria-label="Chat model"
                     value={brainModel}
                     onChange={(e) => setBrainModel(e.target.value)}
-                    className="rounded-xl border px-3 py-2 text-xs outline-none"
+                    className="min-h-[44px] min-w-0 rounded-xl border px-3 py-2 text-xs outline-none"
                     style={{
                       background: "var(--bg-elevated)",
                       borderColor: "var(--border-subtle)",
@@ -1873,11 +1880,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     runAction("brain-model", () => onSetCoordinatorModel(brainProvider, brainModel))
                   }
                   disabled={busy !== null || !brainProvider || !brainModel}
-                  className="flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
+                  className="flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
                   style={{ background: "var(--accent)" }}
                 >
                   {busy === "brain-model" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                  Apply Model to Coordinator
+                  Apply chat model
                 </button>
               </div>
 
@@ -2750,7 +2757,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         id: `th-${th.threadId}`,
         section: "T3 Code Sessions",
         label: th.title,
-        meta: [th.projectTitle, th.computer, th.model, th.status].filter(Boolean).join(" · "),
+        meta: [th.projectTitle, th.computer, th.model, inBackground(th) ? BACKGROUND_WORK : th.status].filter(Boolean).join(" · "),
         icon: <FolderGit2 className="h-4 w-4" />,
         run: () => {
           onSelectNav({ kind: "session", threadId: th.threadId });

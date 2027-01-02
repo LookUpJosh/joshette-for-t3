@@ -3,6 +3,7 @@ import { idForModel } from "../../../server/src/t3/computerIds";
 import { JumpToLatest } from "./JumpToLatest";
 import { DuetCardView } from "./DuetCardView";
 import { QuestionForm } from "./QuestionForm";
+import { canHand, HandedStatus, ZeusAnswer } from "./ZeusAnswer";
 import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { liveComponents, tableComponents } from "./MarkdownTable";
@@ -621,6 +622,9 @@ export const SessionView: React.FC<Props> = ({ snapshot, threadId, onCall, onAsk
                   void load(true);
                   void onAfterMutation();
                 }} />
+              {snapshot.pendingCards.filter(c => c.threadId === threadId && c.requestId === req.requestId).slice(0, 1).map(card => (
+                <React.Fragment key={card.id}><HandedStatus card={card} />{canHand(card) && <ZeusAnswer card={card} />}</React.Fragment>
+              ))}
             </div>
           ))}
         </div>

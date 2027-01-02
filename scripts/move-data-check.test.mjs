@@ -437,7 +437,7 @@ test("sound: the real build from before this change uses the new folder when kee
   withScripts(w);
   fs.mkdirSync(old);
   const tar = path.join(w.base, "old.tar");
-  execFileSync("git", ["archive", "-o", tar, "39817ea", "server", "package.json"], { cwd: repo });
+  execFileSync("git", ["archive", "-o", tar, (await import("./ci/old-tree.mjs")).oldTree(w.base, repo), "server", "package.json"], { cwd: repo });
   execFileSync(win ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar", ["-xf", tar, "-C", old]);
   fs.symlinkSync(path.join(repo, "node_modules"), path.join(old, "node_modules"), "junction");
   execFileSync(process.execPath, [path.join(repo, "node_modules/typescript/bin/tsc"), "-p", path.join(old, "server/tsconfig.json"), "--outDir", path.join(w.root, "dist/server")]);

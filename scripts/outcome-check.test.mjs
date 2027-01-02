@@ -8,7 +8,7 @@ import path from "node:path";
 import { sessionCardWords, sortReply } from "../server/src/duet/outcome.ts";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService, plainSummary } from "../server/src/duet/service.ts";
-import { isFinishedNotice, isUnclear } from "../web/src/sessionRuns.ts";
+import { foldRuns, isFinishedNotice, isUnclear } from "../web/src/sessionRuns.ts";
 
 // These load only once the second reading exists. Before that, every test here fails by name.
 const lib = await import("../server/src/duet/outcomeCheck.ts").catch(() => ({}));
@@ -291,4 +291,25 @@ test("21.1 still opens what this version saves, and this version still opens wha
   assert.equal(again.asked.length, 0);
   assert.equal(look(again.cards().find((c) => c.id === "old")), "amber");
   assert.equal(again.cards().find((c) => c.id === "old").metadata, undefined, "and it is left as it was saved");
+});
+
+test("the earlier card of the same work gives way only when the later one is judged clean", async t => {
+  const shown = (w) => foldRuns(w.store.getState().messagesByChannel.everything, "", null, [], new Set(), true)
+    .flatMap(x => x.run ?? [x.msg]).flatMap(m => m.cards ?? []).map(c => c.metadata.resultRun);
+  const start = async () => {
+    const w = world(t), pushes = [];
+    w.service.push.enqueue = p => pushes.push(p);
+    w.service.postThreadOutcomeEvent({ threadId: "garden", title: "Report query", latestRunId: "r1", status: "completed" }, false, FINE, null, "r1", FINE);
+    await w.settle({ sort: "clean" });
+    w.service.postThreadOutcomeEvent({ threadId: "garden", title: "Report query", latestRunId: "r2", status: "completed" }, false, SLOW, null, "r2", SLOW, "r1");
+    assert.equal(pushes.length, 2, "told at once, before the second reading");
+    assert.deepEqual(shown(w), ["r1", "r2"], "nothing gives way while the answer is open, or after a restart in the middle");
+    return w;
+  };
+  for (const [answer, left] of [[{ sort: "clean" }, ["r2"]], [{ sort: "problem", sentence: 2 }, ["r1", "r2"]], [null, ["r1", "r2"]]]) {
+    const w = await start();
+    await w.settle(answer);
+    assert.deepEqual(shown(w), left, JSON.stringify(answer));
+    assert.equal(w.cards().length, 2);
+  }
 });

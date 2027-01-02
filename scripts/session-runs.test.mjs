@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { foldRuns, saysNotDone } from "../web/src/sessionRuns.ts";
-import { browser, phone, wait, zeus } from "./lib/realZeus.mjs";
+import { foldRuns, overtaken, saysNotDone } from "../web/src/sessionRuns.ts";
+import { browser, phone, zeus } from "./lib/realZeus.mjs";
 
 const at = (i) => new Date(Date.UTC(2026, 11, 20, 10, i)).toISOString();
 const notice = (i, status = "completed", more = {}) => ({ id: `n${i}`, channelId: "everything", role: "assistant", source: "proactive", content: "**x** finished in T3 Code.", createdAt: at(i),
@@ -57,9 +57,8 @@ test("on a phone: folded, opened, closed, and found by the search", { timeout: 2
     assert.ok(await press("Show less"));
     assert.ok(await p.until(`${cards} === 0`));
     await p.js(`document.querySelector('[aria-label="Toggle navigation"]').click()`);
-    await wait(300);
-    await press("Search");
-    await p.until(`document.activeElement?.type === "search"`);
+    await openSearch(p);
+    assert.ok(await p.until(`document.activeElement?.type === "search"`), "ready to type");
     await p.cdp("Input.insertText", { text: "walrus" });
     assert.ok(await p.until(`!!document.querySelector("[data-hit]")`));
     await p.js(`document.querySelector("[data-hit]").click()`);
@@ -101,3 +100,72 @@ test("what the summary shows is left out of the history, and the New line keeps 
   // Without a summary nothing is left out.
   assert.deepEqual(shape(foldRuns(chat, at(59), "n2")), ["m1", "n2", "n3", "m4", "n5+n6+n7+n8"]);
 });
+
+test("live bursts in Everything group immediately, never across an interruption", () => {
+  assert.deepEqual(shape(foldRuns([1, 2, 3, 30].map(i => notice(i)), at(4), null, [], new Set(), true)), ["n1+n2+n3+n30"]);
+  const live = (xs) => shape(foldRuns(xs, at(0), null, [], new Set(), true));
+  assert.deepEqual(live([1, 2, 3].map(i => notice(i))), ["n1+n2+n3"]);
+  assert.deepEqual(live([1, 8, 9, 10].map(i => notice(i))), ["n1", "n8+n9+n10"]);
+  for (const kind of ["t3_question", "approval", "secret", "sign_in"]) {
+    const middle = notice(2, "pending", { cards: [{ kind, status: "pending" }] });
+    assert.deepEqual(live([notice(1), middle, notice(3), notice(4)]), ["n1", "n2", "n3", "n4"]);
+  }
+});
+
+test("a clean result of the same work takes the place of the earlier clean one, anything else leaves both", () => {
+  const card = (i, more, meta) => notice(i, "completed", { cards: [{ ...notice(i).cards[0], threadId: "garden", ...more, metadata: { sort: "clean", ...meta } }] });
+  const first = (more, meta) => card(1, more, { resultRun: "r1", ...meta }), second = (more, meta) => card(3, more, { resultRun: "r2", follows: "r1", ...meta });
+  const see = (xs, line = null, pending = [], keep) => foldRuns(xs, at(0), line, pending, new Set(), true, keep).map(x => x.line ? "line" : x.msg.id);
+  assert.deepEqual(see([first(), talk(2), second()]), ["m2", "n3"]);
+  // The New line stays where it was, and a message the reader went to stays in sight.
+  assert.deepEqual(see([first(), talk(2), second()], "n1"), ["line", "m2", "n3"]);
+  assert.deepEqual(see([first(), talk(2), second()], null, [], new Set(["n1"])), ["n1", "m2", "n3"]);
+  // A reaction to the later card changes nothing. One on the earlier card keeps it.
+  assert.deepEqual(see([first(), { ...second(), reactions: [{ emoji: "👍" }] }]), ["n3"]);
+  assert.deepEqual(see([{ ...first(), reactions: [{ emoji: "👍" }] }, second()]), ["n1", "n3"]);
+  const both = [
+    [first(), second({}, { check: "pending", sort: "unclear" })], [first(), second({}, { sort: "unclear" })], [first(), second({}, { sort: "problem" })],
+    [first(), second({ status: "failed" })], [first(), second({ threadId: "other" })], [first(), second({}, { follows: "r0" })],
+    [first({}, { sort: "problem" }), second()], [first({ status: "failed" }), second()], [first({}, { asks: "reply:r1" }), second()],
+    [first({}, { open: ["Which colour?"] }), second()], [first({ handed: { state: "answered" } }), second()], [first({}, { next: "Sign in to GitHub." }), second()], [first({ body: "I could not deploy." }), second()],
+  ];
+  both.forEach((xs, i) => assert.deepEqual(see(xs), ["n1", "n3"], `case ${i}`));
+  // A card that comes before never takes the place of a later one, and a chain leaves the newest.
+  assert.deepEqual([...overtaken([second(), first()])], []);
+  assert.deepEqual(see([first(), second(), card(4, {}, { resultRun: "r3", follows: "r2" })]), ["n4"]);
+  assert.deepEqual(see([first(), second({}, { sort: "problem" }), card(4, {}, { resultRun: "r3", follows: "r2" })]), ["n1", "n3", "n4"]);
+  // Something that waits is never this kind of card.
+  for (const kind of ["t3_question", "approval", "secret", "sign_in"]) assert.deepEqual(see([first({ kind, status: "pending" }), second()]), ["n1", "n3"]);
+});
+
+test("on a phone: one card stands for the work, under its own day, and a jump still opens the earlier one", { timeout: 240_000, skip: !browser }, async (t) => {
+  const z = await zeus(t, (store) => {
+    const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(9, 0, 0, 0);
+    const add = (id, minutes, m) => { const made = store.addMessage({ channelId: "everything", role: "assistant", source: "chat", content: "x", ...m }); made.id = id; made.createdAt = new Date(yesterday.getTime() + minutes * 60_000).toISOString(); for (const c of made.cards ?? []) c.createdAt = made.createdAt; return made; };
+    const done = (id, meta, body) => ({ source: "proactive", content: `**Garden** finished.\n\n${body}`, cards: [{ id: "c" + id, kind: "session_event", status: "completed", title: "Finished: Garden", threadId: "garden", body, metadata: { sort: "clean", outcome: body, ...meta } }] });
+    add("talk", -24 * 60, { content: "The last thing you read." });
+    add("early", 0, done("1", { resultRun: "r1" }, "Done. The periwinkle tests pass."));
+    const late = add("late", 10, done("2", { resultRun: "r2", follows: "r1" }, "Done. All 212 tests pass."));
+    store.setLastRead("everything", late.id);
+  });
+  const p = await phone(z);
+  await p.go(null);
+  assert.ok(await p.until(`!!document.querySelector('[data-msg="late"]')`));
+  assert.equal(await p.js(`!!document.querySelector('[data-msg="early"]')`), false);
+  assert.ok(await p.js(`[...document.querySelectorAll("[data-time-line]")].some((e) => /^Yesterday/.test(e.textContent))`), "the day is still named");
+  // A search finds the earlier one, and it is there to read.
+  await p.js(`document.querySelector('[aria-label="Toggle navigation"]')?.click()`);
+  await openSearch(p);
+  assert.ok(await p.until(`document.activeElement?.type === "search" || !!document.querySelector('[aria-label="Search your chats"]')`));
+  await p.js(`(() => { const i = document.querySelector('[aria-label="Search your chats"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "periwinkle"); i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+  assert.ok(await p.until(`!!document.querySelector('[data-hit="early"]')`), "found");
+  await p.js(`document.querySelector('[data-hit="early"]').click()`);
+  assert.ok(await p.until(`!!document.querySelector('[data-msg="early"]')`), "shown again");
+});
+
+async function openSearch(p) {
+  assert.ok(await p.until(`!!document.querySelector('[aria-label="Close navigation drawer"]')`), "drawer opened");
+  const search = `[...document.querySelectorAll("button")].find((b) => b.getClientRects().length && /^Search/.test(b.textContent.trim()))`;
+  assert.ok(await p.until(`!!${search}`), "Search is visible in the drawer");
+  await p.js(`${search}.click()`);
+}

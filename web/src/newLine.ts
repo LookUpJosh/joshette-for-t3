@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { DuetMessage } from "../../server/src/types";
-import { api } from "./api";
+import { api, sentFromHere } from "./api";
 import { onComeBack, present } from "./presence";
 
 /**
  * The "New" line: where the reader left off. It is placed once, when a chat opens, before the first message from
- * Zeus that came after the last one they had on screen, and then stays put however much arrives.
+ * Zeus that came after the last one they had on screen, and then stays put however much arrives. An app that comes
+ * back shows its old messages first, so there the place is worked out again once it has caught up. See docs/new-line.md.
  */
 
 /** The message the line goes before, or null when Zeus has said nothing since `lastRead`. */
 export function findNewLine(messages: DuetMessage[], lastRead: string | undefined): string | null {
   if (!lastRead || !messages.length) return null;
-  // A saved one that has slid out of the list is older than everything in it.
+  // A saved one that has slid out of the list is older than everything in it. An old card kept because it still waits
+  // (`apart`) is not where the new ones begin.
   const from = messages.findIndex((m) => m.id === lastRead) + 1;
-  const first = messages.slice(from).find((m) => m.role === "assistant" && (m.content?.trim() || m.cards?.length || m.attachments?.length));
+  const first = messages.slice(from).find((m) => m.role === "assistant" && !m.apart && (m.content?.trim() || m.cards?.length || m.attachments?.length));
   return first?.id ?? null;
 }
 
@@ -26,6 +28,20 @@ export const openChat = (channelId: string, live: DuetMessage[], lastRead: strin
 /** Sending something clears the line: a message from the reader that was not there when the chat opened. */
 export const lineCleared = (opened: OpenedChat, messages: DuetMessage[]): boolean =>
   messages.some((m) => m.role === "user" && !opened.known.has(m.id));
+
+/** The live stream from Zeus: the number of the one now open, and of the last one that has given its first answer. */
+export interface StreamState { open: number; answered: number }
+const UP_TO_DATE: StreamState = { open: 0, answered: 0 };
+
+/**
+ * The page may show an old state: a phone that slept has missed messages, and they come with the first answer of the
+ * next stream. `answered` and `sent` are how things stood when that began, `moved` whether the reader has touched the chat
+ * or asked for its end.
+ */
+interface CatchingUp { answered: number; sent: number; moved: boolean }
+const catchUp = (stream: StreamState): CatchingUp => ({ answered: stream.answered, sent: sentFromHere.length, moved: false });
+/** A chat opened while the app is still hidden, as by a tap on an alert, has to catch up too: the next stream opens when it shows. */
+const behind = (stream: StreamState): CatchingUp | null => (document.hidden || stream.answered !== stream.open ? catchUp(stream) : null);
 
 export interface LineMeasure {
   /** Distance from the top of the scrolling content to the line. */
@@ -61,7 +77,8 @@ export function lastSeenId(rows: { id: string; bottom: number; streaming?: boole
 const AWAY_MS = 60_000;
 /** Coming back to the app after a while is opening it again. */
 export function onReturn(back: () => void): () => void {
-  let hiddenAt = 0;
+  // Opened while hidden: it is only really opened when it shows.
+  let hiddenAt = document.hidden ? 1 : 0;
   const onVisible = () => {
     if (document.hidden) { hiddenAt = Date.now(); return; }
     if (!hiddenAt || Date.now() - hiddenAt < AWAY_MS) return;
@@ -74,10 +91,12 @@ export function onReturn(back: () => void): () => void {
 /** Pictures and cards above the line keep growing for a moment. Until then the line is put back where it belongs. */
 const SETTLE_MS = 2500;
 const REPORT_MS = 600;
+/** What a reader does to move the chat. */
+const BY_HAND = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 
 /**
  * Keeps the line for the open chat, scrolls to it when there is a lot to read, and saves how far the reader got.
- * `live` is the chat's own messages, `marker` what the server has saved for it.
+ * `live` is the chat's own messages, `marker` what the server has saved for it. `stream` tells when both are up to date.
  */
 export function useNewLine(
   listRef: RefObject<HTMLElement | null>,
@@ -87,25 +106,80 @@ export function useNewLine(
   marker: string | undefined,
   /** True while the chat is being opened at a message the reader asked for, so the line must not take them elsewhere. */
   jumpingRef?: RefObject<boolean>,
+  stream: StreamState = UP_TO_DATE,
 ) {
   const [opened, setOpened] = useState(() => openChat(channelId, live, marker));
-  const latest = useRef({ live, marker, channelId });
-  latest.current = { live, marker, channelId };
-  if (opened.channelId !== channelId) setOpened(openChat(channelId, live, marker));
+  const latest = useRef({ live, marker, channelId, stream });
+  const shown = latest.current.live;
+  latest.current = { live, marker, channelId, stream };
   const [cleared, setCleared] = useState<OpenedChat | null>(null);
-  if (!cleared && opened.lineId && lineCleared(opened, live)) setCleared(opened);
-  const lineId = opened.lineId && cleared !== opened ? opened.lineId : null;
+  const [catching, setCatching] = useState(() => behind(stream));
+  const catchingRef = useRef(catching);
+  catchingRef.current = catching;
+  // A message they asked for is where they want to be.
+  if (catching && jumpingRef?.current) catching.moved = true;
+  /** An opening whose line must not take the reader anywhere. */
+  const stayRef = useRef<OpenedChat | null>(null);
+  if (opened.channelId !== channelId) {
+    setOpened(openChat(channelId, live, marker));
+    // What was sent before going to another chat and back still counts.
+    const next = behind(stream);
+    setCatching(next && catching ? { ...next, sent: catching.sent } : next);
+  } else if (catching && stream.answered === stream.open && stream.answered !== catching.answered) {
+    // What was missed is here, in this same render: now it is known where the reader left off.
+    setCatching(null);
+    let now = openChat(channelId, live, marker);
+    const sent = sentFromHere.slice(catching.sent), had = new Map(shown.map((m) => [m.id, m.content]));
+    const same = Boolean(now.lineId) && now.lineId === opened.lineId && cleared !== opened;
+    // The first from the line on that came or changed: a reply still being written when the phone slept has grown.
+    const from = live.slice(live.findIndex((m) => m.id === now.lineId)), first = from.findIndex((m) => m.role === "assistant" && had.get(m.id) !== m.content);
+    let more = first >= 0;
+    // They had the line already and read on to the end: what is new to them begins there.
+    if (same && first > 0 && catching.moved && followingRef.current) {
+      const next = openChat(channelId, live, from[first - 1].id);
+      // A reply without a word yet is nothing to go to.
+      if (next.lineId) now = next; else more = false;
+    }
+    // Someone who has written here since has seen the end of the chat.
+    if (live.some((m) => m.clientId && sent.includes(m.clientId))) now.lineId = null;
+    // Someone who reads further up stays there. At the end they would be carried along, past the line.
+    if (catching.moved && !followingRef.current) stayRef.current = now;
+    // The line is where it was and nothing came: the reader may be anywhere by now.
+    if (same && !more && now.lineId) opened.known = now.known;
+    else {
+      setOpened(now);
+      setCleared(null);
+    }
+  }
+  if (cleared !== opened && opened.lineId && lineCleared(opened, live)) setCleared(opened);
+  const lineId = cleared === opened ? null : opened.lineId;
 
   useEffect(() => onReturn(() => {
     const now = latest.current;
     setOpened(openChat(now.channelId, now.live, now.marker));
     setCleared(null);
+    setCatching(catchUp(now.stream));
   }), []);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || !catching) return;
+    const moved = () => { catching.moved = true; };
+    for (const e of BY_HAND) list.addEventListener(e, moved, { passive: true });
+    return () => { for (const e of BY_HAND) list.removeEventListener(e, moved); };
+  }, [catching, listRef]);
+
+  const settleRef = useRef(() => {});
+  /** The reader asked for the end of the chat by a button, which is no touch on the chat itself. */
+  const toEnd = useCallback(() => {
+    settleRef.current();
+    if (catchingRef.current) catchingRef.current.moved = true;
+  }, []);
 
   // With a lot to read, the line goes near the top. Runs after useFollowLatest's own jump to the end.
   useEffect(() => {
     const list = listRef.current;
-    if (!list || !opened.lineId) return;
+    if (!list || !opened.lineId || stayRef.current === opened) return;
     const place = (): boolean => {
       const line = list.querySelector<HTMLElement>("[data-new-line]");
       if (!line || jumpingRef?.current) return false;
@@ -123,16 +197,16 @@ export function useNewLine(
     if (!place()) return;
     let settled = false;
     const stop = () => { settled = true; };
+    settleRef.current = stop;
     const timer = window.setTimeout(stop, SETTLE_MS);
     const keep = () => { if (jumpingRef?.current) stop(); if (!settled) place(); };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
     if (list.firstElementChild) observer?.observe(list.firstElementChild);
-    const events = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
-    for (const e of events) list.addEventListener(e, stop, { passive: true });
+    for (const e of BY_HAND) list.addEventListener(e, stop, { passive: true });
     return () => {
       window.clearTimeout(timer);
       observer?.disconnect();
-      for (const e of events) list.removeEventListener(e, stop);
+      for (const e of BY_HAND) list.removeEventListener(e, stop);
     };
   }, [opened, listRef, followingRef, jumpingRef]);
 
@@ -152,7 +226,8 @@ export function useNewLine(
     timer.current = window.setTimeout(() => {
       const list = listRef.current;
       // A screen nobody is at has shown nothing to anybody: see presence.ts.
-      if (!list || document.hidden || !present()) return;
+      // Nor is anything saved before what was missed is here: the line is worked out from the saved position.
+      if (!list || document.hidden || !present() || catchingRef.current) return;
       const box = list.getBoundingClientRect();
       const visibleBottom = box.bottom - (parseFloat(getComputedStyle(list).paddingBottom) || 0) + 12;
       const byId = new Map(latest.current.live.map((m) => [m.id, m]));
@@ -187,7 +262,7 @@ export function useNewLine(
     };
   }, [listRef, report]);
   // New messages, a new chat, or the line placed: look again.
-  useEffect(report, [report, channelId, live.length, live.at(-1)?.id, live.at(-1)?.streaming, opened, marker]);
+  useEffect(report, [report, channelId, live.length, live.at(-1)?.id, live.at(-1)?.streaming, opened, catching, marker]);
 
-  return { lineId };
+  return { lineId, toEnd };
 }

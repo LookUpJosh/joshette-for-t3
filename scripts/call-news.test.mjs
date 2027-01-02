@@ -10,7 +10,7 @@ import { GAP_MS, isGap } from "../web/src/callNews.ts";
 import { DuetStore } from "../server/src/store/db.ts";
 import { DuetService } from "../server/src/duet/service.ts";
 import { T3McpClient } from "../server/src/t3/mcpClient.ts";
-import { clearAway, NO_SIGN_IN } from "./lib/browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./lib/browser.mjs";
 
 const tool = { type: "dynamic_tool", status: "running", itemId: "t" }, thought = { type: "reasoning", status: "running" };
 
@@ -148,8 +148,10 @@ const until = async (f, ms = 9000) => { for (const end = Date.now() + ms; Date.n
 const answer = async (id, text) => { send("voice_sentence", { messageId: id, channelId: "everything", seq: 0, text, final: true }); await wait(500); };
 window.run = async () => {
   const out = {};
-  createRoot(document.getElementById("root")).render(<App />); await wait(700);
-  button("Talk to Zeus").click(); await until(() => mic);
+  createRoot(document.getElementById("root")).render(<App />);
+  const talk = () => button("Talk to Zeus");
+  if (!await until(talk)) throw Error("Talk to Zeus did not appear");
+  talk().click(); await until(() => mic);
   send("call_notice", { id: "a", text: "Early work is done." });
   await wait(3800); out.beforeAnyReply = spoken.length;
   heard("Hello there."); await until(() => chats.length === 1); await answer("m1", "Hi.");
@@ -174,7 +176,7 @@ test("in a call, finished work waits for a gap and the call goes on", { skip: !b
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;

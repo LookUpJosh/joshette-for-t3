@@ -699,7 +699,7 @@ export class ZeusVoicePlayer {
         this.ensureContext();
         this.ensureRunning();
       }
-      else if (this.ctx?.state === "running") void this.ctx.suspend().catch(() => {});
+      else this.restContext();
       const parts = text.match(/[\s\S]{1,2000}(?:\s|$)|[\s\S]{1,2000}/g) ?? [];
       for (const [i, part] of parts.entries()) {
         if (signal.aborted) return;
@@ -795,7 +795,7 @@ export class ZeusVoicePlayer {
     /** When the clip before ran out, or 0 before the first one. */
     let ranOut = 0;
     if (monitorMic) this.ensureRunning();
-    else if (this.ctx?.state === "running") void this.ctx.suspend().catch(() => {});
+    else this.restContext();
     let last: Promise<void> = Promise.resolve();
     const pending: Promise<void>[] = [];
     return {
@@ -906,6 +906,14 @@ export class ZeusVoicePlayer {
   /** In a call that was left, or only just come back to: iOS refusing audio now is not the user's to fix. */
   private outOfSight() {
     return this.inCall && (this.gone || (typeof document !== "undefined" && document.hidden) || performance.now() - this.returnedAt < 8000);
+  }
+
+  /**
+   * A reply on the plain element needs no context. Told to rest whatever its state says: just back in the app it can
+   * still read "suspended" while it is waking, and would then run through the whole reply.
+   */
+  private restContext() {
+    if (this.ctx && this.ctx.state !== "closed") void this.ctx.suspend().catch(() => {});
   }
 
   /** While a frozen reply is being woken. A reply on the plain element leaves the context resting. */

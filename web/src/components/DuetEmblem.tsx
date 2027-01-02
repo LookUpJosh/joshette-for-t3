@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from "react";
+import React, { useLayoutEffect, useId, useRef } from "react";
 import { blobPath, EmblemMoves, emblemShine, emblemTransform, EMBLEM_MOOD, poseTransform, REST, zigzagPath, type EmblemState } from "../emblemMotion";
 
 /** The motion is slow, so 30 drawings a second look the same as 60 and cost half. */
@@ -13,24 +13,27 @@ export const DuetEmblem: React.FC<{
   size?: number;
   className?: string;
   state?: EmblemState;
-}> = ({ size = 32, className = "", state = "idle" }) => {
+  moves?: EmblemMoves | null;
+}> = ({ size = 32, className = "", state = "idle", moves: headerMoves }) => {
+  // An explicit null pauses the header. Other marks keep their own original rotation.
+  const [localMoves] = React.useState(() => headerMoves === undefined ? new EmblemMoves(Math.random, "other") : null);
+  const moves = headerMoves === undefined ? localMoves : headerMoves;
   const gradId = useId();
   const svg = useRef<SVGSVGElement>(null);
   const all = useRef<SVGGElement>(null);
   const blob = useRef<SVGPathElement>(null);
   const shine = useRef<SVGPathElement>(null);
   const line = useRef<SVGPathElement>(null);
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const motion = useRef({ time: 0, mood: { ...EMBLEM_MOOD[state] } });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     let onScreen = true;
     let frame = 0;
     let last = 0;
-    let t = 0;
-    const moves = new EmblemMoves();
-    const mood = { ...EMBLEM_MOOD[stateRef.current] };
+    const { mood } = motion.current;
+    let t = motion.current.time;
+    let disposed = false;
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
       if (now - last < FRAME_MS - 2) return;
@@ -38,11 +41,14 @@ export const DuetEmblem: React.FC<{
       const dt = Math.min((now - last) / 1000, 0.1);
       last = now;
       // A new state eases in over about a second.
-      const target = EMBLEM_MOOD[stateRef.current];
+      const target = EMBLEM_MOOD[state];
       const ease = 1 - Math.exp(-dt * 3);
       for (const k of ["pace", "peaks", "breath"] as const) mood[k] += (target[k] - mood[k]) * ease;
       t += dt * mood.pace;
-      const pose = moves.step(dt, stateRef.current === "idle");
+      const pose = moves?.step(dt, state === "idle") ?? REST;
+      paint(pose);
+    };
+    const paint = (pose = REST) => {
       const d = blobPath(t, mood.breath, pose.pull);
       all.current?.setAttribute("transform", pose === REST ? emblemTransform(t) : `${poseTransform(pose)} ${emblemTransform(t)}`);
       blob.current?.setAttribute("d", d);
@@ -51,8 +57,26 @@ export const DuetEmblem: React.FC<{
       line.current?.setAttribute("d", zigzagPath(t, mood.peaks, pose));
     };
     const update = () => {
+      if (disposed) return;
       cancelAnimationFrame(frame);
-      if (onScreen && !document.hidden && !reduce.matches) frame = requestAnimationFrame(draw);
+      // The first observation of a visible icon is not an interruption.
+      // The sidebar and unlock marks simply pause and resume as before.
+      if (localMoves) {
+        if (onScreen && !document.hidden && !reduce.matches) frame = requestAnimationFrame(draw);
+        return;
+      }
+      if (!onScreen || document.hidden || reduce.matches) moves?.step(0, false);
+      if (reduce.matches) {
+        all.current?.removeAttribute("transform");
+        const d = blobPath(0, 0);
+        blob.current?.setAttribute("d", d);
+        shine.current?.setAttribute("d", d);
+        shine.current?.setAttribute("opacity", emblemShine(0));
+        line.current?.setAttribute("d", zigzagPath(0, 0));
+        return;
+      }
+      paint();
+      if (onScreen && !document.hidden) frame = requestAnimationFrame(draw);
     };
     const seen = new IntersectionObserver((entries) => { onScreen = entries[entries.length - 1].isIntersecting; update(); });
     seen.observe(svg.current!);
@@ -60,12 +84,15 @@ export const DuetEmblem: React.FC<{
     reduce.addEventListener("change", update);
     update();
     return () => {
+      disposed = true;
+      motion.current.time = t;
       cancelAnimationFrame(frame);
+      moves?.step(0, false);
       seen.disconnect();
       document.removeEventListener("visibilitychange", update);
       reduce.removeEventListener("change", update);
     };
-  }, []);
+  }, [localMoves, moves, state]);
 
   // React only ever sees the resting drawing, so its own updates leave the moving one alone.
   const rest = blobPath(0, 0);

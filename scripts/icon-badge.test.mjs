@@ -401,6 +401,8 @@ test("the real app on a desktop: the switch shows on, turns off with a click, st
     assert.ok(await p.until(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Alerts & briefs")`), "Settings opened");
     await click(p, `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Alerts & briefs")`);
     assert.ok(await p.until(`Boolean(${box})`), "the switch is there");
+    // The panel above it grows once it has loaded and moves the switch down, maybe between measuring and clicking.
+    assert.ok(await p.until(`Boolean(document.querySelector('[data-fy="controls"] button'))`), "and what is above it has loaded");
   };
   await open();
   assert.equal(await p.js(`${box}.checked`), true, "on unless turned off");

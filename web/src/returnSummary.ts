@@ -1,5 +1,5 @@
 import type { DuetCard, DuetMessage } from "../../server/src/types";
-import { askingCard, inDoubt, isUnclear, saysNotDone } from "./sessionRuns";
+import { askingCard, inDoubt, isUnclear, overtaken, saysNotDone } from "./sessionRuns";
 
 // What Zeus says first when the reader comes back to a chat with a lot in it. Every number is counted from the cards in
 // the chat, and the time is how long ago the first unread one arrived. Nothing is said that the cards don't show: Zeus
@@ -45,7 +45,9 @@ export function returnSummary(messages: DuetMessage[], lineId: string | null, up
   const fresh = messages.slice(from).filter(there);
   const sinceMs = now - Date.parse(fresh[0]?.createdAt ?? "");
   if (!(sinceMs >= AWAY_FROM_MS)) return null;
-  const ended = fresh.filter(isFinished);
+  // One whose session went on and finished clean again is left to that later card.
+  const gone = overtaken(fresh, pending);
+  const ended = fresh.filter((m) => isFinished(m) && !gone.has(m.id));
   // A session that ended with a question still open waits on the reader. It is not finished, whichever channel this is.
   const asking = ended.filter((m) => askingCard(card(m), pending)), settled = ended.filter((m) => !asking.includes(m));
   const notDone = settled.filter((m) => saysNotDone(card(m)!.body)), doubtful = settled.filter((m) => !notDone.includes(m) && inDoubt(card(m)));

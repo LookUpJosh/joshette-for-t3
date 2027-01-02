@@ -6,6 +6,7 @@ import { api } from "../api";
 import { whenSaid } from "../searchText";
 import { Markdown } from "./Markdown";
 import { tableComponents } from "./MarkdownTable";
+import { canHand, HandedStatus, isWithZeus, ZeusAnswer } from "./ZeusAnswer";
 
 /**
  * A session that finished or stopped, in a few lines: its name, when, the outcome in its own first sentence, anything it took
@@ -17,7 +18,9 @@ export const SessionCard: React.FC<{
   onAskAboutSession?: (threadId: string, title: string) => void;
   /** It ended with a question that is still open: it waits on the reader, and is not shown as finished. */
   asking?: boolean;
-}> = ({ card, onOpenSession, onAskAboutSession, asking }) => {
+  /** That question's own card, which may be in another chat. */
+  question?: DuetCard;
+}> = ({ card, onOpenSession, onAskAboutSession, asking, question }) => {
   const w = sessionCardWords(card);
   const [open, setOpen] = useState(false);
   const [reply, setReply] = useState<string | null>(null);
@@ -40,6 +43,7 @@ export const SessionCard: React.FC<{
       api.cardReply(card.id).then((r) => { setReply(r.reply); setState("idle"); }, () => setState("gone"));
     }
   };
+  const handed = question ?? (asking ? undefined : card);
   const actions = (
     <div className="zs-actions">
       {card.threadId && <button type="button" className="zs-btn" onClick={() => onOpenSession(card.threadId!)}>See session</button>}
@@ -66,7 +70,7 @@ export const SessionCard: React.FC<{
           <span className="zs-title">{w.title}</span>
           <time className="zs-time" dateTime={card.createdAt}>{whenSaid(card.createdAt)}</time>
         </span>
-        {asking && <span className="zs-caveat">Ended with a question for you. It is waiting under Needs you.</span>}
+        {asking && <span className="zs-caveat">{question && isWithZeus(question) ? "Ended with a question." : "Ended with a question for you. It is waiting under Needs you."}</span>}
         {/* With no later sentence to show, the outcome is itself the one that may take it back. */}
         {above.outcome && <span className={`zs-outcome ${w.doubt && !w.caveat && !asking ? "zs-outcome-doubt" : ""}`}>{w.outcome}</span>}
         {above.caveat && <span className={unclear ? "zs-also" : "zs-caveat"}>{w.caveat}</span>}
@@ -93,6 +97,8 @@ export const SessionCard: React.FC<{
           {above.next && <p className="zs-next"><b>Next</b> {w.next}</p>}
         </div>
       )}
+      {/* A question with a card of its own shows at once. One only in the reply shows once the reply is open. */}
+      {handed && (handed.handed || ((question || open) && canHand(handed))) && <div className="zs-zeus"><HandedStatus card={handed} />{canHand(handed) && (question || open) && <ZeusAnswer card={handed} />}</div>}
       {(open || w.stopped || !more) && actions}
     </div>
   );

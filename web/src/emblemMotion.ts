@@ -133,7 +133,7 @@ export const emblemShine = (t: number): string => n(0.35 + 0.35 * sway(t, 7));
 
 /** What a small move adds to the resting drawing. */
 export interface Pose {
-  up: number; turn: number; wide: number; tall: number; open: number;
+  across: number; up: number; turn: number; wide: number; tall: number; open: number;
   /** Drawn out from both ends (1), at rest (0) or bunched up (below 0). */
   pull: number;
   /** How far the heartbeats have run. Between 0 and 1 the line is a heart monitor instead of the zigzag. */
@@ -143,7 +143,7 @@ export interface Pose {
   /** How far its corners are drawn in, 0 to 1. */
   round: number;
 }
-export const REST: Pose = { up: 0, turn: 0, wide: 1, tall: 1, open: 1, pull: 0, trace: 0, mouth: 0, round: 0 };
+export const REST: Pose = { across: 0, up: 0, turn: 0, wide: 1, tall: 1, open: 1, pull: 0, trace: 0, mouth: 0, round: 0 };
 
 /** Rises and falls gently between `from` and `to`, and is 0 outside. */
 const hump = (p: number, from = 0, to = 1) => p <= from || p >= to ? 0 : Math.sin(((p - from) / (to - from)) * Math.PI) ** 2;
@@ -174,6 +174,21 @@ function speech(s: number): { mouth: number; round: number } {
  * Each starts and ends at rest, so none of them can make the drawing jump.
  */
 export const EMBLEM_MOVES: Record<string, { seconds: number; often: number; pose: (p: number, side: number) => Partial<Pose> }> = {
+  // A small bow, then a shallower one.
+  nod: { seconds: 1.6, often: 1, pose: (p) => {
+    const dip = hump(p, 0, 0.56) + 0.55 * hump(p, 0.54, 1);
+    return { up: -3 * dip, tall: 1 - 0.09 * dip };
+  } },
+  // Turn edge-on just a little, as if looking round a corner.
+  peek: { seconds: 2, often: 1, pose: (p, side) => {
+    const lean = glide(p / 0.36) - glide((p - 0.62) / 0.38);
+    return { across: side * 3.6 * lean, wide: 1 - 0.09 * lean, turn: side * 10 * lean };
+  } },
+  // One lazy loop that tapers away at either end.
+  loop: { seconds: 2.4, often: 1, pose: (p, side) => ({
+    across: side * 2.6 * sway(p, 1) * hump(p), up: 3.2 * sway(p, 1, 0.25) * hump(p),
+    turn: -side * 9 * sway(p, 1) * hump(p),
+  }) },
   blink: { seconds: 0.5, often: 3, pose: (p) => ({ open: blink(p, 0, 1), tall: 1 - 0.05 * hump(p) }) },
   doubleBlink: { seconds: 1, often: 1, pose: (p) => ({ open: Math.min(blink(p, 0, 0.45), blink(p, 0.5, 1)) }) },
   wobble: { seconds: 1.8, often: 2, pose: (p, side) => ({ turn: side * 8 * Math.sin(p * Math.PI * 6) * hump(p) }) },
@@ -209,30 +224,58 @@ export const EMBLEM_MOVES: Record<string, { seconds: number; often: number; pose
 };
 
 /** Seconds of quiet between two moves. */
-export const MOVE_GAP = [5, 13];
+export const MOVE_GAP = [5, 13]; // For a quieter pace, change to [15, 35].
 
-/** Picks a move at random now and then, never the same one twice running. Only idle starts one; one begun always ends. */
+// Drop a move from automatic play by removing its line. Keep it available for preview.
+const ORIGINAL_MOVES = [
+  "blink",
+  "doubleBlink",
+  "wobble",
+  "tilt",
+  "bounce",
+  "stretch",
+  "spin",
+  "pull",
+  "heartbeat",
+  "talk",
+];
+export const IDLE_MOVES = [
+  ...ORIGINAL_MOVES,
+  "nod",
+  "peek",
+  "loop",
+];
+
+/** Picks a move at random now and then, never the same one twice running. Interruptions count as a play. */
 export class EmblemMoves {
   name: string | null = null;
   private last: string | null = null;
   private at = 0;
   private side = 1;
   private wait: number;
+  private wasIdle = false;
 
-  constructor(private random: () => number = Math.random) { this.wait = 2 + random() * 4; }
+  constructor(private random: () => number = Math.random, private location: "header" | "other" = "header") {
+    this.wait = 2 + random() * 4;
+  }
+
+  private gap() { return MOVE_GAP[0] + this.random() * (MOVE_GAP[1] - MOVE_GAP[0]); }
 
   step(seconds: number, idle: boolean): Pose {
+    if (!idle && this.wasIdle && !this.name) this.wait = this.gap();
+    this.wasIdle = idle;
     if (this.name) {
       this.at += seconds;
       const move = EMBLEM_MOVES[this.name];
-      if (this.at < move.seconds) return { ...REST, ...move.pose(this.at / move.seconds, this.side) };
+      if (idle && this.at < move.seconds) return { ...REST, ...move.pose(this.at / move.seconds, this.side) };
       this.last = this.name;
       this.name = null;
-      this.wait = MOVE_GAP[0] + this.random() * (MOVE_GAP[1] - MOVE_GAP[0]);
+      this.wait = this.gap();
     } else if (idle && (this.wait -= seconds) <= 0) {
-      const choices = Object.entries(EMBLEM_MOVES).filter(([name]) => name !== this.last);
-      let pick = this.random() * choices.reduce((sum, [, m]) => sum + m.often, 0);
-      this.name = (choices.find(([, m]) => (pick -= m.often) < 0) ?? choices[0])[0];
+      const choices = (this.location === "header" ? IDLE_MOVES : ORIGINAL_MOVES).filter((name) => name !== this.last);
+      if (!choices.length) return REST;
+      let pick = this.random() * choices.reduce((sum, name) => sum + EMBLEM_MOVES[name].often, 0);
+      this.name = choices.find((name) => (pick -= EMBLEM_MOVES[name].often) < 0) ?? choices[0];
       this.side = this.random() < 0.5 ? -1 : 1;
       this.at = 0;
     }
@@ -241,5 +284,5 @@ export class EmblemMoves {
 }
 
 /** The pose as a transform around the middle of the drawing. */
-export const poseTransform = ({ up, turn, wide, tall }: Pose): string =>
-  `translate(24 ${n(24 - up)}) scale(${wide.toFixed(3)} ${tall.toFixed(3)}) rotate(${n(turn)}) translate(-24 -24)`;
+export const poseTransform = ({ across, up, turn, wide, tall }: Pose): string =>
+  `translate(${n(24 + across)} ${n(24 - up)}) scale(${wide.toFixed(3)} ${tall.toFixed(3)}) rotate(${n(turn)}) translate(-24 -24)`;

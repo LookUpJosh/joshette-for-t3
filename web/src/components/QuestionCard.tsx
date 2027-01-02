@@ -12,6 +12,7 @@ import { Markdown } from "./Markdown";
 import { useKept } from "../drafts";
 import { useTypedAnswer } from "./QuestionForm";
 import { tableComponents } from "./MarkdownTable";
+import { canHand, HandedStatus, isWithZeus, ZeusAnswer } from "./ZeusAnswer";
 
 /** Bold, italic and code in a choice, drawn. Anything else in it is plain text. */
 function rich(text: string): React.ReactNode {
@@ -110,6 +111,8 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
   /** An answer that certainly did not go, for when the card closes meanwhile. */
   const [lost, setLost] = useKept(`lost:${card.id}`, "");
   const [typing, setTyping] = useState(false);
+  /** The user answers after all, although Zeus has the question. */
+  const [own, setOwn] = useState(false);
   /** A long question opened to its end. */
   const [whole, setWhole] = useState(false);
   const [note, setNote] = useState("");
@@ -226,8 +229,8 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
   };
 
   const later = (on: boolean) => void api.setCardLater(card.id, on).catch((err) => setNote(err instanceof Error ? err.message : String(err)));
-  const shell = (children: React.ReactNode, tone: "ask" | "quiet" = "ask") => (
-    <div className={`zq ${tone === "ask" ? "zq-ask" : "zq-quiet"}`} data-question={card.id}>{children}</div>
+  const shell = (children: React.ReactNode, tone: "ask" | "quiet" | "calm" = "ask") => (
+    <div className={`zq zq-${tone}`} data-question={card.id}>{children}</div>
   );
 
   // Closed: one line that says how.
@@ -243,7 +246,7 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
       <button type="button" className="zq-row" onClick={open} disabled={!card.threadId}>
         <span className="zq-tick"><Check className="h-3.5 w-3.5" strokeWidth={2.6} /></span>
         <span className="min-w-0 flex-1">
-          <span className="zq-row-main">{sent ? (answer.label === "Your reply" ? "Reply sent" : `Sent: ${answer.label}`) : card.body || "Closed."}</span>
+          <span className="zq-row-main">{sent ? (answer.label === "Your reply" ? "Reply sent" : `Sent: ${answer.label}`) : card.handed?.state === "answered" ? `Zeus answered: ${card.body?.split("\n").find((l) => l.trim()) ?? card.title}` : card.body || "Closed."}</span>
           {eyebrow && <span className="zq-row-sub">{eyebrow}</span>}
         </span>
         {card.threadId && <ChevronRight className="h-4 w-4 shrink-0 opacity-60" />}
@@ -331,11 +334,30 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
         <span className="zq-dot" />
         <span className="min-w-0 flex-1">
           <span className="zq-row-main">{questionLine(card)}</span>
-          <span className="zq-row-sub">{[eyebrow, onShow ? "Waiting on you" : "Put aside · still waiting on you"].filter(Boolean).join(" · ")}</span>
+          <span className="zq-row-sub">{[eyebrow, onShow ? (isWithZeus(card) ? "With Zeus" : "Waiting on you") : "Put aside · still waiting on you"].filter(Boolean).join(" · ")}</span>
         </span>
         <span className="zq-row-act">Answer</span>
       </button>);
   }
+
+  // Zeus has it: nothing is asked of the user, who can still step in.
+  if (isWithZeus(card) && !own && !typedOf(text)) {
+    return shell(<>
+      <div className="zq-eyebrow zq-eyebrow-calm"><span>{eyebrow || "Session"}</span></div>
+      <p className="zq-held">{questionLine(card)}</p>
+      <HandedStatus card={card} />
+      {problem && <p role="alert" className="zq-note">{problem}</p>}
+      <div className="zq-foot zq-foot-links">
+        {card.handed!.state === "with" && <button type="button" className="zq-link" onClick={() => setOwn(true)}>Answer it myself</button>}
+        {card.threadId && <button type="button" className="zq-link" onClick={open}>See session</button>}
+      </div>
+    </>, "calm");
+  }
+  // Not beside words the user is typing: then the one thing to tap is Send.
+  const zeus = <>
+    <HandedStatus card={card} />
+    {canHand(card) && !typedOf(text) && <ZeusAnswer card={card} />}
+  </>;
 
   const foot = (extra?: React.ReactNode) => (
     <div className="zq-foot zq-foot-links">
@@ -347,18 +369,24 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
     </div>
   );
 
+  // Asked and answered before. It may still be needed, so the card stays, but it is no news.
+  const before = typeof card.metadata?.before === "string" && card.metadata.before
+    ? <p className="zq-context" data-asked-before><span className="zq-why">You answered this before</span>, on {new Date(card.metadata.before).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.</p> : null;
+
   // The session's own words, when its questions could not be told apart.
   if (!steps.length) {
     const words = asked?.words ?? card.questions[0].question, value = text.reply ?? "";
     return shell(<>
       <div className="zq-eyebrow"><span>{eyebrow || "Session"}</span></div>
       <div className="zq-words duet-prose"><Markdown components={tableComponents}>{words.replace(/\n(?!\n)/g, "  \n")}</Markdown></div>
+      {before}
       {asked?.cut && <p className="zq-context">There is more. See the session for the rest.</p>}
       <label className="zq-label" htmlFor={`zq-${card.id}`}>Reply to the session</label>
       <textarea id={`zq-${card.id}`} rows={2} autoComplete="off" className="zq-box" value={value}
         onChange={(e) => setText({ reply: e.target.value })} />
       {value.trim() && <button type="button" className="zq-main zq-send" onClick={() => { setTried(typedOf(text)); void send({ reply: value.trim() }, value.trim()); }}>Send</button>}
       {problem && <p role="alert" className="zq-note">{problem}</p>}
+      {zeus}
       {foot()}
     </>);
   }
@@ -406,6 +434,7 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
     </div>
     {steps.length > 1 && <div className="zq-steps" aria-hidden>{steps.map((s, i) => <i key={s.id} className={i <= at ? "on" : ""} />)}</div>}
     {step.context && <p className="zq-context">{step.context}</p>}
+    {before}
     <h3 className={`zq-headline ${long ? "zq-headline-long" : ""} ${long && !whole ? "zq-clamp" : ""}`}>{step.question}</h3>
     {long && <button type="button" className="zq-link zq-more" aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? "Show less" : "Show all of the question"}</button>}
     {step.multi && <p className="zq-context">Choose all that apply.</p>}
@@ -432,6 +461,7 @@ export const QuestionCard: React.FC<Props> = ({ card, onOpenSession, onShow, onD
     </>}
     {ready && <button type="button" className="zq-main zq-send" onClick={() => settle(picked, text)}>{last ? "Send" : "Next"}</button>}
     {problem && <p role="alert" className="zq-note">{problem}</p>}
+    {zeus}
     {foot(<>
       {step.free && step.options.length > 0 && !boxOpen && <button type="button" className="zq-link" onClick={() => setTyping(true)}>Type it</button>}
       {step.optional && !ready && <button type="button" className="zq-link" onClick={() => settle({ ...picked, [step.id]: [] }, { ...text, [step.id]: "" })}>Skip</button>}

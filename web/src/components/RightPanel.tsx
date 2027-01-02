@@ -1,4 +1,7 @@
+import { MadePage } from "./MadePage";
+import { useSessionClock } from "../useSessionClock";
 import { placeOf } from "../computers";
+import { BACKGROUND_WORK, inBackground, isReplying, quietLabel } from "../sessionState";
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { tableComponents } from "./MarkdownTable";
@@ -18,6 +21,7 @@ import {
 import type { DuetWorkspaceSnapshot } from "../../../server/src/types";
 
 interface Props {
+  sessionsCurrent: boolean;
   snapshot: DuetWorkspaceSnapshot;
   selectedArtifactId: string | null;
   onClose: () => void;
@@ -29,7 +33,7 @@ interface Props {
 }
 
 export const RightPanel: React.FC<Props> = ({
-  snapshot,
+  snapshot, sessionsCurrent,
   selectedArtifactId,
   onClose,
   onOpenSession,
@@ -47,10 +51,8 @@ export const RightPanel: React.FC<Props> = ({
   const { doc, problem } = useDocument(tab === "artifact" ? artifact : null);
 
   const waiting = snapshot.pendingCards.filter((c) => c.kind !== "t3_question" || c.wait).length + snapshot.t3.pendingRequests.length;
-  const activeThreads = snapshot.t3.threads.filter((t) => {
-    const s = t.status.toLowerCase();
-    return s === "running" || s === "working" || s === "in_progress" || t.hasPendingRequest;
-  });
+  const now = useSessionClock();
+  const activeThreads = snapshot.t3.threads.filter((t) => isReplying(t) || inBackground(t) || t.hasPendingRequest);
 
   return (
     <>
@@ -176,6 +178,8 @@ export const RightPanel: React.FC<Props> = ({
                       <div className="mt-1 flex items-center gap-1.5 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
                         <Terminal className="h-3 w-3 shrink-0" />
                         <span className="truncate">{placeOf(t, "Scratch")}</span>
+                        {quietLabel(t, now, sessionsCurrent) && <span className="shrink-0">{quietLabel(t, now, sessionsCurrent)}</span>}
+                        {inBackground(t) && <span className="shrink-0">· {BACKGROUND_WORK}</span>}
                         {t.model && (
                           <>
                             <span>·</span>
@@ -252,7 +256,8 @@ export const RightPanel: React.FC<Props> = ({
                 {!doc ? (
                   <p role="status">{problem ?? "Loading…"}</p>
                 ) : artifact.type === "html" ? (
-                  <iframe
+                  <MadePage key={artifact.id} current={doc.updatedAt === artifact.updatedAt}
+                    autoOpen={artifact.id === selectedArtifactId}
                     title={artifact.title}
                     srcDoc={doc.content}
                     sandbox="allow-scripts"

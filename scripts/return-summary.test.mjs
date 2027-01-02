@@ -204,3 +204,14 @@ test("each finished or stopped session is shown once: in the summary while it st
   // With the summary gone, everything is in the history.
   assert.deepEqual(ids(foldRuns(chat, ago(30), null)).sort(), chat.map((m) => m.id).sort());
 });
+
+test("a session that went on by itself and finished clean again is named once, by its later card", () => {
+  const read = talk(500), of = (minutes, meta) => { const m = finished(minutes, "A", "t1"); m.cards[0].metadata = { sort: "clean", ...meta }; return m; };
+  const early = of(120, { resultRun: "r1" }), late = of(60, { resultRun: "r2", follows: "r1" });
+  const s = sum([read, early, late], early.id);
+  assert.deepEqual([s.finished.map((m) => m.id), s.finishedSessions], [[late.id], 1]);
+  // Until the later one is judged clean, both are shown.
+  late.cards[0].metadata.sort = "problem";
+  const both = sum([read, early, late], early.id);
+  assert.deepEqual([both.finished.map((m) => m.id), both.doubtful.map((m) => m.id)], [[early.id], [late.id]]);
+});

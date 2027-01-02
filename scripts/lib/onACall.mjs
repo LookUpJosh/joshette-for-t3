@@ -6,7 +6,7 @@ import { build } from "esbuild";
 import { DuetStore } from "../../server/src/store/db.ts";
 import { DuetService } from "../../server/src/duet/service.ts";
 import { browser } from "./realZeus.mjs";
-import { clearAway, NO_SIGN_IN } from "./browser.mjs";
+import { clearAway, TEST_BROWSER_FLAGS } from "./browser.mjs";
 
 // An iPhone's speech recognition as far as a call depends on it: it opens after a moment, gives words as they come, and
 // ends by itself at a breath or when nothing is said. The page scripts it through `window.say` and `window.breath`.
@@ -27,7 +27,7 @@ navigator.mediaDevices.getUserMedia = async () => {
   return out.stream;
 };
 window.SpeechRecognition = window.webkitSpeechRecognition = class {
-  start() { window.mic = this; setTimeout(() => { if (window.mic === this) { this.open = true; window.opened++; this.onaudiostart?.(); } }, 400); }
+  start() { window.mic = this; setTimeout(() => { if (window.mic === this) { this.openedAt = performance.now(); this.open = true; window.opened++; this.onaudiostart?.(); } }, 400); }
   stop() { if (window.mic !== this) return; window.mic = null; setTimeout(() => this.onend?.(), 100); }
   abort() { this.stop(); }
 };
@@ -38,6 +38,7 @@ const page = `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { callChime } from "./callChime";
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const json = b => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
 const wav = seconds => {
@@ -66,7 +67,11 @@ const inCall = () => Boolean([...document.querySelectorAll("button")].find(b => 
 const call = async () => { [...document.querySelectorAll("button")].find(b => (b.ariaLabel || b.title) === "Talk to Zeus").click(); await listening(); };
 const heard = () => document.querySelector("[data-heard]")?.textContent ?? null;
 createRoot(document.getElementById("root")).render(<App />);
-window.run = async () => { await wait(900); RUN };`;
+window.run = async () => {
+  if (!await until(() => [...document.querySelectorAll("button")].some(b => (b.ariaLabel || b.title) === "Talk to Zeus"))) throw Error("call button missing");
+  await callChime.load();
+  RUN
+};`;
 
 /** Runs `script` (the body of an async function) inside the real app on a pretend iPhone and gives what it returns. `before` is script that runs first, such as what the phone had kept. */
 export async function onACall(t, script, settings = {}, before = "") {
@@ -77,7 +82,7 @@ export async function onACall(t, script, settings = {}, before = "") {
   const js = (await build({ stdin: { contents: page.replaceAll("SNAPSHOT", () => JSON.stringify(snapshot)).replace("RUN", () => script), resolveDir: "web/src", loader: "tsx" },
     bundle: true, write: false, format: "iife", external: ["*.css"], define: { "process.env.NODE_ENV": '"production"' } })).outputFiles[0].text;
   fs.writeFileSync(path.join(dir, "p.html"), `<!doctype html><meta charset="utf-8"><body><div id="root"></div><script>${before}</script><script>${phone.replace("METER", () => JSON.stringify(fs.readFileSync("web/public/voice-meter.js", "utf8")))}</script><script>${js.replaceAll("</script", "<\\/script")}</script>`);
-  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", NO_SIGN_IN, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--autoplay-policy=no-user-gesture-required",
+  const proc = spawn(browser, ["--headless=new", "--remote-debugging-port=0", ...TEST_BROWSER_FLAGS, "--user-data-dir=" + path.join(dir, "profile"), "--no-first-run", "--autoplay-policy=no-user-gesture-required",
     "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--allow-file-access-from-files",
     "file:///" + path.join(dir, "p.html").replaceAll("\\", "/")], { stdio: "ignore" });
   let ws;

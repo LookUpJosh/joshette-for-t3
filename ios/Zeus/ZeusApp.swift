@@ -89,6 +89,7 @@ struct ZeusApp: App {
                         saveNonce: config.saveNonce,
                         router: router,
                         calls: calls,
+                        appSheetOpen: activeSheet != nil,
                         onCall: {
                             if activeSheet == nil { calls.start(origin: baseOrigin) { presentSheet(.call) } }
                         },

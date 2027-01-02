@@ -27,6 +27,16 @@ export const FOR_ZEUS = [
   "Example accepted it. The demo still has the old page, and validation passes.\n\nZeus: please put me in the queue for a turn on Atlas.",
   "The code is ready. I need from you: a turn for one full suite.",
   "Everything is written. I'm blocked until I get a turn for the full suite.",
+  // More ways to ask for one.
+  "I still need your go for browser tests on Atlas.",
+  "**Can I have the full-suite slot?** The change is on my branch, and typecheck passes.",
+  "May I run the browser tests on Atlas?",
+  "Typecheck passes. Please give me a test turn.",
+  "Both changes are done, and typecheck passes.\n\n**What I need from you:** tell me when Atlas is free. I'll then run the focused files and take the orchard pictures.",
+  "The checker stopped halfway. I've told [Zeus: check the demo on the tablet](t3-thread://v2/x/y) about it.\n\nWhen you tell me I can test again, I'll have the checker pick up from there.",
+  "The fix is written. I won't start the full suite until Zeus messages me that it's my turn.",
+  "Once you tell me Atlas is free, I'll:\n1. Merge the latest main into my own branch.\n2. Run the focused files, and fix what fails.\n3. Have a separate session review the fixes.",
+  "Maple is now reviewing the latest commit. I'll fix any small findings and report what it found. Until you give me a turn, I'll run nothing but typecheck and won't merge main.",
 ];
 
 /** Something for the user, also beside one of the above. */
@@ -39,8 +49,25 @@ export const QUESTIONS = [
   "I ran into a login wall, and I'll stop the test copy when you tell me the user is done.",
   "May I push exactly abc3456 to demo/checks? It starts another job.",
   "Two decisions for you: which name it gets, and whether it goes out today.",
-  "I still need your go for browser tests on Atlas.",
   "Let me know which one you prefer.",
+  // A request for a turn in the newer words, and something beside it that is the user's.
+  ...["I won't release without your go-ahead.", "After that I'll push it.", "Then I'll merge it into main.", "With a clean run I can release it.", "I'll then delete the old folder.", "The key costs 20 dollars.", "Please sign in to Example.", "On the iPhone, open the new build.",
+    "Blue or green?", "The old list or the new one is fine.", "Please confirm the remaining limit.", "Still open: the price.", "Nobody has read the last commit, a risk.", "Renew the certificate by Friday.", "It needs a token.", "Should another session read it too?",
+    // From the second check.
+    "The release goes out after that.", "The release is on hold.", "I have not released it.", "Then it goes live.", "The branch goes to main after the run.", "I won't merge main on my own.", "I'll force-push the branch.", "The old folder is deleted after the run.",
+    "I'll wipe the old folder.", "I'll buy the domain.", "It's 12 EUR a month.", "The payment did not go through.", "The setup is at the QR code.", "The tablet was not tried.", "I made two versions of the page, A with a border and B without.",
+    "The speaker hangs. Restart it.", "Start it again.", "Run the tests.", "## Known gaps\n\n- The sound was never heard.", 'The page now says "Alarm is on." Your call.', 'The log says "All is well now." Replace the fuse.', "The fix is ready; replace the fuse.",
+    "Anna is reviewing the price and pays 20 USD.", "Typecheck passes, the old recordings get wiped next."]
+    .flatMap((more) => [`Can I have the full-suite slot? ${more}`, `Tell me when Atlas is free. ${more}`, `I won't start the full suite until Zeus messages me.\n\n${more}`]),
+  "When you tell me Atlas is free, I'll run the full suite and release it.",
+  "Once you tell me Atlas is free, I'll:\n1. Run the focused files.\n2. Release it.",
+  "Once you tell me Atlas is free, I'll:\n1. Merge the newest main.\n2. Run the full suite.\n3. The release.",
+  "The router hangs. Restart it. Please put me in the queue for a turn.",
+  "I need your go for the tests on the iPhone.",
+  "May I run the tests?",
+  "Can I have the slot at the dentist?",
+  "Tell me when Atlas is free for the workmen.",
+  "I won't start the full suite until you have signed in.",
   // Not over yet, or held for a word.
   "Once you've approved it, I'll send the invoice.",
   "If you decided on blue, the sign needs a new logo.",
@@ -141,7 +168,7 @@ for (const text of STATEMENTS) test("a statement: " + JSON.stringify(text), () =
 });
 for (const text of FOR_ZEUS) test("for Zeus: " + JSON.stringify(text), () => {
   assert.equal(askedInReply(text), null, askedInReply(text)?.text);
-  assert.match(askedOfZeus(text) ?? "", /turn|slot|user is done/);
+  assert.match(askedOfZeus(text) ?? "", /turn|slot|Atlas|test again|full suite/);
 });
 for (const text of QUESTIONS) test("a question: " + JSON.stringify(text), () => {
   assert.ok(askedInReply(text));

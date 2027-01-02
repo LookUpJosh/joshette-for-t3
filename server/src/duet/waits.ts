@@ -170,11 +170,37 @@ const SAFE_BEFORE = /^(?:[^,;:?]*\b(?:fault|bug|gap)\b, (?:it is |it's )?now (?:
 /** A turn to run tests is given by Zeus alone. */
 const TEST_RUN = "(?:(?:a|an|the|one|another|my|that|those|these|this) )?(?:(?:full|whole|second|two|three|test|new|browser|server|unit|focused) ){0,2}(?:suite|run|files?|(?<=(?:browser|server|unit|focused) )tests)(?: (?:(?:on|of|for) (?:atlas|(?=[a-f]*\\d)[\\da-f]{6,40})|to compare with [\\w.-]+|along with my own)){0,2}";
 const A_TURN = "(?:a|the|my|another|one) (?:turn|slot)(?: on atlas)?";
+/** The tests a session may run on Atlas, as such a request names them. */
+const SUITE = "(?:(?:the|a|one|any|that|another|my) )?(?:(?:next|third|second|new) )?(?:full[- ](?:test )?(?:suite|run)|test suite|suite|(?:browser|server|unit|focused)(?: (?:or|and) (?:browser|server|unit|focused))? tests?|test run|tests)(?: on atlas)?";
+/** What only Zeus says: that Atlas is free, that a run is over, whose turn it is. */
+const ITS_TURN = "(?:atlas is free(?: again)?|i can (?:test|start testing) again|it(?:'s| is) my turn(?: on atlas)?|(?:the|that) (?:full |test )*(?:run|suite) (?:has ended|is over|is done|has finished))";
+/** Harmless work in the session's own folder. Anything else it plans, such as "release it", keeps the card. */
+const OWN_WORK = `(?:(?:re)?run (?:${SUITE}|the (?:focused|changed|four|five|related) (?:test )?files)|merge (?:the )?(?:newest|latest|current) main(?: into my (?:own )?branch)?|take the (?:\\w+ )?(?:pictures|screenshots)|have (?:the checker|(?:a|another) (?:different |separate )?session) (?:recheck|check|confirm|review) (?:it|them|this|the (?:\\w+ )?(?:fix|fixes|changes?|diff))|have the checker pick up from there|start it again|restart it|fix (?:what fails|any small findings|what (?:it|the checker) finds)|report what it (?:found|finds)|report (?:the results?|back))`;
+const WORK_LIST = `${OWN_WORK}(?:(?:,|,? and|,? then|,? and then) ${OWN_WORK})*`;
+/** In a list under "When you tell me Atlas is free, I'll:". Anywhere else "Restart it" can be an order to the user. */
+const OWN_STEPS = new RegExp(`^${WORK_LIST}[.!]*$`, "i");
 const FOR_ZEUS = new RegExp(`^(?:${[
   `(?:i need from you: |i (?:still |just |only )?need |i'm blocked until i get )${A_TURN} for ${TEST_RUN}`,
   `(?:when|once|as soon as) you give me ${A_TURN}[,:] i'll (?:run|rerun) ${TEST_RUN}`,
   "(?:zeus[:,] )?please put me in the queue for a turn(?: on atlas)?", `i(?:'ll| will)? need it for ${TEST_RUN}`,
 ].join("|")})[.!]*$`, "i");
+/** More ways to ask for one. Here every other sentence has to be in HARMLESS. */
+const ON_ATLAS = SUITE.replace("(?: on atlas)?", " on atlas");
+const FOR_ZEUS_TOO = new RegExp(`^(?:${[
+  `(?:can|may|could) i have (?:the|a|my) (?:(?:full-suite|full suite|test) )?(?:slot|turn)(?: (?:on atlas|for ${SUITE}))?`, `(?:can|may) i run ${ON_ATLAS}(?: now)?`,
+  `(?:(?:for zeus|zeus)[:,] )?i (?:still )?need (?:your (?:go|ok|okay|word|go-ahead) for ${ON_ATLAS}|(?:a|the|my) (?:test )?(?:turn|slot)(?: on atlas)? for ${SUITE})`,
+  "(?:please )?give me (?:a|the) (?:test turn|turn on atlas)", "(?:(?:what )?i need from you: )?(?:please )?tell me when atlas is free(?: again)?",
+  `(?:when|once|as soon as) (?:you tell|zeus tells) me (?:that )?${ITS_TURN}(?:, i'll ${WORK_LIST}|(?:, i'll)?:)`, `i'll ${WORK_LIST} (?:when|once|as soon as) (?:you tell|zeus tells) me (?:that )?${ITS_TURN}`,
+  `i won't (?:start|restart|run|rerun) ${SUITE} (?:until|unless) (?:zeus (?:messages|tells) me|you (?:give me (?:a|the|my) (?:turn|slot)|tell me ${ITS_TURN}))(?: that ${ITS_TURN})?`,
+  "until you give me (?:a|the|my) (?:turn|slot), i'll run nothing but (?:the )?type-?checks?(?: and won't merge main)?",
+].join("|")})[.!?]*$`, "i");
+/**
+ * All that may stand beside them, each read whole. A list of what may not stand there was tried: every check found one more
+ * way to say that a release, a payment or a step waits.
+ */
+const PART = "(?:(?:the|my) (?:code|change|work|fix)|both (?:parts|changes|fixes)|(?:the|all) (?:two |three )?(?:fixes|changes)|everything)", CHECKS_PASS = "(?:(?:the )?type-?checks? (?:passes|pass|is clean)|(?:all|the)(?: the)? (?:focused |light )?tests pass)";
+const HARMLESS = new RegExp(`^(?:(?:so far,? )?${CHECKS_PASS}(?:,? and ${CHECKS_PASS})?|${PART} (?:is|are) (?:written|done|committed|in|ready for the tests|(?:written and )?committed(?: on my branch)?|on my branch)(?:,? and ${CHECKS_PASS})?|(?:no|none of the) tests have (?:been )?run yet|(?:[a-z]+|the checker|another session) is (?:now |still )?(?:reading|checking|reviewing) (?:it|them|the (?:last|latest|newest) (?:commit|fix|fixes|change)|(?=[a-f]*\\d)[\\da-f]{6,40})(?:, and only that commit)?(?:, without changing anything)?|the checker stopped halfway|i(?:'ve| have) told that session(?: about it)?|none of my (?:test )?(?:processes|tests)(?: or browsers)? (?:is|are) (?:left|running)|i(?:'ll| will) (?:then )?${WORK_LIST})[.!]*$`, "i");
+const FOR_ZEUS_ALL = { test: (s: string) => FOR_ZEUS.test(s) || FOR_ZEUS_TOO.test(s) };
 /** How else a sentence of a report starts, when the whole reply is looked at. */
 const TELLS = /^\W*(?:yes|zeus(?:'s)?|where zeus)\b/i;
 /** In a reply that speaks to Zeus by name: any sentence that has a verb of its own and does not start like an order, "Renew the ...". */
@@ -183,6 +209,25 @@ const TO_ZEUS = /^zeus[:,] /i, AN_ORDER = /^\W*\w+ (?:the|a|an|this|that|these|t
 const LOOSE = /\b(?:missing|expire[sd]?|expiring|open|pending|overdue|(?:is|are|still) unsigned|due|(?<!that )needs?|has to|have to|must|waits?|waiting|options?|recommend\w*|decisions?|choices?|decide\w*|declined|refused|rejected|token|password|sign(?:ed|ature)?|un(?:decided|sure|clear)|(?<!\bi )left(?! out\b)|remains?|should|questions?|the user|required|asking|asks|wants?|approval|awaits?|unknown|ready (?:to|for)|don't know|can't|cannot|could not|couldn't|no access|not tested|untested|two ways|runs out|leaked|if it is)\b/i;
 const THEN_STEP = /\bi(?:'ll| will)?(?: \w+)? (?:push|merge|release|deploy|publish|delete|send|restart|install|switch)\b/i;
 
+// "If it stops, send me the message": a step for later, if at all. See docs/if-then-cards.md.
+/** Something that may happen to a thing. Not "if you ...", not "if it suits", and nothing that is so already. */
+const MAY_HAPPEN = "(?:it|this|that|the|a|an|any|anything|something|nothing)(?: (?!(?:you|your|or|and|should|who|i)\\b)[\\w'-]+){0,4}? (?:ever |still |then )?(?:fails|stops|breaks|crashes|hangs|freezes|drops|stalls|jams|flickers|disconnects|happens|comes back|goes wrong|goes off|gets stuck|cuts out|(?:says|shows|prints|reports)(?= \\w)|(?:doesn't|does not|won't|will not) (?:start|open|load|connect|work|appear|ring|play|respond))(?: (?!(?:you|your|or|and|should|i)\\b)[\\w'-]+){0,8}";
+/** What is wanted then: only word of it. "... tell me whether to roll back" is a decision, "... the code" can be a secret. */
+const TELL_ME = "(?:(?:tell|send|show|give) me|let me know)(?: (?!(?:whether|which|who|what to|or|so|and|your|you|i|decide|want|need|should|please|by|until|yes|no|ok|okay|today|tonight|tomorrow|now|first|codes?)\\b)[\\w'-]+){0,14}(?: and i'll (?:look into it|take a look|check|investigate))?";
+const IF_THEN = new RegExp(`^(?:(?:and|but|also|then),? )?(?:if ${MAY_HAPPEN}, (?:(?:it|that|this) (?:may|might|could) be [^,;:?]*, so )?(?:(?:please|just|then) )?(?:(?:stop|(?:tap|press|note) the \\w+)(?: there)? and )?${TELL_ME}|(?:please )?(?:let me know|tell me) if (?=.*\\b(?:again|ever)\\b)${MAY_HAPPEN})[.!]*$`, "i");
+/** All the rest of a reply that asks nothing: named work that is over, or a word of thanks. */
+const OVER_WITH = "(?:fixed|replaced|repaired|sealed|corrected|merged|live|released|shipped|deployed|done|finished|complete|tested)";
+const ALL_DONE = new RegExp(`^(?!.*\\b(?:not|no|half|only|draft|preview|copy|branch|locally|part|rest|most|almost|nearly|but|except|without|failed|test|trial|beta|un\\w+)\\b)(?:(?:(?:the|this|that|it|everything)(?: [\\w-]+){0,3}?(?: is| are|'s) )?(?:now )?${OVER_WITH}(?: and (?:now )?${OVER_WITH})*(?: on main)?|all (?:the )?tests pass(?:ed)?|thanks|thank you|good|great|got it|sounds good|okay|ok)[.!]*$`, "i");
+/** Thanks alone is not finished work: what follows can be all that is wanted. */
+const THANKS = /^(?:thanks|thank you|good|great|got it|sounds good|okay|ok)[.!]*$/i;
+/** It went wrong, or came again. "If the label shows a number, send me that" can be wanted now. */
+const GOES_WRONG = /\b(?:again|ever|fails|stops|breaks|crashes|hangs|freezes|drops|stalls|jams|flickers|disconnects|comes back|goes wrong|goes off|gets stuck|cuts out)\b/i;
+/** A step to do now: "Open the link", "On your iPhone: fully close the app". Waiting or keeping is the lesser step. */
+const STEP_NOW = new RegExp(`^(?!.*\\b(?:\\w+ed|done)[.!]*$)(?:\\d+[.)] )?(?:fully |now |then |first |please )*${DO}(?!-)(?! (?:of|now|is|was|are|were|has|had|took|passed|failed|finished|ended|stopped)\\b)(?!(?: [\\w'-]+){1,3} (?:is|are|was|were|works?|has|had|can|takes?|passe[sd])\\b)`, "i"), STEP_IN = /^\W*(?:in|on|at|with|to|from|for|under) /i, LESSER = /^\W*(?:\w+ )?(?:wait|keep|hold|use|leave|look|watch|have|give)\b/i;
+
+const A_STEP = (s: string) => STEP_NOW.test(s) || (LED_IN.test(s) && STEP_IN.test(s));
+/** "On your iPhone: open ..." is a step. "Fix: call ..." and what stands under "What I did" are not. */
+const STEP_LABEL = /^(?:on|in|at|to|now|next|then|first|for you|your)\b/i, DID = /\b(?:did|done|changed|changes|fixed|fixes|checks?|checked|results?|verdict|summary|findings?)\b/i;
 /** Says only that an answer is waited for. Worth showing when no question is there to show. */
 const ONLY_WAITS = /\b(?:wait(?:ing)?|hold(?:ing)?|until|once)\b/i;
 
@@ -230,6 +275,18 @@ const WRITTEN = /\b(?:letter|e-?mail|mail|message|reply|answer|text|poem|post|ca
 const GREETING = /^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b.{0,40},?$/i;
 const SIGN_OFF = /^(?:best|kind|warm|many thanks|regards|sincerely|yours|cheers|thanks|thank you)\b.{0,20},?$/i;
 const MACHINE = /\b(?:claude|zeus|codex|assistant|agent)\b/i;
+/** Quoted speech is somebody else's: a sentence of its own, or three words and more. */
+const QUOTED = /["\u201c][^"\u201d]*[?.!]["\u201d]|["\u201c](?:[^"\u201d\s]+\s+){2,}[^"\u201d]*["\u201d]/g;
+/** \u0001 stands before a question in bold, \u0003 after a "that" which stands for a quotation. */
+const bare = (marked: string) => marked.replace(/[\u0001\u0003]/g, "");
+/** The session's own words again. `end` is the last part of what `marked` says, `quotes` all its quotations. */
+function ownWords(marked: string, end: string, quotes: string[]): string {
+  let from = 0;
+  while (from < marked.length && bare(marked.slice(from)) !== end) from++;
+  const rest = marked.slice(from), count = rest.split("\u0003").length - 1;
+  let n = quotes.length - count;
+  return from === marked.length ? end : rest.replace(/that\u0003(\.?)/g, (_, dot: string) => { const quote = quotes[n++]; return /[.!?]["\u201d]$/.test(quote) ? quote : quote + dot; }).replaceAll("\u0001", "");
+}
 const BULLET = /^\s*(?:[-*+\u2022]|\d+[.)])\s/;
 
 const LONG_REPLY = 1500, SECTIONS = 3;
@@ -268,7 +325,11 @@ const SECRET = "(?:token|password|passcode|passphrase|api[ -]?key|secret|private
 const SECRET_ASK = new RegExp(`\\b(?:paste|enter|send|give|provide|share|type|reply with|tell me (?:the|your)|what(?:'s| is)|need(?!(?: from)? (?:your|an?|the) ${ANSWER}| you to| to know))\\b[^.?!]{0,40}\\b${SECRET}\\b`, "i");
 const SECRET_BEFORE = new RegExp(`\\b${SECRET}\\b.*[.!?] .*\\b(?:need|send me|give me|tell me|paste) (?:it|that|them)\\b`, "i");
 const MOST = 8, LONGEST = 1200;
+/** A shorter sentence is shown with the one before it. */
+const SHORT = 70;
 
+/** `text` is what the rules read, `shown` the session's own words: in `text` a quotation is only "that". */
+interface Note { text: string; shown: string; sure: boolean; waits: boolean; secret: boolean; own?: boolean; labelled?: boolean; zeus?: boolean; later?: boolean }
 interface Row { at: number; raw: string; line: string; bullet: boolean; heading: boolean; block: number }
 
 /** The rows of a letter, a survey or a page that the reply only passes on. */
@@ -325,7 +386,7 @@ export function askedOfZeus(reply: string): string | null {
 }
 
 function readReply(reply: string): { text: string; secret: boolean; found: string[]; zeus: boolean } | null {
-  const all = reply.replaceAll("\u2019", "'").replace(/(^|\n)\s*(```|~~~)[\s\S]*?(?:\n\s*\2|$)/g, "\n\n").split("\n");
+  const all = reply.replace(/[\u0001-\u0003]/g, "").replaceAll("\u2019", "'").replace(/(^|\n)\s*(```|~~~)[\s\S]*?(?:\n\s*\2|$)/g, "\n\n").split("\n");
   const reports = reportQuestions(all, reply.length);
   const kept = all.flatMap((line, i) => /^\s*(?:>|#|\|)/.test(line) ? [] : [i]);
   let block = 0;
@@ -364,34 +425,65 @@ function readReply(reply: string): { text: string; secret: boolean; found: strin
   const onlyReports = (block: number) => atRest && !unread && rows.filter(r => r.block === block).flatMap(r => r.line.split(/(?<=[.!?:])\s+/)).filter(Boolean)
     .every(l => OFFER.test(l) || (REPORTS.test(l) && !TO_YOU.test(l) && !LED_IN.test(l)));
   /** `sure` is worth a card by itself; the other questions are shown along with it. */
-  const noted: { text: string; sure: boolean; waits: boolean; secret: boolean; own?: boolean; labelled?: boolean; zeus?: boolean }[] = [];
+  let noted: Note[] = [];
+  /** Steps for now, and where each stands. Only looked at when the reply also says "if it stops, tell me". */
+  const steps: { note: Note; section: string; bullet: boolean }[] = [];
+  let laterIn: string | undefined;
   /** Every other sentence of the reply only reports, so a fact in it, or what is asked of Zeus, can be left out. */
   const restReports = (raw: string, more?: RegExp, named = false) => !unread && !/^\s*(?:```|~~~)/m.test(reply) && !all.some(l => /^\s*#/.test(l) && LOOSE.test(l)) && spoken.every(l => {
     const rest = (raw.includes(l) ? "" : l.replace(raw, "")).replaceAll("\u0001", "");
     return !/[\p{L}\p{N}]/u.test(rest) || FOR_ZEUS.test(rest) || (!rest.includes("?") && !more?.test(rest) && (REPORTS.test(rest) || TELLS.test(rest) || (named && !AN_ORDER.test(rest) && !PAY_ANNA.test(rest) && A_VERB.test(rest))) && ![TO_YOU, TRY_NOW, LED_IN, STANDS, LOOSE].some(rule => rule.test(rest)));
   });
+  let zeusAlone: boolean | undefined;
+  /** The reply asks for a turn, and all the rest of it is known to be harmless. Code, tables, quotes and headings are not. */
+  const onlyZeus = () => zeusAlone ??= !all.some(l => /^\s*(?:[>|#]|[-*+] \[ \])/.test(l)) && !/^\s*(?:```|~~~)/m.test(reply) && rows.every(({ raw, bullet }, i) => {
+    // The title of a linked session is a name: "Zeus: check the demo on the tablet".
+    const line = raw.replaceAll("\u2019", "'").replace(/\[[^\]]*\]\(t3-thread:[^)]*\)/g, "that session").replace(/^\s*(?:[-*+\u2022]|\d+[.)])\s+/, "").replace(/\*\*|__|`/g, "").trim();
+    const said = line.split(/(?<=[.!?])\s+/).filter(Boolean);
+    return said.every(l => FOR_ZEUS_ALL.test(l) || HARMLESS.test(l)) || (bullet && /:$/.test(sections[i]) && FOR_ZEUS_TOO.test(sections[i]) && said.every(l => OWN_STEPS.test(l)));
+  });
   const upTo = (text: string, i: number) => text.endsWith(":") ? text + " " + lines.slice(i + 1).filter(Boolean).slice(0, 6).join("; ") : text;
 
   rows.forEach(({ line, bullet, heading, block: at }, i) => {
-    // Quoted speech is somebody else's.
-    const parts = line.replace(/(\p{Extended_Pictographic}\uFE0F?)\s+(?=\p{Lu})/gu, "$1\u0002").split("\u0002").flatMap(l => l.replace(/["\u201c][^"\u201d]*[?.!]["\u201d]|["\u201c](?:[^"\u201d\s]+\s+){2,}[^"\u201d]*["\u201d]/g, "that")
+    const quotes: string[] = [];
+    const parts = line.replace(/(\p{Extended_Pictographic}\uFE0F?)\s+(?=\p{Lu})/gu, "$1\u0002").split("\u0002").flatMap(l => l.replace(QUOTED, (quote, from: number) => {
+      quotes.push(quote);
+      // 'Wait for "Ready." If it fails, ...' is two sentences. 'Should I send "See you!" Monday or Tuesday?' is one.
+      const ends = /[.!]["\u201d]$/.test(quote) && /^\s+If (?!not\b|so\b|yes\b)/.test(l.slice(from + quote.length)) && !/^\W*(?:if|when|once|after|until|unless|before|as soon as)\b/i.test(l.slice(0, from).split(/[.!?]\s+/).at(-1)!);
+      return ends ? "that\u0003." : "that\u0003";
+    })
       .match(/[^.!?]+(?:[.!?]+(?=\s|$|[)"'\u201d])|[.!?](?=\S)[^.!?]*)*[.!?]*/g) ?? []).map(s => s.trim()).filter(s => /[\p{L}\p{N}]/u.test(s));
     // A question that stops the work opens the reply or closes it. In a long one those in between are discussion.
     const long = reply.length >= LONG_REPLY, placed = at === opening || at >= closing, open = OPEN_ABOVE.test(sections[i]);
+    let used = 0;
+    const own = parts.map(p => quotes.slice(used, used += p.split("\u0003").length - 1));
     parts.forEach((part, j) => {
-      const raw = part.replaceAll("\u0001", "");
+      const raw = bare(part);
       const lead = labelOf(raw);
       const s = (lead ? lead[2] : raw).replace(/^[("'\u201c*_\s]+/, "");
-      const label = lead?.[1] ?? "", labelled = lead !== null && LABEL.test(label), pointed = raw !== part && !heading;
-      if (lead !== null && reports.has(kept[i]) && !FOR_USER.test(s) && !BLOCKED.test(s)) return void noted.push({ text: s, sure: false, waits: false, secret: false, own: true });
-      const before = (parts[j - 1] ?? "").replaceAll("\u0001", ""), next = parts[j + 1]?.replaceAll("\u0001", "");
+      const label = lead?.[1] ?? "", labelled = lead !== null && LABEL.test(label), pointed = part.includes("\u0001") && !heading;
+      if (lead !== null && reports.has(kept[i]) && !FOR_USER.test(s) && !BLOCKED.test(s)) return void noted.push({ text: s, shown: ownWords(part, s, own[j]), sure: false, waits: false, secret: false, own: true });
+      const before = bare(parts[j - 1] ?? ""), next = parts[j + 1] === undefined ? undefined : bare(parts[j + 1]);
       const blocked = labelled || BLOCKED.test(before + " " + raw);
       if (elsewhere.has(i) && !labelled && !BLOCKED.test(raw)) return;
-      const forZeus = FOR_ZEUS.test(raw) && (!before || SAFE_BEFORE.test(before) || FOR_ZEUS.test(before)) && restReports(raw, THEN_STEP, TO_ZEUS.test(raw) || TO_ZEUS.test(before));
-      const add = (text: string, sure = true, waits = false) => noted.push({ text: text.replaceAll("\u0001", ""), sure, waits, labelled, zeus: forZeus,
+      const forZeus = (FOR_ZEUS.test(raw) && (!before || SAFE_BEFORE.test(before) || FOR_ZEUS.test(before)) && restReports(raw, THEN_STEP, TO_ZEUS.test(raw) || TO_ZEUS.test(before)))
+        || (FOR_ZEUS_ALL.test(raw) && onlyZeus());
+      const ifThen = IF_THEN.test(s);
+      // "Replace the fuse. If it stops again, tell me": the card shows both, and the first may be what is wanted.
+      const later = ifThen && !blocked && !open && !YOURS_ABOVE.test(sections[i]) && !new RegExp(SECRET, "i").test(before + " " + raw) && (!before || raw.length >= SHORT || A_STEP(before) || ALL_DONE.test(before) || HARMLESS.test(before));
+      if (later) laterIn ??= sections[i];
+      // "If it stays quiet, ... Tap it and tell me": what follows an "if" can belong to it.
+      else if (!ifThen && !raw.endsWith("?") && !DID.test(sections[i]) && (!lead || STEP_LABEL.test(label)) && !parts.slice(0, j).some(p => /^\W*if\b/i.test(p)) && A_STEP(s)) {
+        steps.push({ section: sections[i], bullet, note: { text: raw, shown: ownWords(part, raw, own[j]), sure: true, waits: false, secret: SECRET_ASK.test(raw) } });
+      }
+      const inFull = (text: string) => {
+        const said = text.includes(raw) ? raw : s, full = text.replace(said, () => ownWords(part, said, own[j]));
+        return before && text.startsWith(before + " ") ? ownWords(parts[j - 1], before, own[j - 1]) + full.slice(before.length) : full;
+      };
+      const add = (text: string, sure = true, waits = false) => noted.push({ text, shown: inFull(text), sure, waits, labelled, zeus: forZeus, later,
         secret: SECRET_ASK.test(text) || SECRET_BEFORE.test(before + " " + raw) || (ASKING_LABEL.test(label) && new RegExp(`^(?:the |your )?(?:\\S+ ){0,3}${SECRET}\\b`, "i").test(s)) });
       // "Your call." says nothing without the sentence before it.
-      const withBefore = (text: string) => before && !lead && text.length < 70 && !before.endsWith("?") ? before + " " + text : text;
+      const withBefore = (text: string) => before && !lead && text.length < SHORT && !before.endsWith("?") ? before + " " + text : text;
 
       if (/\?[^\p{L}\p{N}]*$/u.test(raw)) {
         const after = next ?? (parts.length === 1 ? undefined : lines.slice(i + 1).find(Boolean));
@@ -440,20 +532,31 @@ function readReply(reply: string): { text: string; secret: boolean; found: strin
       if (says(INSTRUCTION) && (!TRADE.test(s) || /\b(?:which|whether|once|when)\b/i.test(s))) add(withBefore(upTo(raw, i)));
     });
   });
+  // "If it stops, tell me" is not what the card asks when there is something better to show, and alone it is nothing.
+  // When it is not clear what the rest of the reply wants, it stays: it is all that marks the session as waiting.
+  const now = noted.filter(f => !f.later);
+  if (now.length < noted.length && now.some(f => f.sure && !f.zeus)) noted = now;
+  else if (now.length < noted.length) {
+    if (!now.length && !steps.length && !unread && !/^\s*(?:```|~~~)/m.test(reply) && spoken.every(l => (IF_THEN.test(l) && GOES_WRONG.test(l)) || ALL_DONE.test(l)) && spoken.some(l => ALL_DONE.test(l) && !THANKS.test(l))) return null;
+    // Only from the same section: another one can list what the session did.
+    const near = steps.filter(s => s.section === laterIn), main = near.filter(s => !LESSER.test(s.note.text));
+    const step = [main.filter(s => s.bullet), main, near].find(list => list.length)?.[0];
+    if (step) noted = [...now, step.note];
+  }
   // "Could you decide on these?" after what looks like a report speaks of its questions, so they are shown with it. A
   // labelled question says what it asks by itself. More than a card holds would push out the request.
   const whole = noted.length <= MOST && noted.some(f => f.sure && !f.labelled);
   const found = noted.filter(f => whole || !f.own);
   if (!found.some(f => f.sure)) return null;
   const said = found.filter(f => !f.waits);
-  const texts = [...new Set((said.some(f => f.sure) ? said : found).map(f => f.text.trim()))];
+  const texts = [...new Set((said.some(f => f.sure) ? said : found).map(f => f.shown.trim()))];
   // One sentence can stand in front of the next one already.
   const shown = texts.filter((t, i) => !texts.some((other, n) => n !== i && other.length > t.length && other.includes(t)));
   const text = shown.slice(-MOST).map(t => /[\p{L}\p{N}]$/u.test(t) ? t + "." : t).join(" ").replace(/\s+/g, " ").slice(0, LONGEST);
   // `found` is each question as it stands in the reply, for the card that shows them one by one. "I need your answer."
   // says that something is asked: beside a real question it is not one of the questions.
-  const each = [...new Set((said.length ? said : found).map(f => f.text.trim()))];
-  const asks = each.some(t => /\?[^\p{L}\p{N}]*$/u.test(t)) ? each.filter(t => !/\.[^\p{L}\p{N}?:]*$/u.test(t)) : each;
+  const each = said.length ? said : found;
+  const asks = [...new Set((each.some(f => /\?[^\p{L}\p{N}]*$/u.test(f.text)) ? each.filter(f => !/\.[^\p{L}\p{N}?:]*$/u.test(f.text)) : each).map(f => f.shown.trim()))];
   const secret = found.some(f => f.secret);
   // With anything else beside it, also an unsure question, it stays with the user.
   return { text: redactSecrets(text), secret, found: asks, zeus: !secret && noted.every(f => f.zeus || f.own) };

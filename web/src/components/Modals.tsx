@@ -2366,12 +2366,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     key: "notifyOnPrChecks" as const,
                     label: "PR & CI Watchtower: alert on failing checks, green checks, or merges",
                   },
+                  {
+                    key: "answerRoutine" as const,
+                    label: "Zeus answers routine questions from sessions for me, and shows each one in Everything",
+                  },
                 ].map((opt) => (
                   <label key={opt.key} className="flex cursor-pointer items-center justify-between text-xs">
                     <span style={{ color: "var(--text-secondary)" }}>{opt.label}</span>
                     <input
                       type="checkbox"
-                      checked={snapshot.settings[opt.key] ?? true}
+                      checked={snapshot.settings[opt.key] ?? opt.key !== "answerRoutine"}
                       onChange={(e) =>
                         runAction(opt.key, () => onUpdateSettings({ [opt.key]: e.target.checked }))
                       }

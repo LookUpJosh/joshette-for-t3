@@ -38,7 +38,7 @@ const QUIET = [
 ];
 // Reminders show again since the seventh and eighth check (2027-01-01): a step for the user can stand next to one in
 // more wordings than a rule can name.
-const REMINDER = /happens? again|\bever\b|^Until/;
+const REMINDER = /sticks at night|^Until/; // Alone beside finished work it makes no card since docs/if-then-cards.md.
 for (const text of QUIET) test((REMINDER.test(text) ? "a reminder shows: " : "reply is quiet: ") + JSON.stringify(text), () => assert.equal(askedInReply(text) !== null, REMINDER.test(text)));
 
 /** A T3 stand-in with one session that can run again and again. */

@@ -90,6 +90,7 @@ function pickSettingsPatch(raw: unknown): Partial<DuetSettings> {
   if (typeof clean.notifyOnSessionError === "boolean") out.notifyOnSessionError = clean.notifyOnSessionError;
   if (typeof clean.notifyOnNeedsInput === "boolean") out.notifyOnNeedsInput = clean.notifyOnNeedsInput;
   if (typeof clean.notifyOnPrChecks === "boolean") out.notifyOnPrChecks = clean.notifyOnPrChecks;
+  if (typeof clean.answerRoutine === "boolean") out.answerRoutine = clean.answerRoutine;
   if (typeof clean.notifyOnReply === "boolean") out.notifyOnReply = clean.notifyOnReply;
   if (typeof clean.browserNotifications === "boolean") out.browserNotifications = clean.browserNotifications;
   const voiceId = resolveVoiceId(clean.voiceId);

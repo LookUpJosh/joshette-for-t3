@@ -17,11 +17,11 @@ const REMINDERS = [
   "All four points hold up. The logging is on my branch, not released.\n\nThe frost case hasn't come up since the fix, so it is untested. If the pump ever starts at night, press the switch and tell me the time.",
   "Sounds good. If it starts at night, press the switch, listen for whether the hum stops, and tell me roughly when it was.",
   "The review was right, and the line is in now.\n\n- **Log line:** the log says \"already on\".\n- **Checks:** the new test passes.\n\nThe live app can't record it yet. Until it's released, if you press the switch, judge by ear whether the hum changed and tell me.",
-  "Fixed and tested. Let me know if this ever happens again.",
-  "Fixed. If that happens again, let me know and I'll look into it.",
   // "Without" that only describes.
   "The pump now starts without the old timer, and the log works without a network.\n\nUntil it's released, if you press the switch, judge by ear whether the hum changed and tell me.",
 ];
+/** Nothing but finished work beside it: no card, see docs/if-then-cards.md. */
+const ALONE = ["Fixed and tested. Let me know if this ever happens again.", "Fixed. If that happens again, let me know and I'll look into it."];
 const GAPS = [
   "Done.\n\nStill open:\n- **Pi:** whether the small garden boards load the guard at all is unconfirmed.",
   "The report is updated.\n\nStill open:\n- **Gaps in the guard:** a script that waters or drains the bed from inside itself still gets past it. So does a stop spread over two commands.\n- **Real tests:** the script has only run on made-up beds.\n- **Pi:** whether the guard loads on the small board at all is unconfirmed.\n\nI agree with the review: start with the list.",
@@ -68,10 +68,10 @@ const REAL = [
   "If this ever happens again, tell me. Should I push the fix now?",
 ];
 
-test("a list of gaps and an optional offer ask nothing; a reminder still shows", () => {
+test("a list of gaps and an optional offer ask nothing; a reminder beside unfinished work still shows", () => {
   // Every rule that left reminders out also hid a step for the user: see docs/answered-questions.md.
   for (const text of REMINDERS) assert.ok(askedInReply(text), text);
-  for (const text of [...GAPS, ...OFFERS]) assert.equal(askedInReply(text), null, `${askedInReply(text)?.text} <- ${text}`);
+  for (const text of [...GAPS, ...OFFERS, ...ALONE]) assert.equal(askedInReply(text), null, `${askedInReply(text)?.text} <- ${text}`);
 });
 
 test("what waits for the user is still a question", () => {

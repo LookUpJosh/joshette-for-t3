@@ -38,7 +38,7 @@ export interface PersistedDuetState {
     computers?: Record<string, string>;
     /** When a computer went out of T3's list of links. */
     unlinked?: Record<string, string>;
-    threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number; zeus?: string }>;
+    threads: Record<string, { run: string | null; status: string; count: number; handled?: string; attempts?: number; zeus?: string; /** Zeus was woken for it. */ zeusTold?: true }>;
     /** Runs the user stopped from here, by session, until the stop is reported. */
     stopped?: Record<string, string | null>;
     /** Questions from final replies that the user has answered, by session. Never the answers. */
@@ -51,6 +51,8 @@ export interface PersistedDuetState {
   askedRuns?: Record<string, number>;
   /** Where a session ended before a message with files went to it: T3 takes no id with files. */
   fileSends?: Array<{ id: string; base: number }>;
+  /** When Zeus took a question of a session by itself, by session, since the user last dealt with it. */
+  routine?: Record<string, string[]>;
   /** Forms carried out lately, and what each one made, so that one sent again after a restart does not make it twice. */
   formsSent?: Array<{ id: string; made: string }>;
   /** Notes that were not saved and why, until the Zeus that wrote them, in the chat or in a call, has been told in that channel. */
@@ -179,6 +181,7 @@ function createDefaultState(): PersistedDuetState {
       notifyOnSessionError: true,
       notifyOnNeedsInput: true,
       notifyOnPrChecks: true,
+      answerRoutine: false,
       notifyOnReply: true,
       browserNotifications: true,
       voiceId: DEFAULT_VOICE_ID,

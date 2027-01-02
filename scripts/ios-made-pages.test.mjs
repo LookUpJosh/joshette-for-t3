@@ -119,7 +119,15 @@ test("the viewer's actual CSP and offline notice on invented pages", { skip }, a
   assert.equal(await notice(), false);
   assert.equal(await js('document.querySelector("button").click(); document.querySelector("button").textContent'), "42");
   await t.test("phone exercise with a simulated smaller viewport", async () => {
-    const sample = fs.readFileSync("docs/ios-made-pages.md", "utf8").split("```html")[1].split("```")[0];
+    // Standalone fixture. Keep the editor below the fold and exercise both ways back.
+    const sample = `<h1 id="top">Orchard notebook</h1>
+      <label>Trees <input type="range" oninput="document.querySelector('output').value=this.value"></label>
+      <output>50</output>
+      <div style="height:150vh"></div>
+      <label>Field notes <textarea rows="5" style="font-size:18px"></textarea></label>
+      <a href="https://example.invalid/">Off-site reference</a>
+      <a href="#top">First entry</a>
+      <button onclick="window.scrollTo(0,0)">Return to start</button>`;
     // Match loadHTMLString's about:blank document. Chromium can refuse
     // top-level data: navigations even when the target is a fragment.
     const { frameId } = await cdp("Page.navigate", { url: "about:blank" });

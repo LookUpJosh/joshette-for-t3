@@ -54,6 +54,13 @@ test("1 and 7, the other way: a question about writing a log is no sign-in", () 
   for (const q of ["Should errors be logged in one file or in one per day?", "Should the script log in plain text or in JSON?"]) assert.equal(notForZeus(asks(q)), null, q);
 });
 
+test("a log that lies somewhere is no sign-in, and logging on is", () => {
+  for (const q of ["The pretend moon rover keeps its access code in a log on Atlas, outside the toy hangar. Should I move the rover?", "The details are in the server log in the folder. Should I sort them?", "I put the toy logs on GitHub. Which one should I read first?", "Is the log on Atlas or on the laptop?", "There is a call log on the toy console. Should it have a date in its name?", "Logs in `C:/temp` are a week old. Should they have a date?"]) assert.equal(notForZeus(asks(q)), null, q);
+  for (const q of ["Can you log on to GitHub?", "Please log in. Is it done?", "You need to log on first. Shall I wait?", "Can the user log in the app?", "Log on GitHub and tell me. Did it work?", "Did you log in again?", "After this log in to GitHub, will you?", "The user logs in with a code. Does it work?", "The log on Atlas says you must log in. Can you?", "Open the page and log on Atlas. Done?", "Your log in on GitHub has expired. Can you renew it?", "Could the owner log in on GitHub?", "A new log in on GitHub is needed. Can you do that?", "Can my boss log in Slack?", "Anna logs in on Atlas. Is that fine?", "Anna logs on Atlas. Is that fine?", "Could the server log in the background?"]) assert.ok(notForZeus(asks(q)), q);
+  // A code that is handed over or asked for stays the user's, wherever it lies.
+  for (const q of ["The access code is 4821 and it is in a log on Atlas. Should I go on?", "Access code: 4821. It is in a log on Atlas. Should I go on?", "What is the access code in the log on Atlas?", "Can you send me the access code from the log on Atlas?", "Please enter the access code. Ready?", "Can you get me the access code from the log on Atlas?", "Do you have the access code from the log on Atlas?", "Could you look up the access code in the log on Atlas?", "Use access code 4821. Should I go on?", "The password is in a log on Atlas. Should I read it?"]) assert.ok(notForZeus(asks(q)), q);
+});
+
 // ---- Words of a session ----
 
 test("2: a session's title can't pass for a line of ours", () => {

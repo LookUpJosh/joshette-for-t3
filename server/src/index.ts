@@ -68,6 +68,7 @@ async function main() {
   guardProcess(dataDir, () => store.flush());
   duet.startCommandWriter();
   duet.startOutcomeReader();
+  duet.startRoutineReader();
   duet.startPagePictures();
 
   const app = express();

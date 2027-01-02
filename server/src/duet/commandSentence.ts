@@ -143,6 +143,8 @@ export interface SentenceWriterOptions {
   setThreadId: (id: string) => void;
   /** The hidden session's name. It starts with the mark that keeps it out of the feed. */
   title?: string;
+  /** The model to take first. Without one, or without a match, a small one. */
+  prefer?: RegExp;
   timeoutMs?: number;
   pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -153,6 +155,8 @@ const TERMINAL = new Set(["idle", "completed", "failed", "cancelled", "interrupt
 const RUNNING = new Set(["running", "working", "in_progress", "starting", "streaming"]);
 // A session that only writes a sentence leaves nothing but these behind.
 const QUIET_ITEMS = /^(?:user_message|assistant_message|reasoning|system_notice|compaction|notification|todo_list)$/;
+/** T3 also puts a checkpoint behind each turn, with the files it changed: "[]" when there are none. */
+const isQuietItem = (i: T3TimelineItem): boolean => QUIET_ITEMS.test(i.type ?? i.kind ?? "") || ((i.type ?? i.kind) === "checkpoint" && /^\s*(?:\[\s*\])?\s*$/.test(i.text ?? ""));
 
 /**
  * Asks a small model, in a hidden T3 session of the account Zeus's chat already uses, for the one
@@ -205,7 +209,7 @@ export class SentenceWriter {
         const fresh = snap.items.filter(i => (i.position ?? 0) > baseline);
         const items = runId && fresh.some(i => i.runId === runId) ? fresh.filter(i => i.runId === runId) : fresh;
         // Told not to use tools. If it did anyway, or stopped to ask for something, its words are not used.
-        if (snap.thread.hasPendingRequest || items.some(i => !QUIET_ITEMS.test(i.type ?? i.kind ?? ""))) {
+        if (snap.thread.hasPendingRequest || items.some(i => !isQuietItem(i))) {
           await client.interruptThread(threadId, "Zeus only wanted a sentence").catch(() => {});
           return null;
         }
@@ -234,7 +238,8 @@ export class SentenceWriter {
     const usable = caps.filter(c => c.enabled !== false && c.models.length > 0);
     const cap = usable.find(c => c.instanceId === this.o.account()) ?? usable[0];
     if (!cap) return null;
-    const model = cap.models.find(m => /haiku/i.test(m.slug)) ?? cap.models.find(m => /mini|small|flash|lite/i.test(m.slug)) ?? cap.models[0];
+    const prefer = this.o.prefer;
+    const model = (prefer && cap.models.find(m => prefer.test(m.slug))) ?? cap.models.find(m => /haiku/i.test(m.slug)) ?? cap.models.find(m => /mini|small|flash|lite/i.test(m.slug)) ?? cap.models[0];
     const options: Record<string, unknown> = {};
     for (const opt of model.options ?? []) {
       if (/^(effort|reasoningeffort|thinking_level)$/i.test(opt.id) && Array.isArray(opt.values) && opt.values.includes("low")) options[opt.id] = "low";

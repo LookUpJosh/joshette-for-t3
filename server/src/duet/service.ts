@@ -31,8 +31,9 @@ import { canAlwaysAllow, ruleFor } from "./standingRules.js";
 import { answeredBefore, remember } from "./answered.js";
 import { askedInReply, askedOfZeus, looksLikeSecret, openWaits, redactSecrets, runThatWorked } from "./waits.js";
 import { outcomeOf } from "./outcome.js";
-import { aboutBehind, callsOf, forSecretOrSignIn, HAND_PREFIX, handedWords, looseQuestions, notForZeus, questionsOf, toldByTap, turnsDown, userSaid, usersCallsInAnswer, wholeQuestion } from "./handOver.js";
+import { aboutBehind, asksToCommit, besides, commitLead, COMMIT_YES, callsOf, canTakeOver, forSecretOrSignIn, HAND_PREFIX, handedWords, isReviewTitle, isZeusTitle, limitsCommit, looseQuestions, notCommitReply, notForZeus, notRoutine, notRoutineInAnswer, notRoutineReply, plainYes, questionsOf, ROUTINE_LIMIT, routineKind, saysNo, toldOfTurns, toldByTap, turnsDown, userSaid, usersCallsInAnswer, wholeQuestion } from "./handOver.js";
 import { GENERAL_SENTENCE, SentenceWriter, acceptSentence, commandNotes, readApproval } from "./commandSentence.js";
+import { BY_ZEUS, REPLY_CHARS, RoutineReader, routineLine, type RoutineQuestion, type RoutineReply, type Said, type Speaker } from "./routineAnswers.js";
 import { OutcomeReader, afterCheck, verdictSentence, type Verdict } from "./outcomeCheck.js";
 import { bareOption, splitQuestions, type QuestionSplit } from "./questionParts.js";
 import { isInternalSessionEvent, isInternalThreadTitle } from "./internalThreads.js";
@@ -87,6 +88,18 @@ const after = (position: number) => position < 0 ? undefined : position;
 /** What fetch says when nobody answers: no words for a user. */
 const isOutOfReach = (err: unknown): boolean => err instanceof Error && (err.name === "TimeoutError" || (err.name === "TypeError" && /fetch|network/i.test(err.message)));
 const reasonOf = (err: unknown): string => (isOutOfReach(err) ? "it cannot be reached" : err instanceof Error ? err.message : String(err));
+/** A question Zeus may answer by itself is told to the user after this long, if it is still open. Zeus can still answer it. */
+const ROUTINE_ALERT_MS = 5 * 60_000;
+/** After this long in line it is the user's alone. */
+const ROUTINE_GIVE_UP_MS = 30 * 60_000;
+/** More than this was said to a session: then it is not read in part, and a routine question is the user's. */
+const TOLD_CHARS = 40_000;
+/** A reply nobody waits for still gives an alert when it asks the user something, has a card or broke off. */
+const leavesSomething = (m: DuetMessage | null | undefined): boolean => Boolean(m && (m.failed || m.cards?.length || m.content.includes("?")));
+/** After a wake that T3 did not take. */
+const TURNS_AGAIN_MS = 5 * 60_000;
+/** What the user wrote this long ago or later goes along with a routine question. */
+const ROUTINE_SAID_MS = 12 * 3_600_000;
 /** What a card says once Zeus has answered it, and when nobody knows who did. */
 const ZEUS_ANSWERED = "Zeus answered this.", MOVED_ON = "The session has moved on.";
 /** Nobody knows whether the answer is there, so nothing may say that it is not. */
@@ -181,6 +194,8 @@ export class DuetService {
    * in tests of other things: the real server always turns it on, and there a reply is green only after it said so.
    */
   outcomeReader: { check(reply: string): Promise<Verdict | null> } | null = null;
+  /** Reads routine questions. Without it every question is the user's. */
+  routineReader: { ask(q: RoutineQuestion): Promise<RoutineReply | null> } | null = null;
   /** Answers taken back before they arrived here. */
   private undone = new Set<string>();
   /** Answers nobody could confirm that were cleared to answer again. Asked about, they are still not "never sent". */
@@ -262,7 +277,7 @@ export class DuetService {
         for (const card of this.store.getAllPendingCards()) {
           if (card.kind !== "t3_question" || !card.threadId || !card.requestId || whereIs(card.threadId).environmentId !== id) continue;
           // Only set aside: the session may still wait when the computer is linked again.
-          const unlinked: SetAside = { at, body: card.body, questions: card.questions, untold: this.push.isQueued(card.id) };
+          const unlinked: SetAside = { at, body: card.body, questions: card.questions, untold: this.push.isQueued(card.id) || Boolean(card.handed?.auto && !card.handed.told) };
           this.closeQuestion(card.threadId, card.requestId, "T3 is no longer linked to this computer.");
           card.metadata = { ...card.metadata, unlinked };
         }
@@ -599,6 +614,8 @@ export class DuetService {
         this.connectionError = msg;
         this.emitSnapshot();
       }
+      // The user still hears of a question Zeus can't get to now.
+      this.settleHanded();
       await this.reconnectLocal(err).catch(() => {});
     }
   }
@@ -983,6 +1000,8 @@ export class DuetService {
     await this.backgroundWork.check(client, threads.filter(t => t.threadId !== coordinatorThreadId && t.threadId !== voiceCoordinatorThreadId));
     if (client !== this.client) return;
     this.emitSnapshot();
+    void this.askRoutine();
+    void this.wakeForTurns();
   }
 
   /**
@@ -1076,6 +1095,18 @@ export class DuetService {
     });
   }
 
+  /** Lets routine questions be answered without a tap, in a hidden session that is told to use no tool. */
+  startRoutineReader(): void {
+    this.routineReader = new RoutineReader({
+      client: () => this.client,
+      capabilities: () => this.capabilities,
+      account: () => this.store.getState().settings.coordinatorProviderInstanceId,
+      projectId: () => this.store.getState().settings.coordinatorProjectId,
+      threadId: () => this.store.getState().settings.routineReaderThreadId ?? null,
+      setThreadId: id => { this.store.updateSettings({ routineReaderThreadId: id }); },
+    });
+  }
+
   /**
    * Has a reply the rules called clean read once more. The card is already up as unclear and stays so unless the
    * answer is a plain CLEAN. Called once, when the card is written: a card still marked "pending" after a restart is
@@ -1155,7 +1186,7 @@ export class DuetService {
   }
 
   /** Posts one card and one private alert for something only the user can answer. */
-  private postNeedsAnswer(t: T3Thread, card: Partial<DuetCard> & { title: string }, text: string): void {
+  private postNeedsAnswer(t: T3Thread, card: Partial<DuetCard> & { title: string }, text: string, routineIn: string | null = null): void {
     const full: DuetCard = {
       id: uid("card"),
       kind: "t3_question",
@@ -1172,7 +1203,9 @@ export class DuetService {
     };
     this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive",
       content: text + (t.link ? "\n\n[Open session](" + t.link + ")" : ""), cards: [full] }, true);
-    this.tellNeedsAnswer(full, t.title);
+    // Zeus may answer it by itself. The card stands there meanwhile, and the alert waits until it is the user's.
+    if (routineIn && !this.whyNotRoutine(full, t.title) && !this.whyNotReply(routineIn, full)) this.setHanded(full, { id: "auto-" + full.id, at: new Date().toISOString(), state: "queued", auto: true });
+    else this.tellNeedsAnswer(full, t.title);
     this.emitSnapshot();
     void this.push.drain();
   }
@@ -1552,10 +1585,10 @@ export class DuetService {
       const status = t.status.toLowerCase();
       const run = t.latestRunId ?? null;
       const count = t.itemCount ?? 0;
-      const next: { status: string; run: string | null; count: number; handled?: string; zeus?: string } =
+      const next: { status: string; run: string | null; count: number; handled?: string; zeus?: string; zeusTold?: true } =
         { status, run: run ?? prev?.run ?? null, count, handled: prev?.handled };
       // Kept until the session runs again. A late step of the same run is no answer.
-      if (prev?.zeus && prev.run === next.run) next.zeus = prev.zeus;
+      if (prev?.zeus && prev.run === next.run) Object.assign(next, { zeus: prev.zeus, ...(prev.zeusTold ? { zeusTold: true } : {}) });
       if (prev && prev.status === status && prev.run === next.run && prev.count === count && !prev.attempts) continue;
 
       dirty = true;
@@ -1580,7 +1613,7 @@ export class DuetService {
             worked = runThatWorked(t, (await client.readThread(t.threadId, { limit: 1, maxCharsPerItem: 1, runLimit: 20 })).runs);
           } catch {
             if ((prev?.attempts ?? 0) < 2) {
-              watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1, zeus: prev?.zeus };
+              watch.threads[key] = { ...next, attempts: (prev?.attempts ?? 0) + 1, zeus: prev?.zeus, zeusTold: prev?.zeusTold };
               if (!computer) this.outcomeWaiting = true;
               continue;
             }
@@ -1599,7 +1632,7 @@ export class DuetService {
           }
           if (!worked) {
             // Only a queued message was withdrawn. The work before it has been reported.
-            watch.threads[key] = { ...next, handled: reported, zeus: prev?.zeus };
+            watch.threads[key] = { ...next, handled: reported, zeus: prev?.zeus, zeusTold: prev?.zeusTold };
             continue;
           }
           done = { ...t, status: worked.status, latestRunId: worked.runId };
@@ -1731,6 +1764,49 @@ export class DuetService {
     }
   }
 
+  /**
+   * The same reply, and everything that was said to the session before it: a limit can stand in the very first message
+   * ("Ask me before the full suite") or in one Zeus sent for the user. Null, and then the question is the user's, unless
+   * all of that and the reply are here whole, when a message of the user's begins like a no, and when neither they nor Zeus wrote to it.
+   */
+  private async fetchTalk(t: Pick<T3Thread, "threadId" | "itemCount" | "latestRunId">): Promise<{ reply: string; earlier: Said[] } | null> {
+    if (!this.client) return null;
+    try {
+      const client = this.client;
+      type Item = Awaited<ReturnType<typeof client.readThreadFromPosition>>["items"][number];
+      const { coordinatorThreadId, voiceCoordinatorThreadId } = this.store.getState().settings;
+      const by = (i: Item): Speaker | null => {
+        if (i.role === "assistant" || i.kind === "assistant_message") return "the session itself";
+        if (i.role !== "user" && i.kind !== "user_message") return null;
+        const id = `${i.itemId ?? ""} ${(i.raw as { messageId?: string } | undefined)?.messageId ?? ""}`;
+        // T3 writes down the sender, so no session can pass for Zeus or the user by its title, its words or an id of its own.
+        if (i.senderThreadId) return i.senderThreadId === coordinatorThreadId || i.senderThreadId === voiceCoordinatorThreadId ? "Zeus" : "another session or T3";
+        if (id.includes("scheduled-task") || i.createdBy === "system" || i.creationSource === "provider") return "another session or T3";
+        if (i.createdBy !== "agent") return "the user";
+        if (i.text?.trim().endsWith(BY_ZEUS)) return "Zeus, answering by itself";
+        // Over Zeus's own connection: an answer on a card, the session's page, and what Zeus sends with the user's leave.
+        if (/thread-send:zeus(?:direct_|-card)/.test(id)) return "the user, or Zeus for them";
+        return i.creationSource === "server" ? "another session or T3" : "someone unknown";
+      };
+      // From the start, and the first place is 0, so none is given.
+      const res = await client.readThreadFromPosition(t.threadId, { view: "messages", pageLimit: 100, maxPages: 60, maxCharsPerItem: REPLY_CHARS });
+      const all = res.items.filter((i) => by(i) && i.text?.trim()), at = all.length - 1, last = all[at];
+      if (res.startMissing || !last || by(last) !== "the session itself" || last.status === "streaming" || last.textTruncated || (last.runId && t.latestRunId && last.runId !== t.latestRunId)) return null;
+      const before = all.slice(0, at), told = before.filter((i) => by(i) !== "the session itself"), is = (i: Item, ...who: Speaker[]) => who.includes(by(i)!);
+      // Any no of theirs counts, not only the last word: what Zeus sent for them can stand behind it. A message with a
+      // file carries no mark of who wrote it, so it is asked as well, but gives the session no scope.
+      const no = told.some((i) => is(i, "the user", "the user, or Zeus for them", "someone unknown") && saysNo(i.text!));
+      if (no || !told.some((i) => is(i, "the user", "the user, or Zeus for them", "Zeus")) || told.some((i) => i.textTruncated) || told.reduce((n, i) => n + i.text!.length, 0) > TOLD_CHARS) return null;
+      const shown = new Set([...told, ...before.filter((i) => by(i) === "the session itself").slice(-4)]);
+      return { reply: last.text!.trim(), earlier: before.filter((i) => shown.has(i)).map((i) => {
+        const text = i.text!.trim();
+        return { by: by(i)!, text: by(i) === "the session itself" && text.length > 1500 ? "[...] " + text.slice(-1500) : text };
+      }) };
+    } catch {
+      return null;
+    }
+  }
+
   private postThreadOutcomeEvent(
     t: T3Thread,
     isFailed: boolean,
@@ -1782,7 +1858,7 @@ export class DuetService {
         ...(asked ? { asks: "reply:" + t.latestRunId } : {}), ...(words ? { outcome: redactSecrets(words.outcome), sort: words.sort, ...(checking ? { check: "pending" } : {}), ...(words.caveat ? { caveat: redactSecrets(words.caveat) } : {}) } : {}),
         ...(action?.[1] ? { next: action[1].slice(0, 180) } : {}),
         // Questions in the reply that get no card of their own can still be handed to Zeus from here.
-        ...(asked || isFailed || t.parentThreadId || !reply ? {} : this.openQuestions(reply, latestRun)),
+        ...(asked || isFailed || t.parentThreadId || !reply ? {} : this.openQuestions(reply, latestRun, t.computer ?? undefined)),
         // The whole reply is kept beside the chat, not in it: the card opens to it.
         ...(reply && this.keepReply(cardId, reply) ? { reply: cardId } : {}),
       },
@@ -1816,7 +1892,7 @@ export class DuetService {
         questions: asked.secret ? undefined : [{ id: "reply", question: asked.text, allowCustomAnswer: true, required: true }],
         // Each question by itself for the card, or the session's own words when they can't be told apart.
         metadata: { run: latestRun, question: asked.text, summary, ...(asked.secret ? {} : { found: asked.found.map(redactSecrets) }), ...(before === null ? {} : { before }), ...(split ? { asked: split, about } : {}) },
-      }, `**${t.title}** finished${on} ${asks}`);
+      }, `**${t.title}** finished${on} ${asks}`, !t.parentThreadId && split && !split.cut ? reply : null);
       this.emitSnapshot();
       return;
     }
@@ -1837,8 +1913,10 @@ export class DuetService {
     if (checking) this.checkOutcome(card, reply ?? snippet ?? "");
   }
 
-  private openQuestions(reply: string, run: string | null): Record<string, unknown> {
+  private openQuestions(reply: string, run: string | null, computer?: string): Record<string, unknown> {
     const asked = askedInReply(reply);
+    // Zeus is woken for it. A button beside that would have it read twice. Nothing wakes it with the switch off or for another computer.
+    if (!asked && !computer && this.routineOn() && askedOfZeus(reply)) return {};
     const open = (asked?.secret ? [] : asked?.found ?? looseQuestions(reply)).map(redactSecrets);
     const about = aboutBehind(reply, open);
     return run && open.length && !forSecretOrSignIn(open.join("\n")) ? { run, open, about } : {};
@@ -2663,6 +2741,12 @@ export class DuetService {
     wrap?: boolean;
     /** A scheduled check-in: it is in the chat only when it has something to say. */
     quiet?: boolean;
+    /** Nobody waits for this reply, so it gives an alert only when it leaves something to the user. */
+    calm?: boolean;
+    /** Right before it goes to T3, and saved with that. */
+    onSend?: () => void;
+    /** T3 surely did not get it. The chat then shows nothing of it, and the caller tries again. */
+    onUnsent?: () => void;
     /** How what this turn makes is named, see `ReplyTurn.make`. */
     make?: ReplyTurn["make"];
     clientId?: string;
@@ -2752,7 +2836,7 @@ export class DuetService {
 
     const myVoiceAbortGen = this.voiceStreamAbortGen;
     const myChatTurn = isVoice ? 0 : ++this.chatTurn;
-    let reachedT3 = false, unreachable = false;
+    let reachedT3 = false, accepted = false, unreachable = false;
     let turn: ReplyTurn | null = null;
 
     try {
@@ -2898,10 +2982,11 @@ export class DuetService {
       turn = {
         // A new thread begins at place 0.
         key: "", base: before.items.length || baselineMaxPos ? baselineMaxPos : -1, channelId, messageId: assistantMsg.id, userMessageId: userMsg?.id ?? "", source: params.source, at: Date.now(),
-        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}), ...(params.wrap ? { wrap: true } : {}), ...(params.quiet ? { quiet: true } : {}), ...(params.make ? { make: params.make } : {}),
+        ...(params.source === "morning_brief" && this.briefPlan ? { brief: true } : {}), ...(params.wrap ? { wrap: true } : {}), ...(params.quiet ? { quiet: true } : {}), ...(params.calm ? { calm: true } : {}), ...(params.make ? { make: params.make } : {}),
       };
       this.liveTurns.add(turn);
       this.followTurn(coordId, turn, before);
+      params.onSend?.();
       this.store.updateMessage(channelId, assistantMsg.id, { unsent: undefined });
       reachedT3 = true;
       try {
@@ -2934,6 +3019,7 @@ export class DuetService {
         }
         throw sendErr;
       }
+      accepted = true;
 
       this.store.dropRefusals(refused);
       this.contextManager.markTurnMessagesHandled(
@@ -3318,7 +3404,7 @@ export class DuetService {
         cards: parsed.cards.length > 0 ? parsed.cards : undefined,
         streaming: false,
       });
-      this.alertReply(channelId, updated);
+      if (!params.calm || leavesSomething(updated)) this.alertReply(channelId, updated);
 
       // Emit final reply immediately so chat feed updates cleanly with zero sync delay
       this.emitSnapshot();
@@ -3332,7 +3418,8 @@ export class DuetService {
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       // Unless T3 said no, it may have the message, and its reply can still come.
-      if (turn && err instanceof T3McpError && err.refused) turn.done = true;
+      // A wake it took stays owed also when only reading the reply was refused, or it would go out twice.
+      if (turn && err instanceof T3McpError && err.refused && !(accepted && params.onUnsent)) turn.done = true;
       unreachable = !isVoice && err instanceof Error && (err.name === "TimeoutError" || (err.name === "TypeError" && /fetch|network/i.test(err.message)));
       const unreached = isOutOfReach(err);
       const own = params.source === "chat" && !params.skipUserEcho ? userMsg : null;
@@ -3354,6 +3441,11 @@ export class DuetService {
             final: true,
           } satisfies VoiceSentencePayload,
         });
+      }
+      if (params.onUnsent && (turn?.done || !reachedT3)) {
+        this.store.removeMessage(channelId, assistantMsg.id);
+        params.onUnsent();
+        return assistantMsg;
       }
       if (params.quiet && turn && !turn.done) {
         // T3 may have it. If a reply with news comes, it is told then.
@@ -3602,7 +3694,7 @@ export class DuetService {
       const at = part.texts.at(-1)?.createdAt;
       if (at && turn.source !== "voice" && (!now || at > now.createdAt)) this.store.placeMessage(channelId, id, at);
       // Only now: where it stands decides whether it has been seen.
-      this.alertReply(channelId, settled);
+      if (!turn.calm || leavesSomething(settled)) this.alertReply(channelId, settled);
     }
     this.contextManager.markOwnReply(threadId, id);
     const waiter = this.lateWaiters.get(id);
@@ -4117,6 +4209,7 @@ export class DuetService {
         else note = notAnAnswer(list, messageId) ?? undefined;
       }
       message.reactionAnswer = answer;
+      for (const card of message.cards ?? []) this.endRoutine(card);
     }
     try {
       this.store.flush();
@@ -4365,6 +4458,7 @@ export class DuetService {
       label: typed ? "Your reply" : (typeof label === "string" && label.trim() ? label.trim() : (texts as string[]).join(", ")).slice(0, 300),
     };
     this.heldAnswers.set(id, given);
+    this.endRoutine(card);
     try {
       // On disk before the phone is told: a restart then says plainly that nothing went out.
       this.store.flush();
@@ -4456,7 +4550,7 @@ export class DuetService {
     const { card, channelId } = this.questionCardOf(cardId);
     if (this.undone.has(id)) throw new Error("This was taken back, so it was not sent.");
     // The same tap again, because its reply got lost: whatever became of it, it is no new one.
-    if (this.hasClientMessage(id) || (card.handed && card.handed.state !== "failed")) return card;
+    if (this.hasClientMessage(id) || (card.handed && !canTakeOver(card.handed))) return card;
     const key = `${card.threadId}/${card.requestId ?? card.metadata?.run}`;
     const under = this.handing.get(key);
     if (under) return under.done;
@@ -4482,10 +4576,13 @@ export class DuetService {
     // Another answer, or the tap's own Cancel, can have come meanwhile.
     check();
     if (this.undone.has(id)) throw new Error("This was taken back, so it was not sent.");
+    // Zeus began on it by itself meanwhile.
+    if (card.handed && !canTakeOver(card.handed)) return card;
 
     const title = this.threadOf(card.threadId!)?.title ?? (card.kind === "session_event" ? card.title.replace(/^[^:]+: /, "") : card.subtitle?.split(" \u00b7 ").at(-1)) ?? "a session";
     const source = Object.values(this.store.getState().messagesByChannel).flat().find((m) => m.cards?.some((c) => c.id === card.id));
     const before = card.handed;
+    this.userActed(card.threadId!);
     this.setHanded(card, { id, at: new Date().toISOString(), state: "with" });
     let problem: unknown;
     // It is saved together with the card before this returns, or not at all.
@@ -4551,6 +4648,10 @@ export class DuetService {
   /** Once Zeus's turn is over, a question it gave no answer to is the user's again. */
   private settleHanded(): void {
     for (const card of this.handedCards()) {
+      if (card.handed!.auto) {
+        this.settleRoutine(card);
+        continue;
+      }
       if (card.handed!.state !== "with") continue;
       const handed = card.handed!, all = Object.values(this.store.getState().messagesByChannel).flat();
       const asked = all.find((m) => m.clientId === handed.id);
@@ -4615,7 +4716,7 @@ export class DuetService {
    * the question was handed over and is still open, the user has not answered, and it is not theirs to decide.
    * Returns why nothing was sent, or null.
    */
-  private async giveZeusAnswer(channelId: string, raw: unknown): Promise<string | null> {
+  private async giveZeusAnswer(channelId: string, raw: unknown, fixed = false): Promise<string | null> {
     const block = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as { card?: unknown; answer?: unknown; answers?: unknown };
     const card = typeof block.card === "string" ? this.store.findCard(block.card)?.card : undefined, handed = card?.handed;
     if (!card || !handed) return "I wrote the answer wrongly. Ask me again, or answer on the card.";
@@ -4632,7 +4733,13 @@ export class DuetService {
     if (!said.length || said.some((v) => typeof v !== "string" || !v.trim())) return "I wrote the answer wrongly. Ask me again, or answer on the card.";
     const words = (said as string[]).join("\n");
     if (looksLikeSecret(words)) return "My answer looked like it held a secret. Enter that in T3 yourself.";
-    const about = callsOf(card), all = [...new Set([...about, ...usersCallsInAnswer(words)])];
+    // What Zeus takes by itself is held to more: nobody asked it to weigh these.
+    // Left to the user, it is answered from a chat only once they have said something about it.
+    if (handed.auto && (handed.state !== "with" || this.routine !== card.id) && !this.userSpoke(card)) return "You have not said what you want here. Tell me, or answer on the card.";
+    const own = handed.auto && handed.state === "with" && !fixed ? notRoutine(wholeQuestion(card)) ?? notRoutineInAnswer(words) : null;
+    if (own) return `This is about ${own}, and that is yours to decide.`;
+    // The server's own words for a commit allow nothing of the user's.
+    const about = fixed ? [] : callsOf(card), all = fixed ? [] : [...new Set([...about, ...usersCallsInAnswer(words)])];
     // A bare "Yes" is for what was asked. Anything the answer adds has to be named by the user.
     const theirs = all.find((what) => { const word = this.usersWord(card, what, about.includes(what) || handed.held?.includes(what)); return !word || !(word.yes || (word.no && turnsDown(words))); });
     if (theirs) {
@@ -4641,6 +4748,7 @@ export class DuetService {
       return `This is about ${theirs}, and that needs your own yes. Tell me what you want, or answer ${card.kind === "t3_question" ? "on the card" : "in the session"}.`;
     }
 
+    if (all.length) this.userActed(card.threadId!);
     const set = (state: HandedQuestion["state"], note?: string) => this.setHanded(card, { ...handed, state, note, ...(state === "back" ? { backAt: handed.backAt ?? new Date().toISOString() } : {}) });
     // A yes still counts for the next try when the answer did not get through.
     // On disk first, so a restart from here on cannot send it again.
@@ -4657,6 +4765,8 @@ export class DuetService {
         await this.assertNoOpenCard(card.threadId!);
         await this.respondToPendingRequest(card.threadId!, card.requestId!, answers, ZEUS_ANSWERED);
       }
+      else if (handed.auto && handed.state === "with") await this.answerReply(card, `${words}\n\n${BY_ZEUS}`, ZEUS_ANSWERED,
+        () => this.routineOn() && !this.userIsOnIt(card) && !this.userWrote(card));
       else await this.answerReply(card, words, ZEUS_ANSWERED);
       set("answered");
       return null;
@@ -4670,11 +4780,219 @@ export class DuetService {
     }
   }
 
+  // ---- The same without a tap: routine questions of finished sessions. ----
+
+  /** The card Zeus is taking by itself right now. */
+  private routine: string | null = null;
+
+  /** Only once the user has turned it on. Off, nothing is answered without a tap and the hidden session is never begun. */
+  private routineOn(): boolean {
+    return this.store.getState().settings.answerRoutine === true;
+  }
+
+  /** Why Zeus does not take this question by itself, or null. None of this costs a turn. */
+  private whyNotRoutine(card: DuetCard, title: string): string | null {
+    const { settings } = this.store.getState();
+    if (!this.routineOn()) return "off";
+    if (!this.routineReader || !settings.coordinatorThreadId) return "no Zeus yet";
+    if (card.wait !== "reply") return "not a finished session's question";
+    if (card.metadata?.before) return "the user has answered this before";
+    if (isReviewTitle(title) || isZeusTitle(title)) return "a session that never starts this";
+    return notForZeus(card) ?? (this.mayCommit(card) ? null : Array.isArray(card.metadata?.about) && card.metadata.about.length ? "the user's" : notRoutine(wholeQuestion(card)) ?? (questionsOf(card).every(routineKind) ? null : "not a routine kind")) ?? (this.turnsInARow(card.threadId!) >= ROUTINE_LIMIT ? "enough in a row" : null);
+  }
+
+  /** It asks only whether it may commit its own work, and stands on a branch of its own. */
+  private mayCommit(card: DuetCard): boolean {
+    const t = this.threadOf(card.threadId!);
+    if (!t?.branch || !asksToCommit(card, t.branch)) return false;
+    // Not known, as on another computer: then the user decides.
+    const main = defaultBranchOf(this.projects.find((p) => p.id === t.projectId)?.workspaceRoot);
+    return Boolean(main) && main!.replace(/^origin\//, "") !== t.branch;
+  }
+
+  /** The same for the reply it stands in. What still asks for something once the question is gone is a second wish. */
+  private whyNotReply(reply: string, card: DuetCard): string | null {
+    const commit = this.mayCommit(card), rest = commit ? commitLead(reply, card) : besides(reply, card);
+    return (commit ? notCommitReply(reply, card) : notRoutineReply(reply, card)) ?? (askedInReply(rest) || askedOfZeus(rest) ? "something else the session wants" : null);
+  }
+
+  /** How many questions of this session Zeus has looked at by itself since the user last dealt with it. */
+  private turnsInARow(threadId: string): number {
+    return this.store.getState().routine?.[threadId]?.length ?? 0;
+  }
+
+  /** The user answered this session or wrote to it, so the count starts again. */
+  private userActed(threadId: string): void {
+    delete this.store.getState().routine?.[threadId];
+  }
+
+  /** The user has answered this on its card or with a thumb, or put it aside. An answer that could not be sent counts too: what they want is known. */
+  private userIsOnIt(card: DuetCard): boolean {
+    return card.status !== "pending" || Boolean(card.answer) || Boolean(card.metadata?.later) || Boolean(this.store.findCard(card.id)?.message.reactionAnswer);
+  }
+
+  /** They did something on the card. That stays so when they take it back, so Zeus does not answer between two taps. */
+  private endRoutine(card: DuetCard | undefined): void {
+    if (card?.handed?.auto && (card.handed.state === "queued" || card.handed.state === "with")) this.setHanded(card, undefined);
+  }
+
+  /** What the user typed in any chat, oldest first. */
+  private typed(since: string): string[] {
+    return Object.values(this.store.getState().messagesByChannel).flat().filter((m) => m.role === "user" && m.source !== "morning_brief" && !m.told && !m.clientId?.startsWith(HAND_PREFIX) && m.createdAt >= since && m.content.trim())
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((m) => m.content);
+  }
+
+  /**
+   * The user wrote to Zeus since the question came, about whatever it was. They are there and can answer, and no rule
+   * can tell whether "No test runs tonight, please" is about this one.
+   */
+  private userWrote(card: DuetCard): boolean {
+    return this.typed(card.createdAt).length > 0;
+  }
+
+  /** The user wrote something in a chat since the question came that may well be about it. Words in doubt count. */
+  private userSpoke(card: DuetCard): boolean {
+    const title = this.threadOf(card.threadId!)?.title ?? card.subtitle?.split(" \u00b7 ").at(-1) ?? "";
+    const names = (`${title} ${questionsOf(card).join(" ")}`.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((n) => !/^(?:with|from|that|this|zeus|session|test|tests|make|into|when|then|page|code|should|shall|could|would|which|what|where|does|first|next|after|before|again|have|there|here|them|they|your|file|files|this|come|comes)$/.test(n));
+    const home = this.store.findCard(card.id)?.message.id;
+    return Object.values(this.store.getState().messagesByChannel).some((list) => list.some((m) => {
+      if (m.role !== "user" || m.source === "morning_brief" || m.createdAt < card.createdAt) return false;
+      const text = m.content.toLowerCase();
+      return m.quotes?.some((q) => q.messageId === home) || /\bsession\b|^\W*(?:yes|no|ok|okay|sure|don['’]t|go ahead|do it|let it|leave it)(?:,? (?:please|thanks|do it|don['’]t|go ahead|leave it))?\W*$/.test(text) || names.some((n) => text.includes(n));
+    }));
+  }
+
+  /** The user's notes that hold for this session, what they prefer first. */
+  private notesFor(card: DuetCard): string[] {
+    const { memories, channels } = this.store.getState(), project = card.projectId ?? this.threadOf(card.threadId!)?.projectId;
+    const here = new Set(channels.filter((c) => (project && c.linkedProjectId === project) || c.linkedThreadIds?.includes(card.threadId!)).map((c) => c.id));
+    return memories.filter((m) => isActive(m) && (!m.channelId || here.has(m.channelId))).sort((a, b) => Number(b.category === "preference") - Number(a.category === "preference")).map((m) => m.content);
+  }
+
+  /** Has the oldest waiting question read in the hidden session, one at a time. Safe to call at any time. */
+  private async askRoutine(): Promise<void> {
+    const reader = this.routineReader, free = () => !this.stopped && Boolean(this.client) && !this.connectionError;
+    if (this.routine || !reader || !free()) return;
+    for (const card of this.handedCards().filter((c) => c.handed!.auto && c.handed!.state === "queued").sort((a, b) => a.handed!.at.localeCompare(b.handed!.at))) {
+      const open = () => Boolean(card.handed?.auto) && !this.userIsOnIt(card) && !this.userWrote(card) && !this.handing.has(`${card.threadId}/${card.requestId}`);
+      const ready = () => card.handed?.state === "queued" && open();
+      if (!ready()) continue;
+      this.routine = card.id;
+      try {
+        // Out of reach, or an approval is open in it: it stays in line, and is the user's after a while.
+        if (!await this.assertStillAsked(card).then(() => true, () => false)) continue;
+        if (!free()) return;
+        const thread = this.threadOf(card.threadId!), title = thread?.title ?? card.subtitle?.split(" \u00b7 ").at(-1) ?? "a session";
+        const talk = await this.fetchTalk({ threadId: card.threadId!, itemCount: thread?.itemCount, latestRunId: String(card.metadata?.run) });
+        if (!free()) return;
+        if (!ready() || this.whyNotRoutine(card, title)) continue;
+        // What the question leans on has to be known, and clean as well.
+        const commits = this.mayCommit(card), notes = this.notesFor(card), said0 = this.typed(new Date(Date.now() - ROUTINE_SAID_MS).toISOString());
+        if (!talk || this.whyNotReply(talk.reply, card) || (commits && [...talk.earlier.filter((m) => m.by !== "the session itself" && !(m.by === "Zeus, answering by itself" && m.text.startsWith(COMMIT_YES))).map((m) => m.text), ...said0, ...notes].some(limitsCommit))) {
+          this.setHanded(card, { ...card.handed!, state: "failed" });
+          continue;
+        }
+        this.setHanded(card, { ...card.handed!, state: "with" });
+        ((this.store.getState().routine ??= {})[card.threadId!] ??= []).push(new Date().toISOString());
+        try {
+          // On disk first, so a restart from here on does not spend a second turn on it.
+          this.store.flush();
+        } catch {
+          this.setHanded(card, { ...card.handed!, state: "queued" });
+          return;
+        }
+        this.emitSnapshot();
+        let said = await reader.ask({ card, title, ...talk, notes, said: said0 });
+        // Switched off, taken over or answered meanwhile: then nothing goes out.
+        if (this.stopped || card.handed?.state !== "with" || !open()) return;
+        const off = !this.routineOn();
+        // For a commit only a plain yes counts, and only while it still stands on that branch.
+        if (said && "answer" in said && (commits !== this.mayCommit(card) || (commits && !plainYes(said.answer)))) said = null;
+        const answer = said && "answer" in said ? (commits ? COMMIT_YES : said.answer) : "";
+        if (answer && !off && await this.giveZeusAnswer("everything", { card: card.id, answer }, commits) === null) {
+          this.store.addMessage({ channelId: "everything", role: "assistant", source: "proactive", content: routineLine(card, title, answer) }, true);
+        } else if (said && card.handed?.state === "with") {
+          this.setHanded(card, { ...card.handed, state: "back", backAt: new Date().toISOString(), ...("ask" in said ? { ask: said.ask } : {}) });
+        }
+        return;
+      } catch (err) {
+        console.warn("[Zeus] A question taken by itself failed:", err instanceof Error ? err.message : err);
+        return;
+      } finally {
+        this.routine = null;
+        if (!this.stopped) { this.settleHanded(); this.emitSnapshot(); }
+      }
+    }
+  }
+
+  /**
+   * Sessions that want a turn to run tests: only Zeus knows whose it is, so it is woken and answers in its own chat. Once
+   * for each request, several together, and never while it writes, a message of the user's waits or a call is on.
+   */
+  private async wakeForTurns(): Promise<void> {
+    const state = this.store.getState(), { settings, watch } = state;
+    if (this.stopped || !this.client || this.connectionError || !this.routineOn() || !settings.coordinatorThreadId || !watch) return;
+    if (this.coordinatorBusy || this.voiceCoordinatorBusy || Date.now() - this.lastInCall < 180_000 || hasWaiting(state.messagesByChannel)) return;
+    // After a restart, or when it took too long, T3 can still be writing a reply nobody here waits for.
+    const own = this.threads.find((t) => t.threadId === settings.coordinatorThreadId);
+    if (Date.now() < this.turnsAgainAt || (own && !TERMINAL_STATUSES.has(own.status.toLowerCase())) || this.openTurns().some((t) => Date.now() - t.at < 30 * 60_000)) return;
+    const entry = (t: T3Thread) => watch.threads["thread:" + t.threadId];
+    const asking = this.threads.filter((t) => t.asksZeus && entry(t)?.zeus && !entry(t)!.zeusTold);
+    if (!asking.length) return;
+    const runs = new Map(asking.map((t) => [t.threadId, entry(t)!.run]));
+    // A session that went on meanwhile has another request, or none.
+    const told = (yes: boolean) => { for (const t of asking) { const e = entry(t); if (e && e.run === runs.get(t.threadId)) { if (yes) e.zeusTold = true; else delete e.zeusTold; } } };
+    let unsent = false;
+    try {
+      await this.sendChatMessage({
+        channelId: "everything", content: toldOfTurns(asking.map((t) => ({ id: t.threadId, title: t.title, asks: t.asksZeus! }))), source: "checkin", skipUserEcho: true, calm: true,
+        // Saved together with the reply T3 then owes: a crash before that wakes Zeus again, one after it does not.
+        onSend: () => told(true),
+        onUnsent: () => { unsent = true; },
+      });
+      // Also when the user stopped it before it went out.
+      told(!unsent);
+    } catch (err) {
+      // It did not begin, as when the user was faster.
+      console.warn("[Zeus] Waking for a turn failed:", err instanceof Error ? err.message : err);
+    }
+    if (unsent) this.turnsAgainAt = Date.now() + TURNS_AGAIN_MS;
+    this.store.scheduleSave();
+  }
+  /** T3 did not take the last wake: not before this is it tried again. */
+  private turnsAgainAt = 0;
+
+  /** Where a question Zeus takes by itself stands, looked at on every tick. Here it becomes the user's again, with the alert it was spared. */
+  private settleRoutine(card: DuetCard): void {
+    const handed = card.handed!, age = Date.now() - Date.parse(handed.at);
+    const running = this.routine === card.id;
+    if (card.status !== "pending") {
+      // The user, or T3, closed it first.
+      if (!running && (handed.state === "queued" || handed.state === "with")) this.setHanded(card, undefined);
+      return;
+    }
+    if (!running && this.userIsOnIt(card)) {
+      // Theirs, and they know of it: also when their answer could not be sent, or is for later.
+      if (handed.state === "queued" || handed.state === "with") this.setHanded(card, undefined);
+      return;
+    }
+    const title = this.threadOf(card.threadId!)?.title ?? "A session";
+    if (handed.state === "with" && !running) this.setHanded(card, { ...handed, state: "failed" });
+    else if (handed.state === "queued" && !running && (age > ROUTINE_GIVE_UP_MS || this.whyNotRoutine(card, title) || this.userWrote(card))) this.setHanded(card, { ...handed, state: "failed" });
+    const now = card.handed!, waiting = now.state === "queued" || now.state === "with";
+    if (now.told || now.state === "answered" || now.state === "sending" || (waiting && age < ROUTINE_ALERT_MS) || this.userIsOnIt(card)) return;
+    this.setHanded(card, { ...now, told: true });
+    if (!this.store.getState().settings.notifyOnNeedsInput) return;
+    this.tellNeedsAnswer(card, title);
+    void this.push.drain();
+  }
+
   /** Puts a question aside without answering it, or brings it back. It stays open and stays under Needs you. */
   setCardLater(cardId: string, later: boolean): DuetCard {
     const card = this.store.findCard(cardId)?.card;
     if (!card || card.kind !== "t3_question") throw new Error("This question is no longer here.");
     const { later: _was, ...rest } = card.metadata ?? {};
+    this.endRoutine(card);
     this.store.updateCard(card.id, { metadata: later ? { ...rest, later: new Date().toISOString() } : rest });
     this.emitSnapshot();
     return card;
@@ -5000,6 +5318,7 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
     id = uid("send"),
     again = false,
   ): Promise<Record<string, unknown>> {
+    this.userActed(threadId);
     const under = this.sessionSends.get(id);
     if (under) return under;
     const work = this.sendToSessionOnce(threadId, message, freshSession, attachments, id, again);
@@ -5095,7 +5414,7 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
   }
 
   /** Sends the answer to a plain-text question as the session's next message. */
-  private async answerReply(card: DuetCard, answer: unknown, note = "Answered from Zeus."): Promise<void> {
+  private async answerReply(card: DuetCard, answer: unknown, note = "Answered from Zeus.", still: () => boolean = () => true): Promise<void> {
     if (typeof answer !== "string" || !answer.trim()) throw Error("Type an answer first.");
     if ((!card.questions?.length && card.kind !== "session_event") || looksLikeSecret(answer)) throw Error("Not sent: enter secrets in T3, never here.");
     const threadId = card.threadId!;
@@ -5124,6 +5443,7 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
           return;
         }
       }
+      if (!still()) throw Error("You were on it yourself, so nothing was sent.");
       try {
         const client = this.requireClient();
         await this.sendOnce(threadId, key, false, undefined, () => client.sendMessage(threadId, answer.trim(), { clientRequestId: key }));
@@ -5133,7 +5453,7 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
         throw Error("T3 did not confirm your answer. Check the session before answering again.");
       }
       // Only the user's own answers say "You answered this before" when the question comes again.
-      if (note !== ZEUS_ANSWERED) this.noteAnswered(card, answer);
+      if (note !== ZEUS_ANSWERED) { this.noteAnswered(card, answer); this.userActed(threadId); }
       this.closeQuestion(threadId, card.requestId!, note);
       this.store.flush();
       this.emitSnapshot();
@@ -5224,6 +5544,7 @@ This check-in runs by itself on a schedule; the user did not ask for it. Session
         }
         throw Error("T3 did not confirm your answer. Check the session before answering again.");
       }
+      if (note !== ZEUS_ANSWERED) this.userActed(threadId);
       this.closeQuestion(threadId, requestId, note);
       this.store.flush();
       this.emitSnapshot();

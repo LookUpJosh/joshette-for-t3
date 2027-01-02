@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, CornerDownLeft, Loader2, Sparkles } from "lucide-react";
 import type { DuetCard } from "../../../server/src/types";
-import { HAND_PREFIX, notForZeus, questionsOf } from "../../../server/src/duet/handOver";
+import { canTakeOver, HAND_PREFIX, notForZeus, questionsOf } from "../../../server/src/duet/handOver";
 import { api } from "../api";
 import { deliver, findOut, type AnswerCalls, type AnswerOutcome } from "../answerFlow";
 
@@ -11,11 +11,13 @@ export function handedLine(card: DuetCard): string | null {
   if (!h) return null;
   if (h.note === "The session has moved on.") return "The session has moved on since it asked.";
   switch (h.state) {
-    case "with": return "With Zeus. It answers the session, or comes back to you in the chat.";
+    case "queued": return "Zeus looks at this once it is free. You can answer it first.";
+    case "with": return h.auto ? "Zeus is looking at this. You can answer it first." : "With Zeus. It answers the session, or comes back to you in the chat.";
     case "sending": return "Zeus is answering the session.";
     case "answered": return "Zeus answered this.";
     case "unsure": return "Zeus's answer may not have arrived. Look in the session before you answer.";
-    case "back": return card.kind === "session_event" ? "Zeus came back to you in the chat." : "Zeus came back to you in the chat. Answer there or here.";
+    case "back": return h.auto ? (h.ask ? `Zeus leaves this one to you: ${h.ask}` : "Zeus leaves this one to you.")
+      : card.kind === "session_event" ? "Zeus came back to you in the chat." : "Zeus came back to you in the chat. Answer there or here.";
     case "failed": return "Zeus did not get to this. The session has not been answered.";
   }
 }
@@ -24,7 +26,7 @@ export function handedLine(card: DuetCard): string | null {
 export const isWithZeus = (card: DuetCard): boolean => card.handed?.state === "with" || card.handed?.state === "sending";
 
 /** Whether the button belongs on this card. A question Zeus did not get to can be handed over again. */
-export const canHand = (card: DuetCard): boolean => !notForZeus(card) && !card.metadata?.unsure && (!card.handed || card.handed.state === "failed");
+export const canHand = (card: DuetCard): boolean => !notForZeus(card) && !card.metadata?.unsure && (!card.handed || canTakeOver(card.handed));
 
 const calls = (cardId: string, id: string): AnswerCalls => ({
   post: async () => { await api.handToZeus(cardId, id); return { waitMs: 0 }; },

@@ -265,9 +265,15 @@ export interface HandedQuestion {
   /** The tap's id, made by the phone, and the id of the chat message it wrote. */
   id: string;
   at: string;
-  /** "sending": the answer is on its way. "unsure": it may have arrived. "back": Zeus came back without an answer. "failed": Zeus did not get to it. */
-  state: "with" | "sending" | "answered" | "unsure" | "back" | "failed";
+  /** "sending": the answer is on its way. "unsure": it may have arrived. "back": Zeus came back without an answer. "failed": Zeus did not get to it. "queued": Zeus takes it by itself once it is free. */
+  state: "queued" | "with" | "sending" | "answered" | "unsure" | "back" | "failed";
   note?: string;
+  /** Zeus took it by itself, without a tap. */
+  auto?: true;
+  /** The user's alert for this question went out. Zeus holds it back while it may answer by itself. */
+  told?: true;
+  /** Zeus's own plain wording, when it leaves the question to the user. */
+  ask?: string;
   /** When Zeus came back with it. Only what the user writes after this can be their yes. */
   backAt?: string;
   /** What Zeus held back an answer for, and told the user so. */
@@ -506,6 +512,8 @@ export interface DuetSettings {
   notifyOnSessionError: boolean;
   notifyOnNeedsInput: boolean;
   notifyOnPrChecks?: boolean;
+  /** Zeus answers routine questions of finished sessions by itself. Off unless the user turns it on. See docs/zeus-answer.md. */
+  answerRoutine?: boolean;
   /** A phone alert for each finished reply in a chat that no device has open. On unless the user turns it off. */
   notifyOnReply?: boolean;
   browserNotifications?: boolean;
@@ -523,6 +531,8 @@ export interface DuetSettings {
   commandReaderThreadId?: string | null;
   /** The hidden session that reads a finished reply the rules called clean. */
   outcomeReaderThreadId?: string | null;
+  /** The hidden session that answers routine questions. */
+  routineReaderThreadId?: string | null;
   voiceCoordinatorProviderInstanceId?: string | null;
   voiceCoordinatorModel?: string | null;
 }

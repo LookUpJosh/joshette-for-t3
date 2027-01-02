@@ -7,7 +7,7 @@ import { askedInReply, askedOfZeus } from "../server/src/duet/waits.ts";
 /** Nothing else is wanted: no card. */
 export const ALONE = [
   "The valve is fixed. If it ever stops again, tell me the time.",
-  "The orchard demo is ready. If the sync fails again, send me the message on the page.",
+  "The orchard demo is merged and live. If the sync fails again, send me the message on the page.",
   "Thanks. The line is repaired. If a call drops, it may be the old router, so tell me roughly when it was.",
   "All tests pass. Let me know if this ever happens again.",
 ];
